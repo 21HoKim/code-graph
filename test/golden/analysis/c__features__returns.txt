@@ -1,0 +1,25 @@
+# examples/c/features/returns: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":9,"classes":0,"entities":5,"files":1,"functions":5,"relations":8,"resolvedCalls":8,"unresolvedCalls":1}
+
+[files] 1
+main.c c 13
+
+[entities] 5
+function base  {"def":{"endLine":4,"file":"main.c","line":4},"flags":["static"],"lang":"c","name":"base","params":[{"name":"x","type":"int"}],"rets":[4],"returns":"int","sub":"function"}
+function main  {"def":{"endLine":12,"file":"main.c","line":9},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[11],"returns":"int","sub":"function"}
+function nested  {"def":{"endLine":7,"file":"main.c","line":7},"flags":["static"],"lang":"c","name":"nested","params":[{"name":"x","type":"int"}],"rets":[7],"returns":"int","sub":"function"}
+function pick  {"def":{"endLine":6,"file":"main.c","line":6},"flags":["static"],"lang":"c","name":"pick","params":[{"name":"x","type":"int"}],"rets":[6],"returns":"int","sub":"function"}
+function twice  {"def":{"endLine":5,"file":"main.c","line":5},"flags":["static"],"lang":"c","name":"twice","params":[{"name":"x","type":"int"}],"rets":[5],"returns":"int","sub":"function"}
+
+[relations] 8
+call  function main  ->  function nested  {"conf":"exact","count":1,"sites":[{"args":["3"],"file":"main.c","line":10}]}
+call  function main  ->  function pick  {"conf":"exact","count":1,"sites":[{"args":["-2"],"file":"main.c","line":10}]}
+call  function main  ->  function twice  {"conf":"exact","count":1,"sites":[{"args":["1"],"file":"main.c","line":10}]}
+call  function nested  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["twice(x)"],"file":"main.c","line":7}]}
+call  function nested  ->  function twice  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.c","line":7}]}
+call  function pick  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.c","line":6}]}
+call  function pick  ->  function twice  {"conf":"exact","count":1,"sites":[{"args":["-x"],"file":"main.c","line":6}]}
+call  function twice  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.c","line":5}]}

@@ -1,0 +1,25 @@
+# examples/python/features/trace: run trace (deterministic program)
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[exit] 0
+
+[ran] 7
+<module>
+Ledger
+Ledger.__init__
+Ledger.add
+main
+on_total
+work
+
+[calls] 5
+<module> -> Ledger
+<module> -> main
+main -> Ledger.__init__
+work -> Ledger.add
+work -> on_total
+
+[threads] 3
+<module>  started by  -
+work  started by  <module>
+work  started by  <module>

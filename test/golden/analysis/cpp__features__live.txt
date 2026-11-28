@@ -1,0 +1,23 @@
+# examples/cpp/features/live: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":14,"classes":0,"entities":6,"files":1,"functions":6,"relations":5,"resolvedCalls":5,"unresolvedCalls":9}
+
+[files] 1
+main.cpp cpp 28
+
+[entities] 6
+function flush  {"def":{"endLine":20,"file":"main.cpp","line":20},"flags":["threadEntry"],"lang":"cpp","name":"flush","params":[],"rets":[],"returns":"void","sub":"function"}
+function handle  {"def":{"endLine":11,"file":"main.cpp","line":11},"lang":"cpp","name":"handle","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+function main  {"def":{"endLine":27,"file":"main.cpp","line":22},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
+function parse  {"def":{"endLine":9,"file":"main.cpp","line":9},"lang":"cpp","name":"parse","params":[{"name":"i","type":"long"}],"rets":[9],"returns":"int","sub":"function"}
+function serve  {"def":{"endLine":18,"file":"main.cpp","line":13},"lang":"cpp","name":"serve","params":[{"name":"id","type":"int"}],"rets":[],"returns":"void","sub":"function"}
+function store  {"def":{"endLine":10,"file":"main.cpp","line":10},"lang":"cpp","name":"store","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+
+[relations] 5
+call  function flush  ->  function store  {"conf":"exact","count":1,"sites":[{"args":["-1"],"file":"main.cpp","line":20}]}
+call  function handle  ->  function parse  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.cpp","line":11}]}
+call  function handle  ->  function store  {"conf":"exact","count":1,"sites":[{"args":["parse(i)"],"file":"main.cpp","line":11}]}
+call  function serve  ->  function handle  {"conf":"exact","count":1,"sites":[{"args":["i + id"],"file":"main.cpp","line":15}]}
+spawn  function main  ->  function flush  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":25}],"via":"std::thread"}

@@ -1,0 +1,35 @@
+# examples/cpp/features/threads: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":23,"classes":1,"entities":14,"files":1,"functions":12,"relations":9,"resolvedCalls":12,"unresolvedCalls":11}
+
+[files] 1
+main.cpp cpp 52
+
+[entities] 14
+class Server  {"def":{"endLine":30,"file":"main.cpp","line":14},"fields":[{"name":"rx_","type":"thread"},{"name":"tx_","type":"thread"},{"name":"workers_","type":"vector<thread>"}],"lang":"cpp","name":"Server","sub":"class"}
+function Server::Server  in class Server  {"def":{"endLine":16,"file":"main.cpp","line":16},"lang":"cpp","name":"Server","params":[],"rets":[],"sub":"ctor","uses":[{"lines":[16],"path":["rx_"],"self":true,"write":true}]}
+function Server::handle  in class Server  {"def":{"endLine":25,"file":"main.cpp","line":25},"flags":["threadEntry"],"lang":"cpp","name":"handle","params":[{"name":"id","type":"int"}],"rets":[],"returns":"void","sub":"method"}
+function Server::heartbeat  in class Server  {"def":{"endLine":24,"file":"main.cpp","line":24},"flags":["threadEntry"],"lang":"cpp","name":"heartbeat","params":[],"rets":[],"returns":"void","sub":"method"}
+function Server::rxLoop  in class Server  {"def":{"endLine":22,"file":"main.cpp","line":22},"flags":["threadEntry"],"lang":"cpp","name":"rxLoop","params":[],"rets":[],"returns":"void","sub":"method"}
+function Server::start  in class Server  {"def":{"endLine":21,"file":"main.cpp","line":18},"lang":"cpp","name":"start","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[20],"path":["workers_"],"self":true}]}
+function Server::txLoop  in class Server  {"def":{"endLine":23,"file":"main.cpp","line":23},"flags":["threadEntry"],"lang":"cpp","name":"txLoop","params":[],"rets":[],"returns":"void","sub":"method"}
+function Server::~Server  in class Server  {"def":{"endLine":17,"file":"main.cpp","line":17},"lang":"cpp","name":"~Server","params":[],"rets":[],"sub":"dtor","uses":[{"lines":[17],"path":["rx_"],"self":true},{"lines":[17],"path":["tx_"],"self":true},{"lines":[17],"path":["workers_"],"self":true}]}
+function jobs::sweep  in namespace jobs  {"def":{"endLine":11,"file":"main.cpp","line":11},"flags":["threadEntry"],"lang":"cpp","name":"sweep","params":[],"rets":[],"returns":"void","sub":"function"}
+function legacy  {"def":{"endLine":12,"file":"main.cpp","line":12},"flags":["threadEntry"],"lang":"cpp","name":"legacy","params":[{"type":"void*"}],"rets":[12],"returns":"void*","sub":"function"}
+function load  {"def":{"endLine":10,"file":"main.cpp","line":10},"flags":["threadEntry"],"lang":"cpp","name":"load","params":[{"name":"n","type":"int"}],"rets":[10],"returns":"int","sub":"function"}
+function main  {"def":{"endLine":51,"file":"main.cpp","line":32},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[50],"returns":"int","sub":"function"}
+function work  {"def":{"endLine":9,"file":"main.cpp","line":9},"flags":["threadEntry"],"lang":"cpp","name":"work","params":[],"rets":[],"returns":"void","sub":"function"}
+namespace jobs  {"lang":"cpp","name":"jobs","sub":"namespace"}
+
+[relations] 9
+call  function main  ->  function Server::start  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":47}]}
+spawn  class Server  ->  function Server::txLoop  {"conf":"exact","count":1,"sites":[{"args":["this"],"file":"main.cpp","line":28}],"via":"std::thread"}
+spawn  function Server::Server  ->  function Server::rxLoop  {"conf":"exact","count":1,"sites":[{"args":["this"],"file":"main.cpp","line":16}],"via":"std::thread"}
+spawn  function Server::start  ->  function Server::handle  {"conf":"exact","count":1,"sites":[{"args":["this","i"],"file":"main.cpp","line":20}],"via":"thread (emplace)"}
+spawn  function Server::start  ->  function Server::heartbeat  {"conf":"exact","count":1,"sites":[{"args":["this"],"file":"main.cpp","line":19}],"via":"std::thread"}
+spawn  function main  ->  function jobs::sweep  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":38}],"via":"std::thread"}
+spawn  function main  ->  function legacy  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":45}],"via":"pthread_create"}
+spawn  function main  ->  function load  {"conf":"exact","count":1,"sites":[{"args":["3"],"file":"main.cpp","line":43}],"via":"std::async"}
+spawn  function main  ->  function work  {"conf":"exact","count":4,"sites":[{"file":"main.cpp","line":33},{"file":"main.cpp","line":34},{"file":"main.cpp","line":35},{"file":"main.cpp","line":42}],"via":"std::thread"}

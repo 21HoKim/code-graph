@@ -1,0 +1,34 @@
+# examples/python/features/threads: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":22,"classes":1,"entities":11,"files":1,"functions":9,"relations":11,"resolvedCalls":14,"unresolvedCalls":8}
+
+[files] 1
+main.py python 50
+
+[entities] 11
+class main.Poller  in namespace main  {"def":{"endLine":18,"file":"main.py","line":16},"lang":"python","name":"Poller","sub":"class"}
+function main.Poller.run  in class main.Poller  {"def":{"endLine":18,"file":"main.py","line":17},"lang":"python","name":"run","params":[],"rets":[],"sub":"method"}
+function main.fetch  in namespace main  {"def":{"endLine":23,"file":"main.py","line":21},"flags":["async","threadEntry"],"lang":"python","name":"fetch","params":[{"name":"n"}],"rets":[23],"sub":"function"}
+function main.gather_all  in namespace main  {"def":{"endLine":30,"file":"main.py","line":26},"flags":["async"],"lang":"python","name":"gather_all","params":[],"rets":[],"sub":"function"}
+function main.main  in namespace main  {"def":{"endLine":45,"file":"main.py","line":33},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.tick  in namespace main  {"def":{"endLine":13,"file":"main.py","line":13},"flags":["threadEntry"],"lang":"python","name":"tick","params":[],"rets":[],"sub":"function"}
+function main.w1  in namespace main  {"def":{"endLine":9,"file":"main.py","line":9},"flags":["threadEntry"],"lang":"python","name":"w1","params":[],"rets":[],"sub":"function"}
+function main.w2  in namespace main  {"def":{"endLine":10,"file":"main.py","line":10},"flags":["threadEntry"],"lang":"python","name":"w2","params":[],"rets":[],"sub":"function"}
+function main.w3  in namespace main  {"def":{"endLine":11,"file":"main.py","line":11},"flags":["threadEntry"],"lang":"python","name":"w3","params":[],"rets":[],"sub":"function"}
+function main.w4  in namespace main  {"def":{"endLine":12,"file":"main.py","line":12},"flags":["threadEntry"],"lang":"python","name":"w4","params":[{"name":"n"}],"rets":[12],"sub":"function"}
+namespace main  {"def":{"endLine":50,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+
+[relations] 11
+call  function main.Poller.run  ->  function main.w1  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":18}]}
+call  function main.main  ->  function main.gather_all  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":42}]}
+call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":49}]}
+instantiate  function main.main  ->  class main.Poller  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":34}]}
+spawn  function main.gather_all  ->  function main.fetch  {"conf":"exact","count":3,"sites":[{"args":["1"],"file":"main.py","line":27},{"args":["2"],"file":"main.py","line":28},{"args":["3"],"file":"main.py","line":28}],"via":"asyncio.create_task"}
+spawn  function main.gather_all  ->  function main.w2  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":29}],"via":"asyncio.to_thread"}
+spawn  function main.main  ->  function main.tick  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":37}],"via":"threading.Timer"}
+spawn  function main.main  ->  function main.w1  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":34}],"via":"threading.Thread"}
+spawn  function main.main  ->  function main.w2  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":34}],"via":"threading.Thread"}
+spawn  function main.main  ->  function main.w3  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":34}],"via":"Thread"}
+spawn  function main.main  ->  function main.w4  {"conf":"exact","count":2,"sites":[{"file":"main.py","line":40},{"file":"main.py","line":41}],"via":"ThreadPoolExecutor.submit"}

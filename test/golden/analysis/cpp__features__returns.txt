@@ -1,0 +1,31 @@
+# examples/cpp/features/returns: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":13,"classes":1,"entities":9,"files":1,"functions":8,"relations":10,"resolvedCalls":10,"unresolvedCalls":3}
+
+[files] 1
+main.cpp cpp 21
+
+[entities] 9
+class Box  {"def":{"endLine":8,"file":"main.cpp","line":8},"fields":[{"name":"v","type":"int"}],"lang":"cpp","name":"Box","sub":"struct"}
+function Box::amount  in class Box  {"def":{"endLine":8,"file":"main.cpp","line":8},"flags":["const"],"lang":"cpp","name":"amount","params":[],"rets":[8],"returns":"int","sub":"method","uses":[{"lines":[8],"path":["v"],"self":true}]}
+function Box::grow  in class Box  {"def":{"endLine":8,"file":"main.cpp","line":8},"lang":"cpp","name":"grow","params":[{"name":"n","type":"int"}],"rets":[8],"returns":"Box&","sub":"method","uses":[{"lines":[8],"path":["v"],"self":true,"write":true}]}
+function base  {"def":{"endLine":4,"file":"main.cpp","line":4},"lang":"cpp","name":"base","params":[{"name":"x","type":"int"}],"rets":[4],"returns":"int","sub":"function"}
+function chain  {"def":{"endLine":9,"file":"main.cpp","line":9},"lang":"cpp","name":"chain","params":[{"name":"x","type":"int"}],"rets":[9],"returns":"int","sub":"function"}
+function main  {"def":{"endLine":20,"file":"main.cpp","line":17},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[19],"returns":"int","sub":"function"}
+function pick  {"def":{"endLine":6,"file":"main.cpp","line":6},"lang":"cpp","name":"pick","params":[{"name":"x","type":"int"}],"rets":[6],"returns":"int","sub":"function"}
+function twice  {"def":{"endLine":5,"file":"main.cpp","line":5},"lang":"cpp","name":"twice","params":[{"name":"x","type":"int"}],"rets":[5],"returns":"int","sub":"function"}
+function visit  {"def":{"endLine":15,"file":"main.cpp","line":11},"lang":"cpp","name":"visit","params":[{"name":"n","type":"int"}],"rets":[],"returns":"void","sub":"function"}
+
+[relations] 10
+call  function chain  ->  function Box::amount  {"conf":"guess","count":1,"sites":[{"file":"main.cpp","line":9}]}
+call  function chain  ->  function Box::grow  {"conf":"guess","count":1,"sites":[{"args":["base(x)"],"file":"main.cpp","line":9}]}
+call  function chain  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.cpp","line":9}]}
+call  function main  ->  function chain  {"conf":"exact","count":1,"sites":[{"args":["1"],"file":"main.cpp","line":19}]}
+call  function main  ->  function pick  {"conf":"exact","count":1,"sites":[{"args":["-3"],"file":"main.cpp","line":18}]}
+call  function main  ->  function visit  {"conf":"exact","count":1,"sites":[{"args":["pick(-3)"],"file":"main.cpp","line":18}]}
+call  function pick  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.cpp","line":6}]}
+call  function pick  ->  function twice  {"conf":"exact","count":1,"sites":[{"args":["-x"],"file":"main.cpp","line":6}]}
+call  function twice  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.cpp","line":5}]}
+call  function visit  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.cpp","line":12}]}

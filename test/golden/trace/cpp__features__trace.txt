@@ -1,0 +1,24 @@
+# examples/cpp/features/trace: run trace (deterministic program)
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[exit] 0
+
+[ran] 7
+Console::put
+Queue::pop
+Queue::push
+consume
+count
+main
+produce
+
+[calls] 4
+consume -> Console::put
+consume -> Queue::pop
+consume -> count
+produce -> Queue::push
+
+[threads] 3
+consume  started by  main
+main  started by  -
+produce  started by  main

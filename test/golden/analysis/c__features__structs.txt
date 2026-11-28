@@ -1,0 +1,25 @@
+# examples/c/features/structs: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":4,"classes":2,"entities":6,"files":3,"functions":4,"relations":5,"resolvedCalls":3,"unresolvedCalls":1}
+
+[files] 3
+buffer.c c 5
+buffer.h c 8
+main.c c 20
+
+[entities] 6
+class buffer  {"aliases":["buffer_t"],"def":{"endLine":4,"file":"buffer.h","line":4},"fields":[{"name":"data","type":"char[64]"},{"name":"len","type":"int"}],"lang":"c","name":"buffer","sub":"struct"}
+class pool  {"def":{"endLine":5,"file":"main.c","line":5},"fields":[{"name":"free","type":"buffer_t*"},{"name":"size","type":"int"}],"lang":"c","name":"pool","sub":"struct"}
+function buf_init  {"decl":{"endLine":5,"file":"buffer.h","line":5},"def":{"endLine":3,"file":"buffer.c","line":3},"lang":"c","name":"buf_init","params":[{"name":"b","type":"buffer_t*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[3],"path":["len"],"type":"buffer_t","write":true}]}
+function buf_len  {"decl":{"endLine":6,"file":"buffer.h","line":6},"def":{"endLine":4,"file":"buffer.c","line":4},"lang":"c","name":"buf_len","params":[{"name":"b","type":"const buffer_t*"}],"rets":[4],"returns":"int","sub":"function","uses":[{"lines":[4],"path":["len"],"type":"buffer_t"}]}
+function main  {"def":{"endLine":19,"file":"main.c","line":12},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[18],"returns":"int","sub":"function","uses":[{"lines":[17],"path":["size"],"type":"pool"}]}
+function pool_init  {"def":{"endLine":10,"file":"main.c","line":7},"flags":["static"],"lang":"c","name":"pool_init","params":[{"name":"p","type":"struct pool*"},{"name":"first","type":"buffer_t*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[8],"path":["free"],"type":"pool","write":true},{"lines":[9],"path":["size"],"type":"pool","write":true}]}
+
+[relations] 5
+call  function main  ->  function buf_init  {"conf":"exact","count":1,"sites":[{"args":["&b"],"file":"main.c","line":15}]}
+call  function main  ->  function buf_len  {"conf":"exact","count":1,"sites":[{"args":["&b"],"file":"main.c","line":17}]}
+call  function main  ->  function pool_init  {"conf":"exact","count":1,"sites":[{"args":["&p","&b"],"file":"main.c","line":16}]}
+include  file buffer.c  ->  file buffer.h  {"conf":"exact","count":1,"sites":[{"file":"buffer.c","line":1}]}
+include  file main.c  ->  file buffer.h  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":3}]}

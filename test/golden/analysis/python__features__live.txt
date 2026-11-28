@@ -1,0 +1,26 @@
+# examples/python/features/live: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":12,"classes":0,"entities":7,"files":1,"functions":6,"relations":7,"resolvedCalls":7,"unresolvedCalls":5}
+
+[files] 1
+main.py python 45
+
+[entities] 7
+function main.flush  in namespace main  {"def":{"endLine":34,"file":"main.py","line":31},"lang":"python","name":"flush","params":[],"rets":[],"sub":"function"}
+function main.handle  in namespace main  {"def":{"endLine":19,"file":"main.py","line":18},"lang":"python","name":"handle","params":[{"name":"i"}],"rets":[],"sub":"function"}
+function main.main  in namespace main  {"def":{"endLine":40,"file":"main.py","line":37},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.parse  in namespace main  {"def":{"endLine":9,"file":"main.py","line":8},"lang":"python","name":"parse","params":[{"name":"i"}],"rets":[9],"sub":"function"}
+function main.serve  in namespace main  {"def":{"endLine":28,"file":"main.py","line":22},"flags":["threadEntry"],"lang":"python","name":"serve","params":[{"name":"offset"}],"rets":[],"sub":"function"}
+function main.store  in namespace main  {"def":{"endLine":15,"file":"main.py","line":12},"lang":"python","name":"store","params":[{"name":"v"}],"rets":[],"sub":"function"}
+namespace main  {"def":{"endLine":45,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+
+[relations] 7
+call  function main.flush  ->  function main.store  {"conf":"exact","count":1,"sites":[{"args":["-1"],"file":"main.py","line":33}]}
+call  function main.handle  ->  function main.parse  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.py","line":19}]}
+call  function main.handle  ->  function main.store  {"conf":"exact","count":1,"sites":[{"args":["parse(i)"],"file":"main.py","line":19}]}
+call  function main.main  ->  function main.flush  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":40}]}
+call  function main.serve  ->  function main.handle  {"conf":"exact","count":1,"sites":[{"args":["i + offset"],"file":"main.py","line":25}]}
+call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":44}]}
+spawn  function main.main  ->  function main.serve  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":39}],"via":"threading.Thread"}

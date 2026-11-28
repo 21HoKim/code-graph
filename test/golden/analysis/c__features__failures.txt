@@ -1,0 +1,21 @@
+# examples/c/features/failures: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":9,"classes":1,"entities":5,"files":1,"functions":4,"relations":4,"resolvedCalls":4,"unresolvedCalls":5}
+
+[files] 1
+main.c c 27
+
+[entities] 5
+class job  {"def":{"endLine":6,"file":"main.c","line":6},"fields":[{"name":"slot","type":"int*"}],"lang":"c","name":"job","sub":"struct"}
+function crasher  {"def":{"endLine":14,"file":"main.c","line":10},"flags":["static","threadEntry"],"lang":"c","name":"crasher","params":[{"name":"arg","type":"void*"}],"rets":[13],"returns":"void*","sub":"function"}
+function idler  {"def":{"endLine":16,"file":"main.c","line":16},"flags":["static","threadEntry"],"lang":"c","name":"idler","params":[{"name":"arg","type":"void*"}],"rets":[16],"returns":"void*","sub":"function"}
+function main  {"def":{"endLine":26,"file":"main.c","line":18},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[25],"returns":"int","sub":"function"}
+function read_slot  {"def":{"endLine":8,"file":"main.c","line":8},"flags":["static"],"lang":"c","name":"read_slot","params":[{"name":"j","type":"const struct job*"}],"rets":[8],"returns":"int","sub":"function","uses":[{"lines":[8],"path":["slot"],"type":"job"}]}
+
+[relations] 4
+call  function crasher  ->  function read_slot  {"conf":"exact","count":1,"sites":[{"args":["arg"],"file":"main.c","line":12}]}
+instantiate  function main  ->  class job  {"conf":"exact","count":1,"sites":[{"args":["NULL"],"file":"main.c","line":19}]}
+spawn  function main  ->  function crasher  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":22}],"via":"pthread_create"}
+spawn  function main  ->  function idler  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":21}],"via":"pthread_create"}

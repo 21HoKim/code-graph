@@ -1,0 +1,19 @@
+# examples/cpp/features/failures: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":8,"classes":0,"entities":4,"files":1,"functions":4,"relations":3,"resolvedCalls":3,"unresolvedCalls":5}
+
+[files] 1
+main.cpp cpp 26
+
+[entities] 4
+function main  {"def":{"endLine":25,"file":"main.cpp","line":20},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
+function parse  {"def":{"endLine":10,"file":"main.cpp","line":7},"lang":"cpp","name":"parse","params":[{"name":"s","type":"const char*"}],"rets":[9],"returns":"int","sub":"function"}
+function waiter  {"def":{"endLine":18,"file":"main.cpp","line":18},"flags":["threadEntry"],"lang":"cpp","name":"waiter","params":[],"rets":[],"returns":"void","sub":"function"}
+function worker  {"def":{"endLine":16,"file":"main.cpp","line":12},"flags":["threadEntry"],"lang":"cpp","name":"worker","params":[{"name":"fields","type":"std::vector<const char*>"}],"rets":[],"returns":"void","sub":"function"}
+
+[relations] 3
+call  function worker  ->  function parse  {"conf":"exact","count":1,"sites":[{"args":["f"],"file":"main.cpp","line":14}]}
+spawn  function main  ->  function waiter  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":21}],"via":"std::thread"}
+spawn  function main  ->  function worker  {"conf":"exact","count":1,"sites":[{"args":["std::vector<const char*>{\"1\", \"…"],"file":"main.cpp","line":22}],"via":"std::thread"}

@@ -1,0 +1,27 @@
+# examples/c/features/problems: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":6,"classes":1,"entities":6,"files":3,"functions":5,"relations":7,"resolvedCalls":5,"unresolvedCalls":1}
+
+[files] 3
+main.c c 11
+sensor.c c 8
+sensor.h c 7
+
+[entities] 6
+class sensor  {"def":{"endLine":3,"file":"sensor.h","line":3},"fields":[{"name":"raw","type":"int"},{"name":"offset","type":"int"}],"lang":"c","name":"sensor","sub":"struct"}
+function calibrate  {"def":{"endLine":5,"file":"sensor.c","line":5},"flags":["static"],"lang":"c","name":"calibrate","params":[{"name":"s","type":"struct sensor*"}],"rets":[5],"returns":"int","sub":"function","uses":[{"lines":[5],"path":["raw"],"type":"sensor"},{"lines":[5],"path":["ofset"],"type":"sensor"}]}
+function clamp  {"def":{"endLine":3,"file":"sensor.c","line":3},"flags":["static"],"lang":"c","name":"clamp","params":[{"name":"v","type":"int"}],"rets":[3],"returns":"int","sub":"function"}
+function log_flush  {"decl":{"endLine":5,"file":"sensor.h","line":5},"flags":["decl"],"lang":"c","name":"log_flush","params":[],"returns":"void","sub":"function"}
+function main  {"def":{"endLine":10,"file":"main.c","line":5},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[9],"returns":"int","sub":"function"}
+function sensor_read  {"decl":{"endLine":4,"file":"sensor.h","line":4},"def":{"endLine":7,"file":"sensor.c","line":7},"lang":"c","name":"sensor_read","params":[{"name":"s","type":"struct sensor*"}],"rets":[7],"returns":"int","sub":"function"}
+
+[relations] 7
+call  function calibrate  ->  function clamp  {"conf":"exact","count":1,"sites":[{"args":["s->raw - s->ofset"],"file":"sensor.c","line":5}]}
+call  function main  ->  function log_flush  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":8}]}
+call  function main  ->  function sensor_read  {"conf":"exact","count":1,"sites":[{"args":["&s"],"file":"main.c","line":7}]}
+call  function sensor_read  ->  function calibrate  {"conf":"exact","count":1,"sites":[{"args":["s"],"file":"sensor.c","line":7}]}
+include  file main.c  ->  file sensor.h  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":3}]}
+include  file sensor.c  ->  file sensor.h  {"conf":"exact","count":1,"sites":[{"file":"sensor.c","line":1}]}
+instantiate  function main  ->  class sensor  {"conf":"exact","count":1,"sites":[{"args":["0","2"],"file":"main.c","line":6}]}

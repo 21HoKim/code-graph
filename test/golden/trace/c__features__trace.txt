@@ -1,0 +1,19 @@
+# examples/c/features/trace: run trace (deterministic program)
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[exit] 0
+
+[ran] 4
+add
+main
+report
+worker
+
+[calls] 2
+add -> report
+worker -> add
+
+[threads] 3
+main  started by  -
+worker  started by  main
+worker  started by  main

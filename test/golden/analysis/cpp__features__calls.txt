@@ -1,0 +1,50 @@
+# examples/cpp/features/calls: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":18,"classes":4,"entities":19,"files":5,"functions":13,"relations":15,"resolvedCalls":13,"unresolvedCalls":5}
+
+[files] 5
+checksum.c c 9
+checksum.h c 12
+geo.cpp cpp 18
+geo.hpp cpp 39
+main.cpp cpp 26
+
+[entities] 19
+class app::geo::Circle  in namespace app::geo  {"def":{"endLine":25,"file":"geo.hpp","line":19},"fields":[{"name":"r_","type":"double"}],"lang":"cpp","name":"Circle","sub":"class"}
+class app::geo::Point  in namespace app::geo  {"def":{"endLine":8,"file":"geo.hpp","line":5},"fields":[{"name":"x","type":"double"},{"name":"y","type":"double"}],"lang":"cpp","name":"Point","sub":"struct"}
+class app::geo::Shape  in namespace app::geo  {"def":{"endLine":17,"file":"geo.hpp","line":10},"fields":[{"name":"origin_","type":"Point"}],"lang":"cpp","name":"Shape","sub":"class"}
+class app::geo::Square  in namespace app::geo  {"def":{"endLine":33,"file":"geo.hpp","line":27},"fields":[{"name":"side_","type":"double"}],"lang":"cpp","name":"Square","sub":"class"}
+function app::geo::Circle::Circle  in class app::geo::Circle  {"decl":{"endLine":21,"file":"geo.hpp","line":21},"def":{"endLine":8,"file":"geo.cpp","line":8},"lang":"cpp","name":"Circle","params":[{"name":"origin","type":"Point"},{"name":"r","type":"double"}],"rets":[],"sub":"ctor","uses":[{"lines":[8],"path":["Shape"],"self":true,"write":true},{"lines":[8],"path":["r_"],"self":true,"write":true}]}
+function app::geo::Circle::area  in class app::geo::Circle  {"decl":{"endLine":22,"file":"geo.hpp","line":22},"def":{"endLine":11,"file":"geo.cpp","line":11},"flags":["const","override"],"lang":"cpp","name":"area","params":[],"rets":[11],"returns":"double","sub":"method","uses":[{"lines":[11],"path":["r_"],"self":true}]}
+function app::geo::Point::Point  in class app::geo::Point  {"decl":{"endLine":7,"file":"geo.hpp","line":7},"def":{"endLine":6,"file":"geo.cpp","line":6},"lang":"cpp","name":"Point","params":[{"name":"x","type":"double"},{"name":"y","type":"double"}],"rets":[],"sub":"ctor","uses":[{"lines":[6],"path":["x"],"self":true,"write":true},{"lines":[6],"path":["y"],"self":true,"write":true}]}
+function app::geo::Shape::Shape  in class app::geo::Shape  {"decl":{"endLine":12,"file":"geo.hpp","line":12},"def":{"endLine":7,"file":"geo.cpp","line":7},"flags":["explicit"],"lang":"cpp","name":"Shape","params":[{"name":"origin","type":"Point"}],"rets":[],"sub":"ctor","uses":[{"lines":[7],"path":["origin_"],"self":true,"write":true}]}
+function app::geo::Shape::area  in class app::geo::Shape  {"decl":{"endLine":14,"file":"geo.hpp","line":14},"flags":["virtual","const","abstract","decl"],"lang":"cpp","name":"area","params":[],"returns":"double","sub":"method"}
+function app::geo::Shape::~Shape  in class app::geo::Shape  {"def":{"endLine":13,"file":"geo.hpp","line":13},"flags":["virtual"],"lang":"cpp","name":"~Shape","params":[],"rets":[],"sub":"dtor"}
+function app::geo::Square::Square  in class app::geo::Square  {"decl":{"endLine":29,"file":"geo.hpp","line":29},"def":{"endLine":9,"file":"geo.cpp","line":9},"lang":"cpp","name":"Square","params":[{"name":"origin","type":"Point"},{"name":"side","type":"double"}],"rets":[],"sub":"ctor","uses":[{"lines":[9],"path":["Shape"],"self":true,"write":true},{"lines":[9],"path":["side_"],"self":true,"write":true}]}
+function app::geo::Square::area  in class app::geo::Square  {"decl":{"endLine":30,"file":"geo.hpp","line":30},"def":{"endLine":12,"file":"geo.cpp","line":12},"flags":["const","override"],"lang":"cpp","name":"area","params":[],"rets":[12],"returns":"double","sub":"method","uses":[{"lines":[12],"path":["side_"],"self":true}]}
+function app::geo::distance  in namespace app::geo  {"decl":{"endLine":35,"file":"geo.hpp","line":35},"def":{"endLine":14,"file":"geo.cpp","line":14},"lang":"cpp","name":"distance","params":[{"name":"a","type":"const Point&"},{"name":"b","type":"const Point&"}],"rets":[14],"returns":"double","sub":"function","uses":[{"lines":[14],"path":["x"],"type":"Point"},{"lines":[14],"path":["y"],"type":"Point"}]}
+function app::geo::distance  in namespace app::geo  {"decl":{"endLine":36,"file":"geo.hpp","line":36},"def":{"endLine":15,"file":"geo.cpp","line":15},"lang":"cpp","name":"distance","params":[{"name":"a","type":"const Point&"},{"name":"radius","type":"double"}],"rets":[15],"returns":"double","sub":"function"}
+function area  {"def":{"endLine":11,"file":"main.cpp","line":11},"flags":["static"],"lang":"cpp","name":"area","params":[{"name":"s","type":"const app::geo::Shape&"}],"rets":[11],"returns":"double","sub":"function"}
+function checksum  {"decl":{"endLine":7,"file":"checksum.h","line":7},"def":{"endLine":8,"file":"checksum.c","line":3},"lang":"c","name":"checksum","params":[{"name":"data","type":"const void*"},{"name":"n","type":"size_t"}],"rets":[7],"returns":"unsigned","sub":"function"}
+function main  {"def":{"endLine":25,"file":"main.cpp","line":13},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[24],"returns":"int","sub":"function"}
+namespace app  {"lang":"cpp","name":"app","sub":"namespace"}
+namespace app::geo  in namespace app  {"lang":"cpp","name":"geo","sub":"namespace"}
+
+[relations] 15
+call  function app::geo::distance  ->  function app::geo::distance  {"conf":"exact","count":1,"sites":[{"args":["a","Point(0, 0)"],"file":"geo.cpp","line":15}]}
+call  function area  ->  function app::geo::Shape::area  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":11}]}
+call  function main  ->  function app::geo::distance  {"conf":"exact","count":3,"sites":[{"args":["p","Point(4, 6)"],"file":"main.cpp","line":18},{"args":["p","3.0"],"file":"main.cpp","line":19},{"args":["p","1.0"],"file":"main.cpp","line":22}]}
+call  function main  ->  function area  {"conf":"exact","count":2,"sites":[{"args":["*c"],"file":"main.cpp","line":17},{"args":["sq"],"file":"main.cpp","line":17}]}
+call  function main  ->  function checksum  {"conf":"exact","count":1,"sites":[{"args":["&p","sizeof p"],"file":"main.cpp","line":24}]}
+include  file checksum.c  ->  file checksum.h  {"conf":"exact","count":1,"sites":[{"file":"checksum.c","line":1}]}
+include  file geo.cpp  ->  file geo.hpp  {"conf":"exact","count":1,"sites":[{"file":"geo.cpp","line":1}]}
+include  file main.cpp  ->  file checksum.h  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":6}]}
+include  file main.cpp  ->  file geo.hpp  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":5}]}
+inherit  class app::geo::Circle  ->  class app::geo::Shape  {"conf":"exact","count":1,"sites":[{"file":"geo.hpp","line":19}]}
+inherit  class app::geo::Square  ->  class app::geo::Shape  {"conf":"exact","count":1,"sites":[{"file":"geo.hpp","line":27}]}
+instantiate  function app::geo::distance  ->  class app::geo::Point  {"conf":"likely","count":1,"sites":[{"args":["0","0"],"file":"geo.cpp","line":15}]}
+instantiate  function main  ->  class app::geo::Circle  {"conf":"exact","count":1,"sites":[{"args":["p","2.0"],"file":"main.cpp","line":15}]}
+instantiate  function main  ->  class app::geo::Point  {"conf":"exact","count":2,"sites":[{"args":["1","2"],"file":"main.cpp","line":14},{"args":["4","6"],"file":"main.cpp","line":18}]}
+instantiate  function main  ->  class app::geo::Square  {"conf":"exact","count":1,"sites":[{"args":["p","3"],"file":"main.cpp","line":16}]}

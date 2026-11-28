@@ -1,0 +1,80 @@
+# examples/cpp/router: run trace (deterministic program)
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[exit] 0
+
+[ran] 30
+build_table
+crc32
+crc32_update
+main
+net::EthInterface::EthInterface
+net::EthInterface::send
+net::Interface::Interface
+net::Interface::name
+net::LoopbackInterface::LoopbackInterface
+net::LoopbackInterface::send
+net::Packet::checksum
+net::PacketQueue::close
+net::PacketQueue::pop
+net::PacketQueue::push
+net::RouteTable::add
+net::RouteTable::lookup
+net::RouteTable::matches
+net::Router::Router
+net::Router::addInterface
+net::Router::receive
+net::Router::route
+net::Router::rxLoop
+net::Router::start
+net::Router::stop
+net::Router::txLoop
+net::Router::validate
+net::Router::~Router
+util::(anonymous)::writeLine
+util::log
+util::setLevel
+
+[calls] 34
+crc32 -> crc32_update
+crc32_update -> build_table
+main -> net::EthInterface::EthInterface
+main -> net::Interface::Interface
+main -> net::LoopbackInterface::LoopbackInterface
+main -> net::Router::Router
+main -> net::Router::addInterface
+main -> net::Router::start
+main -> net::Router::stop
+main -> net::Router::~Router
+main -> util::setLevel
+net::EthInterface::send -> net::Packet::checksum
+net::EthInterface::send -> util::log
+net::LoopbackInterface::send -> util::log
+net::Packet::checksum -> crc32
+net::RouteTable::add -> util::log
+net::RouteTable::lookup -> net::RouteTable::matches
+net::Router::Router -> net::RouteTable::add
+net::Router::addInterface -> net::Interface::name
+net::Router::addInterface -> util::log
+net::Router::receive -> net::PacketQueue::push
+net::Router::receive -> net::Router::validate
+net::Router::route -> net::EthInterface::send
+net::Router::route -> net::LoopbackInterface::send
+net::Router::route -> net::RouteTable::lookup
+net::Router::rxLoop -> net::Router::receive
+net::Router::rxLoop -> util::log
+net::Router::stop -> net::PacketQueue::close
+net::Router::txLoop -> net::PacketQueue::pop
+net::Router::txLoop -> net::Router::route
+net::Router::txLoop -> util::log
+net::Router::validate -> net::Packet::checksum
+net::Router::~Router -> net::Router::stop
+util::log -> util::(anonymous)::writeLine
+
+[threads] 6
+main  started by  -
+net::Router::rxLoop  started by  main
+net::Router::txLoop  started by  main
+net::Router::txLoop  started by  main
+net::Router::txLoop  started by  main
+net::Router::txLoop  started by  main

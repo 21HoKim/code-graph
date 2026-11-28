@@ -1,0 +1,44 @@
+# examples/cpp/features/problems: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":14,"classes":1,"entities":11,"files":7,"functions":9,"relations":15,"resolvedCalls":8,"unresolvedCalls":6}
+
+[files] 7
+include/telemetry/filters.h cpp 10
+include/telemetry/logger.h cpp 10
+include/telemetry/sensor.h cpp 18
+src/filters.cpp cpp 16
+src/logger.cpp cpp 12
+src/main.cpp cpp 17
+src/sensor.cpp cpp 21
+
+[entities] 11
+class telemetry::Sensor  in namespace telemetry  {"def":{"endLine":15,"file":"include/telemetry/sensor.h","line":5},"fields":[{"name":"gain_","type":"double"},{"name":"offset_","type":"double"}],"lang":"cpp","name":"Sensor","sub":"class"}
+function main  {"def":{"endLine":16,"file":"src/main.cpp","line":7},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[15],"returns":"int","sub":"function"}
+function telemetry::Sensor::Sensor  in class telemetry::Sensor  {"decl":{"endLine":7,"file":"include/telemetry/sensor.h","line":7},"def":{"endLine":9,"file":"src/sensor.cpp","line":9},"flags":["explicit"],"lang":"cpp","name":"Sensor","params":[{"name":"gain","type":"double"}],"rets":[],"sub":"ctor","uses":[{"lines":[9],"path":["gain_"],"self":true,"write":true}]}
+function telemetry::Sensor::calibrate  in class telemetry::Sensor  {"decl":{"endLine":12,"file":"include/telemetry/sensor.h","line":12},"def":{"endLine":18,"file":"src/sensor.cpp","line":16},"flags":["const"],"lang":"cpp","name":"calibrate","params":[{"name":"raw","type":"double"}],"rets":[17],"returns":"double","sub":"method","uses":[{"lines":[17],"path":["gain_"],"self":true}]}
+function telemetry::Sensor::read  in class telemetry::Sensor  {"decl":{"endLine":8,"file":"include/telemetry/sensor.h","line":8},"def":{"endLine":13,"file":"src/sensor.cpp","line":13},"lang":"cpp","name":"read","params":[],"rets":[13],"returns":"double","sub":"method"}
+function telemetry::Sensor::sample  in class telemetry::Sensor  {"decl":{"endLine":11,"file":"include/telemetry/sensor.h","line":11},"def":{"endLine":11,"file":"src/sensor.cpp","line":11},"lang":"cpp","name":"sample","params":[],"rets":[11],"returns":"double","sub":"method"}
+function telemetry::clampRange  in namespace telemetry  {"decl":{"endLine":6,"file":"include/telemetry/filters.h","line":6},"def":{"endLine":7,"file":"src/filters.cpp","line":5},"lang":"cpp","name":"clampRange","params":[{"name":"v","type":"double"},{"name":"lo","type":"double"},{"name":"hi","type":"double"}],"rets":[6],"returns":"double","sub":"function"}
+function telemetry::flush  in namespace telemetry  {"decl":{"endLine":7,"file":"include/telemetry/logger.h","line":7},"flags":["decl"],"lang":"cpp","name":"flush","params":[],"returns":"void","sub":"function"}
+function telemetry::logReading  in namespace telemetry  {"decl":{"endLine":6,"file":"include/telemetry/logger.h","line":6},"def":{"endLine":9,"file":"src/logger.cpp","line":7},"lang":"cpp","name":"logReading","params":[{"name":"name","type":"const std::string&"},{"name":"value","type":"double"}],"rets":[],"returns":"void","sub":"function"}
+function telemetry::movingAverage  in namespace telemetry  {"decl":{"endLine":7,"file":"include/telemetry/filters.h","line":7},"def":{"endLine":13,"file":"src/filters.cpp","line":9},"lang":"cpp","name":"movingAverage","params":[{"name":"window","type":"const std::vector<double>&"}],"rets":[12],"returns":"double","sub":"function"}
+namespace telemetry  {"lang":"cpp","name":"telemetry","sub":"namespace"}
+
+[relations] 15
+call  function main  ->  function telemetry::Sensor::read  {"conf":"likely","count":1,"sites":[{"file":"src/main.cpp","line":11}]}
+call  function main  ->  function telemetry::flush  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":14}]}
+call  function main  ->  function telemetry::logReading  {"conf":"exact","count":1,"sites":[{"args":["\"temperature\"","telemetry::movingAverage(window)"],"file":"src/main.cpp","line":12}]}
+call  function main  ->  function telemetry::movingAverage  {"conf":"exact","count":1,"sites":[{"args":["window"],"file":"src/main.cpp","line":12}]}
+call  function telemetry::Sensor::calibrate  ->  function telemetry::clampRange  {"conf":"exact","count":1,"sites":[{"args":["raw * gain_ + ofset_","0.0","100.0"],"file":"src/sensor.cpp","line":17}]}
+call  function telemetry::Sensor::read  ->  function telemetry::Sensor::calibrate  {"conf":"exact","count":1,"sites":[{"args":["sample()"],"file":"src/sensor.cpp","line":13}]}
+call  function telemetry::Sensor::read  ->  function telemetry::Sensor::sample  {"conf":"exact","count":1,"sites":[{"file":"src/sensor.cpp","line":13}]}
+include  file src/filters.cpp  ->  file include/telemetry/filters.h  {"conf":"exact","count":1,"sites":[{"file":"src/filters.cpp","line":1}]}
+include  file src/logger.cpp  ->  file include/telemetry/logger.h  {"conf":"exact","count":1,"sites":[{"file":"src/logger.cpp","line":1}]}
+include  file src/main.cpp  ->  file include/telemetry/filters.h  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":3}]}
+include  file src/main.cpp  ->  file include/telemetry/logger.h  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":4}]}
+include  file src/main.cpp  ->  file include/telemetry/sensor.h  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":5}]}
+include  file src/sensor.cpp  ->  file include/telemetry/filters.h  {"conf":"exact","count":1,"sites":[{"file":"src/sensor.cpp","line":5}]}
+include  file src/sensor.cpp  ->  file include/telemetry/sensor.h  {"conf":"exact","count":1,"sites":[{"file":"src/sensor.cpp","line":1}]}
+instantiate  function main  ->  class telemetry::Sensor  {"conf":"exact","count":1,"sites":[{"args":["1.5"],"file":"src/main.cpp","line":8}]}
