@@ -1,0 +1,24 @@
+# examples/c/features/live: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":11,"classes":0,"entities":6,"files":1,"functions":6,"relations":6,"resolvedCalls":7,"unresolvedCalls":4}
+
+[files] 1
+main.c c 32
+
+[entities] 6
+function flush  {"def":{"endLine":22,"file":"main.c","line":19},"flags":["static","threadEntry"],"lang":"c","name":"flush","params":[{"name":"arg","type":"void*"}],"rets":[21],"returns":"void*","sub":"function"}
+function handle  {"def":{"endLine":9,"file":"main.c","line":9},"flags":["static"],"lang":"c","name":"handle","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+function main  {"def":{"endLine":31,"file":"main.c","line":24},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[30],"returns":"int","sub":"function"}
+function parse  {"def":{"endLine":7,"file":"main.c","line":7},"flags":["static"],"lang":"c","name":"parse","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+function serve  {"def":{"endLine":17,"file":"main.c","line":11},"flags":["static","threadEntry"],"lang":"c","name":"serve","params":[{"name":"arg","type":"void*"}],"rets":[16],"returns":"void*","sub":"function"}
+function store  {"def":{"endLine":8,"file":"main.c","line":8},"flags":["static"],"lang":"c","name":"store","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+
+[relations] 6
+call  function flush  ->  function store  {"conf":"exact","count":1,"sites":[{"args":["-1"],"file":"main.c","line":20}]}
+call  function handle  ->  function parse  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.c","line":9}]}
+call  function handle  ->  function store  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.c","line":9}]}
+call  function serve  ->  function handle  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.c","line":13}]}
+spawn  function main  ->  function flush  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":28}],"via":"pthread_create"}
+spawn  function main  ->  function serve  {"conf":"exact","count":2,"sites":[{"file":"main.c","line":26},{"file":"main.c","line":27}],"via":"pthread_create"}

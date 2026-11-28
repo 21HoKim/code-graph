@@ -1,0 +1,45 @@
+# examples/python/features/calls: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":19,"classes":2,"entities":15,"files":4,"functions":8,"relations":15,"resolvedCalls":12,"unresolvedCalls":7}
+
+[files] 4
+main.py python 21 names={"Cart":"py:shop/cart.py:Cart","pricing":"py:mod:shop/pricing.py"}
+shop/__init__.py python 4 names={"Cart":"py:shop/cart.py:Cart"}
+shop/cart.py python 18
+shop/pricing.py python 7
+
+[entities] 15
+class shop.cart.Basket  in namespace shop.cart  {"def":{"endLine":9,"file":"shop/cart.py","line":4},"fields":[{"name":"items","type":"list[tuple[str, float]]"}],"lang":"python","name":"Basket","sub":"class"}
+class shop.cart.Cart  in namespace shop.cart  {"def":{"endLine":17,"file":"shop/cart.py","line":12},"lang":"python","name":"Cart","sub":"class"}
+function main.main  in namespace main  {"def":{"endLine":16,"file":"main.py","line":12},"lang":"python","name":"main","params":[],"rets":[],"returns":"None","sub":"function"}
+function main.summary  in namespace main  {"def":{"endLine":9,"file":"main.py","line":8},"lang":"python","name":"summary","params":[{"name":"cart","type":"Cart"}],"rets":[9],"returns":"str","sub":"function"}
+function shop.cart.Basket.__init__  in class shop.cart.Basket  {"def":{"endLine":6,"file":"shop/cart.py","line":5},"lang":"python","name":"__init__","params":[],"rets":[],"returns":"None","sub":"ctor","uses":[{"lines":[6],"path":["items"],"self":true,"write":true}]}
+function shop.cart.Basket.add  in class shop.cart.Basket  {"def":{"endLine":9,"file":"shop/cart.py","line":8},"lang":"python","name":"add","params":[{"name":"name","type":"str"},{"name":"price","type":"float"}],"rets":[],"returns":"None","sub":"method","uses":[{"lines":[9],"path":["items"],"self":true}]}
+function shop.cart.Cart.add  in class shop.cart.Cart  {"def":{"endLine":14,"file":"shop/cart.py","line":13},"lang":"python","name":"add","params":[{"name":"name","type":"str"},{"name":"price","type":"float"}],"rets":[],"returns":"None","sub":"method"}
+function shop.cart.Cart.total  in class shop.cart.Cart  {"def":{"endLine":17,"file":"shop/cart.py","line":16},"lang":"python","name":"total","params":[],"rets":[17],"returns":"float","sub":"method","uses":[{"lines":[17],"path":["items"],"self":true}]}
+function shop.pricing.discount  in namespace shop.pricing  {"def":{"endLine":2,"file":"shop/pricing.py","line":1},"lang":"python","name":"discount","params":[{"name":"amount","type":"float"},{"name":"rate","type":"float"}],"rets":[2],"returns":"float","sub":"function"}
+function shop.pricing.tax  in namespace shop.pricing  {"def":{"endLine":6,"file":"shop/pricing.py","line":5},"lang":"python","name":"tax","params":[{"name":"amount","type":"float"}],"rets":[6],"returns":"float","sub":"function"}
+namespace main  {"def":{"endLine":21,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+namespace shop  in namespace shop  {"def":{"endLine":4,"file":"shop/__init__.py","line":1},"lang":"python","name":"__init__","sub":"module"}
+namespace shop  {"def":{"endLine":1,"file":"shop/__init__.py","line":1},"lang":"python","name":"shop","sub":"package"}
+namespace shop.cart  in namespace shop  {"def":{"endLine":18,"file":"shop/cart.py","line":1},"lang":"python","name":"cart","sub":"module"}
+namespace shop.pricing  in namespace shop  {"def":{"endLine":7,"file":"shop/pricing.py","line":1},"lang":"python","name":"pricing","sub":"module"}
+
+[relations] 15
+call  function main.main  ->  function main.summary  {"conf":"exact","count":1,"sites":[{"args":["cart"],"file":"main.py","line":16}]}
+call  function main.main  ->  function shop.cart.Cart.add  {"conf":"likely","count":2,"sites":[{"args":["\"tea\"","3.0"],"file":"main.py","line":14},{"args":["\"cake\"","4.5"],"file":"main.py","line":15}]}
+call  function main.main  ->  function shop.cart.Cart.total  {"conf":"likely","count":1,"sites":[{"file":"main.py","line":16}]}
+call  function main.main  ->  function shop.pricing.tax  {"conf":"exact","count":1,"sites":[{"args":["cart.total()"],"file":"main.py","line":16}]}
+call  function main.summary  ->  function shop.cart.Cart.total  {"conf":"likely","count":2,"sites":[{"file":"main.py","line":9},{"file":"main.py","line":9}]}
+call  function main.summary  ->  function shop.pricing.discount  {"conf":"exact","count":1,"sites":[{"args":["cart.total()","0.1"],"file":"main.py","line":9}]}
+call  function shop.cart.Cart.add  ->  function shop.cart.Basket.add  {"conf":"exact","count":1,"sites":[{"args":["name","discount(price, 0.0)"],"file":"shop/cart.py","line":14}]}
+call  function shop.cart.Cart.add  ->  function shop.pricing.discount  {"conf":"exact","count":1,"sites":[{"args":["price","0.0"],"file":"shop/cart.py","line":14}]}
+call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":20}]}
+import  file main.py  ->  file shop/__init__.py  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":4}]}
+import  file main.py  ->  file shop/pricing.py  {"conf":"exact","count":2,"sites":[{"file":"main.py","line":3},{"file":"main.py","line":5}]}
+import  file shop/__init__.py  ->  file shop/cart.py  {"conf":"exact","count":1,"sites":[{"file":"shop/__init__.py","line":1}]}
+import  file shop/cart.py  ->  file shop/pricing.py  {"conf":"exact","count":1,"sites":[{"file":"shop/cart.py","line":1}]}
+inherit  class shop.cart.Cart  ->  class shop.cart.Basket  {"conf":"exact","count":1,"sites":[{"file":"shop/cart.py","line":12}]}
+instantiate  function main.main  ->  class shop.cart.Cart  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":13}]}

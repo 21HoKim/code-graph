@@ -41,21 +41,22 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `src/extension.ts`, `src/cli.ts` | entry points of the extension and of `code-graph` on the command line | |
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
 | `examples/` | programs to try every feature on, per language: `features/<feature>/` folders with a checklist each, and a few realistic programs — see [examples/README.md](examples/README.md) | every README claim is checked in `test/examples.test.ts`; generic names only |
-| `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples | fixtures written to a temporary folder, with generic names |
+| `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples; `golden.test.ts` against the snapshots in `golden/`; `ui/` the browser tests (own `package.json`, Playwright) | fixtures written to a temporary folder, with generic names |
 | `scripts/` | the build (esbuild), the demo page, the release version and notes | |
 | `schemas/` | `codegraph.schema.json`, `.codegraph.json` for the editor | keep it in step with `src/core/config.ts` (a test compares their keys) |
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
 | `docs/` | [GUIDE](docs/GUIDE.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [VERSIONING](docs/VERSIONING.md), [ROADMAP](docs/ROADMAP.md) (English and Korean where users read them), `images/` for the README | |
-| `.github/workflows/` | `ci.yml` (type check and tests on pull requests), `publish.yml` (release on every push to `main`) | |
+| `.github/` | `workflows/ci.yml` (`test`, `ui`) and `workflows/visual.yml` (`visual`): the checks every pull request needs; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
 
 - Docker Compose tests: real containers, skipped unless `CODE_GRAPH_DOCKER_TEST=1` and Docker running (set in CI) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
 - README GIFs: recorded from code-server with Playwright (drawn cursor, segments cut with ffmpeg, compressed with gifsicle)
 
 ## Releases
 
-- Trigger: every push to `main` changing the extension (`src/`, `runtime/`, `media/`, `package.json`, …) → `.github/workflows/publish.yml`
+- Trigger: every merge into `main` changing the extension (`src/`, `runtime/`, `media/`, `package.json`, …) → `.github/workflows/publish.yml`
   - Tests, then the VS Code Marketplace and a GitHub release with the `.vsix`
+  - Then the changelog commit ("Unreleased" renamed to the version) as a pull request of its own, merged by the workflow once its checks passed (`.github/scripts/changelog-pr.sh`)
 - Docs-only pushes: no release; README changes with the next release, or a manual run (*Actions* → *Publish* → *Run workflow*)
 - **What changed, written with the change**: a line under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ko.md](CHANGELOG.ko.md)
   - Under `### Added` / `### Changed` / `### Fixed` (추가 / 변경 / 수정), in words a user understands
@@ -69,7 +70,55 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 ## Pull requests
 
-- Required: `npm run typecheck && npm test` passing
+- `main`: changes only through pull requests, merged only with the three required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
+- Required checks
+  - `test` (`ci.yml`): type check, `npm test` — unit tests, the examples, golden snapshots, Docker Compose — and packaging
+  - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/behavior.spec.ts`) — levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds)
+  - `visual` (`visual.yml`): screenshots of the view on the base branch and on the pull request, same data and browser, compared pixel by pixel
+- Branch up to date with `main` before merging (strict checks): **Update branch** on the pull request, then the checks again
+- Merge method: a merge commit or a rebase to keep each commit, squash for a single change
+- Repository settings behind it, once by an admin, after `ci.yml` and `visual.yml` are on `main` (a required check has to exist before it can be required)
+
+```bash
+gh api -X PUT repos/21HoKim/code-graph/actions/permissions/workflow -F can_approve_pull_request_reviews=true  # Publish opens the changelog pull request
+gh label create ui-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how the circuit view looks"
+gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.json                          # the protection of main
+```
+
+
+### Checks that fail on purpose
+
+- Analysis or a run changed (golden snapshot)
+  - The failure: the snapshot file and the lines that changed (`-` gone, `+` new)
+  - Meant: `UPDATE_GOLDEN=1 npm test`, then the files in `test/golden/` committed with the change — the diff of the pull request showing what moved
+- Look changed (`visual`)
+  - The run's summary: the scenarios that differ; the `visual-report` artifact: before, after and difference for each
+  - Meant: the `ui-change` label on the pull request → `visual` runs again and passes, the differences still listed
+- Behavior changed (`ui`)
+  - `test/ui/behavior.spec.ts` updated with the change, in the same pull request — a test removed only with the feature it checks
+
+### Running the checks locally
+
+- From the repository root; Chromium for Playwright once (`npx playwright install chromium` in `test/ui`)
+
+```bash
+npm run typecheck && npm test        # test (Docker Compose part: CODE_GRAPH_DOCKER_TEST=1)
+UPDATE_GOLDEN=1 npm test             # test/golden/ rewritten after an intended change
+
+npm run demo                         # out/demo.html — the page the browser tests open
+(cd test/ui && npm ci && npx playwright test)        # ui (`npx playwright test --ui`: step by step)
+
+# visual: main in a worktree, built; both pages with this checkout's data; shot and compared
+git worktree add ../cg-main main && (cd ../cg-main && npm ci && node scripts/build.mjs)
+node test/ui/build-page.mjs ../cg-main out/visual/before.html
+node test/ui/build-page.mjs . out/visual/after.html
+node test/ui/visual.mjs shoot out/visual/before.html out/visual/before
+node test/ui/visual.mjs shoot out/visual/after.html out/visual/after
+node test/ui/visual.mjs compare out/visual/before out/visual/after out/visual/report   # → out/visual/report/index.html
+```
+
+### Contents
+
 - New resolution rules: an example (a line in the matching `examples/<language>/features/` folder and its README checklist, or a snippet in a test) plus a test assertion
 - Uncertain links: marked `guess` rather than invented; no link the analyzer cannot justify
 - Instrumenter changes: stable line numbers (probes on the line of the `{`) plus a test in `test/trace.test.ts`

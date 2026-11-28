@@ -1,0 +1,29 @@
+# examples/c/ringbuf: run trace (deterministic program)
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[exit] 0
+
+[ran] 9
+consume_all
+consumer
+main
+next_index
+producer
+rb_free
+rb_get
+rb_init
+rb_put
+
+[calls] 7
+consume_all -> rb_get
+consumer -> consume_all
+main -> rb_free
+main -> rb_init
+producer -> rb_put
+rb_get -> next_index
+rb_put -> next_index
+
+[threads] 3
+consumer  started by  main
+main  started by  -
+producer  started by  main

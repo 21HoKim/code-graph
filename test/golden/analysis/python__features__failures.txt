@@ -1,0 +1,19 @@
+# examples/python/features/failures: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":9,"classes":0,"entities":4,"files":1,"functions":3,"relations":3,"resolvedCalls":3,"unresolvedCalls":6}
+
+[files] 1
+main.py python 23
+
+[entities] 4
+function main.average  in namespace main  {"def":{"endLine":6,"file":"main.py","line":5},"lang":"python","name":"average","params":[{"name":"xs"}],"rets":[6],"sub":"function"}
+function main.main  in namespace main  {"def":{"endLine":18,"file":"main.py","line":13},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.worker  in namespace main  {"def":{"endLine":10,"file":"main.py","line":9},"flags":["threadEntry"],"lang":"python","name":"worker","params":[{"name":"box"}],"rets":[],"sub":"function"}
+namespace main  {"def":{"endLine":23,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+
+[relations] 3
+call  function main.worker  ->  function main.average  {"conf":"exact","count":1,"sites":[{"args":["[]"],"file":"main.py","line":10}]}
+call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":22}]}
+spawn  function main.main  ->  function main.worker  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":15}],"via":"threading.Thread"}

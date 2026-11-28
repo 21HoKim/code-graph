@@ -1,0 +1,29 @@
+# examples/python/features/returns: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":18,"classes":0,"entities":7,"files":1,"functions":6,"relations":10,"resolvedCalls":11,"unresolvedCalls":7}
+
+[files] 1
+main.py python 31
+
+[entities] 7
+function main.base  in namespace main  {"def":{"endLine":6,"file":"main.py","line":5},"lang":"python","name":"base","params":[{"name":"x"}],"rets":[6],"sub":"function"}
+function main.later  in namespace main  {"def":{"endLine":18,"file":"main.py","line":17},"flags":["async"],"lang":"python","name":"later","params":[{"name":"x"}],"rets":[18],"sub":"function"}
+function main.numbers  in namespace main  {"def":{"endLine":14,"file":"main.py","line":13},"lang":"python","name":"numbers","params":[{"name":"n"}],"rets":[14],"sub":"function"}
+function main.outer  in namespace main  {"def":{"endLine":25,"file":"main.py","line":21},"lang":"python","name":"outer","params":[{"name":"x"}],"rets":[],"sub":"function"}
+function main.outer.inner  in function main.outer  {"def":{"endLine":23,"file":"main.py","line":22},"lang":"python","name":"inner","params":[{"name":"y"}],"rets":[23],"sub":"function"}
+function main.pick  in namespace main  {"def":{"endLine":10,"file":"main.py","line":9},"lang":"python","name":"pick","params":[{"name":"x"}],"rets":[10],"sub":"function"}
+namespace main  {"def":{"endLine":31,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+
+[relations] 10
+call  function main.later  ->  function main.base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.py","line":18}]}
+call  function main.numbers  ->  function main.base  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.py","line":14}]}
+call  function main.outer  ->  function main.base  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.py","line":24}]}
+call  function main.outer  ->  function main.outer.inner  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.py","line":25}]}
+call  function main.outer.inner  ->  function main.pick  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.py","line":23}]}
+call  function main.pick  ->  function main.base  {"conf":"exact","count":2,"sites":[{"args":["x"],"file":"main.py","line":10},{"args":["-x"],"file":"main.py","line":10}]}
+call  namespace main  ->  function main.later  {"conf":"exact","count":1,"sites":[{"args":["1"],"file":"main.py","line":30}]}
+call  namespace main  ->  function main.numbers  {"conf":"exact","count":1,"sites":[{"args":["3"],"file":"main.py","line":30}]}
+call  namespace main  ->  function main.outer  {"conf":"exact","count":1,"sites":[{"args":["pick(-2)"],"file":"main.py","line":29}]}
+call  namespace main  ->  function main.pick  {"conf":"exact","count":1,"sites":[{"args":["-2"],"file":"main.py","line":29}]}

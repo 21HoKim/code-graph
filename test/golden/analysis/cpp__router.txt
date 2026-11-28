@@ -1,0 +1,124 @@
+# examples/cpp/router: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":76,"classes":8,"entities":44,"files":15,"functions":33,"relations":54,"resolvedCalls":36,"unresolvedCalls":40}
+
+[files] 15
+include/net/interface.h cpp 35
+include/net/packet.h cpp 17
+include/net/queue.h cpp 25
+include/net/route_table.h cpp 25
+include/net/router.h cpp 40
+src/crc/crc32.c c 24
+src/crc/crc32.h c 19
+src/main.cpp cpp 27
+src/net/interface.cpp cpp 20
+src/net/packet.cpp cpp 12
+src/net/queue.cpp cpp 32
+src/net/route_table.cpp cpp 30
+src/net/router.cpp cpp 76
+src/util/log.cpp cpp 34
+src/util/log.h cpp 9
+
+[entities] 44
+class net::EthInterface  in namespace net  {"def":{"endLine":26,"file":"include/net/interface.h","line":19},"fields":[{"name":"fd_","type":"int"}],"lang":"cpp","name":"EthInterface","sub":"class"}
+class net::Interface  in namespace net  {"def":{"endLine":17,"file":"include/net/interface.h","line":8},"fields":[{"name":"name_","type":"std::string"}],"lang":"cpp","name":"Interface","sub":"class"}
+class net::LoopbackInterface  in namespace net  {"def":{"endLine":32,"file":"include/net/interface.h","line":28},"lang":"cpp","name":"LoopbackInterface","sub":"class"}
+class net::Packet  in namespace net  {"def":{"endLine":14,"file":"include/net/packet.h","line":7},"fields":[{"name":"src","type":"uint32_t"},{"name":"dst","type":"uint32_t"},{"name":"port","type":"uint16_t"},{"name":"payload","type":"std::vector<uint8_t>"}],"lang":"cpp","name":"Packet","sub":"struct"}
+class net::PacketQueue  in namespace net  {"def":{"endLine":22,"file":"include/net/queue.h","line":11},"fields":[{"name":"mu_","type":"std::mutex"},{"name":"cv_","type":"std::condition_variable"},{"name":"items_","type":"std::queue<Packet>"},{"name":"closed_","type":"bool"}],"lang":"cpp","name":"PacketQueue","sub":"class"}
+class net::Route  in namespace net  {"def":{"endLine":11,"file":"include/net/route_table.h","line":7},"fields":[{"name":"prefix","type":"uint32_t"},{"name":"length","type":"int"},{"name":"port","type":"int"}],"lang":"cpp","name":"Route","sub":"struct"}
+class net::RouteTable  in namespace net  {"def":{"endLine":22,"file":"include/net/route_table.h","line":14},"fields":[{"name":"routes_","type":"std::vector<Route>"}],"lang":"cpp","name":"RouteTable","sub":"class"}
+class net::Router  in namespace net  {"def":{"endLine":37,"file":"include/net/router.h","line":14},"fields":[{"name":"table_","type":"RouteTable"},{"name":"queue_","type":"PacketQueue"},{"name":"ifaces_","type":"std::vector<std::unique_ptr<Interface>>"},{"name":"workers_","type":"std::vector<std::thread>"},{"name":"rx_","type":"std::thread"},{"name":"running_","type":"std::atomic<bool>"},{"name":"workerCount_","type":"int"}],"lang":"cpp","name":"Router","sub":"class"}
+function build_table  {"def":{"endLine":14,"file":"src/crc/crc32.c","line":7},"flags":["static"],"lang":"c","name":"build_table","params":[],"rets":[],"returns":"void","sub":"function"}
+function crc32  {"decl":{"endLine":11,"file":"src/crc/crc32.h","line":11},"def":{"endLine":23,"file":"src/crc/crc32.c","line":23},"lang":"c","name":"crc32","params":[{"name":"data","type":"const uint8_t*"},{"name":"len","type":"size_t"}],"rets":[23],"returns":"uint32_t","sub":"function"}
+function crc32_update  {"decl":{"endLine":12,"file":"src/crc/crc32.h","line":12},"def":{"endLine":21,"file":"src/crc/crc32.c","line":16},"lang":"c","name":"crc32_update","params":[{"name":"crc","type":"uint32_t"},{"name":"data","type":"const uint8_t*"},{"name":"len","type":"size_t"}],"rets":[20],"returns":"uint32_t","sub":"function"}
+function main  {"def":{"endLine":26,"file":"src/main.cpp","line":15},"flags":["entry"],"lang":"cpp","name":"main","params":[{"name":"argc","type":"int"},{"name":"argv","type":"char**"}],"rets":[25],"returns":"int","sub":"function"}
+function net::EthInterface::EthInterface  in class net::EthInterface  {"decl":{"endLine":21,"file":"include/net/interface.h","line":21},"def":{"endLine":7,"file":"src/net/interface.cpp","line":7},"flags":["explicit"],"lang":"cpp","name":"EthInterface","params":[{"name":"name","type":"std::string"}],"rets":[],"sub":"ctor","uses":[{"lines":[7],"path":["Interface"],"self":true,"write":true}]}
+function net::EthInterface::send  in class net::EthInterface  {"decl":{"endLine":22,"file":"include/net/interface.h","line":22},"def":{"endLine":12,"file":"src/net/interface.cpp","line":9},"flags":["override"],"lang":"cpp","name":"send","params":[{"name":"pkt","type":"const Packet&"}],"rets":[11],"returns":"bool","sub":"method","uses":[{"lines":[10],"path":["name_"],"self":true},{"lines":[10],"path":["payload"],"type":"Packet"},{"lines":[11],"path":["fd_"],"self":true}]}
+function net::Interface::Interface  in class net::Interface  {"def":{"endLine":10,"file":"include/net/interface.h","line":10},"flags":["explicit"],"lang":"cpp","name":"Interface","params":[{"name":"name","type":"std::string"}],"rets":[],"sub":"ctor","uses":[{"lines":[10],"path":["name_"],"self":true,"write":true}]}
+function net::Interface::name  in class net::Interface  {"def":{"endLine":13,"file":"include/net/interface.h","line":13},"flags":["const"],"lang":"cpp","name":"name","params":[],"rets":[13],"returns":"const std::string&","sub":"method","uses":[{"lines":[13],"path":["name_"],"self":true}]}
+function net::Interface::send  in class net::Interface  {"decl":{"endLine":12,"file":"include/net/interface.h","line":12},"flags":["virtual","abstract","decl"],"lang":"cpp","name":"send","params":[{"name":"pkt","type":"const Packet&"}],"returns":"bool","sub":"method"}
+function net::Interface::~Interface  in class net::Interface  {"def":{"endLine":11,"file":"include/net/interface.h","line":11},"flags":["virtual"],"lang":"cpp","name":"~Interface","params":[],"rets":[],"sub":"dtor"}
+function net::LoopbackInterface::LoopbackInterface  in class net::LoopbackInterface  {"def":{"endLine":30,"file":"include/net/interface.h","line":30},"lang":"cpp","name":"LoopbackInterface","params":[],"rets":[],"sub":"ctor","uses":[{"lines":[30],"path":["Interface"],"self":true,"write":true}]}
+function net::LoopbackInterface::send  in class net::LoopbackInterface  {"decl":{"endLine":31,"file":"include/net/interface.h","line":31},"def":{"endLine":17,"file":"src/net/interface.cpp","line":14},"flags":["override"],"lang":"cpp","name":"send","params":[{"name":"pkt","type":"const Packet&"}],"rets":[16],"returns":"bool","sub":"method","uses":[{"lines":[15],"path":["src"],"type":"Packet"},{"lines":[15],"path":["dst"],"type":"Packet"}]}
+function net::Packet::checksum  in class net::Packet  {"decl":{"endLine":13,"file":"include/net/packet.h","line":13},"def":{"endLine":9,"file":"src/net/packet.cpp","line":7},"flags":["const"],"lang":"cpp","name":"checksum","params":[],"rets":[8],"returns":"uint32_t","sub":"method","uses":[{"lines":[8],"path":["payload"],"self":true}]}
+function net::PacketQueue::close  in class net::PacketQueue  {"decl":{"endLine":15,"file":"include/net/queue.h","line":15},"def":{"endLine":29,"file":"src/net/queue.cpp","line":25},"lang":"cpp","name":"close","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[27],"path":["closed_"],"self":true,"write":true},{"lines":[28],"path":["cv_"],"self":true}]}
+function net::PacketQueue::pop  in class net::PacketQueue  {"decl":{"endLine":14,"file":"include/net/queue.h","line":14},"def":{"endLine":23,"file":"src/net/queue.cpp","line":15},"lang":"cpp","name":"pop","params":[{"name":"out","type":"Packet&"},{"name":"timeoutMs","type":"int"}],"rets":[18,19,22],"returns":"bool","sub":"method","uses":[{"lines":[17],"path":["closed_"],"self":true},{"lines":[17,19,20,21],"path":["items_"],"self":true},{"lines":[18],"path":["cv_"],"self":true}]}
+function net::PacketQueue::push  in class net::PacketQueue  {"decl":{"endLine":13,"file":"include/net/queue.h","line":13},"def":{"endLine":13,"file":"src/net/queue.cpp","line":7},"lang":"cpp","name":"push","params":[{"name":"pkt","type":"const Packet&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[10],"path":["items_"],"self":true},{"lines":[12],"path":["cv_"],"self":true}]}
+function net::RouteTable::add  in class net::RouteTable  {"decl":{"endLine":16,"file":"include/net/route_table.h","line":16},"def":{"endLine":10,"file":"src/net/route_table.cpp","line":7},"lang":"cpp","name":"add","params":[{"name":"prefix","type":"uint32_t"},{"name":"length","type":"int"},{"name":"port","type":"int"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[8],"path":["routes_"],"self":true}]}
+function net::RouteTable::lookup  in class net::RouteTable  {"decl":{"endLine":17,"file":"include/net/route_table.h","line":17},"def":{"endLine":22,"file":"src/net/route_table.cpp","line":12},"flags":["const"],"lang":"cpp","name":"lookup","params":[{"name":"dst","type":"uint32_t"}],"rets":[21],"returns":"int","sub":"method","uses":[{"lines":[15],"path":["routes_"],"self":true},{"lines":[16,18],"path":["length"],"type":"Route"},{"lines":[17],"path":["port"],"type":"Route"}]}
+function net::RouteTable::matches  in class net::RouteTable  {"decl":{"endLine":20,"file":"include/net/route_table.h","line":20},"def":{"endLine":27,"file":"src/net/route_table.cpp","line":24},"flags":["static"],"lang":"cpp","name":"matches","params":[{"name":"r","type":"const Route&"},{"name":"dst","type":"uint32_t"}],"rets":[26],"returns":"bool","sub":"method","uses":[{"lines":[25],"path":["length"],"type":"Route"},{"lines":[26],"path":["prefix"],"type":"Route"}]}
+function net::Router::Router  in class net::Router  {"decl":{"endLine":16,"file":"include/net/router.h","line":16},"def":{"endLine":12,"file":"src/net/router.cpp","line":9},"flags":["explicit"],"lang":"cpp","name":"Router","params":[{"name":"workers","type":"int"}],"rets":[],"sub":"ctor","uses":[{"lines":[9],"path":["workerCount_"],"self":true,"write":true},{"lines":[10,11],"path":["table_"],"self":true}]}
+function net::Router::addInterface  in class net::Router  {"decl":{"endLine":19,"file":"include/net/router.h","line":19},"def":{"endLine":19,"file":"src/net/router.cpp","line":16},"lang":"cpp","name":"addInterface","params":[{"name":"iface","type":"std::unique_ptr<Interface>"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[18],"path":["ifaces_"],"self":true}]}
+function net::Router::receive  in class net::Router  {"decl":{"endLine":22,"file":"include/net/router.h","line":22},"def":{"endLine":39,"file":"src/net/router.cpp","line":37},"lang":"cpp","name":"receive","params":[{"name":"pkt","type":"const Packet&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[38],"path":["queue_"],"self":true}]}
+function net::Router::route  in class net::Router  {"decl":{"endLine":23,"file":"include/net/router.h","line":23},"def":{"endLine":69,"file":"src/net/router.cpp","line":65},"lang":"cpp","name":"route","params":[{"name":"pkt","type":"const Packet&"}],"rets":[67,68],"returns":"bool","sub":"method","uses":[{"lines":[66],"path":["table_"],"self":true},{"lines":[66],"path":["dst"],"type":"Packet"},{"lines":[67,68],"path":["ifaces_"],"self":true}]}
+function net::Router::rxLoop  in class net::Router  {"decl":{"endLine":26,"file":"include/net/router.h","line":26},"def":{"endLine":55,"file":"src/net/router.cpp","line":41},"flags":["threadEntry"],"lang":"cpp","name":"rxLoop","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[44],"path":["running_"],"self":true},{"lines":[46],"path":["src"],"type":"Packet","write":true},{"lines":[48],"path":["dst"],"type":"Packet","write":true},{"lines":[49],"path":["port"],"type":"Packet","write":true},{"lines":[50],"path":["payload"],"type":"Packet"}]}
+function net::Router::start  in class net::Router  {"decl":{"endLine":20,"file":"include/net/router.h","line":20},"def":{"endLine":27,"file":"src/net/router.cpp","line":21},"lang":"cpp","name":"start","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[22],"path":["running_"],"self":true,"write":true},{"lines":[23],"path":["rx_"],"self":true,"write":true},{"lines":[24],"path":["workerCount_"],"self":true},{"lines":[25],"path":["workers_"],"self":true}]}
+function net::Router::stop  in class net::Router  {"decl":{"endLine":21,"file":"include/net/router.h","line":21},"def":{"endLine":35,"file":"src/net/router.cpp","line":29},"lang":"cpp","name":"stop","params":[],"rets":[30],"returns":"void","sub":"method","uses":[{"lines":[30],"path":["running_"],"self":true},{"lines":[31],"path":["queue_"],"self":true},{"lines":[32],"path":["rx_"],"self":true},{"lines":[33,34],"path":["workers_"],"self":true}]}
+function net::Router::txLoop  in class net::Router  {"decl":{"endLine":27,"file":"include/net/router.h","line":27},"def":{"endLine":63,"file":"src/net/router.cpp","line":57},"flags":["threadEntry"],"lang":"cpp","name":"txLoop","params":[{"name":"id","type":"int"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[60],"path":["queue_"],"self":true}]}
+function net::Router::validate  in class net::Router  {"decl":{"endLine":28,"file":"include/net/router.h","line":28},"def":{"endLine":73,"file":"src/net/router.cpp","line":71},"flags":["const"],"lang":"cpp","name":"validate","params":[{"name":"pkt","type":"const Packet&"}],"rets":[72],"returns":"bool","sub":"method","uses":[{"lines":[72],"path":["payload"],"type":"Packet"}]}
+function net::Router::~Router  in class net::Router  {"decl":{"endLine":17,"file":"include/net/router.h","line":17},"def":{"endLine":14,"file":"src/net/router.cpp","line":14},"lang":"cpp","name":"~Router","params":[],"rets":[],"sub":"dtor"}
+function onSignal  {"def":{"endLine":13,"file":"src/main.cpp","line":11},"flags":["static"],"lang":"cpp","name":"onSignal","params":[{"type":"int"}],"rets":[],"returns":"void","sub":"function"}
+function util::(anonymous)::writeLine  in namespace util::(anonymous)  {"def":{"endLine":16,"file":"src/util/log.cpp","line":13},"lang":"cpp","name":"writeLine","params":[{"name":"line","type":"const char*"}],"rets":[],"returns":"void","sub":"function"}
+function util::log  in namespace util  {"decl":{"endLine":5,"file":"src/util/log.h","line":5},"def":{"endLine":31,"file":"src/util/log.cpp","line":22},"lang":"cpp","name":"log","params":[{"name":"fmt","type":"const char*"},{"name":"...","type":"..."}],"rets":[23],"returns":"void","sub":"function"}
+function util::setLevel  in namespace util  {"decl":{"endLine":6,"file":"src/util/log.h","line":6},"def":{"endLine":20,"file":"src/util/log.cpp","line":20},"lang":"cpp","name":"setLevel","params":[{"name":"level","type":"int"}],"rets":[],"returns":"void","sub":"function"}
+namespace net  {"lang":"cpp","name":"net","sub":"namespace"}
+namespace util  {"lang":"cpp","name":"util","sub":"namespace"}
+namespace util::(anonymous)  in namespace util  {"lang":"cpp","name":"(anonymous)","sub":"namespace"}
+
+[relations] 54
+call  function crc32  ->  function crc32_update  {"conf":"exact","count":1,"sites":[{"args":["0","data","len"],"file":"src/crc/crc32.c","line":23}]}
+call  function crc32_update  ->  function build_table  {"conf":"exact","count":1,"sites":[{"file":"src/crc/crc32.c","line":17}]}
+call  function main  ->  function net::Router::addInterface  {"conf":"likely","count":2,"sites":[{"args":["std::make_unique<net::EthInterf…"],"file":"src/main.cpp","line":20},{"args":["std::make_unique<net::LoopbackI…"],"file":"src/main.cpp","line":21}]}
+call  function main  ->  function net::Router::start  {"conf":"likely","count":1,"sites":[{"file":"src/main.cpp","line":22}]}
+call  function main  ->  function net::Router::stop  {"conf":"likely","count":1,"sites":[{"file":"src/main.cpp","line":24}]}
+call  function main  ->  function util::setLevel  {"conf":"exact","count":1,"sites":[{"args":["argc > 1 ? 2 : 1"],"file":"src/main.cpp","line":16}]}
+call  function net::EthInterface::send  ->  function net::Packet::checksum  {"conf":"likely","count":1,"sites":[{"file":"src/net/interface.cpp","line":10}]}
+call  function net::EthInterface::send  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"%s: tx %zu bytes (crc=%08x)\"","name_.c_str()","pkt.payload.size()","pkt.checksum()"],"file":"src/net/interface.cpp","line":10}]}
+call  function net::LoopbackInterface::send  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"lo: %u -> %u\"","pkt.src","pkt.dst"],"file":"src/net/interface.cpp","line":15}]}
+call  function net::Packet::checksum  ->  function crc32  {"conf":"exact","count":1,"sites":[{"args":["payload.data()","payload.size()"],"file":"src/net/packet.cpp","line":8}]}
+call  function net::RouteTable::add  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"route add %08x/%d -> %d\"","prefix","length","port"],"file":"src/net/route_table.cpp","line":9}]}
+call  function net::RouteTable::lookup  ->  function net::RouteTable::matches  {"conf":"exact","count":1,"sites":[{"args":["r","dst"],"file":"src/net/route_table.cpp","line":16}]}
+call  function net::Router::Router  ->  function net::RouteTable::add  {"conf":"likely","count":2,"sites":[{"args":["0x0A000000","8","0"],"file":"src/net/router.cpp","line":10},{"args":["0x7F000000","8","1"],"file":"src/net/router.cpp","line":11}]}
+call  function net::Router::addInterface  ->  function net::Interface::name  {"conf":"likely","count":1,"sites":[{"file":"src/net/router.cpp","line":17}]}
+call  function net::Router::addInterface  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"attach %s\"","iface->name().c_str()"],"file":"src/net/router.cpp","line":17}]}
+call  function net::Router::receive  ->  function net::PacketQueue::push  {"conf":"likely","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":38}]}
+call  function net::Router::receive  ->  function net::Router::validate  {"conf":"exact","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":38}]}
+call  function net::Router::route  ->  function net::Interface::send  {"conf":"likely","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":68}]}
+call  function net::Router::route  ->  function net::RouteTable::lookup  {"conf":"likely","count":1,"sites":[{"args":["pkt.dst"],"file":"src/net/router.cpp","line":66}]}
+call  function net::Router::rxLoop  ->  function net::Router::receive  {"conf":"exact","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":51}]}
+call  function net::Router::rxLoop  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"rx thread up\""],"file":"src/net/router.cpp","line":42}]}
+call  function net::Router::stop  ->  function net::PacketQueue::close  {"conf":"likely","count":1,"sites":[{"file":"src/net/router.cpp","line":31}]}
+call  function net::Router::txLoop  ->  function net::PacketQueue::pop  {"conf":"likely","count":1,"sites":[{"args":["pkt","100"],"file":"src/net/router.cpp","line":60}]}
+call  function net::Router::txLoop  ->  function net::Router::route  {"conf":"exact","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":61}]}
+call  function net::Router::txLoop  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"tx worker %d up\"","id"],"file":"src/net/router.cpp","line":58}]}
+call  function net::Router::validate  ->  function net::Packet::checksum  {"conf":"likely","count":1,"sites":[{"file":"src/net/router.cpp","line":72}]}
+call  function net::Router::~Router  ->  function net::Router::stop  {"conf":"exact","count":1,"sites":[{"file":"src/net/router.cpp","line":14}]}
+call  function onSignal  ->  function net::Router::stop  {"conf":"guess","count":1,"sites":[{"file":"src/main.cpp","line":12}]}
+call  function util::log  ->  function util::(anonymous)::writeLine  {"conf":"exact","count":1,"sites":[{"args":["buf"],"file":"src/util/log.cpp","line":30}]}
+include  file include/net/interface.h  ->  file include/net/packet.h  {"conf":"exact","count":1,"sites":[{"file":"include/net/interface.h","line":4}]}
+include  file include/net/queue.h  ->  file include/net/packet.h  {"conf":"exact","count":1,"sites":[{"file":"include/net/queue.h","line":6}]}
+include  file include/net/router.h  ->  file include/net/interface.h  {"conf":"exact","count":1,"sites":[{"file":"include/net/router.h","line":7}]}
+include  file include/net/router.h  ->  file include/net/queue.h  {"conf":"exact","count":1,"sites":[{"file":"include/net/router.h","line":8}]}
+include  file include/net/router.h  ->  file include/net/route_table.h  {"conf":"exact","count":1,"sites":[{"file":"include/net/router.h","line":9}]}
+include  file src/crc/crc32.c  ->  file src/crc/crc32.h  {"conf":"exact","count":1,"sites":[{"file":"src/crc/crc32.c","line":2}]}
+include  file src/main.cpp  ->  file include/net/router.h  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":6}]}
+include  file src/main.cpp  ->  file src/util/log.h  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":7}]}
+include  file src/net/interface.cpp  ->  file include/net/interface.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/interface.cpp","line":1}]}
+include  file src/net/interface.cpp  ->  file src/util/log.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/interface.cpp","line":3}]}
+include  file src/net/packet.cpp  ->  file include/net/packet.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/packet.cpp","line":1}]}
+include  file src/net/packet.cpp  ->  file src/crc/crc32.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/packet.cpp","line":3}]}
+include  file src/net/queue.cpp  ->  file include/net/queue.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/queue.cpp","line":1}]}
+include  file src/net/route_table.cpp  ->  file include/net/route_table.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/route_table.cpp","line":1}]}
+include  file src/net/route_table.cpp  ->  file src/util/log.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/route_table.cpp","line":3}]}
+include  file src/net/router.cpp  ->  file include/net/router.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/router.cpp","line":1}]}
+include  file src/net/router.cpp  ->  file src/util/log.h  {"conf":"exact","count":1,"sites":[{"file":"src/net/router.cpp","line":5}]}
+include  file src/util/log.cpp  ->  file src/util/log.h  {"conf":"exact","count":1,"sites":[{"file":"src/util/log.cpp","line":1}]}
+inherit  class net::EthInterface  ->  class net::Interface  {"conf":"exact","count":1,"sites":[{"file":"include/net/interface.h","line":19}]}
+inherit  class net::LoopbackInterface  ->  class net::Interface  {"conf":"exact","count":1,"sites":[{"file":"include/net/interface.h","line":28}]}
+instantiate  function main  ->  class net::EthInterface  {"conf":"exact","count":1,"sites":[{"args":["\"eth0\""],"file":"src/main.cpp","line":20}]}
+instantiate  function main  ->  class net::LoopbackInterface  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":21}]}
+instantiate  function main  ->  class net::Router  {"conf":"exact","count":1,"sites":[{"args":["4"],"file":"src/main.cpp","line":17}]}
+spawn  function net::Router::start  ->  function net::Router::rxLoop  {"conf":"exact","count":1,"sites":[{"args":["this"],"file":"src/net/router.cpp","line":23}],"via":"std::thread"}
+spawn  function net::Router::start  ->  function net::Router::txLoop  {"conf":"exact","count":1,"sites":[{"args":["this","i"],"file":"src/net/router.cpp","line":25}],"via":"thread (emplace)"}

@@ -1,0 +1,20 @@
+# examples/c/features/trace: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":12,"classes":1,"entities":5,"files":1,"functions":4,"relations":3,"resolvedCalls":4,"unresolvedCalls":8}
+
+[files] 1
+main.c c 36
+
+[entities] 5
+class counter  {"def":{"endLine":6,"file":"main.c","line":6},"fields":[{"name":"mu","type":"pthread_mutex_t"},{"name":"total","type":"long"}],"lang":"c","name":"counter","sub":"struct"}
+function add  {"def":{"endLine":18,"file":"main.c","line":12},"flags":["static"],"lang":"c","name":"add","params":[{"name":"c","type":"struct counter*"},{"name":"n","type":"long"},{"name":"who","type":"const char*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[13,15],"path":["mu"],"type":"counter","write":true},{"lines":[14],"path":["total"],"type":"counter","write":true},{"lines":[16],"path":["total"],"type":"counter"}]}
+function main  {"def":{"endLine":35,"file":"main.c","line":26},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[34],"returns":"int","sub":"function","uses":[{"lines":[33],"path":["total"],"type":"counter"}]}
+function report  {"def":{"endLine":9,"file":"main.c","line":9},"flags":["static"],"lang":"c","name":"report","params":[{"name":"v","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+function worker  {"def":{"endLine":24,"file":"main.c","line":20},"flags":["static","threadEntry"],"lang":"c","name":"worker","params":[{"name":"arg","type":"void*"}],"rets":[23],"returns":"void*","sub":"function"}
+
+[relations] 3
+call  function worker  ->  function add  {"conf":"exact","count":1,"sites":[{"args":["c","1","\"worker\""],"file":"main.c","line":22}]}
+instantiate  function main  ->  class counter  {"conf":"exact","count":1,"sites":[{"args":["PTHREAD_MUTEX_INITIALIZER","0"],"file":"main.c","line":27}]}
+spawn  function main  ->  function worker  {"conf":"exact","count":2,"sites":[{"file":"main.c","line":29},{"file":"main.c","line":30}],"via":"pthread_create"}

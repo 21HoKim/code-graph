@@ -1,0 +1,35 @@
+# examples/c/ringbuf: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":28,"classes":1,"entities":10,"files":3,"functions":9,"relations":11,"resolvedCalls":10,"unresolvedCalls":18}
+
+[files] 3
+main.c c 42
+ringbuf.c c 43
+ringbuf.h c 20
+
+[entities] 10
+class ringbuf  {"aliases":["ringbuf_t"],"def":{"endLine":12,"file":"ringbuf.h","line":7},"fields":[{"name":"data","type":"int*"},{"name":"cap","type":"size_t"},{"name":"head","type":"size_t"},{"name":"tail","type":"size_t"},{"name":"count","type":"size_t"},{"name":"lock","type":"pthread_mutex_t"},{"name":"not_empty","type":"pthread_cond_t"},{"name":"not_full","type":"pthread_cond_t"}],"lang":"c","name":"ringbuf","sub":"struct"}
+function consume_all  {"def":{"endLine":21,"file":"main.c","line":17},"flags":["static"],"lang":"c","name":"consume_all","params":[{"name":"rb","type":"ringbuf_t*"}],"rets":[20],"returns":"long","sub":"function"}
+function consumer  {"def":{"endLine":27,"file":"main.c","line":23},"flags":["static","threadEntry"],"lang":"c","name":"consumer","params":[{"name":"arg","type":"void*"}],"rets":[26],"returns":"void*","sub":"function"}
+function main  {"def":{"endLine":41,"file":"main.c","line":29},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[32,40],"returns":"int","sub":"function"}
+function next_index  {"def":{"endLine":5,"file":"ringbuf.c","line":5},"flags":["static"],"lang":"c","name":"next_index","params":[{"name":"rb","type":"const ringbuf_t*"},{"name":"i","type":"size_t"}],"rets":[5],"returns":"size_t","sub":"function","uses":[{"lines":[5],"path":["cap"],"type":"ringbuf_t"}]}
+function producer  {"def":{"endLine":15,"file":"main.c","line":10},"flags":["static","threadEntry"],"lang":"c","name":"producer","params":[{"name":"arg","type":"void*"}],"rets":[14],"returns":"void*","sub":"function"}
+function rb_free  {"decl":{"endLine":15,"file":"ringbuf.h","line":15},"def":{"endLine":21,"file":"ringbuf.c","line":18},"lang":"c","name":"rb_free","params":[{"name":"rb","type":"ringbuf_t*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[19],"path":["data"],"type":"ringbuf_t"},{"lines":[20],"path":["lock"],"type":"ringbuf_t","write":true}]}
+function rb_get  {"decl":{"endLine":17,"file":"ringbuf.h","line":17},"def":{"endLine":42,"file":"ringbuf.c","line":33},"lang":"c","name":"rb_get","params":[{"name":"rb","type":"ringbuf_t*"}],"rets":[41],"returns":"int","sub":"function","uses":[{"lines":[34,35,40],"path":["lock"],"type":"ringbuf_t","write":true},{"lines":[35],"path":["count"],"type":"ringbuf_t"},{"lines":[35],"path":["not_empty"],"type":"ringbuf_t","write":true},{"lines":[36],"path":["data"],"type":"ringbuf_t"},{"lines":[36,37],"path":["head"],"type":"ringbuf_t"},{"lines":[37],"path":["head"],"type":"ringbuf_t","write":true},{"lines":[38],"path":["count"],"type":"ringbuf_t","write":true},{"lines":[39],"path":["not_full"],"type":"ringbuf_t","write":true}]}
+function rb_init  {"decl":{"endLine":14,"file":"ringbuf.h","line":14},"def":{"endLine":16,"file":"ringbuf.c","line":7},"lang":"c","name":"rb_init","params":[{"name":"rb","type":"ringbuf_t*"},{"name":"cap","type":"size_t"}],"rets":[9,15],"returns":"int","sub":"function","uses":[{"lines":[8],"path":["data"],"type":"ringbuf_t","write":true},{"lines":[9],"path":["data"],"type":"ringbuf_t"},{"lines":[10],"path":["cap"],"type":"ringbuf_t","write":true},{"lines":[11],"path":["head"],"type":"ringbuf_t","write":true},{"lines":[11],"path":["tail"],"type":"ringbuf_t","write":true},{"lines":[11],"path":["count"],"type":"ringbuf_t","write":true},{"lines":[12],"path":["lock"],"type":"ringbuf_t","write":true},{"lines":[13],"path":["not_empty"],"type":"ringbuf_t","write":true},{"lines":[14],"path":["not_full"],"type":"ringbuf_t","write":true}]}
+function rb_put  {"decl":{"endLine":16,"file":"ringbuf.h","line":16},"def":{"endLine":31,"file":"ringbuf.c","line":23},"lang":"c","name":"rb_put","params":[{"name":"rb","type":"ringbuf_t*"},{"name":"value","type":"int"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[24,25,30],"path":["lock"],"type":"ringbuf_t","write":true},{"lines":[25],"path":["count"],"type":"ringbuf_t"},{"lines":[25],"path":["cap"],"type":"ringbuf_t"},{"lines":[25],"path":["not_full"],"type":"ringbuf_t","write":true},{"lines":[26],"path":["data"],"type":"ringbuf_t"},{"lines":[26,27],"path":["tail"],"type":"ringbuf_t"},{"lines":[27],"path":["tail"],"type":"ringbuf_t","write":true},{"lines":[28],"path":["count"],"type":"ringbuf_t","write":true},{"lines":[29],"path":["not_empty"],"type":"ringbuf_t","write":true}]}
+
+[relations] 11
+call  function consume_all  ->  function rb_get  {"conf":"exact","count":1,"sites":[{"args":["rb"],"file":"main.c","line":19}]}
+call  function consumer  ->  function consume_all  {"conf":"exact","count":1,"sites":[{"args":["arg"],"file":"main.c","line":25}]}
+call  function main  ->  function rb_free  {"conf":"exact","count":1,"sites":[{"args":["&rb"],"file":"main.c","line":39}]}
+call  function main  ->  function rb_init  {"conf":"exact","count":1,"sites":[{"args":["&rb","64"],"file":"main.c","line":32}]}
+call  function producer  ->  function rb_put  {"conf":"exact","count":2,"sites":[{"args":["rb","i"],"file":"main.c","line":12},{"args":["rb","-1"],"file":"main.c","line":13}]}
+call  function rb_get  ->  function next_index  {"conf":"exact","count":1,"sites":[{"args":["rb","rb->head"],"file":"ringbuf.c","line":37}]}
+call  function rb_put  ->  function next_index  {"conf":"exact","count":1,"sites":[{"args":["rb","rb->tail"],"file":"ringbuf.c","line":27}]}
+include  file main.c  ->  file ringbuf.h  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":6}]}
+include  file ringbuf.c  ->  file ringbuf.h  {"conf":"exact","count":1,"sites":[{"file":"ringbuf.c","line":1}]}
+spawn  function main  ->  function consumer  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":34}],"via":"pthread_create"}
+spawn  function main  ->  function producer  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":33}],"via":"pthread_create"}

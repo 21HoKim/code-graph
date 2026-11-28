@@ -1,0 +1,33 @@
+# examples/cpp/features/classes: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":5,"classes":6,"entities":13,"files":3,"functions":6,"relations":6,"resolvedCalls":3,"unresolvedCalls":2}
+
+[files] 3
+config.hpp cpp 31
+link.cpp cpp 17
+main.cpp cpp 14
+
+[entities] 13
+class net::Config  in namespace net  {"def":{"endLine":7,"file":"config.hpp","line":7},"fields":[{"name":"link","type":"LinkCfg"},{"name":"verbose","type":"bool"}],"lang":"cpp","name":"Config","sub":"struct"}
+class net::Endpoint  in namespace net  {"def":{"endLine":18,"file":"config.hpp","line":12},"fields":[{"name":"sent_","type":"int"}],"lang":"cpp","name":"Endpoint","sub":"class"}
+class net::Link  in namespace net  {"def":{"endLine":28,"file":"config.hpp","line":20},"fields":[{"name":"cfg_","type":"Config&"},{"name":"open_","type":"bool"}],"lang":"cpp","name":"Link","sub":"class"}
+class net::LinkCfg  in namespace net  {"def":{"endLine":6,"file":"config.hpp","line":6},"fields":[{"name":"peer","type":"Peer"},{"name":"retries","type":"int"}],"lang":"cpp","name":"LinkCfg","sub":"struct"}
+class net::Packet  in namespace net  {"aliases":["Frame"],"def":{"endLine":9,"file":"config.hpp","line":9},"fields":[{"name":"len","type":"int"},{"name":"data","type":"char[64]"}],"lang":"cpp","name":"Packet","sub":"struct"}
+class net::Peer  in namespace net  {"def":{"endLine":5,"file":"config.hpp","line":5},"fields":[{"name":"port","type":"int"},{"name":"host","type":"char*"}],"lang":"cpp","name":"Peer","sub":"struct"}
+function main  {"def":{"endLine":13,"file":"main.cpp","line":5},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[12],"returns":"int","sub":"function","uses":[{"lines":[11],"path":["link","peer","port"],"type":"net::Config"}]}
+function net::Endpoint::send  in class net::Endpoint  {"decl":{"endLine":15,"file":"config.hpp","line":15},"flags":["virtual","abstract","decl"],"lang":"cpp","name":"send","params":[{"name":"p","type":"const Packet&"}],"returns":"void","sub":"method"}
+function net::Endpoint::~Endpoint  in class net::Endpoint  {"def":{"endLine":14,"file":"config.hpp","line":14},"flags":["virtual"],"lang":"cpp","name":"~Endpoint","params":[],"rets":[],"sub":"dtor"}
+function net::Link::Link  in class net::Link  {"decl":{"endLine":22,"file":"config.hpp","line":22},"def":{"endLine":5,"file":"link.cpp","line":5},"flags":["explicit"],"lang":"cpp","name":"Link","params":[{"name":"cfg","type":"Config&"}],"rets":[],"sub":"ctor","uses":[{"lines":[5],"path":["cfg_"],"self":true,"write":true}]}
+function net::Link::open  in class net::Link  {"decl":{"endLine":23,"file":"config.hpp","line":23},"def":{"endLine":10,"file":"link.cpp","line":7},"lang":"cpp","name":"open","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[8],"path":["cfg_","link","retries"],"self":true},{"lines":[8],"path":["open_"],"self":true,"write":true},{"lines":[9],"path":["cfg_","link","peer","port"],"self":true,"write":true}]}
+function net::Link::send  in class net::Link  {"decl":{"endLine":24,"file":"config.hpp","line":24},"def":{"endLine":14,"file":"link.cpp","line":12},"flags":["override"],"lang":"cpp","name":"send","params":[{"name":"p","type":"const Packet&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[13],"path":["open_"],"self":true},{"lines":[13],"path":["len"],"type":"Packet"},{"lines":[13],"path":["sent_"],"self":true,"write":true}]}
+namespace net  {"lang":"cpp","name":"net","sub":"namespace"}
+
+[relations] 6
+call  function main  ->  function net::Link::open  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":8}]}
+call  function main  ->  function net::Link::send  {"conf":"likely","count":1,"sites":[{"args":["f"],"file":"main.cpp","line":10}]}
+include  file link.cpp  ->  file config.hpp  {"conf":"exact","count":1,"sites":[{"file":"link.cpp","line":1}]}
+include  file main.cpp  ->  file config.hpp  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":3}]}
+inherit  class net::Link  ->  class net::Endpoint  {"conf":"exact","count":1,"sites":[{"file":"config.hpp","line":20}]}
+instantiate  function main  ->  class net::Link  {"conf":"exact","count":1,"sites":[{"args":["cfg"],"file":"main.cpp","line":7}]}

@@ -1,0 +1,28 @@
+# examples/c/features/calls: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":10,"classes":1,"entities":7,"files":3,"functions":6,"relations":7,"resolvedCalls":7,"unresolvedCalls":3}
+
+[files] 3
+main.c c 15
+shapes.c c 11
+shapes.h c 7
+
+[entities] 7
+class rect  {"def":{"endLine":3,"file":"shapes.h","line":3},"fields":[{"name":"w","type":"int"},{"name":"h","type":"int"}],"lang":"c","name":"rect","sub":"struct"}
+function apply  {"def":{"endLine":7,"file":"main.c","line":7},"flags":["static"],"lang":"c","name":"apply","params":[{"name":"op","type":"int (*)(int)"},{"name":"x","type":"int"}],"rets":[7],"returns":"int","sub":"function"}
+function clamp  {"def":{"endLine":3,"file":"shapes.c","line":3},"flags":["static"],"lang":"c","name":"clamp","params":[{"name":"v","type":"int"}],"rets":[3],"returns":"int","sub":"function"}
+function main  {"def":{"endLine":14,"file":"main.c","line":9},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[13],"returns":"int","sub":"function"}
+function rect_area  {"decl":{"endLine":5,"file":"shapes.h","line":5},"def":{"endLine":10,"file":"shapes.c","line":10},"lang":"c","name":"rect_area","params":[{"name":"r","type":"const struct rect*"}],"rets":[10],"returns":"int","sub":"function","uses":[{"lines":[10],"path":["w"],"type":"rect"},{"lines":[10],"path":["h"],"type":"rect"}]}
+function rect_make  {"decl":{"endLine":4,"file":"shapes.h","line":4},"def":{"endLine":8,"file":"shapes.c","line":5},"lang":"c","name":"rect_make","params":[{"name":"w","type":"int"},{"name":"h","type":"int"}],"rets":[7],"returns":"struct rect","sub":"function"}
+function square  {"def":{"endLine":5,"file":"main.c","line":5},"flags":["static"],"lang":"c","name":"square","params":[{"name":"x","type":"int"}],"rets":[5],"returns":"int","sub":"function"}
+
+[relations] 7
+call  function main  ->  function apply  {"conf":"exact","count":1,"sites":[{"args":["square","5"],"file":"main.c","line":12}]}
+call  function main  ->  function rect_area  {"conf":"exact","count":2,"sites":[{"args":["&r"],"file":"main.c","line":11},{"args":["&r"],"file":"main.c","line":13}]}
+call  function main  ->  function rect_make  {"conf":"exact","count":1,"sites":[{"args":["3","4"],"file":"main.c","line":10}]}
+call  function rect_make  ->  function clamp  {"conf":"exact","count":2,"sites":[{"args":["w"],"file":"shapes.c","line":6},{"args":["h"],"file":"shapes.c","line":6}]}
+include  file main.c  ->  file shapes.h  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":3}]}
+include  file shapes.c  ->  file shapes.h  {"conf":"exact","count":1,"sites":[{"file":"shapes.c","line":1}]}
+instantiate  function rect_make  ->  class rect  {"conf":"exact","count":1,"sites":[{"args":["clamp(w)","clamp(h)"],"file":"shapes.c","line":6}]}

@@ -1,9 +1,26 @@
 name: CI
+
+# Required for every pull request into main (the ruleset in .github/rulesets/main.json):
+#   test — type check, unit tests, golden snapshots of every example's analysis and of the deterministic runs
+#          (test/golden/), Run & Trace with Docker Compose, packaging
+#   ui   — the circuit view in a browser: what people click, drag and read still works (test/ui/behavior.spec.ts)
+# How the view looks compared with the base branch is the third required check, `visual` (visual.yml).
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: # also started by publish.yml for the changelog pull request
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
-  build:
+  test:
+    name: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,10 +32,41 @@ jobs:
       - run: npm run typecheck
       - run: npm test
         env:
-          # also run Run & Trace with Docker Compose on the network sample, in real containers
+          # also run Run & Trace with Docker Compose on the network example, in real containers
           CODE_GRAPH_DOCKER_TEST: '1'
       - run: npx @vscode/vsce package --no-dependencies
       - uses: actions/upload-artifact@v4
         with:
           name: vsix
           path: '*.vsix'
+
+  ui:
+    name: ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            test/ui/package-lock.json
+      - run: npm ci
+      - name: Demo page with the examples and their runs
+        run: npm run demo
+      - name: Playwright and its browser
+        working-directory: test/ui
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Circuit view in a browser
+        working-directory: test/ui
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-report
+          path: |
+            test/ui/report
+            test/ui/results

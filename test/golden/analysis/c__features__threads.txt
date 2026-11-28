@@ -1,0 +1,21 @@
+# examples/c/features/threads: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":9,"classes":0,"entities":5,"files":1,"functions":5,"relations":4,"resolvedCalls":4,"unresolvedCalls":5}
+
+[files] 1
+main.c c 27
+
+[entities] 5
+function main  {"def":{"endLine":26,"file":"main.c","line":13},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[25],"returns":"int","sub":"function"}
+function pick  {"def":{"endLine":11,"file":"main.c","line":11},"flags":["static"],"lang":"c","name":"pick","params":[{"name":"i","type":"int"}],"rets":[11],"returns":"entry_fn","sub":"function"}
+function reader  {"def":{"endLine":6,"file":"main.c","line":6},"flags":["static","threadEntry"],"lang":"c","name":"reader","params":[{"name":"arg","type":"void*"}],"rets":[6],"returns":"void*","sub":"function"}
+function ticker  {"def":{"endLine":8,"file":"main.c","line":8},"flags":["static","threadEntry"],"lang":"c","name":"ticker","params":[{"name":"arg","type":"void*"}],"rets":[8],"returns":"int","sub":"function"}
+function writer  {"def":{"endLine":7,"file":"main.c","line":7},"flags":["static","threadEntry"],"lang":"c","name":"writer","params":[{"name":"arg","type":"void*"}],"rets":[7],"returns":"void*","sub":"function"}
+
+[relations] 4
+call  function main  ->  function pick  {"conf":"exact","count":1,"sites":[{"args":["1"],"file":"main.c","line":19}]}
+spawn  function main  ->  function reader  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":16}],"via":"pthread_create"}
+spawn  function main  ->  function ticker  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":18}],"via":"thrd_create"}
+spawn  function main  ->  function writer  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":17}],"via":"pthread_create"}

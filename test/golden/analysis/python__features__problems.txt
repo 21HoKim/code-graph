@@ -1,0 +1,39 @@
+# examples/python/features/problems: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":12,"classes":2,"entities":13,"files":4,"functions":7,"relations":11,"resolvedCalls":7,"unresolvedCalls":5}
+
+[files] 4
+app.py python 15 names={"CsvExporter":"py:exporters.py:CsvExporter"}
+exporters.py python 11
+metrics.py python 12
+report.py python 8
+
+[entities] 13
+class exporters.CsvExporter  in namespace exporters  {"def":{"endLine":10,"file":"exporters.py","line":6},"lang":"python","name":"CsvExporter","sub":"class"}
+class exporters.Exporter  in namespace exporters  {"def":{"endLine":3,"file":"exporters.py","line":1},"lang":"python","name":"Exporter","sub":"class"}
+function app.main  in namespace app  {"def":{"endLine":10,"file":"app.py","line":6},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function exporters.CsvExporter.header  in class exporters.CsvExporter  {"def":{"endLine":10,"file":"exporters.py","line":9},"lang":"python","name":"header","params":[],"rets":[10],"sub":"method"}
+function exporters.Exporter.write  in class exporters.Exporter  {"def":{"endLine":3,"file":"exporters.py","line":2},"flags":["notImplemented"],"lang":"python","name":"write","params":[{"name":"rows"}],"rets":[],"sub":"method"}
+function metrics.collect  in namespace metrics  {"def":{"endLine":6,"file":"metrics.py","line":5},"lang":"python","name":"collect","params":[],"rets":[6],"sub":"function"}
+function metrics.raw_samples  in namespace metrics  {"def":{"endLine":2,"file":"metrics.py","line":1},"lang":"python","name":"raw_samples","params":[],"rets":[2],"sub":"function"}
+function metrics.summarize  in namespace metrics  {"def":{"endLine":11,"file":"metrics.py","line":9},"lang":"python","name":"summarize","params":[{"name":"rows"}],"rets":[11],"sub":"function"}
+function report.render  in namespace report  {"def":{"endLine":7,"file":"report.py","line":1},"lang":"python","name":"render","params":[{"name":"stats"}],"rets":[],"sub":"function"}
+namespace app  {"def":{"endLine":15,"file":"app.py","line":1},"flags":["entry"],"lang":"python","name":"app","sub":"module"}
+namespace exporters  {"def":{"endLine":11,"file":"exporters.py","line":1},"lang":"python","name":"exporters","sub":"module"}
+namespace metrics  {"def":{"endLine":12,"file":"metrics.py","line":1},"lang":"python","name":"metrics","sub":"module"}
+namespace report  {"def":{"endLine":8,"file":"report.py","line":1},"lang":"python","name":"report","sub":"module"}
+
+[relations] 11
+call  function app.main  ->  function exporters.Exporter.write  {"conf":"likely","count":1,"sites":[{"args":["rows"],"file":"app.py","line":9}]}
+call  function app.main  ->  function metrics.collect  {"conf":"exact","count":1,"sites":[{"file":"app.py","line":7}]}
+call  function app.main  ->  function metrics.summarize  {"conf":"exact","count":1,"sites":[{"args":["rows"],"file":"app.py","line":8}]}
+call  function app.main  ->  function report.render  {"conf":"exact","count":1,"sites":[{"args":["stats"],"file":"app.py","line":10}]}
+call  function metrics.collect  ->  function metrics.raw_samples  {"conf":"exact","count":1,"sites":[{"file":"metrics.py","line":6}]}
+call  namespace app  ->  function app.main  {"conf":"exact","count":1,"sites":[{"file":"app.py","line":14}]}
+import  file app.py  ->  file exporters.py  {"conf":"exact","count":1,"sites":[{"file":"app.py","line":1}]}
+import  file app.py  ->  file metrics.py  {"conf":"exact","count":2,"sites":[{"file":"app.py","line":2},{"file":"app.py","line":2}]}
+import  file app.py  ->  file report.py  {"conf":"exact","count":1,"sites":[{"file":"app.py","line":3}]}
+inherit  class exporters.CsvExporter  ->  class exporters.Exporter  {"conf":"exact","count":1,"sites":[{"file":"exporters.py","line":6}]}
+instantiate  function app.main  ->  class exporters.CsvExporter  {"conf":"exact","count":1,"sites":[{"file":"app.py","line":9}]}
