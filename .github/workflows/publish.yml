@@ -8,6 +8,8 @@ name: Publish
 # Open VSX (Cursor, VSCodium, Windsurf, Theia …) is on once the repository variable OPEN_VSX is "true"; it signs in
 # with Open VSX Trusted Publishing (GitHub OIDC) as well, registered for this repository and workflow file.
 # Docs-only pushes don't publish; their README changes ship with the next release (or run this by hand).
+# main only takes pull requests whose checks passed (.github/rulesets/main.json), so the changelog commit goes
+# through one too: the `changelog` job (.github/scripts/changelog-pr.sh).
 on:
   push:
     branches: [main]
@@ -31,6 +33,8 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     permissions:
       contents: write # create the release and its tag
       id-token: write # Marketplace Trusted Publishing
@@ -75,24 +79,32 @@ jobs:
           VSIX: ${{ steps.release.outputs.vsix }}
         run: gh release create "v$VERSION" "$VSIX" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
 
-      # the "Unreleased" sections now carry the version: keep that in the repository (docs-only, publishes nothing)
-      - name: Commit the changelog
-        continue-on-error: true
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          git checkout -- package.json package-lock.json
-          if git diff --quiet -- CHANGELOG.md CHANGELOG.ko.md; then exit 0; fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md CHANGELOG.ko.md
-          git commit -m "Changelog: v$VERSION [skip ci]"
-          git pull --rebase origin main
-          git push origin HEAD:main
-
-      # last, so a failure here leaves the Marketplace release, the GitHub release and the changelog in place
+      # last, so a failure here leaves the Marketplace release and the GitHub release in place
       - name: Publish to Open VSX
         if: vars.OPEN_VSX == 'true'
         env:
           VSIX: ${{ steps.release.outputs.vsix }}
         run: npx --yes ovsx@latest publish "$VSIX" --trusted-publishing
+
+  # the "Unreleased" sections now carry the version: keep that in the repository (docs only, publishes nothing),
+  # through a pull request with its checks run on it, as for any change to main
+  changelog:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the changelog/v<version> branch, and merging its pull request
+      pull-requests: write # open the pull request
+      actions: write # start CI and Visual on it (pushes by this token start no workflow)
+      statuses: write # write their results on its commit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release tags (release-notes.mjs)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Changelog pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: bash .github/scripts/changelog-pr.sh
