@@ -1,0 +1,16 @@
+{
+  "name": "code-graph-ui-tests",
+  "private": true,
+  "description": "Browser tests of the circuit view (Playwright): how it behaves, and how it looks compared with the base branch. Not part of the extension.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "shoot": "node visual.mjs shoot",
+    "compare": "node visual.mjs compare"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "pixelmatch": "8.0.0",
+    "pngjs": "7.0.0"
+  }
+}

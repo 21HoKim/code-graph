@@ -1,0 +1,191 @@
+/**
+ * How the circuit view behaves in a browser, on the demo page (`npm run demo` → out/demo.html, the same webview the
+ * extension shows, fed with the example programs and their runs). Every pull request has to keep these passing:
+ * a change that breaks one of them breaks something people use.
+ *
+ *   npm run demo && cd test/ui && npm ci && npx playwright install chromium && npx playwright test
+ */
+import { expect, test, type Page } from '@playwright/test';
+import { block, openDemo, relayout, SAMPLE, settle } from './demo.mjs';
+
+let errors: string[] = [];
+
+test.beforeEach(async ({ page }) => {
+  errors = await openDemo(page);
+});
+
+test.afterEach(() => {
+  expect(errors, 'the view threw or logged an error').toEqual([]);
+});
+
+const blocks = (page: Page) => page.locator('svg .n[data-id]');
+const ghosts = (page: Page) => page.locator('svg .ghost');
+
+test('every sample opens and draws its circuit', async ({ page }) => {
+  for (const [name, i] of Object.entries(SAMPLE)) {
+    if (i) await relayout(page, () => page.selectOption('#demo-sample', String(i)));
+    expect(await blocks(page).count(), name).toBeGreaterThan(0);
+    await expect(ghosts(page), `${name}: nothing left over from the last picture`).toHaveCount(0);
+    await expect(page.locator('.status'), name).toContainText(/\d/);
+  }
+});
+
+test('each level shows its blocks and nothing is left over', async ({ page }) => {
+  for (const level of ['dir', 'file', 'namespace', 'class', 'function']) {
+    const button = page.locator(`[data-level="${level}"]`);
+    if (!(await button.count())) continue;
+    if (!(await button.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => button.click());
+    await expect(button, level).toHaveClass(/\bon\b/);
+    expect(await blocks(page).count(), level).toBeGreaterThan(0);
+    await expect(ghosts(page), level).toHaveCount(0);
+  }
+});
+
+test('network style and back', async ({ page }) => {
+  await relayout(page, () => page.click('[data-style="network"]'));
+  await expect(page.locator('[data-style="network"]')).toHaveClass(/\bon\b/);
+  expect(await blocks(page).count()).toBeGreaterThan(0);
+  await relayout(page, () => page.click('[data-style="circuit"]'));
+  await expect(page.locator('[data-style="circuit"]')).toHaveClass(/\bon\b/);
+});
+
+test('opening a block keeps it where it was, closing it brings the block back', async ({ page }) => {
+  await relayout(page, () => page.click('[data-level="class"]'));
+  const router = block(page, 'Router');
+  const id = await router.getAttribute('data-id');
+  const before = (await router.boundingBox())!;
+  await relayout(page, () => router.dblclick());
+  const zone = page.locator(`svg .z[data-id="${id}"]`);
+  await expect(zone).toHaveCount(1);
+  const open = (await zone.boundingBox())!;
+  // the clicked block keeps its top-left corner on screen
+  expect(Math.abs(open.x - before.x)).toBeLessThan(3);
+  expect(Math.abs(open.y - before.y)).toBeLessThan(3);
+  expect(open.width).toBeGreaterThan(before.width);
+  await expect(ghosts(page)).toHaveCount(0);
+
+  await page.keyboard.press('Escape');
+  await relayout(page, () => zone.locator('.zx').first().click());
+  await expect(page.locator(`svg .n[data-id="${id}"]`)).toHaveCount(1);
+  await expect(page.locator(`svg .z[data-id="${id}"]`)).toHaveCount(0);
+  const back = (await page.locator(`svg .n[data-id="${id}"]`).boundingBox())!;
+  expect(Math.abs(back.x - open.x)).toBeLessThan(3);
+  expect(Math.abs(back.y - open.y)).toBeLessThan(3);
+  await expect(ghosts(page)).toHaveCount(0);
+});
+
+test('a click opens the details of a block; Escape closes them', async ({ page }) => {
+  const fn = block(page, 'main');
+  await fn.click();
+  const details = page.locator('.details');
+  await expect(details).toBeVisible();
+  await expect(details).toContainText('main');
+  await page.keyboard.press('Escape');
+  await expect(details).toBeHidden();
+});
+
+test('search finds a function and selects it', async ({ page }) => {
+  const input = page.locator('.search input');
+  await input.fill('rxLoop');
+  await expect(page.locator('.search .results')).toBeVisible();
+  await input.press('Enter');
+  await settle(page);
+  await expect(page.locator('.details')).toBeVisible();
+  await expect(page.locator('.details')).toContainText('rxLoop');
+});
+
+test('class details: where members are read and written lights up those functions', async ({ page }) => {
+  const header = block(page, 'Router', '.z');
+  await expect(header).toHaveCount(1);
+  await header.locator('text', { hasText: /^Router$/ }).first().click();
+  const uses = page.locator('.details .mu');
+  expect(await uses.count()).toBeGreaterThan(0);
+  await uses.first().locator('.mu-h').click();
+  await expect(uses.first()).toHaveClass(/\bopen\b/);
+  expect(await page.locator('svg .n.hl-r, svg .n.hl-w').count()).toBeGreaterThan(0);
+});
+
+test('problems: broken code is marked and counted', async ({ page }) => {
+  await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.brokenCpp)));
+  expect(await page.locator('svg .n.st-broken').count()).toBeGreaterThan(0);
+  expect(await page.locator('svg .n.st-affected').count()).toBeGreaterThan(0);
+  await expect(page.locator('.toolbar .health')).toHaveClass(/\bbad\b/);
+});
+
+test('legend folds to its title and unfolds', async ({ page }) => {
+  const legend = page.locator('.legend');
+  await expect(legend).toBeVisible();
+  await legend.locator('.lg-head').click();
+  await expect(legend).toHaveClass(/\bfolded\b/);
+  await legend.locator('.lg-head').click();
+  await expect(legend).not.toHaveClass(/\bfolded\b/);
+});
+
+test.describe('replay timeline', () => {
+  const thumb = (page: Page) => page.locator('.tl-hbar .tl-thumb');
+  const over = (page: Page) => page.locator('.tl-over');
+
+  async function wheelOver(page: Page, dy: number, modifier?: 'Shift' | 'Control') {
+    const box = (await over(page).boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+    if (modifier) await page.keyboard.down(modifier);
+    await page.mouse.wheel(0, dy);
+    if (modifier) await page.keyboard.up(modifier);
+    await page.waitForTimeout(150);
+  }
+
+  test('is there for a run', async ({ page }) => {
+    await expect(page.locator('.timeline')).toBeVisible();
+    await expect(page.locator('.tl-time')).toContainText('/');
+  });
+
+  test('Ctrl + wheel zooms, plain wheel does not', async ({ page }) => {
+    const bar = (await page.locator('.tl-hbar').boundingBox())!;
+    await wheelOver(page, 300);
+    expect((await thumb(page).boundingBox())?.width ?? 0, 'plain wheel scrolls the lanes, no zoom').toBe(0);
+    await wheelOver(page, -400, 'Control');
+    const t = (await thumb(page).boundingBox())!;
+    expect(t.width).toBeGreaterThan(0);
+    expect(t.width).toBeLessThan(bar.width);
+  });
+
+  test('Shift + wheel: down moves right (later), up moves left', async ({ page }) => {
+    await wheelOver(page, -400, 'Control');
+    const start = (await thumb(page).boundingBox())!;
+    await wheelOver(page, 200, 'Shift');
+    const later = (await thumb(page).boundingBox())!;
+    expect(later.x).toBeGreaterThan(start.x);
+    await wheelOver(page, -200, 'Shift');
+    const back = (await thumb(page).boundingBox())!;
+    expect(back.x).toBeLessThan(later.x);
+  });
+
+  test('dragging the scrollbar moves the view', async ({ page }) => {
+    await wheelOver(page, -400, 'Control');
+    const t = (await thumb(page).boundingBox())!;
+    await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(t.x + t.width / 2 + 200, t.y + t.height / 2, { steps: 8 });
+    await page.mouse.up();
+    expect((await thumb(page).boundingBox())!.x).toBeGreaterThan(t.x + 100);
+  });
+
+  test('a click in the lanes moves the playhead there', async ({ page }) => {
+    const time = page.locator('.tl-time');
+    const before = await time.innerText();
+    const box = (await over(page).boundingBox())!;
+    await page.mouse.click(box.x + box.width * 0.7, box.y + box.height - 6);
+    await expect(time).not.toHaveText(before);
+  });
+
+  test('the speed list is readable', async ({ page }) => {
+    const colors = await page.locator('.tl-head select option').evaluateAll((opts) =>
+      opts.map((o) => {
+        const s = getComputedStyle(o);
+        return [s.color, s.backgroundColor];
+      }),
+    );
+    expect(colors.length).toBeGreaterThan(3);
+    for (const [fg, bg] of colors) expect(fg, 'option text and background differ').not.toBe(bg);
+  });
+});

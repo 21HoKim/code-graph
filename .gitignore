@@ -10,3 +10,5 @@ __pycache__/
 .idea/
 *.log
 build/
+test/ui/results/
+test/ui/report/
