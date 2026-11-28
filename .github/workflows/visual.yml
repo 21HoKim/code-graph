@@ -1,0 +1,77 @@
+name: Visual
+
+# Required for every pull request into main, with CI's `test` and `ui`: how the circuit view looks, compared with
+# the base branch (test/ui/visual.mjs). The same scenarios are shot on a page built from the base and on one built
+# from the pull request — same data, same browser, same machine — and compared pixel by pixel.
+# A difference fails the check. When it is intended, look at the pictures (artifact `visual-report`, summary of the
+# run) and add the `ui-change` label: the check runs again and passes with the differences listed.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch: # also started by publish.yml for the changelog pull request (compared with main)
+
+concurrency:
+  group: visual-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  visual:
+    name: visual
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the base branch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            test/ui/package-lock.json
+
+      - name: Data and page of this branch
+        run: |
+          npm ci
+          npm run demo
+          node test/ui/build-page.mjs . out/visual/after.html
+
+      - name: Page of the base branch, with the same data
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          (cd "$RUNNER_TEMP/base" && npm ci && node scripts/build.mjs)
+          node test/ui/build-page.mjs "$RUNNER_TEMP/base" out/visual/before.html
+
+      - name: Playwright and its browser
+        working-directory: test/ui
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Screenshots of both
+        working-directory: test/ui
+        run: |
+          node visual.mjs shoot ../../out/visual/before.html ../../out/visual/before
+          node visual.mjs shoot ../../out/visual/after.html ../../out/visual/after
+
+      - name: Compare
+        working-directory: test/ui
+        env:
+          ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'ui-change') && '--allow' || '' }}
+        run: |
+          code=0
+          node visual.mjs compare ../../out/visual/before ../../out/visual/after ../../out/visual/report $ALLOW || code=$?
+          cat ../../out/visual/report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-report
+          path: out/visual/report
+          if-no-files-found: ignore
