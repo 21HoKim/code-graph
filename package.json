@@ -115,6 +115,12 @@
         "enablement": "isWorkspaceTrusted"
       },
       {
+        "command": "codeGraph.changeImpact",
+        "title": "%cmd.changeImpact%",
+        "category": "CodeGraph",
+        "icon": "$(git-compare)"
+      },
+      {
         "command": "codeGraph.runTrace",
         "title": "%cmd.runTrace%",
         "category": "CodeGraph",

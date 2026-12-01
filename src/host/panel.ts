@@ -103,6 +103,8 @@ export class CircuitPanel implements vscode.Disposable {
   private queue: HostMessage[] = [];
   private pendingFocus?: string;
   private saved = new Set<string>();
+  /** Change impact on: the git version it compares with (recomputed after every analysis). */
+  private changeBase?: { base: string; mergeBase: boolean };
   private verifyAbort?: AbortController;
   /** Snippets for the details panel, from files of the analyzed graph only. */
   private async code(asks: CodeAsk[]): Promise<(CodeSnip[] | null)[]> {
@@ -316,6 +318,53 @@ export class CircuitPanel implements vscode.Disposable {
     this.saved.clear();
   }
 
+  /** Change impact: compare with a git version (asked for when `pick`, or the one chosen before). */
+  async showChanges(pick: boolean): Promise<void> {
+    if (pick || !this.changeBase) {
+      const choice = await this.pickBase();
+      if (!choice) return;
+      this.changeBase = choice;
+    }
+    await this.postChanges();
+  }
+
+  private async postChanges(): Promise<void> {
+    const want = this.changeBase;
+    if (!want) return;
+    try {
+      const changes = await this.service.changes(want.base, want.mergeBase);
+      if (this.changeBase === want) this.post({ type: 'changes', changes });
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      this.service.log.appendLine('change impact failed: ' + msg);
+      this.changeBase = undefined;
+      this.post({ type: 'changes', changes: null, error: msg });
+    }
+  }
+
+  private async pickBase(): Promise<{ base: string; mergeBase: boolean } | undefined> {
+    type Item = vscode.QuickPickItem & { base?: string; mergeBase?: boolean };
+    const refs = await this.service.refs();
+    const current = await this.service.currentBranch();
+    const main = refs.filter((r) => /^(origin\/)?(main|master|dev|develop)$/.test(r) && r !== current).slice(0, 3);
+    const items: Item[] = [
+      { label: '$(git-commit) ' + vscode.l10n.t('Uncommitted changes'), description: vscode.l10n.t('against the last commit (HEAD)'), base: 'HEAD', mergeBase: false },
+      ...main.map((r) => ({
+        label: '$(git-pull-request) ' + vscode.l10n.t('This branch against {0}', r),
+        description: vscode.l10n.t('since it left {0}: what a pull request into it changes', r),
+        base: r,
+        mergeBase: true,
+      })),
+      { label: '$(git-branch) ' + vscode.l10n.t('Another branch, tag or commit…') },
+    ];
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: vscode.l10n.t('CodeGraph: compare with which version?') });
+    if (!pick) return undefined;
+    if (pick.base) return { base: pick.base, mergeBase: !!pick.mergeBase };
+    const ref = await vscode.window.showQuickPick(refs, { placeHolder: vscode.l10n.t('Branch or tag (or press Escape to type a commit)') });
+    const typed = ref ?? (await vscode.window.showInputBox({ prompt: vscode.l10n.t('Commit, branch or tag to compare with') }));
+    return typed?.trim() ? { base: typed.trim(), mergeBase: false } : undefined;
+  }
+
   focusFile(rel: string): void {
     if (this.service.graph) this.post({ type: 'focusFile', file: rel });
     else this.pendingFocus = rel;
@@ -335,6 +384,7 @@ export class CircuitPanel implements vscode.Disposable {
           }),
       );
       this.post({ type: 'graph', graph: g, settings: viewSettings(), reason });
+      if (this.changeBase) void this.postChanges();
       if (this.pendingFocus) {
         this.post({ type: 'focusFile', file: this.pendingFocus });
         this.pendingFocus = undefined;
@@ -368,10 +418,16 @@ export class CircuitPanel implements vscode.Disposable {
           const tr = this.service.lastTrace;
           if (this.scope) this.postScopedTrace();
           else if (tr) this.post({ type: 'trace', trace: tr.trace, notes: tr.notes });
+          if (this.changeBase) void this.postChanges();
         } else await this.refresh('initial');
         this.postEditorDiagnostics();
         break;
       }
+      case 'changes':
+        // off: the view turned it off itself (perhaps for a what-if of its own), nothing to send back
+        if (m.off) this.changeBase = undefined;
+        else await this.showChanges(m.pick || !this.changeBase);
+        break;
       case 'verify':
         await this.verify();
         break;
