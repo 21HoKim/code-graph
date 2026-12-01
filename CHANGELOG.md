@@ -14,6 +14,12 @@
   - Reached, with the wires back to the change: cut (an unchanged caller of something removed or re-signed, its wire cut), at risk (above a cut), may behave differently (above changed code); the entry points reached
   - What if it were removed: from a function's or class's details, nothing changed on disk
   - Kept up to date on every save while it is on
+- Heat: where a run's time went (toolbar **♨ Heat** after a run)
+  - Every call timed by both runtimes, the tracer's own cost taken out — what it times of itself, and per call what it does not, calibrated on the machine at the end of each run; calls still running when a run is stopped count up to then
+  - Blocks glow by their share of the run without the tracer, at fixed levels (1%, 3%, 10%, 25%, 50%), not relative to the hottest function; containers show the share of the code inside them
+  - Self, total or CPU time; time spent mostly waiting (I/O, locks, queues, sleeping) drawn blue, CPU and waiting along a hot block's top edge (CPU per call in Python, sampled every 5 ms per thread in C/C++ on Linux)
+  - Heat panel: the hottest functions, where each thread's time goes, the hottest files, how it was measured; a block's details: its time, who calls it and what it calls, most time first
+  - Command line: the hottest functions after `trace`, the full profile in the JSON
 
 ### Fixed
 - Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)

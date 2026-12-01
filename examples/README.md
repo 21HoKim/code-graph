@@ -28,6 +28,7 @@ Each language has the same feature folders, so the same thing can be compared ac
 | `<lang>/features/trace` | **Run & Trace**: thread lanes, values, an object shared by threads, wires only the run reveals | compiler / Python |
 | `<lang>/features/failures` | a crash or an uncaught exception: the function turns red, with every thread's stack | compiler / Python |
 | `<lang>/features/live` | runs until **■ Stop**: the live view, live swimlanes, following one thread | compiler / Python |
+| `<lang>/features/heat` | **♨ Heat** after a run: where the time went — computing, waiting, called often but cheap | compiler / Python |
 | `<lang>/features/problems` | broken on purpose: compile errors, what depends on them, code that gets no current | compiler / Python |
 
 ## Programs — a few hundred lines that look like real code

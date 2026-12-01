@@ -15,7 +15,8 @@ values.
    double-click it to open it; `1`–`5` change the level, `/` searches.
 3. **▶ Run & Trace**: CodeGraph builds the program and runs it. While it runs, every thread lights up the blocks it
    is in and calls flow along the wires, live. When it ends (or you press **■ Stop**) the run is replayed with the
-   values on the wires, and a crash shows where each thread was.
+   values on the wires, and a crash shows where each thread was. **♨ Heat** then shows where the time went: the
+   functions taking a large share of the run glow, those mostly waiting in blue.
 4. **Run & Trace with Docker Compose**: for programs that only work together with their peers. Every container
    ends up on one timeline.
 

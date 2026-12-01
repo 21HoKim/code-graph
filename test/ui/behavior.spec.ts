@@ -229,6 +229,32 @@ test.describe('live run of several containers', () => {
   });
 });
 
+test('heat: where the run’s time went, on the circuit and in a panel', async ({ page }) => {
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await page.click('[data-role=heat]');
+  await expect(page.locator('[data-role=heat]')).toHaveClass(/\bon\b/);
+  await expect(page.locator('svg.heat')).toHaveCount(1);
+  await expect(page.locator('svg .n.ht'), 'blocks glow by their share of the run').not.toHaveCount(0);
+  await expect(page.locator('.details')).toContainText('Where the time went');
+  await expect(page.locator('.details .hrow').first()).toContainText('%');
+  await expect(page.locator('.legend')).toContainText('share of the run');
+  // the queue the sending threads wait in is not burning the CPU: drawn as waiting
+  await expect(block(page, 'pop')).toHaveClass(/\bhwait\b/);
+  // total time: wires carry the time of the calls they stand for
+  await page.click('.details [data-metric=total]');
+  await expect(page.locator('svg .e.hw'), 'wires carry time').not.toHaveCount(0);
+  // a block's details: its time, and who made it spend it
+  await block(page, 'pop').click();
+  await expect(page.locator('.details')).toContainText('Called by, most time first');
+  // the button brings the panel back, then turns heat off
+  await page.click('[data-role=heat]');
+  await expect(page.locator('.details')).toContainText('Where the time went');
+  await page.click('[data-role=heat]');
+  await expect(page.locator('svg .n.ht')).toHaveCount(0);
+  await expect(page.locator('[data-role=heat]')).not.toHaveClass(/\bon\b/);
+});
+
 test('change impact: what if a function were removed, and back', async ({ page }) => {
   const fn = page.locator('[data-level="function"]');
   if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());

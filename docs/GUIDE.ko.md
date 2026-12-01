@@ -136,6 +136,22 @@
 | --- | --- |
 | ![rx·tx 스레드가 자기 블록을 밝히고 값이 전선을 탐](images/trace-cpp.png) | ![producer, consumer, main을 거치는 링 버퍼](images/data-trail.png) |
 
+## 발열
+
+- **실행 시간이 어디에 쓰였는지 추측이 아닌 측정으로**: 실행 뒤 도구 모음 **♨ 발열**
+  - 모든 호출의 시간 측정, 추적기 비용 제외: 추적기가 스스로 잰 시간과, 그 밖에 호출마다 드는 비용(실행이 끝날 때 그 컴퓨터에서 측정)
+  - 끝날 때까지 실행 중이던 호출(■ 중지나 시간 제한으로 멈춘 서버): 그 시점까지 계산
+- **실행 시간 대비 비율, 고정 단계**: 블록이 실행 시간 중 차지한 비율만큼 달아오름 — 1%, 3%, 10%, 25%, 50% 이상, 1% 미만은 표시 없음
+  - 추적기를 뺀 실행 시간 기준: 추적은 프로그램을 느리게 함(C보다 Python이 훨씬 더), 그래서 실행 시간에서도 그 비용 제외
+  - 가장 뜨거운 함수 대비가 아닌 고정 비율: 같은 색은 어느 실행에서나 같은 비율, 병목이 없는 실행은 발열 없음
+  - 스레드는 동시에 실행: 비율의 합이 100% 초과 가능(한 큐에서 기다리는 스레드 4개: 최대 400%)
+- **측정 기준**: **자기 시간**(기본, 부른 함수를 뺀 함수 자체의 시간 — 시간이 실제로 쓰이는 곳), **누적 시간**(부른 함수까지 포함한 호출 전체 — 이 함수를 부르는 비용, 이때 전선은 그 호출들의 시간), **CPU**
+- **계산 중인지 기다리는 중인지**: 블록 위쪽 가장자리에 자기 시간 중 CPU 시간(진한 부분: CPU, 옅은 부분: 대기), 자기 시간 대부분이 대기(입출력, 락, 큐, sleep, Python GIL)인 블록은 빨강이 아닌 파랑
+  - CPU 시간: Python은 호출마다, C/C++는 스레드마다 5 ms 간격으로 읽음(Linux)
+- **발열 패널**: 가장 뜨거운 함수(비율, 시간, 호출 수, 호출당 시간, CPU·대기), **시간이 흘러가는 길**(각 스레드 시작점에서 시간이 가장 많이 드는 호출을 따라 그 시간을 실제로 쓰는 함수까지), 가장 뜨거운 파일, 측정 방식
+- **블록 상세**: 자기 시간·누적 시간, CPU·대기, 호출 수, 가장 긴 호출, 이 함수를 부르는 곳과 이 함수가 부르는 함수(시간 많은 순)
+- **컨테이너**: 안에 든 코드의 비율을 제목 줄에 표시(`♨ 42%`)
+
 ## Docker Compose
 
 - **Docker Compose로 실행 & 추적**: 워크스페이스 Compose 프로젝트를 이미지·네트워크·고정 주소·헬스체크 그대로 실행
@@ -256,9 +272,10 @@ node dist/cli.js trace path/to/project --target node-b -o run.json   # makefile�
 node dist/cli.js trace path/to/project --compose [파일…] [--profile P] [--service S] -o run.json
 node dist/cli.js impact path/to/project --base main --merge-base -o impact.json   # 브랜치의 변경 영향
 # src/main.cpp · main(): exit 0 · 6 threads · 1657 calls · 15 shared objects · 1008 ms traced
+# hot (self time, share of the run): net::PacketQueue::pop 390%, mostly waiting · …
 ```
 
-- `trace`: 확장과 같은 `<프로젝트>/.codegraph.json` 사용, 명령줄 옵션 우선
+- `trace`: 확장과 같은 `<프로젝트>/.codegraph.json` 사용, 명령줄 옵션 우선, 요약 뒤에 가장 뜨거운 함수, 전체 프로파일은 JSON의 `prof`
 - `impact`: git 작업 트리에서 `--base`(기본 HEAD) 대비 변경과 닿는 곳 요약, `--merge-base`는 그 브랜치에서 갈라진 지점과 비교, `-o`는 JSON
 
 ## 제한 사항
@@ -272,7 +289,8 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
   - makefile이 컴파일러를 전체 경로(`/usr/bin/g++`)로 부르면 래퍼 우회(`compose.build`에 `make CXX=g++ …`)
   - 워크스페이스 밖 빌드 컨텍스트의 이미지: 재빌드 대상 아님
 - **식별자 = 주소**: Python·C 할당기가 해제된 객체의 주소를 재사용하면 긴 경로에서 두 객체 혼동 가능
-- **추적 비용**: 워크스페이스 Python 호출마다 약 1µs, C/C++는 그보다 적은 비용, `run.maxEvents` 초과 시 호출 횟수만 기록
+- **추적 비용**: 워크스페이스 Python 호출마다 약 1µs, C/C++는 그보다 적은 비용, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록
+- **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
 
 - 기여: 언제든 환영, [CONTRIBUTING.md](../CONTRIBUTING.md) 참고
 - 라이선스: MIT © 김호 (21HoKim), 서드파티 구성 요소는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

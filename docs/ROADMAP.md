@@ -29,7 +29,7 @@
   - Shown on the blocks that made them
   - Traced libraries chosen in `.codegraph.json`
 - **Follow a value**: one value (a request id, a key) tracked through every function and thread it passes, as a fingerprint rather than the value itself
-- **Hot spots and data volume**: time per block as heat, bytes per wire as thickness
+- **Data volume**: bytes per wire as thickness; memory per block as heat
 - **Locks and waiting**: mutex, lock, condition and queue waits, contention between threads
 - **Attach without rebuilding** (Linux uprobes) and **coverage** of the lines that ran
 

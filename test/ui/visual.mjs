@@ -50,6 +50,14 @@ export const SCENARIOS = [
       await p.click('.details [data-act=whatif]');
     },
   },
+  {
+    name: 'cpp-heat',
+    sample: SAMPLE.cpp,
+    run: async (p) => {
+      await level(p, 'function');
+      await p.click('[data-role=heat]');
+    },
+  },
   { name: 'python-start', sample: SAMPLE.python },
   { name: 'c-start', sample: SAMPLE.c },
   { name: 'broken-cpp', sample: SAMPLE.brokenCpp },
