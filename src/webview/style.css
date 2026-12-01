@@ -539,14 +539,21 @@ body.vscode-high-contrast-light .tl-head select { color-scheme: light; }
 .pb-card[data-state='stop'] .pb-dot { background: var(--cc-affected); }
 .pb-open { border: 0; background: none; color: var(--cc-muted); cursor: pointer; padding: 0 2px; font: inherit; }
 .pb-open:hover { color: var(--cc-fg); }
-.pb-status { color: var(--cc-muted); }
+/* one line per row, as high with any text as with none: live numbers never resize a card */
+.pb-row { display: flex; align-items: baseline; gap: 6px; }
+.pb-row, .pb-nums, .pb-pid { height: 14px; line-height: 14px; }
+.pb-status, .pb-nums, .pb-pid { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pb-status { flex: 1; color: var(--cc-muted); }
 .pb-card[data-state='bad'] .pb-status { color: var(--cc-broken); }
-.pb-nums, .pb-pid { color: var(--cc-muted); font-size: 10.5px; }
+.pb-rate { flex: none; }
+.pb-nums, .pb-pid, .pb-rate { color: var(--cc-muted); font-size: 10.5px; }
 .pb-spark { display: block; width: 100%; height: 16px; margin: 3px 0 2px; }
 .pb-spark .area { fill: color-mix(in srgb, var(--cc-call) 22%, transparent); }
 .pb-spark .line { fill: none; stroke: var(--cc-call); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
-.pb-threads { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
-.pb-threads i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
+.pb-threads { display: flex; gap: 3px; align-items: center; height: 11px; }
+.pb-dots { display: flex; gap: 3px; min-width: 0; overflow: hidden; }
+.pb-more { flex: none; color: var(--cc-muted); font-size: 10px; line-height: 11px; }
+.pb-threads i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; flex: none; }
 @media (prefers-reduced-motion: reduce) { .pb-card { transition: none; } }
 /* horizontal scrollbar under the lanes, in the editor's scrollbar colours; keeps its height when hidden */
 .tl-hbar { position: relative; height: 10px; margin: 0 8px 2px 0; cursor: default; }

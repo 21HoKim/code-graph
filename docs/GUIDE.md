@@ -126,7 +126,7 @@
   - One trace per traced process, merged on one clock, each container's threads as lanes
   - Workspace untouched: everything built from a traced copy, project taken down at the end
 - **Container cards**: one card per container on the right of the circuit, live and in the replay, when there are several
-  - Contents: running or how it ended, threads, calls (calls per second live), activity line
+  - Contents: running or how it ended, calls per second over the last second (live), calls and threads, activity line
   - Click: only that container (others' code dimmed, only its threads in the lanes)
   - Ctrl (⌘) + click: add or remove / click the only one shown: all again
   - ⧉: own view, also while live
