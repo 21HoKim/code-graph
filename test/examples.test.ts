@@ -71,6 +71,31 @@ async function run(dir: string): Promise<{ tr: RunTrace; g: CodeGraph }> {
   return { tr: r.trace!, g };
 }
 
+/**
+ * The heat example: `checksum` computes for about half the run, `readInput` and the log writer wait, `normalize` is
+ * called very often and stays cool, and the time from `main` goes to `checksum`.
+ */
+async function checkHeat(lang: string, names: { read: string; writer: string }, coolUnder: number): Promise<void> {
+  const { buildHeat, hotPaths, ranking } = await import('../src/core/heat');
+  const { tr } = await run(ex(lang, 'heat'));
+  const h = buildHeat(tr)!;
+  const fn = (name: string) => {
+    const f = h.fns.find((x) => (tr.fns[x.fn]?.name ?? '').split(/::|\./).pop() === name);
+    assert.ok(f, name);
+    return f;
+  };
+  const share = (name: string) => fn(name).self / h.span;
+  const checksum = fn('checksum');
+  assert.ok(checksum.cpu > checksum.self * 0.6, `checksum computes: CPU ${checksum.cpu} of ${checksum.self}`);
+  assert.ok(share('checksum') > 0.2, `checksum: ${share('checksum')} of the run`);
+  for (const w of [names.read, names.writer]) assert.ok(fn(w).cpu < fn(w).self * 0.3, `${w} waits: CPU ${fn(w).cpu} of ${fn(w).self}`);
+  assert.ok(share('normalize') < coolUnder, `normalize stays cool: ${share('normalize')} of the run`);
+  assert.equal((tr.fns[ranking(h, 'cpu')[0].fn]?.name ?? '').split(/::|\./).pop(), 'checksum');
+  // Python's path starts in the module's own code, then main
+  const paths = hotPaths(h, 4).map((p) => p.map((s) => (tr.fns[s.fn]?.name ?? '').split(/::|\./).pop()).join(' → '));
+  assert.ok(paths.some((p) => p.includes('main → checksum')), paths.join(' | '));
+}
+
 /** Wires only the run revealed (what the view adds with `augmentGraph`). */
 async function runtimeWires(g: CodeGraph, tr: RunTrace): Promise<string[]> {
   const { augmentGraph } = await import('../src/webview/traceview');
@@ -116,6 +141,8 @@ describe('examples: C', () => {
     has(g, 'call', 'sensor_read', 'calibrate');
     has(g, 'call', 'calibrate', 'clamp');
   });
+
+  it('heat', { skip: !tc.cc || process.platform !== 'linux' }, () => checkHeat('c', { read: 'read_input', writer: 'log_writer' }, 0.01));
 
   it('trace and failures', { skip: !tc.cc }, async () => {
     const t = await run(ex('c', 'trace'));
@@ -172,6 +199,8 @@ describe('examples: C++', () => {
     assert.deepEqual(g.entities.find((e) => e.qname === 'visit')?.rets, [], "the lambda's and the local class's returns are their own");
   });
 
+  it('heat', { skip: !tc.cxx || process.platform !== 'linux' }, () => checkHeat('cpp', { read: 'readInput', writer: 'run' }, 0.01));
+
   it('trace and failures', { skip: !tc.cxx }, async () => {
     const t = await run(ex('cpp', 'trace'));
     assert.deepEqual(t.tr.threads.map((x) => x.name).sort(), ['consume', 'main', 'produce']);
@@ -224,6 +253,8 @@ describe('examples: Python', () => {
     has(g, 'call', 'main.outer.inner', 'main.pick');
     assert.deepEqual(g.entities.find((e) => e.qname === 'main.outer')?.rets, []);
   });
+
+  it('heat', { skip: !tc.python }, () => checkHeat('python', { read: 'read_input', writer: 'log_writer' }, 0.02));
 
   it('trace and failures', { skip: !tc.python }, async () => {
     const t = await run(ex('python', 'trace'));

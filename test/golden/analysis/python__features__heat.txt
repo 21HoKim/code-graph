@@ -1,0 +1,23 @@
+# examples/python/features/heat: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":18,"classes":0,"entities":6,"files":1,"functions":5,"relations":5,"resolvedCalls":5,"unresolvedCalls":13}
+
+[files] 1
+main.py python 52
+
+[entities] 6
+function main.checksum  in namespace main  {"def":{"endLine":19,"file":"main.py","line":13},"lang":"python","name":"checksum","params":[{"name":"block"}],"rets":[19],"sub":"function"}
+function main.log_writer  in namespace main  {"def":{"endLine":33,"file":"main.py","line":27},"flags":["threadEntry"],"lang":"python","name":"log_writer","params":[{"name":"lines"}],"rets":[32],"sub":"function"}
+function main.main  in namespace main  {"def":{"endLine":47,"file":"main.py","line":36},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.normalize  in namespace main  {"def":{"endLine":24,"file":"main.py","line":22},"lang":"python","name":"normalize","params":[{"name":"x"}],"rets":[24],"sub":"function"}
+function main.read_input  in namespace main  {"def":{"endLine":10,"file":"main.py","line":7},"lang":"python","name":"read_input","params":[],"rets":[10],"sub":"function"}
+namespace main  {"def":{"endLine":52,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+
+[relations] 5
+call  function main.main  ->  function main.checksum  {"conf":"exact","count":1,"sites":[{"args":["block"],"file":"main.py","line":41}]}
+call  function main.main  ->  function main.normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.py","line":44}]}
+call  function main.main  ->  function main.read_input  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":40}]}
+call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":51}]}
+spawn  function main.main  ->  function main.log_writer  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":38}],"via":"threading.Thread"}
