@@ -7,6 +7,14 @@
 
 ## Unreleased
 
+### Added
+- Change impact: what a change reaches before anything runs (toolbar **Δ Changes**, `CodeGraph: Change Impact`, `node dist/cli.js impact`)
+  - The code as saved compared with a git version, function by function: uncommitted changes, this branch since it left main, or any branch, tag or commit
+  - Changed: rewritten, new parameters or return type, new, removed; class members; a module's or a C/C++ file's code outside its functions — not comments, layout or docstrings
+  - Reached, with the wires back to the change: cut (an unchanged caller of something removed or re-signed, its wire cut), at risk (above a cut), may behave differently (above changed code); the entry points reached
+  - What if it were removed: from a function's or class's details, nothing changed on disk
+  - Kept up to date on every save while it is on
+
 ### Fixed
 - Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)
   - One line per row; a number too long for the card: in full in its tooltip

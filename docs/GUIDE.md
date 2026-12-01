@@ -81,6 +81,22 @@
   - Wire into a break: cut
 - **Problems panel**: each error with its line, the number of affected blocks, the path to the break for an orange block
 
+## Change impact
+
+- **What a change reaches, before you run it**: the code as saved, compared with a git version, function by function
+  - Against: **uncommitted changes** (HEAD), **this branch against main** (from where it left main: what a pull request into it changes), or any branch, tag or commit
+  - Toolbar **Δ Changes** or `CodeGraph: Change Impact`; updated on every save while it is on
+- **What changed** (pink, `Δ`): a function rewritten, with new parameters or return type (`Δ ( )`), new (`Δ +`), removed; a class's members; a Python module's or a C/C++ file's code outside its functions (macros, globals, constants)
+  - Not a change: comments, layout, a Python docstring, a function moved to another file unchanged
+- **What it reaches**, with the number of wires back to the change (`+2`)
+  - **Cut** (red, `✂`): an unchanged caller of something removed, or of a new signature, as it is written still → the wire into it cut; overrides of a removed or re-signed method too
+  - **At risk** (orange, `⚠`): everything depending on a cut block
+  - **May behave differently** (yellow, `~`): everything depending, directly or not, on changed code
+  - A caller changed along with the function: taken as adapted, not cut
+  - The rest of the circuit fades
+- **Changes panel**: the changes (with the signature before and after; for a removed function, who used it), then cut, at risk and may behave differently, nearest first, and the entry points reached (`main`, thread entry functions)
+- **What if it were removed**: **If removed…** in a function's or class's details → the same view as if it were gone, nothing changed on disk (a class goes with its methods)
+
 ## Run & Trace
 
 - **One click**: compile check → build (C/C++) → traced run → replay; build, link and runtime failures as red blocks
@@ -211,6 +227,7 @@
 | `CodeGraph: Open Circuit View` | workspace analyzed, view opened (compile check included) |
 | `CodeGraph: Show in Circuit View` | focus on the current file (explorer / editor context menu, status bar) |
 | `CodeGraph: Verify (compile check)` | check again now (toolbar **✓ Verify**) |
+| `CodeGraph: Change Impact` | what changed against a git version, and what it reaches (toolbar **Δ Changes**) |
 | `CodeGraph: Run & Trace` | build, run and replay (toolbar **▶ Run**) |
 | `CodeGraph: Run & Trace with Docker Compose` | the compose project with its services traced in their containers |
 | `CodeGraph: Open a View per Container` | containers of the current trace picked; one circuit each, side by side, playing together |
@@ -237,10 +254,12 @@ node dist/cli.js path/to/project --verify -o graph.json   # + compile check, exi
 node dist/cli.js trace path/to/project -o run.json -- --program --args
 node dist/cli.js trace path/to/project --target node-b -o run.json   # one of the makefile's programs
 node dist/cli.js trace path/to/project --compose [FILE…] [--profile P] [--service S] -o run.json
+node dist/cli.js impact path/to/project --base main --merge-base -o impact.json   # change impact of a branch
 # src/main.cpp · main(): exit 0 · 6 threads · 1657 calls · 15 shared objects · 1008 ms traced
 ```
 
 - `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence
+- `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
 
 ## Limitations
 
