@@ -129,7 +129,21 @@ export class AnalysisSession {
   }
 
   link(): CodeGraph {
-    const facts = [...this.cache.values()].map((c) => c.facts);
+    return link(this.facts(), { root: path.basename(this.root), includePaths: this.includePaths });
+  }
+
+  /** Facts of every file, as last analyzed. */
+  facts(): FileFacts[] {
+    return [...this.cache.values()].map((c) => c.facts);
+  }
+
+  /**
+   * The workspace linked with some files as they are in another version (a git commit): `replace` maps a path to
+   * its facts there, or to null when the file does not exist there. Paths only in `replace` are added.
+   */
+  linkWith(replace: ReadonlyMap<string, FileFacts | null>): CodeGraph {
+    const facts = [...this.cache.entries()].filter(([rel]) => !replace.has(rel)).map(([, c]) => c.facts);
+    for (const f of replace.values()) if (f) facts.push(f);
     return link(facts, { root: path.basename(this.root), includePaths: this.includePaths });
   }
 
