@@ -7,6 +7,12 @@
 
 ## Unreleased
 
+### Fixed
+- Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)
+  - One line per row; a number too long for the card: in full in its tooltip
+  - Calls per second over the last second instead of the last quarter second, on the state row
+  - Numbers row: calls first, then threads
+
 ## 0.6.0
 
 ### Added

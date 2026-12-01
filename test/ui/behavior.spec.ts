@@ -189,3 +189,42 @@ test.describe('replay timeline', () => {
     for (const [fg, bg] of colors) expect(fg, 'option text and background differ').not.toBe(bg);
   });
 });
+
+test.describe('live run of several containers', () => {
+  /** A live update of two containers: calls so far, calls in the last quarter second, threads running now. */
+  const update = (i: number, calls: number, recent: number, threads: number, pid?: number) => ({
+    elapsedMs: 250 * i,
+    threads: ['service-a', 'service-b'].flatMap((proc, k) =>
+      Array.from({ length: k ? 1 : threads }, (_, n) => ({ id: k * 100 + n + 1, name: `worker-${n}`, proc })),
+    ),
+    stacks: [],
+    edges: [],
+    hot: [],
+    calls: 2 * calls,
+    procs: [
+      { name: 'service-a', pid, calls, recent, threads },
+      { name: 'service-b', pid: 7, calls, recent: i % 2 ? recent : 0, threads: 1 },
+    ],
+  });
+
+  test('container cards keep their size while the numbers change', async ({ page }) => {
+    // bursts and pauses: counts from one digit to eight, threads coming and going, the pid known late
+    const steps = [
+      update(1, 3, 3, 1),
+      update(2, 9_870, 9_867, 2),
+      update(3, 9_870, 0, 30, 4242),
+      update(4, 1_234_567, 1_224_697, 3, 4242),
+      update(5, 98_765_432, 97_530_865, 12, 4242),
+      update(6, 98_765_432, 0, 1, 4242),
+    ];
+    const sizes: number[][] = [];
+    for (const u of steps) {
+      await page.evaluate((m) => window.postMessage({ type: 'live', update: m }, '*'), u);
+      await page.waitForFunction((n) => document.querySelectorAll('.procbar .pb-card').length === n, 2);
+      sizes.push(await page.locator('.procbar .pb-card').evaluateAll((cards) => cards.map((c) => Math.round(c.getBoundingClientRect().height))));
+    }
+    for (const s of sizes) expect(s, `card heights over the updates: ${JSON.stringify(sizes)}`).toEqual(sizes[0]);
+    // the call count is the number kept in view; the rest of the row is in its tooltip
+    await expect(page.locator('.procbar .pb-card').first().locator('.pb-nums')).toHaveAttribute('title', /98,765,432/);
+  });
+});

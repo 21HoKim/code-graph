@@ -128,6 +128,8 @@ const DEFAULT_STATE: UIState = {
 
 /** Threads listed in the legend; the rest are counted ("+3 more"). */
 const LEGEND_THREADS = 8;
+/** A container card's calls per second: over this much of the run. */
+const RATE_WINDOW_MS = 1000;
 
 const KIND_ICON: Record<RelationKind, string> = { call: '→', spawn: '⚡', instantiate: '✚', inherit: '△', include: '#', import: '⇣' };
 
@@ -297,6 +299,8 @@ class App {
   private liveSoloPath = new Set<string>();
   private lastLive?: LiveUpdate;
   private liveSpark = new Map<string, number[]>();
+  /** Per container: elapsed time and calls of the updates within the last second (its calls per second). */
+  private liveRate = new Map<string, { t: number; calls: number }[]>();
   /** Live, with a container or thread chosen: what it lit so far, kept lit while the rest is dimmed. */
   private liveLit = { nodes: new Set<string>(), edges: new Set<string>() };
   /** Hover previews of source lines from the host, by `file:line:count`; the one the tooltip waits for. */
@@ -2026,6 +2030,14 @@ class App {
       spark.push(p.recent);
       if (spark.length > 40) spark.shift();
       this.liveSpark.set(p.name, spark);
+      // calls per second over the last second: one update's count (a quarter of a second) swings from 0 to
+      // hundreds with every burst, the sparkline already shows those swings
+      const seen = this.liveRate.get(p.name) ?? [];
+      seen.push({ t: u.elapsedMs, calls: p.calls });
+      while (seen.length > 2 && u.elapsedMs - seen[1].t >= RATE_WINDOW_MS) seen.shift();
+      this.liveRate.set(p.name, seen);
+      const since = seen[0];
+      const rate = u.elapsedMs > since.t ? ((p.calls - since.calls) * 1000) / (u.elapsedMs - since.t) : p.recent / dt;
       return {
         name: p.name,
         state: p.ended ? 'ok' : 'run',
@@ -2033,7 +2045,7 @@ class App {
         pid: p.pid,
         threads: p.threads,
         calls: p.calls,
-        rate: p.ended ? 0 : p.recent / dt,
+        rate: p.ended ? 0 : rate,
         spark,
         colors: u.threads.filter((x) => x.proc === p.name).map((x) => threadColor(x.id)),
       };
@@ -2050,6 +2062,7 @@ class App {
     this.liveLit = { nodes: new Set(), edges: new Set() };
     this.lastLive = undefined;
     this.liveSpark.clear();
+    this.liveRate.clear();
     this.procThreads = null;
     this.dropProcBar();
     this.live = [];

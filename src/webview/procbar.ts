@@ -94,14 +94,19 @@ export class ProcBar {
       }
       this.list.append(el); // keeps the order of `cards`
       el.dataset.state = c.state;
-      el.querySelector<HTMLElement>('.pb-status')!.textContent = c.status;
-      el.querySelector<HTMLElement>('.pb-pid')!.textContent = c.pid !== undefined ? `pid ${c.pid}` : '';
-      const nums = t('procNums', { th: c.threads, n: c.calls.toLocaleString() }) + (c.rate !== undefined ? ` · ${t('perSecond', { n: Math.round(c.rate).toLocaleString() })}` : '');
-      el.querySelector<HTMLElement>('.pb-nums')!.textContent = nums;
-      el.querySelector<HTMLElement>('.pb-threads')!.innerHTML = c.colors
-        .slice(0, 12)
-        .map((col) => `<i style="background:${col}"></i>`)
-        .join('') + (c.colors.length > 12 ? `<span>+${c.colors.length - 12}</span>` : '');
+      // every row is one line whatever its text: live numbers change four times a second, and a row that
+      // wrapped only for some of them made the card (and every card below it) grow and shrink
+      setText(el.querySelector<HTMLElement>('.pb-status')!, c.status);
+      setText(el.querySelector<HTMLElement>('.pb-rate')!, c.rate !== undefined ? t('perSecond', { n: Math.round(c.rate).toLocaleString() }) : '');
+      setText(el.querySelector<HTMLElement>('.pb-nums')!, t('procNums', { th: c.threads, n: c.calls.toLocaleString() }));
+      setText(el.querySelector<HTMLElement>('.pb-pid')!, c.pid !== undefined ? `pid ${c.pid}` : '');
+      const dots = el.querySelector<HTMLElement>('.pb-threads')!;
+      dots.innerHTML =
+        `<span class="pb-dots">${c.colors
+          .slice(0, MAX_DOTS)
+          .map((col) => `<i style="background:${col}"></i>`)
+          .join('')}</span>` + (c.colors.length > MAX_DOTS ? `<span class="pb-more">+${c.colors.length - MAX_DOTS}</span>` : '');
+      dots.title = t('procThreads', { n: c.colors.length });
       el.querySelector('.pb-spark')!.innerHTML = sparkPath(c.spark);
     }
     // a container that is gone is no longer selected
@@ -117,7 +122,7 @@ export class ProcBar {
     el.innerHTML =
       `<div class="pb-top"><span class="pb-dot"></span><b class="pb-name"></b>` +
       (this.host.onOpen ? `<button class="pb-open" title="${esc(t('splitOne'))}">⧉</button>` : '') +
-      `</div><div class="pb-status"></div><div class="pb-nums mono"></div>` +
+      `</div><div class="pb-row"><span class="pb-status"></span><span class="pb-rate mono"></span></div><div class="pb-nums mono"></div>` +
       `<svg class="pb-spark" viewBox="0 0 100 16" preserveAspectRatio="none"></svg><div class="pb-threads"></div><div class="pb-pid mono"></div>`;
     el.querySelector<HTMLElement>('.pb-name')!.textContent = name;
     el.title = t('procCardHint');
@@ -146,6 +151,15 @@ export class ProcBar {
       el.classList.toggle('dim', this.sel.size > 0 && !this.sel.has(name));
     }
   }
+}
+
+/** Thread colours shown on a card; the rest as +N (one row in every card width). */
+const MAX_DOTS = 10;
+
+/** Text of a one-line row, the whole of it as the tooltip when the row is too narrow for it. */
+function setText(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+  el.title = text;
 }
 
 /** A filled sparkline in a 100 × 16 box. */
