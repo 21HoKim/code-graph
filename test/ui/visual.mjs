@@ -41,6 +41,15 @@ export const SCENARIOS = [
       await p.mouse.click(box.x + box.width * 0.5, box.y + box.height - 6);
     },
   },
+  {
+    name: 'cpp-what-if-removed',
+    sample: SAMPLE.cpp,
+    run: async (p) => {
+      await level(p, 'function');
+      await block(p, 'route').click();
+      await p.click('.details [data-act=whatif]');
+    },
+  },
   { name: 'python-start', sample: SAMPLE.python },
   { name: 'c-start', sample: SAMPLE.c },
   { name: 'broken-cpp', sample: SAMPLE.brokenCpp },

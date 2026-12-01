@@ -1,4 +1,14 @@
 const en = {
+  changes: 'Changes', changesHint: 'What changed since a git version, and everything it reaches', changesAgainst: 'against {base}',
+  whatIfLabel: 'if {name} were removed', whatIfRemoved: 'If removed…', whatIfHint: 'Everything using this block today, as if it were gone (nothing changes on disk)',
+  changedN: '{n} changed', cutN: '{n} cut', riskN: '{n} at risk', behaviorN: '{n} may behave differently', changedList: 'Changed',
+  lvCut: 'Cut: no longer fits', lvRisk: 'At risk', lvBehavior: 'May behave differently',
+  cutText: 'Calls something removed, or with its old parameters or return type', riskText: 'Depends on a block that no longer fits',
+  behaviorText: 'Depends on changed code: may behave differently now',
+  chgBody: 'rewritten', chgSignature: 'new signature', chgAdded: 'new', chgRemoved: 'removed', usedBy: 'used by {names}',
+  entriesReached: 'Entry points reached', reachesN: 'reaches {n} blocks', compareWith: 'Compare with…', hideChanges: 'Hide',
+  noChanges: 'No change to C, C++ or Python code against {base}', changesError: 'Change impact: {msg}', wayBack: 'Way back to the change',
+  lgChanged: 'changed', lgCut: 'cut: no longer fits', lgRisk: 'at risk', lgBehavior: 'may behave differently',
   dir: 'Folder', file: 'File', namespace: 'Namespace', class: 'Class', function: 'Function', package: 'Package', module: 'Module',
   files: 'Files', symbols: 'Symbols', circuit: 'Circuit', network: 'Network',
   search: 'Search symbols…  (/)', fit: 'Fit', reanalyze: 'Re-analyze', edges: 'Wires',
@@ -47,6 +57,16 @@ const en = {
 export type Strings = typeof en;
 
 const ko: Strings = {
+  changes: '변경 영향', changesHint: 'git 버전 이후 바뀐 코드와 그것이 닿는 모든 곳', changesAgainst: '{base} 기준',
+  whatIfLabel: '{name} 삭제 시', whatIfRemoved: '지운다면…', whatIfHint: '이 블록이 없다고 치고 지금 이것을 쓰는 곳을 모두 보여 줘요(파일은 그대로)',
+  changedN: '변경 {n}', cutN: '끊김 {n}', riskN: '위험 {n}', behaviorN: '동작 변경 가능 {n}', changedList: '바뀐 코드',
+  lvCut: '끊김: 더는 맞지 않음', lvRisk: '위험', lvBehavior: '동작 변경 가능',
+  cutText: '지워진 것을 부르거나, 바뀌기 전의 매개변수·반환 타입으로 부르는 곳', riskText: '더는 맞지 않는 블록에 기대는 곳',
+  behaviorText: '바뀐 코드에 기대는 곳: 이제 동작이 달라질 수 있음',
+  chgBody: '내용 변경', chgSignature: '시그니처 변경', chgAdded: '새 코드', chgRemoved: '삭제', usedBy: '사용처: {names}',
+  entriesReached: '닿는 진입점', reachesN: '닿는 블록 {n}개', compareWith: '비교 기준…', hideChanges: '끄기',
+  noChanges: '{base} 기준으로 바뀐 C·C++·Python 코드 없음', changesError: '변경 영향: {msg}', wayBack: '변경까지의 경로',
+  lgChanged: '바뀐 코드', lgCut: '끊김: 더는 맞지 않음', lgRisk: '위험', lgBehavior: '동작 변경 가능',
   dir: '폴더', file: '파일', namespace: '네임스페이스', class: '클래스', function: '함수', package: '패키지', module: '모듈',
   files: '파일 기준', symbols: '심볼 기준', circuit: '회로', network: '네트워크',
   search: '심볼 검색…  (/)', fit: '맞춤', reanalyze: '다시 분석', edges: '전선',

@@ -5,6 +5,7 @@
 import ELK from 'elkjs/lib/elk-api.js';
 import './style.css';
 import { attachDiagnostics, computeHealth, impactPath, type Health } from '../core/health';
+import { computeImpact, impactChain, impactCounts, whatIfRemoved, type ChangeSet, type Impact, type ImpactLevel } from '../core/impact';
 import type { CodeGraph, Confidence, Diagnostic, Entity, Relation, RelationKind } from '../core/model';
 import type { CodeAsk, CodeSnip, DiagSet, HostMessage, VerifyInfo, ViewSettings, WebviewMessage } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode, type FlowPalette } from './flow';
@@ -29,7 +30,7 @@ import {
   type ViewKind,
   type ViewTree,
 } from './projection';
-import { buildOverlay, type Overlay } from './overlay';
+import { buildImpactOverlay, buildOverlay, type Overlay } from './overlay';
 import { Renderer, esc } from './render';
 import { Timeline } from './timeline';
 import { LiveLanes } from './livelanes';
@@ -269,6 +270,11 @@ class App {
   private diagSets = new Map<DiagSet, { diags: Diagnostic[]; info?: VerifyInfo }>();
   private health?: Health;
   private overlay?: Overlay;
+  /** Change impact: what changed (against a git version, or "what if this were removed") and what it reaches. */
+  private changes?: ChangeSet;
+  private impact?: Impact;
+  /** The block of a what-if, made again on every new graph. */
+  private whatIfId?: string;
   private task?: { task: string; state: string; message?: string; done?: number; total?: number };
   /** Graph as analysed; `graph` adds the calls only a run revealed. */
   private staticGraph?: CodeGraph;
@@ -424,6 +430,12 @@ class App {
       case 'showProblems':
         this.showProblems();
         break;
+      case 'changes':
+        // nothing from the host while the view shows a what-if of its own (its error aside)
+        if (!m.changes && !m.error && this.whatIfId) break;
+        this.whatIfId = undefined;
+        this.setChanges(m.changes, m.error);
+        break;
       case 'replay':
         this.followReplay(m.t, m.playing, m.speed);
         break;
@@ -486,6 +498,7 @@ class App {
     }
     this.rebuildTree();
     this.recomputeHealth();
+    this.recomputeImpact();
     if (!this.state.levelChosen && (first || reason === 'initial')) {
       this.state.level = settings.defaultLevel === 'auto' ? pickLevel(this.tree!, this.blockBudget()) : settings.defaultLevel;
     }
@@ -635,15 +648,60 @@ class App {
     this.health = computeHealth(this.graph, attachDiagnostics(this.graph, this.mergedDiagnostics()));
   }
 
+  /** Change impact on (a change set) or off (null), drawn at once; `error`: why the host has none. */
+  private setChanges(cs: ChangeSet | null, error?: string): void {
+    const was = this.changes;
+    const open = this.details.dataset.panel === 'changes' && !this.details.hidden;
+    this.changes = cs ?? undefined;
+    this.recomputeImpact();
+    this.redraw();
+    this.buildLegend();
+    this.updateToolbarState();
+    // the same comparison again after a save: the panel only follows if it is open
+    const fresh = !was || was.base !== cs?.base || was.label !== cs?.label || !!was.whatIf !== !!cs?.whatIf;
+    if (error) this.showNotice(t('changesError', { msg: error }), 7000);
+    else if (cs && !cs.changes.length && fresh) this.showNotice(t('noChanges', { base: cs.label }), 5000);
+    if (cs && (open || (fresh && cs.changes.length))) this.showChanges();
+    else if (!cs && open) this.select(null);
+  }
+
+  private recomputeImpact(): void {
+    if (this.graph && this.whatIfId) {
+      // a what-if follows the code: made again from today's graph, gone with its block
+      this.changes = this.graph.entities.some((e) => e.id === this.whatIfId) ? whatIfRemoved(this.graph, this.whatIfId) : undefined;
+      if (!this.changes) this.whatIfId = undefined;
+    }
+    this.impact = this.changes && this.graph ? computeImpact(this.graph, this.changes) : undefined;
+  }
+
+  /** "What if this were removed": everything using the block today, nothing changed on disk. */
+  private whatIf(id: string): void {
+    if (!this.graph) return;
+    // a comparison with git the host keeps up to date would come back on the next save: stop it
+    if (this.changes && !this.changes.whatIf && this.settings?.host !== false) api.postMessage({ type: 'changes', off: true });
+    this.whatIfId = id;
+    this.setChanges(whatIfRemoved(this.graph, id));
+  }
+
+  private clearChanges(): void {
+    if (this.changes && !this.changes.whatIf && this.settings?.host !== false) api.postMessage({ type: 'changes', off: true });
+    this.whatIfId = undefined;
+    this.setChanges(null);
+  }
+
   /** Draw the current layout (no ELK run): blocks, wires, overlay, flow. */
   private paint(): void {
     const proj = this.proj;
     const layout = this.layout;
     if (!proj || !layout || !this.graph) return;
     const s = this.state;
-    const had = !!this.overlay;
-    this.overlay = s.health && this.health && (this.health.broken.size || this.health.affected.size) ? buildOverlay(proj, this.graph, this.health) : undefined;
-    if (had !== !!this.overlay) this.buildLegend();
+    const had = this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '';
+    this.overlay = this.impact
+      ? buildImpactOverlay(proj, this.impact)
+      : s.health && this.health && (this.health.broken.size || this.health.affected.size)
+        ? buildOverlay(proj, this.graph, this.health)
+        : undefined;
+    if (had !== (this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '')) this.buildLegend();
     this.rtmap = this.trace ? new RuntimeMap(this.trace, proj) : undefined;
     const rt = this.rtmap?.overlay;
     this.renderer.draw(proj, layout, s.style, this.dir, this.measure, this.counts, this.overlay, (e) => this.wireClass(e), rt);
@@ -811,6 +869,9 @@ class App {
     const healthBtn = h('button', { class: 'btn health', 'data-role': 'health', hidden: '' });
     healthBtn.onclick = () => this.showProblems();
     tb.append(healthBtn);
+    const changesBtn = h('button', { class: 'btn changes', 'data-role': 'changes', title: t('changesHint') });
+    changesBtn.onclick = () => (this.changes ? this.showChanges() : api.postMessage({ type: 'changes' }));
+    tb.append(changesBtn);
     tb.append(h('span', { class: 'spacer' }));
     if (this.trace) {
       const tr = this.trace.tr;
@@ -884,6 +945,15 @@ class App {
       if (vb) vb.disabled = !!this.task || this.settings?.trusted === false;
       const rb = this.toolbar.querySelector<HTMLButtonElement>('[data-role=run]');
       if (rb) rb.disabled = !!this.task || this.settings?.trusted === false;
+    }
+    const cb = this.toolbar.querySelector<HTMLButtonElement>('[data-role=changes]');
+    if (cb) {
+      const n = this.impact ? impactCounts(this.impact) : undefined;
+      cb.hidden = this.settings?.host === false && !this.changes;
+      cb.classList.toggle('on', !!this.changes);
+      cb.textContent = n
+        ? `Δ ${n.changed}` + (n.cut ? `  ✂ ${n.cut}` : '') + (n.risk ? `  ⚠ ${n.risk}` : '') + (n.behavior ? `  ~ ${n.behavior}` : '')
+        : `Δ ${t('changes')}`;
     }
     const chip = this.toolbar.querySelector<HTMLElement>('[data-role=focus]');
     if (chip) {
@@ -975,7 +1045,12 @@ class App {
             : '') +
           `<div class="lg-x"><span class="sw" style="background:var(--cc-muted);opacity:.35"></span>${esc(t('coldCode'))}</div>`
         : '') +
-      (this.overlay
+      (this.overlay?.impact
+        ? `<div class="lg-x"><span class="sw-b chg"></span>Δ ${esc(t('lgChanged'))}</div>` +
+          `<div class="lg-x"><span class="sw-b bad"></span>✂ ${esc(t('lgCut'))}</div>` +
+          `<div class="lg-x"><span class="sw-b warn"></span>⚠ ${esc(t('lgRisk'))}</div>` +
+          `<div class="lg-x"><span class="sw-b beh"></span>~ ${esc(t('lgBehavior'))}</div>`
+        : this.overlay
         ? `<div class="lg-x"><span class="sw-b bad"></span>✕ ${esc(t('legendBroken'))}</div>` +
           `<div class="lg-x"><span class="sw-b warn"></span>⚠ ${esc(t('legendAffected'))}</div>` +
           `<div class="lg-x"><span class="sw-b off"></span>○ ${esc(t('legendUnpowered'))}</div>`
@@ -1292,7 +1367,7 @@ class App {
 
   /** Problems section for a block: its errors, or the path to the break that affects it. */
   private problemsSection(n: PNode): string {
-    const st = this.overlay?.blocks.get(n.id);
+    const st = this.overlay?.impact ? undefined : this.overlay?.blocks.get(n.id);
     const h = this.health;
     if (!st || !h || !this.graph) return '';
     if (st.state === 'broken') {
@@ -1317,6 +1392,84 @@ class App {
       return `<h3 class="warn">⚠ ${esc(t('dependsOn'))}</h3><div class="sig">${chain}</div>`;
     }
     return `<h3>○ ${esc(t('legendUnpowered'))}</h3><div class="row q">${esc(t('unpoweredText'))}</div>`;
+  }
+
+  /** Change impact for a block: what changed in it, or the way back to the change that reaches it. */
+  private impactSection(n: PNode): string {
+    const st = this.overlay?.impact ? this.overlay.blocks.get(n.id) : undefined;
+    const imp = this.impact;
+    if (!st || !imp || !this.graph) return '';
+    const ids = this.idsUnder(n.id);
+    if (st.state === 'changed') {
+      const mine = [...ids].map((id) => imp.changed.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+      const reach = [...imp.reached.values()].filter((r) => ids.has(r.cause)).length;
+      return (
+        `<h3 class="chg">Δ ${esc(t('changedList'))}</h3><ul class="lst">${mine.map((c) => this.changeItem(c)).join('')}</ul>` +
+        (reach ? `<div class="row"><span class="flag chg">${esc(t('reachesN', { n: reach }))}</span></div>` : '')
+      );
+    }
+    const level = st.state as ImpactLevel;
+    const id = [...ids].find((x) => imp.reached.get(x)?.level === level && imp.reached.get(x)?.dist === st.dist);
+    if (!id) return '';
+    const chain = impactChain(imp, this.graph, id)
+      .map((p, i, all) => `<a data-entity="${esc(p.node)}" class="${i === all.length - 1 ? 'chg' : ''}">${esc(this.nameOf(p.node))}</a>` + (p.rel ? ` <span class="q">${esc(KIND_ICON[p.rel.kind])}</span> ` : i < all.length - 1 ? ' ← ' : ''))
+      .join('');
+    const cls = level === 'cut' ? 'bad' : level === 'risk' ? 'warn' : 'beh';
+    const head = level === 'cut' ? 'lvCut' : level === 'risk' ? 'lvRisk' : 'lvBehavior';
+    const text = level === 'cut' ? 'cutText' : level === 'risk' ? 'riskText' : 'behaviorText';
+    return `<h3 class="${cls}">${esc(t(head))}</h3><div class="row q">${esc(t(text))}</div><h3>${esc(t('wayBack'))}</h3><div class="sig">${chain}</div>`;
+  }
+
+  private changeItem(c: ChangeSet['changes'][number]): string {
+    const kind = { body: 'chgBody', signature: 'chgSignature', added: 'chgAdded', removed: 'chgRemoved' }[c.kind] as 'chgBody';
+    const known = this.entities.has(c.id) || (c.id.startsWith('f:') && !!this.tree?.fileNode.get(c.id));
+    const name = known ? `<a data-entity="${esc(c.id)}">${esc(this.nameOf(c.id))}</a>` : `<span>${esc(c.qname)}</span>`;
+    let more = esc(t(kind));
+    if (c.kind === 'signature' && c.before && c.after) more += `: <code>${esc(c.before)}</code> → <code>${esc(c.after)}</code>`;
+    if (c.kind === 'removed' && c.callers?.length) more += ' · ' + esc(t('usedBy', { names: c.callers.slice(0, 4).map((x) => this.nameOf(x)).join(', ') + (c.callers.length > 4 ? ' …' : '') }));
+    return `<li><span class="dot" style="background:var(--cc-changed)"></span>${name}<span class="args">${more}</span></li>`;
+  }
+
+  /** The change impact panel: what changed, what it reaches (cut, at risk, may behave differently), entry points. */
+  showChanges(): void {
+    const cs = this.changes;
+    const imp = this.impact;
+    if (!cs || !imp || !this.graph) return;
+    const n = impactCounts(imp);
+    let html = `<h2><span class="pill chg">Δ</span>${esc(t('changes'))}<button class="close">✕</button></h2>`;
+    html += `<div class="qn">${esc(cs.whatIf ? t('whatIfLabel', { name: cs.label }) : t('changesAgainst', { base: cs.label }))}</div>`;
+    html +=
+      `<div class="row"><span class="flag chg">${esc(t('changedN', { n: n.changed }))}</span>` +
+      (n.cut ? `<span class="flag bad">${esc(t('cutN', { n: n.cut }))}</span>` : '') +
+      (n.risk ? `<span class="flag warn">${esc(t('riskN', { n: n.risk }))}</span>` : '') +
+      (n.behavior ? `<span class="flag beh">${esc(t('behaviorN', { n: n.behavior }))}</span>` : '') +
+      '</div>';
+    if (imp.entries.length) html += `<h3>${esc(t('entriesReached'))}</h3><div class="row">${imp.entries.map((id) => `<a data-entity="${esc(id)}">${esc(this.nameOf(id))}</a>`).join(' · ')}</div>`;
+    html += `<h3 class="chg">Δ ${esc(t('changedList'))}</h3><ul class="lst">${cs.changes.slice(0, 60).map((c) => this.changeItem(c)).join('')}</ul>`;
+    // functions and classes first (files and modules are counted with them), nearest first
+    const order = (id: string) => (this.entities.get(id)?.kind === 'function' ? 0 : this.entities.has(id) ? 1 : 2);
+    for (const [level, head, text, color] of [
+      ['cut', 'lvCut', 'cutText', 'var(--cc-broken)'],
+      ['risk', 'lvRisk', 'riskText', 'var(--cc-affected)'],
+      ['behavior', 'lvBehavior', 'behaviorText', 'var(--cc-behavior)'],
+    ] as const) {
+      const list = [...imp.reached].filter(([, r]) => r.level === level).sort((a, b) => a[1].dist - b[1].dist || order(a[0]) - order(b[0]));
+      if (!list.length) continue;
+      html += `<h3 class="${level === 'cut' ? 'bad' : level === 'risk' ? 'warn' : 'beh'}">${esc(t(head))} (${list.length})</h3><div class="row q">${esc(t(text))}</div><ul class="lst">`;
+      for (const [id, r] of list.slice(0, 40))
+        html += `<li><span class="dot" style="background:${color}"></span><a data-entity="${esc(id)}">${esc(this.nameOf(id))}</a><span class="args">+${r.dist} · ${esc(this.nameOf(r.cause))}</span></li>`;
+      if (list.length > 40) html += `<li class="q">${esc(t('legendMore', { n: list.length - 40 }))}</li>`;
+      html += '</ul>';
+    }
+    html += '<div class="row">';
+    if (this.settings?.host !== false) html += `<button class="btn" data-act="rebase">${esc(t('compareWith'))}</button>`;
+    html += `<button class="btn" data-act="hide">${esc(t('hideChanges'))}</button></div>`;
+    this.details.innerHTML = html;
+    this.details.hidden = false;
+    this.details.querySelector<HTMLElement>('[data-act=rebase]')?.addEventListener('click', () => api.postMessage({ type: 'changes', pick: true }));
+    this.details.querySelector<HTMLElement>('[data-act=hide]')?.addEventListener('click', () => this.clearChanges());
+    this.wireDetails(null);
+    this.details.dataset.panel = 'changes';
   }
 
   /** Entity / file ids represented by a visible node (itself and everything collapsed into it). */
@@ -1403,12 +1556,14 @@ class App {
     }
     if (e?.kind === 'class') html += this.classSection(e, host ? asks : undefined);
     html += this.problemsSection(n);
+    html += this.impactSection(n);
     html += this.runtimeSection(n);
     if (n.internal) html += this.internalSection(n, host ? asks : undefined);
     html += '<div class="row">';
     if (tn.loc) html += `<button class="btn" data-act="open">${esc(t('openSource'))}</button>`;
     html += `<button class="btn" data-act="focus">${esc(t('focus'))}</button>`;
     if (tn.children.length) html += `<button class="btn" data-act="toggle">${esc(n.container ? t('collapse') : t('expand'))}</button>`;
+    if (e && (e.kind === 'function' || e.kind === 'class')) html += `<button class="btn" data-act="whatif" title="${esc(t('whatIfHint'))}">${esc(t('whatIfRemoved'))}</button>`;
     html += '</div>';
 
     if (e && !n.container && !tn.children.length && e.kind === 'function') {
@@ -1702,6 +1857,7 @@ class App {
 
   private wireDetails(nodeId: string | null, tn?: TNode): void {
     const d = this.details;
+    d.dataset.panel = '';
     d.querySelector('.close')?.addEventListener('click', () => this.select(null));
     for (const a of d.querySelectorAll<HTMLElement>('[data-open]')) a.onclick = () => this.openLoc(a.dataset.open!, Number(a.dataset.line));
     for (const a of d.querySelectorAll<HTMLElement>('[data-entity]')) {
@@ -1721,6 +1877,7 @@ class App {
       d.querySelector<HTMLElement>('[data-act=open]')?.addEventListener('click', () => tn.loc && this.openLoc(tn.loc.file, tn.loc.line));
       d.querySelector<HTMLElement>('[data-act=focus]')?.addEventListener('click', () => this.setFocus({ id: nodeId, hops: 1 }));
       d.querySelector<HTMLElement>('[data-act=toggle]')?.addEventListener('click', () => this.toggle(nodeId));
+      d.querySelector<HTMLElement>('[data-act=whatif]')?.addEventListener('click', () => tn.entity && this.whatIf(tn.entity.id));
     }
   }
 
