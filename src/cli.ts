@@ -15,6 +15,14 @@
  *              --target picks the program when the makefile / CMake builds the entry into several;
  *              --compose runs the directory's Compose project with every service whose code it reaches
  *              traced. <dir>/.codegraph.json is read as in VS Code; options given here win.
+ *
+ *   node dist/cli.js impact <dir> [--base REF] [--merge-base] [-o impact.json] [--quiet]
+ *
+ *              Change impact: what changed in the workspace (a git work tree) since REF (default HEAD: the
+ *              uncommitted changes), function by function, and every caller it reaches — cut (no longer fits a
+ *              new signature or a removed function), risk (above a cut) or behavior (may behave differently).
+ *              --merge-base compares with where the branch left REF (what a pull request into REF changes).
+ *              Prints a summary; -o writes the change set and the impact as JSON.
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -23,14 +31,17 @@ import { AnalysisSession, walk } from './core/analyze';
 import { ParsePool, defaultWorkerCount } from './core/pool';
 import { loadParsers } from './core/extract';
 import { readBuildTargets, targetsFor } from './core/buildinfo';
+import { readChanges } from './core/changes';
 import { findComposeFiles, runComposeTrace } from './core/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
+import { computeImpact, impactChain, impactCounts } from './core/impact';
 import { findEntries, runAndTrace, type RunResult } from './core/runner';
 import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify';
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === 'trace') return traceMain(argv.slice(1));
+  if (argv[0] === 'impact') return impactMain(argv.slice(1));
   let dir: string | undefined;
   let out: string | undefined;
   let workers: number | undefined;
@@ -238,6 +249,56 @@ async function traceMain(argv: string[]): Promise<void> {
   } else {
     process.exitCode = 2;
     if (r.output) console.error(r.output.slice(-4000));
+  }
+}
+
+async function impactMain(argv: string[]): Promise<void> {
+  let dir: string | undefined;
+  let out: string | undefined;
+  let base: string | undefined;
+  let mergeBase = false;
+  let quiet = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-o' || a === '--out') out = argv[++i];
+    else if (a === '--base') base = argv[++i];
+    else if (a === '--merge-base') mergeBase = true;
+    else if (a === '--quiet') quiet = true;
+    else if (a === '-h' || a === '--help') {
+      console.log('usage: code-graph impact <dir> [--base REF] [--merge-base] [-o impact.json] [--quiet]');
+      return;
+    } else dir = a;
+  }
+  if (!dir) throw new Error('missing <dir>');
+  const root = path.resolve(dir);
+  const pool = new ParsePool(path.join(__dirname, 'wasm'), path.join(__dirname, 'parseWorker.js'), defaultWorkerCount());
+  try {
+    const session = new AnalysisSession(root, pool);
+    const graph = await session.analyze(walk(root, { maxFiles: 5000 }).files);
+    const cs = await readChanges({ root, session, pool, graph, base, mergeBase });
+    const imp = computeImpact(graph, cs);
+    const name = (id: string) => graph.entities.find((e) => e.id === id)?.qname ?? cs.changes.find((c) => c.id === id)?.qname ?? id.replace(/^f:/, '');
+    if (!quiet) {
+      const n = impactCounts(imp);
+      console.log(`against ${cs.label}: ${cs.files.length} source files · ${n.changed} changed · ${n.cut} cut · ${n.risk} at risk · ${n.behavior} may behave differently`);
+      for (const c of cs.changes) {
+        const more = c.kind === 'signature' ? `: ${c.before} → ${c.after}` : c.kind === 'removed' && c.callers?.length ? ` (used by ${c.callers.map(name).join(', ')})` : '';
+        console.log(`  ${c.kind.padEnd(9)} ${c.qname}  ${c.file}:${c.line}${more}`);
+      }
+      const order = { cut: 0, risk: 1, behavior: 2 };
+      const reached = [...imp.reached].filter(([id]) => !id.startsWith('f:')).sort((a, b) => order[a[1].level] - order[b[1].level] || a[1].dist - b[1].dist);
+      for (const [id, r] of reached.slice(0, 200)) {
+        const chain = impactChain(imp, graph, id).slice(1).map((s) => name(s.node));
+        console.log(`  ${r.level.padEnd(9)} +${r.dist} ${name(id)}  ← ${chain.join(' ← ')}`);
+      }
+      if (imp.entries.length) console.log(`entry points reached: ${imp.entries.map(name).join(', ')}`);
+    }
+    if (out) {
+      fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+      fs.writeFileSync(out, JSON.stringify({ changes: cs, reached: Object.fromEntries(imp.reached), cut: [...imp.cut], entries: imp.entries }, null, 2));
+    }
+  } finally {
+    pool.dispose();
   }
 }
 
