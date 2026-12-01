@@ -28,12 +28,27 @@
   --cc-affected: #ffa94d;
   --cc-changed: #f778ba;
   --cc-behavior: #e3b341;
+  /* heat: share of the run, 1% … 50% and over; time spent waiting */
+  --cc-heat-1: #d9c26a;
+  --cc-heat-2: #f2b33d;
+  --cc-heat-3: #f8862b;
+  --cc-heat-4: #f4511e;
+  --cc-heat-5: #ff2d3d;
+  --cc-wait: #6cb6ff;
+  --cc-wait-ink: #04111f;
 }
 body.vscode-light {
   --cc-broken: #d92d3f;
   --cc-affected: #d9480f;
   --cc-changed: #bf3989;
   --cc-behavior: #9a6700;
+  --cc-heat-1: #a8891a;
+  --cc-heat-2: #c97a00;
+  --cc-heat-3: #d55a00;
+  --cc-heat-4: #c9300c;
+  --cc-heat-5: #c4001d;
+  --cc-wait: #2f7fd8;
+  --cc-wait-ink: #fff;
   --cc-dir: #5a6b85;
   --cc-file: #1f6feb;
   --cc-namespace: #0d9488;
@@ -633,3 +648,69 @@ body.vscode-high-contrast-light .tl-head select { color-scheme: light; }
 .procbar .lg-caret { display: inline-block; transition: transform 160ms ease; }
 /* the demo page has its sample picker in that corner */
 body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
+
+/* heat: how much of the run a block took (fixed shares, see core/heat.ts) */
+.n .hf { pointer-events: none; fill: var(--hc); }
+.n.ht-1 { --hc: var(--cc-heat-1); --ho: 0.1; }
+.n.ht-2 { --hc: var(--cc-heat-2); --ho: 0.16; }
+.n.ht-3 { --hc: var(--cc-heat-3); --ho: 0.24; }
+.n.ht-4 { --hc: var(--cc-heat-4); --ho: 0.32; }
+.n.ht-5 { --hc: var(--cc-heat-5); --ho: 0.42; }
+.n.ht .hf { fill-opacity: var(--ho); }
+.n.ht .nb { stroke: var(--hc); }
+.n.ht-4 .nb, .n.ht-5 .nb { stroke-width: 2; }
+.n.ht-5 .nb { filter: drop-shadow(0 0 5px color-mix(in srgb, var(--hc) 70%, transparent)); }
+/* mostly waiting: the same levels, drawn cool */
+.n.ht.hwait { --hc: var(--cc-wait); }
+.bd-heat.hwait { --hc: var(--cc-wait); }
+.bd-heat.hwait text { fill: var(--cc-wait-ink); }
+
+.bd-heat rect { fill: var(--hc, var(--cc-heat-3)); stroke: none; }
+.bd-heat text { fill: #1a0f05; font-weight: 700; }
+.bh-1 { --hc: var(--cc-heat-1); }
+.bh-2 { --hc: var(--cc-heat-2); }
+.bh-3 { --hc: var(--cc-heat-3); }
+.bh-4 { --hc: var(--cc-heat-4); }
+.bh-5 { --hc: var(--cc-heat-5); }
+.bh-4 text, .bh-5 text { fill: #fff; }
+.hbar { pointer-events: none; }
+.hbar .hb-wait { fill: color-mix(in srgb, var(--cc-wait) 55%, transparent); }
+.hbar .hb-cpu { fill: var(--hc); }
+.z .zht { font: 700 11px var(--cc-font); fill: var(--hc); }
+.z.zh-1 { --hc: var(--cc-heat-1); }
+.z.zh-2 { --hc: var(--cc-heat-2); }
+.z.zh-3 { --hc: var(--cc-heat-3); }
+.z.zh-4 { --hc: var(--cc-heat-4); }
+.z.zh-5 { --hc: var(--cc-heat-5); }
+.z.zh-4 .zb, .z.zh-5 .zb { stroke: color-mix(in srgb, var(--hc) 70%, transparent); }
+.z.zwait[class*='zh-'] { --hc: var(--cc-wait); }
+.heat .e.hw { opacity: 0.95; }
+.heat .e.hw-1 { stroke: var(--cc-heat-1); }
+.heat .e.hw-2 { stroke: var(--cc-heat-2); }
+.heat .e.hw-3 { stroke: var(--cc-heat-3); }
+.heat .e.hw-4 { stroke: var(--cc-heat-4); }
+.heat .e.hw-5 { stroke: var(--cc-heat-5); }
+.btn.heat.on { border-color: var(--cc-heat-3); color: var(--cc-heat-3); font-weight: 600; }
+.legend .sw-h { width: 14px; height: 9px; border-radius: 3px; background: var(--hc); }
+.legend .sw-h.l1 { --hc: var(--cc-heat-1); }
+.legend .sw-h.l2 { --hc: var(--cc-heat-2); }
+.legend .sw-h.l3 { --hc: var(--cc-heat-3); }
+.legend .sw-h.l4 { --hc: var(--cc-heat-4); }
+.legend .sw-h.l5 { --hc: var(--cc-heat-5); }
+.legend .sw-h.cpu { --hc: var(--cc-heat-3); height: 4px; }
+.legend .sw-h.wait { --hc: color-mix(in srgb, var(--cc-wait) 55%, transparent); height: 4px; }
+.legend .sw-h.waiting { --hc: var(--cc-wait); }
+/* heat panel: a share bar per function, CPU and waiting */
+.lst li.hrow { grid-template-columns: 44px minmax(0, 1fr) auto; }
+.hrow .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.hrow .nm a, .hrow .nm span:not(.bar) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hrow .cnt { white-space: nowrap; }
+.hrow .bar { display: inline-flex; width: 64px; height: 6px; border-radius: 3px; overflow: hidden; background: var(--cc-faint); flex: none; }
+.hrow .bar i { display: block; height: 100%; }
+.hrow .bar .c { background: var(--cc-heat-3); }
+.hrow .bar .w { background: color-mix(in srgb, var(--cc-wait) 60%, transparent); }
+.hrow .pct { font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; font-weight: 600; }
+.seg.metric { margin: 4px 0 2px; }
+.hpath { display: flex; flex-wrap: wrap; gap: 2px 4px; align-items: baseline; }
+.hpath .arr { color: var(--cc-muted); }
+.legend .lg-grid .lg-sub { grid-column: 1 / -1; color: var(--cc-muted); margin-top: 2px; }

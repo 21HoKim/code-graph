@@ -2,7 +2,7 @@
  * SVG renderer: zones (expanded containers), wires, blocks, data labels.
  * Built as strings and swapped in one go — fast for thousands of elements.
  */
-import type { Overlay } from './overlay';
+import type { HeatMark, HeatOverlay, Overlay } from './overlay';
 import type { PEdge, PNode, Projection } from './projection';
 import { threadColor, type RuntimeOverlay } from './traceview';
 import { applyFit, play, type Fit } from './transition';
@@ -26,6 +26,12 @@ import {
 const NS = 'http://www.w3.org/2000/svg';
 /** Badge of a changed block: rewritten, new parameters or return type, new, removed (a what-if). */
 const CHANGE_BADGE = { body: 'Δ', signature: 'Δ ( )', added: 'Δ +', removed: 'Δ −' } as const;
+
+/** A share of the run as a badge: 4.2%, 42%, 0.4% under 1% (shown in lists, not on blocks). */
+export function pctText(share: number): string {
+  const p = share * 100;
+  return p >= 9.95 ? `${Math.round(p)}%` : p >= 0.995 ? `${p.toFixed(1)}%` : `${p.toFixed(p >= 0.0995 ? 1 : 2)}%`;
+}
 
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -127,10 +133,12 @@ export class Renderer {
     overlay?: Overlay,
     extraClass?: (e: PEdge) => string,
     runtime?: RuntimeOverlay,
+    heat?: HeatOverlay,
   ): void {
     const tr = this.pending;
     this.pending = undefined;
     this.svg.classList.toggle('impact', !!overlay?.impact);
+    this.svg.classList.toggle('heat', !!heat);
     const oldEls = tr ? new Map(this.els) : undefined;
     for (const g of this.gGhosts.querySelectorAll('.ghost')) g.remove();
     this.current = { proj, layout, style };
@@ -142,8 +150,8 @@ export class Renderer {
     for (const n of ordered) {
       const b = layout.boxes.get(n.id);
       if (!b) continue;
-      if (n.container) zones.push(this.zone(n, b, measure, overlay));
-      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime));
+      if (n.container) zones.push(this.zone(n, b, measure, overlay, heat?.zones.get(n.id)));
+      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime, heat?.blocks.get(n.id)));
     }
     const edges: string[] = [];
     const hits: string[] = [];
@@ -157,6 +165,8 @@ export class Renderer {
       const st = overlay?.wires.get(e.id);
       let extra = extraClass?.(e) ?? '';
       if (runtime) extra += rw ? (rw.observed ? ' ran observed' : ' ran') : ' cold';
+      const hw = heat?.wires.get(e.id);
+      if (hw?.level) extra += ` hw hw-${hw.level}`;
       edges.push(
         `<path class="e k-${e.kind} c-${e.conf}${st ? ' ' + st : ''}${extra ? ' ' + extra : ''}" data-id="${e.id}" d="${d}" style="stroke-width:${w.toFixed(2)}" marker-end="url(#cc-a-${e.kind})"/>`,
       );
@@ -200,11 +210,11 @@ export class Renderer {
       : 0;
   }
 
-  private zone(n: PNode, b: { x: number; y: number; w: number; h: number }, measure: Measure, overlay?: Overlay): string {
+  private zone(n: PNode, b: { x: number; y: number; w: number; h: number }, measure: Measure, overlay?: Overlay, hz?: HeatMark): string {
     const t = n.t;
     const tw = tagWidth(t.tag, measure);
     const zs = overlay?.zones.get(n.id);
-    const cls = `z k-${t.kind}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}`;
+    const cls = `z k-${t.kind}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}${hz?.level ? ` zh-${hz.level}${hz.waiting ? ' zwait' : ''}` : ''}`;
     const internalW = n.internal ? 7 * String(n.internal).length + 18 : 0;
     let errW = zs?.errors ? 7 * (2 + String(zs.errors).length) + 8 : 0;
     const room = (w: number) => Math.floor((b.w - tw - 50 - internalW - w) / 7);
@@ -219,6 +229,8 @@ export class Renderer {
     if (errW) badge += `<text class="ze" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">✕ ${zs!.errors}</text>`;
     else if (zs?.changed && room(7 * (2 + String(zs.changed).length) + 8) >= 6)
       badge += `<text class="zc" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">Δ ${zs.changed}</text>`;
+    else if (hz?.level && room(7 * (2 + pctText(hz.share).length) + 8) >= 6)
+      badge += `<text class="zht" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">♨ ${pctText(hz.share)}</text>`;
     return (
       `<g class="${cls}" data-id="${esc(n.id)}">` +
       `<rect class="zb" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10"/>` +
@@ -241,10 +253,12 @@ export class Renderer {
     counts: (n: PNode) => string,
     overlay?: Overlay,
     runtime?: RuntimeOverlay,
+    hb?: HeatMark,
   ): string {
     const t = n.t;
     const lab = labelOf(n, counts);
     const rb = runtime?.blocks.get(n.id);
+    const hot = hb && hb.level > 0 ? hb : undefined;
     const tw = tagWidth(t.tag, measure);
     const flags = t.entity?.flags ?? [];
     const thread = flags.includes('threadEntry');
@@ -261,6 +275,7 @@ export class Renderer {
       t.fragment ? 'fragment' : '',
       // blocks without functions (plain structs, empty headers) neither run nor sit idle
       runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',
+      hot ? `ht ht-${hot.level}${hot.waiting ? ' hwait' : ''}` : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -285,6 +300,7 @@ export class Renderer {
     else if (st?.state === 'cut') badge(`✂ +${st.dist}`, 'bd-err');
     else if (st?.state === 'risk') badge(`⚠ +${st.dist}`, 'bd-imp');
     else if (st?.state === 'behavior') badge(`~ +${st.dist}`, 'bd-beh');
+    if (hot) badge(pctText(hot.share), `bd-heat bh-${hot.level}${hot.waiting ? ' hwait' : ''}`);
     if (rb) badge(`×${rb.n > 9999 ? Math.round(rb.n / 1000) + 'k' : rb.n}`, 'bd-run');
     // which threads ran this block: one colour stripe each along the bottom edge
     let strip = '';
@@ -292,12 +308,23 @@ export class Renderer {
       const sw = (w - 12) / rb.threads.length;
       strip = rb.threads.map((th, i) => `<rect class="ts" x="${6 + i * sw}" y="${h - 3.2}" width="${Math.max(1, sw - 1)}" height="2.4" rx="1.2" fill="${threadColor(th)}"/>`).join('');
     }
+    // a hot block's time along its top edge: on the CPU (solid) and waiting (pale)
+    let heatBar = '';
+    if (hot && hot.cpu !== undefined && hot.self > 0) {
+      const bw = w - 12;
+      const c = Math.max(0, Math.min(1, hot.cpu / hot.self));
+      heatBar =
+        `<g class="hbar"><rect class="hb-wait" x="6" y="2.2" width="${bw.toFixed(1)}" height="2.6" rx="1.3"/>` +
+        (c > 0 ? `<rect class="hb-cpu" x="6" y="2.2" width="${Math.max(1.3, bw * c).toFixed(1)}" height="2.6" rx="1.3"/>` : '') +
+        `</g>`;
+    }
     if (thread) badge('⚡ thread', 'bd-thread');
     if (t.children.length) badge(`+${n.t.children.length}`, 'bd-more', 'expand');
     if (n.internal) badge(`↻${n.internal}`, 'bd-int', 'internal');
     return (
       `<g class="${cls}" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
       `<rect class="nb" width="${w}" height="${h}" rx="6"/>` +
+      (hot ? `<rect class="hf" width="${w}" height="${h}" rx="6"/>` : '') +
       `<rect class="na" width="3.5" height="${h}" rx="1.75"/>` +
       pins +
       `<rect class="tg" x="10" y="${y1 - 9.8}" width="${tw}" height="13" rx="3"/>` +
@@ -306,6 +333,7 @@ export class Renderer {
       (lab.sub ? `<text class="t2" x="10" y="${h - 9}">${esc(lab.sub)}</text>` : '') +
       badges +
       strip +
+      heatBar +
       `</g>`
     );
   }
