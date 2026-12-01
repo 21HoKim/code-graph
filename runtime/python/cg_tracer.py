@@ -127,6 +127,7 @@ class Tracer:
         self.pedges = {}
         self.frames = {}
         self.tcpu = {}
+        self.tover = {}  # per thread: time its callbacks took (summed when its outermost calls end)
         self.cal_tables = ({}, {}, {}, {})  # the calibration's prof, calls, edges, pedges (see enter)
         self._calw = False  # calibrating calls whose events are written (to a scratch list)
         self._scratch = []
@@ -381,6 +382,8 @@ class Tracer:
                 up[2] += f[2] + f[3] + (_now() - a)
                 up[5] += 1 + f[5]
                 up[8] += cown
+            else:
+                self.tover[t] = self.tover.get(t, 0) + f[2] + f[3] + (_now() - a)
 
     def account(self, t, fid, f, end, cend, outermost):
         """A call ends at `end` (CPU clock `cend`), or is still open when the trace ends: its time goes to the profile.
@@ -450,6 +453,8 @@ class Tracer:
                     up[2] += f[2] + f[3]
                     up[5] += 1 + f[5]
                     up[8] += cown
+                else:
+                    self.tover[t] = self.tover.get(t, 0) + f[2] + f[3]
             del frames[:]
 
     def scratch(self, obj):
@@ -467,6 +472,7 @@ class Tracer:
         t = self.th()
         frames = self.frames.setdefault(t, [])
         keep = list(frames[-1]) if frames else None  # the call this runs inside (exit in the middle of one)
+        tover = self.tover.get(t)  # nor are its callbacks the program's tracing
         self.code_fid[E] = -2
         self.code_fid[L] = -3
         rounds = ([], [])
@@ -487,6 +493,10 @@ class Tracer:
             self._scratch = []
             if keep is not None and frames:
                 frames[-1][:] = keep
+            if tover is None:
+                self.tover.pop(t, None)
+            else:
+                self.tover[t] = tover
         return modes if all(m[1] for m in modes) else None
 
     def calibrated(self, traced):
@@ -672,6 +682,7 @@ class Tracer:
     def finish(self, exit_code, stopped=None):
         if self.done:
             return
+        ended = _now()  # the run ends here: calibrating is not part of it
         cal = None
         if self.prof:
             try:
@@ -685,17 +696,18 @@ class Tracer:
                 cal = self.calibrated(cal)
             except Exception:
                 cal = None
-        self.close_frames(_now())
+        self.close_frames(ended)
         prof = {"k": "prof", "fns": [[f, self.calls.get(f, 0)] + p[:8] + [p[8] if p[8] != _NEVER else -1]
                                      for f, p in self.prof.items() if f >= 0],
                 "edges": [[a, b] + e for (a, b), e in self.pedges.items() if b >= 0],
-                "threads": [[t, c] for t, c in self.tcpu.items()], "cpu": _cpu is not None, "every": 0}
+                "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] for t in self.stacks],
+                "cpu": _cpu is not None, "every": 0}
         if cal is not None:
             prof["cal"] = cal
         self.write(prof)
         self.write({"k": "agg", "calls": [[f, n] for f, n in self.calls.items()],
                     "edges": [[a, b, t, n] for (a, b, t), n in self.edges.items()]})
-        end = {"k": "end", "t": _now() - _T0, "exit": exit_code, "events": self.n, "dropped": self.dropped}
+        end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": self.n, "dropped": self.dropped}
         if stopped:
             end["stopped"] = stopped
         self.write(end)

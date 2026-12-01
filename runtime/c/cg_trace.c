@@ -108,6 +108,7 @@ static int g_cpu_sampling;
 static uint64_t g_cal_own[2];
 static double g_cal_in, g_cal_all;
 static int g_cal_ok;
+static uint64_t g_ended; /* when the run ended: calibrating afterwards is not part of it (0: now) */
 static char g_exc[256];
 static int g_live;
 /* caller → callee: calls and their time, an open-addressing table (key 0 = empty) */
@@ -829,7 +830,7 @@ static void cgt_calibrate(void) {
     keep[1] = ts->ov[d - 1];
     keep[2] = ts->inner[d - 1];
   }
-  uint64_t plain = ~0ull, in = ~0ull, all = ~0ull;
+  uint64_t plain = ~0ull, in = ~0ull, all = ~0ull, tov = ts->tov;
   ts->cal = 1;
   for (int r = 0; r < 5; r++) {
     uint64_t a = cgt_now();
@@ -848,6 +849,7 @@ static void cgt_calibrate(void) {
     ts->ov[d - 1] = keep[1];
     ts->inner[d - 1] = keep[2];
   }
+  ts->tov = tov; /* the calibration's probes are not the program's tracing */
   if (ts->cpu_ok) { /* the calibration's CPU time goes to nobody */
     ts->cpu_last = cgt_thread_cpu(ts);
     ts->tov_last = ts->tov;
@@ -861,6 +863,7 @@ static void cgt_calibrate(void) {
 }
 
 static void cgt_finish(void) {
+  if (g_on) g_ended = cgt_now();
   cgt_calibrate();
   cgt_finish_impl(1);
 }
@@ -870,8 +873,8 @@ static void cgt_finish_impl(int lock) {
   g_on = 0;
   if (lock) pthread_mutex_lock(&g_mu);
   int n = g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS;
-  /* calls still running (a server stopped, a thread blocked for good) count up to now */
-  uint64_t now = cgt_now();
+  /* calls still running (a server stopped, a thread blocked for good) count up to the end */
+  uint64_t now = g_ended ? g_ended : cgt_now();
   for (int i = 0; i < n; i++)
     if (g_threads[i] && !g_threads[i]->done) cgt_close_frames(g_threads[i], now);
   for (int i = 0; i < n; i++) {
@@ -909,8 +912,8 @@ static void cgt_finish_impl(int lock) {
     one = 1;
     for (int i = 0; i < n; i++) {
       cgt_ts *ts = g_threads[i];
-      if (!ts || !ts->cpu_ok) continue;
-      fprintf(g_out, "%s[%d,%llu]", one ? "" : ",", ts->id, (unsigned long long)ts->cpu_sum);
+      if (!ts) continue;
+      fprintf(g_out, "%s[%d,%llu,%llu]", one ? "" : ",", ts->id, (unsigned long long)ts->cpu_sum, (unsigned long long)ts->tov);
       one = 0;
     }
     fprintf(g_out, "],\"cpu\":%s,\"every\":5000000", g_cpu_sampling ? "true" : "false");
@@ -923,7 +926,7 @@ static void cgt_finish_impl(int lock) {
       fprintf(g_out, "%s[%u,%llu]", first ? "" : ",", i, g_calls[i]);
       first = 0;
     }
-    fprintf(g_out, "]}\n{\"k\":\"end\",\"t\":%llu,\"events\":%lld,\"dropped\":%lld}\n", (unsigned long long)cgt_now(),
+    fprintf(g_out, "]}\n{\"k\":\"end\",\"t\":%llu,\"events\":%lld,\"dropped\":%lld}\n", (unsigned long long)now,
             g_events < g_max ? g_events : g_max, g_dropped);
     fclose(g_out);
     g_out = 0;
@@ -1005,6 +1008,7 @@ static void cgt_on_signal(int sig) {
     fprintf(g_out, "{\"k\":\"%s\",\"sig\":\"%s\",\"th\":%d}\n", sig == SIGTERM || sig == SIGINT ? "stopped" : "crash", cgt_signame(sig),
             me ? me->id : 0);
     /* a stop is how a server ends: its profile is worth correcting; after a crash, touch as little as possible */
+    g_ended = t;
     if (sig == SIGTERM || sig == SIGINT) cgt_calibrate();
     cgt_finish_impl(0);
     if (locked) pthread_mutex_unlock(&g_mu);

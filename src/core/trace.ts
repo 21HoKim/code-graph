@@ -17,13 +17,14 @@
  *   {"k":"stack", th, fids:[…]}         shadow stack of every thread at a crash (C/C++)
  *   {"k":"agg", calls:[[fid,n]…], edges?:[[from,to,th,n]…]}       complete counts (also past the event cap)
  *   {"k":"prof", fns:[[fid,calls,self,total,outer,outerInner,max,maxInner,cpu,written,min]…],
- *    edges:[[from,to,calls,total,inner,written]…], threads:[[th,cpu]…], cpu, every, cal?:[in,all,inW?,allW?]}
+ *    edges:[[from,to,calls,total,inner,written]…], threads:[[th,cpu,tracer]…], cpu, every, cal?:[in,all,inW?,allW?]}
  *                                        time per function over the whole run (ns, what the tracer timed of
  *                                        itself taken out): self (callees excluded), total and number of its
  *                                        outermost calls, its longest and shortest call, CPU time (where `cpu`:
  *                                        sampled every `every` ns, 0: per call); per caller → callee the calls
  *                                        and their time; `inner`: traced calls made inside; `written`: calls
- *                                        whose events were written. `cal`: what one traced call costs beyond
+ *                                        whose events were written; per thread its CPU time and the time the
+ *                                        tracer timed of itself. `cal`: what one traced call costs beyond
  *                                        that, inside the callee and in all (ns; then for written calls) —
  *                                        taken out here, per call
  *   {"k":"end", t, exit?, events, dropped}
@@ -110,8 +111,8 @@ export interface TraceProfile {
   fns: number[][];
   /** [caller fn (-1: a thread's first call), callee fn, calls, time in them, proc?] */
   edges: number[][];
-  /** [thread, CPU time] */
-  threads: [number, number][];
+  /** [thread, CPU time, what tracing cost the thread (its own time and the calibrated cost of its calls)] */
+  threads: [number, number, number][];
   /** CPU time was sampled (every `every` ns) somewhere: the rest of a function's self time it spent waiting */
   cpu: boolean;
   every?: number;
@@ -466,7 +467,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
 
   inferParents(threads, spans, fns, g);
   nameThreads(threads, fns);
-  const prof = profRaw ? readProfile(profRaw, F) : undefined;
+  const threadCalls = new Map<number, number>();
+  for (const [, , th, n] of finalEdges) threadCalls.set(th, (threadCalls.get(th) ?? 0) + n);
+  const prof = profRaw ? readProfile(profRaw, F, threadCalls) : undefined;
 
   const trace: RunTrace = {
     schema: 1,
@@ -506,7 +509,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
  * function loses `in` per call and `all` − `in` per call it made, and a total loses `in` and then `all` per traced
  * call inside it. CPU time loses as much as self time, and never exceeds it.
  */
-function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number): TraceProfile | undefined {
+function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, threadCalls: Map<number, number>): TraceProfile | undefined {
   const rows = (v: unknown, min: number): number[][] =>
     Array.isArray(v)
       ? v.filter((r): r is unknown[] => Array.isArray(r) && r.length >= min).map((r) => r.map(Number)).filter((r) => r.every(Number.isFinite))
@@ -558,9 +561,7 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number): T
     if (to < 0) continue;
     edges.push([a < 0 ? -1 : F(a), to, n, Math.max(0, time - inOf(n, w) - inner * allInside)]);
   }
-  const threads = Array.isArray(l.threads)
-    ? l.threads.filter((r): r is unknown[] => Array.isArray(r) && r.length >= 2).map((r) => [Number(r[0]), Number(r[1])] as [number, number])
-    : [];
+  const threads = rows(l.threads, 2).map(([th, cpu, tracer = 0]) => [th, cpu, tracer + (threadCalls.get(th) ?? 0) * allInside] as [number, number, number]);
   return { fns, edges, threads, cpu: sampled, every: typeof l.every === 'number' ? l.every : undefined, cal: cal ? [inN, allN] : undefined };
 }
 
@@ -725,7 +726,7 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
       ? {
           fns: parts.flatMap((p, pi) => (p.trace.prof?.fns ?? []).map(([f, ...rest]) => [F(pi, f), ...rest.slice(0, 5), pi])),
           edges: parts.flatMap((p, pi) => (p.trace.prof?.edges ?? []).map(([a, b, ...rest]) => [F(pi, a), F(pi, b), ...rest.slice(0, 2), pi])),
-          threads: parts.flatMap((p, pi) => (p.trace.prof?.threads ?? []).map(([th, c]) => [TH(pi, th), c] as [number, number])),
+          threads: parts.flatMap((p, pi) => (p.trace.prof?.threads ?? []).map(([th, c, cost]) => [TH(pi, th), c, cost] as [number, number, number])),
           cpu: parts.some((p) => p.trace.prof?.cpu),
           every: parts.find((p) => p.trace.prof?.every)?.trace.prof?.every,
         }
