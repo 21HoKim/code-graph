@@ -136,6 +136,22 @@
 | --- | --- |
 | ![rx and tx threads light up their blocks, values ride on the wires](images/trace-cpp.png) | ![The ring buffer followed through producer, consumer and main](images/data-trail.png) |
 
+## Heat
+
+- **Where a run's time went**, measured rather than guessed: toolbar **♨ Heat** once a run is there
+  - Every call timed, the tracer's own cost taken out: what it times of itself, and what a call costs beyond that (measured on your machine at the end of each run)
+  - Calls still running at the end (a server stopped with ■ Stop or a time limit) count up to then
+- **Shares of the run, at fixed levels**: a block glows by the share of the run it took — 1%, 3%, 10%, 25%, 50% and over; under 1%, nothing
+  - Of the run without the tracer: tracing slows a program down (Python's much more than C's), so its cost is taken out of the run's length too
+  - Not relative to the hottest function: the same colour means the same share in every run, and a run with no bottleneck shows no heat
+  - Threads run side by side: shares add up to more than 100% (four threads waiting in one queue: up to 400%)
+- **Measured as**: **Self** (the default: the function's own time, the functions it calls left out — where time is spent), **Total** (its calls with everything they call — what calling it costs; wires then carry the time of their calls), **CPU**
+- **Computing or waiting**: CPU time within a block's own time along its top edge (solid: CPU, pale: waiting); a block whose own time is mostly waiting (I/O, a lock, a queue, sleeping, Python's GIL) is drawn blue, not red
+  - CPU time: Python, per call; C/C++, read every 5 ms per thread (Linux)
+- **Heat panel**: the hottest functions (share, time, calls, time per call, CPU and waiting), **where the time goes** (from where each thread starts, the call taking the most time, down to the function that spends it), the hottest files, how it was measured
+- **A block's details**: its own and total time, CPU and waiting, calls, the longest call; who calls it and what it calls, most time first
+- **Containers**: the share of the code inside them in their title bar (`♨ 42%`)
+
 ## Docker Compose
 
 - **Run & Trace with Docker Compose**: the workspace's compose project with its own images, network, fixed addresses and healthchecks
@@ -256,9 +272,10 @@ node dist/cli.js trace path/to/project --target node-b -o run.json   # one of th
 node dist/cli.js trace path/to/project --compose [FILE…] [--profile P] [--service S] -o run.json
 node dist/cli.js impact path/to/project --base main --merge-base -o impact.json   # change impact of a branch
 # src/main.cpp · main(): exit 0 · 6 threads · 1657 calls · 15 shared objects · 1008 ms traced
+# hot (self time, share of the run): net::PacketQueue::pop 390%, mostly waiting · …
 ```
 
-- `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence
+- `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence; the hottest functions after the summary, the full profile in the JSON (`prof`)
 - `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
 
 ## Limitations
@@ -272,7 +289,8 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)
   - Image built from a context outside the workspace: not rebuilt
 - **Identities = addresses**: an address reused by Python or the C allocator after a free may mix two lifetimes in a long trail
-- **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts only
+- **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts and times only
+- **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
 
 - Contributions: welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md)
 - License: MIT © 김호 (21HoKim); third-party components in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

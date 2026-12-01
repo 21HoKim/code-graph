@@ -34,7 +34,8 @@
 | `dockerfile.ts` | where a Dockerfile copies and builds workspace files; the traced Dockerfile |
 | `shims.ts`, `mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
-| `trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects); process merge |
+| `trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out); process merge |
+| `heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `model.ts` | shared types |
 
 **Runtime** (`runtime/`)
@@ -49,7 +50,7 @@
 | --- | --- |
 | `projection.ts` | containment tree (files or symbols) + level → visible blocks and merged wires |
 | `layout.ts` | ELK layered layout in a web worker |
-| `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded |
+| `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |
 | `traceview.ts` | trace → what ran in the current view, time queries, data trails |
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
@@ -268,6 +269,7 @@
 ["x",130002,3,9,"SIGSEGV","segmentation fault …",0]                  // exception / crash in fid
 {"k":"stack","th":3,"fids":[0,4,9]}                                   // every thread's stack at a crash
 {"k":"agg","calls":[[7,99],…]}                                        // complete counts past the event cap
+{"k":"prof","fns":[[7,99,…]],"edges":[…],"threads":[…],"cpu":true,"cal":[33,66]} // time per function (§ 8)
 ```
 
 - Values: `[kind, repr, identity?, size?]`, kinds `i d b s n c o` (int, float, bool, string, null, container with size, object/pointer)
@@ -415,7 +417,37 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
 - Replay: program time advanced by `duration / 15 s × speed` per frame, `FlowLayer.pulse` along the projected wire of each call
 
-## 8. Adding a language
+## 8. Heat (time per function)
+
+**Measured by the runtimes**, for every call past the event cap too
+- Per open call: when its own time began (after its probe), its callees' own time, the probes' time inside it, the traced calls inside it
+- Own time = end − start − probes inside; self = own − callees' own; total: outermost calls only (a recursion counts once)
+- Per function: calls, self, total, longest and shortest call; per caller → callee: calls, time; per thread: the probes' time
+- C/C++: argument probes (`cgt_arg_*`) counted as probe time; CPU time sampled every 5 ms per thread (`pthread_getcpuclockid`, Linux) and given to the function on top of its shadow stack, skipped while the thread is inside a probe
+- Python: CPU time per call (`time.thread_time_ns`, read right after the wall clock on both sides → matching spans)
+- Calls still open at the end (a stopped server, a blocked thread; C: also a thread ending in one): closed at the end time
+- Calibration, once, after the run's end time is taken
+  - An empty function in a loop, with probes and without: its calls' own time = what probes add inside a callee, the loop's own time less the plain loop's = what they add in all
+  - Python: also with events written (to a scratch list): encoding events cools caches; the calibration's calls do the same work on tables of their own
+  - Best of several rounds; its own probes and CPU time left out of the run
+
+**Taken out in the viewer** (`readProfile` in `trace.ts`)
+- A function loses `in` per call and `all − in` per call it made; a total loses `in` and then `all` per traced call inside; Python's written calls with their own pair
+- A call shorter than the calibration's: the machine ran slower while calibrating → the calibration scaled down (to half at most)
+- CPU time loses as much as self time, never more than self time
+- Per thread: its probes' time plus the calibrated cost of its calls → the run's length without the tracer (its longest thread)
+
+**Model** (`heat.ts`)
+- `self`, `total`, `cpu` per function, `wait = self − cpu`; shares of the run without the tracer
+- Levels: fixed shares (`HEAT_LEVELS` 1%, 3%, 10%, 25%, 50%), not relative to the hottest function
+- `hotPaths`: from each thread start, the callee taking the most time while it outweighs the function's own time
+- No profile (older traces): self and total from the recorded spans, marked not exact
+
+**On the circuit** (`buildHeatOverlay`)
+- Blocks and containers: the self or CPU time of their functions; total: the calls coming in from outside (calls between their own functions would count twice), then wires carry their calls' time
+- Mostly waiting (CPU under half of self): drawn cool; CPU / waiting bar along a hot block's top edge
+
+## 9. Adding a language
 
 1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
 2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports
