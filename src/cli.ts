@@ -34,6 +34,7 @@ import { readBuildTargets, targetsFor } from './core/buildinfo';
 import { readChanges } from './core/changes';
 import { findComposeFiles, runComposeTrace } from './core/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
+import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/heat';
 import { computeImpact, impactChain, impactCounts } from './core/impact';
 import { findEntries, runAndTrace, type RunResult } from './core/runner';
 import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify';
@@ -241,6 +242,20 @@ async function traceMain(argv: string[]): Promise<void> {
       `${label}: exit ${tr.exit.code ?? tr.exit.signal ?? '?'}${tr.exit.crash ? ` (${tr.exit.crash})` : ''}${tr.procs ? ` · ${tr.procs.length} processes` : ''} · ${tr.threads.length} threads · ${tr.spans.t.length} calls · ` +
         `${tr.objects.length} shared objects · ${(tr.durationNs / 1e6).toFixed(1)} ms traced · ${Date.now() - t0} ms total`,
     );
+    // where the time went: the functions taking 1% of the run or more, by self time
+    const heat = buildHeat(tr);
+    const hot = heat ? ranking(heat, 'self', 5).filter((h) => h.self / heat.span >= HEAT_LEVELS[0]) : [];
+    if (heat && hot.length)
+      console.error(
+        'hot (self time, share of the run): ' +
+          hot
+            .map((h) => {
+              const wait = waitOf(h);
+              const how = wait === undefined ? '' : wait > h.self / 2 ? ', mostly waiting' : ', mostly CPU';
+              return `${tr.fns[h.fn]?.name ?? '?'} ${((100 * h.self) / heat.span).toFixed(1)}%${how}`;
+            })
+            .join(' · '),
+      );
     const json = JSON.stringify({ ...tr, diagnostics: [...r.buildDiagnostics, ...r.runtimeDiagnostics], notes: r.notes });
     if (out) {
       fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
