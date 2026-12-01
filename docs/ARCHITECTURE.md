@@ -25,6 +25,8 @@
 | `analyze.ts` | file walk, `compile_commands.json`, cache by modification time |
 | `verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
+| `changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
+| `impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
 | `instrument.ts` | copies of C/C++ sources with one probe per function body |
 | `buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; libraries behind undefined symbols |
 | `runner.ts` | build (C/C++) or start (Python) of the program with a tracer, result collection |
@@ -47,7 +49,7 @@
 | --- | --- |
 | `projection.ts` | containment tree (files or symbols) + level → visible blocks and merged wires |
 | `layout.ts` | ELK layered layout in a web worker |
-| `overlay.ts` | problems → red / orange / grey blocks and cut wires |
+| `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded |
 | `traceview.ts` | trace → what ran in the current view, time queries, data trails |
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
@@ -234,7 +236,27 @@
   - **cut** wires: into a broken block; **dead** wires: no current
 - `overlay.ts`: lift to the projection — only the broken block itself red, counts on containers
 
-## 6. Run & Trace
+## 6. Change impact
+
+- `changes.ts` (host, CLI): what changed against a git version
+  - Changed files: `git diff --name-status -M --relative <base>` plus untracked files; only C, C++ and Python sources of the analysis
+  - Base: `HEAD`, any commit / branch / tag, or `git merge-base HEAD <branch>` (what a branch changes, as its pull request would show)
+  - Base version of each changed file (`git show <base>:./<path>`) parsed (`ParseJob.text`) and linked with today's other files (`AnalysisSession.linkWith`) → the base graph
+  - Entities of the changed files compared by id (Python ids and file-local C/C++ names follow renamed files)
+    - Only today: `added` · only before, nowhere today: `removed`, with its users in the base graph still in the workspace (`callers`)
+    - Parameters (types; Python: names too) or return type different: `signature`, before and after
+    - Definition's code different: `body` — comments, whitespace, a Python docstring and string-free layout ignored (`normalize`), string literals and Python indentation kept
+    - Classes: members; Python modules and C/C++ files: the code outside their functions and classes (`f:<path>` for C/C++)
+  - Multi-root workspaces: each folder in its own work tree, paths with the folder prefix
+- `impact.ts` (view, CLI): how far a change set reaches, breadth-first over the dependency relations (call, spawn, instantiate, inherit, include, import), the nearest and most severe cause winning
+  - **cut**: unchanged users of a removed entity (from the base graph) and unchanged callers of a new signature (their wire cut); overrides of a removed or re-signed method
+  - **risk**: above a cut block · **behavior**: above changed code
+  - A caller changed with its callee: taken as adapted
+  - Entry points (`entry`, `threadEntry`) among the changed and reached
+  - `whatIfRemoved`: one block (a class with its methods) as removed, its users from today's graph — no git
+- Host: `CircuitPanel.showChanges` (base picked once, recomputed after every analysis), view: `buildImpactOverlay` instead of the problems overlay while on
+
+## 7. Run & Trace
 
 **Trace format** (`code-graph-trace/1`, JSON lines, written by both runtimes)
 
@@ -393,7 +415,7 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
 - Replay: program time advanced by `duration / 15 s × speed` per frame, `FlowLayer.pulse` along the projected wire of each call
 
-## 7. Adding a language
+## 8. Adding a language
 
 1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
 2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports

@@ -40,10 +40,6 @@
 - **Callbacks and function pointers** as a relation of their own (`signal(SIGINT, onSignal)`, registration tables)
 - **Macros**: defines of `compile_commands.json` honoured in `#if` branches
 
-## Change impact
-
-- **What a change touches**: from a `git diff`, the changed functions and everything calling them, as a highlighted region of the circuit
-
 ## More languages and places
 
 - **JavaScript / TypeScript, Go, Rust**

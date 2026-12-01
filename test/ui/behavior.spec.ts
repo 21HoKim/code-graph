@@ -228,3 +228,19 @@ test.describe('live run of several containers', () => {
     await expect(page.locator('.procbar .pb-card').first().locator('.pb-nums')).toHaveAttribute('title', /98,765,432/);
   });
 });
+
+test('change impact: what if a function were removed, and back', async ({ page }) => {
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await block(page, 'route').click();
+  await page.click('.details [data-act=whatif]');
+  await expect(page.locator('svg .n.st-changed'), 'the block itself').toHaveCount(1);
+  await expect(page.locator('svg .n.st-cut'), 'its callers').not.toHaveCount(0);
+  await expect(page.locator('[data-role=changes]')).toBeVisible();
+  await expect(page.locator('.details')).toContainText('net::Router::route');
+  await expect(page.locator('.legend')).toContainText(/changed/);
+  await page.click('.details [data-act=hide]');
+  await expect(page.locator('svg .n.st-changed')).toHaveCount(0);
+  await expect(page.locator('svg.impact')).toHaveCount(0);
+  await expect(page.locator('[data-role=changes]'), 'no host on the demo page: nothing to compare with').toBeHidden();
+});

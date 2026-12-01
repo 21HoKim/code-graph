@@ -42,5 +42,13 @@
   "stopped": "멈춤",
   "ended normally": "정상 종료",
   "ended": "끝남",
-  "running": "실행 중"
+  "running": "실행 중",
+  "Uncommitted changes": "커밋하지 않은 변경",
+  "against the last commit (HEAD)": "마지막 커밋(HEAD) 기준",
+  "This branch against {0}": "이 브랜치를 {0}과 비교",
+  "since it left {0}: what a pull request into it changes": "{0}에서 갈라진 뒤 바뀐 것: 그쪽으로 보낼 PR의 변경",
+  "Another branch, tag or commit…": "다른 브랜치·태그·커밋…",
+  "CodeGraph: compare with which version?": "CodeGraph: 어느 버전과 비교할까요?",
+  "Branch or tag (or press Escape to type a commit)": "브랜치 또는 태그(커밋을 직접 입력하려면 Esc)",
+  "Commit, branch or tag to compare with": "비교할 커밋·브랜치·태그"
 }

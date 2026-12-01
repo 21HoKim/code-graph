@@ -24,6 +24,8 @@ import {
 } from './layout';
 
 const NS = 'http://www.w3.org/2000/svg';
+/** Badge of a changed block: rewritten, new parameters or return type, new, removed (a what-if). */
+const CHANGE_BADGE = { body: 'Δ', signature: 'Δ ( )', added: 'Δ +', removed: 'Δ −' } as const;
 
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -128,6 +130,7 @@ export class Renderer {
   ): void {
     const tr = this.pending;
     this.pending = undefined;
+    this.svg.classList.toggle('impact', !!overlay?.impact);
     const oldEls = tr ? new Map(this.els) : undefined;
     for (const g of this.gGhosts.querySelectorAll('.ghost')) g.remove();
     this.current = { proj, layout, style };
@@ -214,6 +217,8 @@ export class Renderer {
         `<text x="${b.x + b.w - 30 - internalW / 2}" y="${b.y + 18}" text-anchor="middle">↻${n.internal}</text></g>`
       : '';
     if (errW) badge += `<text class="ze" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">✕ ${zs!.errors}</text>`;
+    else if (zs?.changed && room(7 * (2 + String(zs.changed).length) + 8) >= 6)
+      badge += `<text class="zc" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">Δ ${zs.changed}</text>`;
     return (
       `<g class="${cls}" data-id="${esc(n.id)}">` +
       `<rect class="zb" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10"/>` +
@@ -276,6 +281,10 @@ export class Renderer {
     };
     if (st?.state === 'broken') badge(`✕ ${st.errors}`, 'bd-err');
     else if (st?.state === 'affected') badge(`⚠ +${st.dist}`, 'bd-imp');
+    else if (st?.state === 'changed') badge(CHANGE_BADGE[st.change ?? 'body'], 'bd-chg');
+    else if (st?.state === 'cut') badge(`✂ +${st.dist}`, 'bd-err');
+    else if (st?.state === 'risk') badge(`⚠ +${st.dist}`, 'bd-imp');
+    else if (st?.state === 'behavior') badge(`~ +${st.dist}`, 'bd-beh');
     if (rb) badge(`×${rb.n > 9999 ? Math.round(rb.n / 1000) + 'k' : rb.n}`, 'bd-run');
     // which threads ran this block: one colour stripe each along the bottom edge
     let strip = '';

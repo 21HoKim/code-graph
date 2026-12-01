@@ -6,6 +6,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, type FileEntry } from '../core/analyze';
+import { readChanges } from '../core/changes';
+import type { ChangeSet } from '../core/impact';
 import type { CodeGraph, Diagnostic } from '../core/model';
 import { ParsePool, defaultWorkerCount } from '../core/pool';
 import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/buildinfo';
@@ -235,6 +237,49 @@ export class AnalysisService implements vscode.Disposable {
       }
     }
     return out;
+  }
+
+  /**
+   * What changed against a git version in every workspace folder that is in a git work tree (folders that are not
+   * are skipped; none at all: an error saying why).
+   */
+  async changes(base: string | undefined, mergeBase: boolean): Promise<ChangeSet> {
+    const graph = this.graph ?? (await this.analyze());
+    const session = this.session!;
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const many = folders.length > 1;
+    const out: ChangeSet = { base: base ?? 'HEAD', label: base ?? 'HEAD', files: [], changes: [] };
+    let first: Error | undefined;
+    for (const f of folders.length ? folders : [{ uri: vscode.Uri.file(this.root), name: '' }]) {
+      try {
+        const cs = await readChanges({ root: f.uri.fsPath, prefix: many ? `${f.name}/` : '', session, pool: this.pool, graph, base, mergeBase });
+        out.label = cs.label;
+        out.files.push(...cs.files);
+        out.changes.push(...cs.changes);
+      } catch (e) {
+        first ??= e as Error;
+        this.log.appendLine(`change impact: ${f.name || f.uri.fsPath}: ${(e as Error).message}`);
+      }
+    }
+    if (first && !out.files.length && !out.changes.length) throw first;
+    return out;
+  }
+
+  /** The checked-out branch ('' when detached or not in git). */
+  async currentBranch(): Promise<string> {
+    const { execFile } = await import('child_process');
+    return new Promise<string>((resolve) => execFile('git', ['branch', '--show-current'], { cwd: this.root }, (err, out) => resolve(err ? '' : out.trim())));
+  }
+
+  /** Branches and tags to compare with, the likely main line first. */
+  async refs(): Promise<string[]> {
+    const { execFile } = await import('child_process');
+    const list = await new Promise<string>((resolve) =>
+      execFile('git', ['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes', 'refs/tags'], { cwd: this.root }, (err, out) => resolve(err ? '' : out)),
+    );
+    const refs = list.split('\n').map((r) => r.trim()).filter((r) => r && !r.endsWith('/HEAD'));
+    const rank = (r: string) => (/^(origin\/)?(main|master)$/.test(r) ? 0 : /^(origin\/)?(dev|develop|development)$/.test(r) ? 1 : r.includes('/') ? 3 : 2);
+    return refs.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   }
 
   /** Analyze (or re-analyze) the workspace. Concurrent calls coalesce. */
