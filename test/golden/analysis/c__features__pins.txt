@@ -1,0 +1,23 @@
+# examples/c/features/pins: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":8,"classes":1,"entities":6,"files":1,"functions":5,"relations":5,"resolvedCalls":6,"unresolvedCalls":2}
+
+[files] 1
+main.c c 34
+
+[entities] 6
+class order  {"def":{"endLine":10,"file":"main.c","line":6},"fields":[{"name":"item","type":"char*"},{"name":"qty","type":"int"},{"name":"price","type":"double"}],"lang":"c","name":"order","sub":"struct"}
+function line_total  {"def":{"endLine":14,"file":"main.c","line":14},"flags":["static"],"lang":"c","name":"line_total","params":[{"name":"o","type":"const struct order*"},{"name":"discount","type":"double"}],"rets":[14],"returns":"double","sub":"function","uses":[{"lines":[14],"path":["qty"],"type":"order"},{"lines":[14],"path":["price"],"type":"order"}]}
+function main  {"def":{"endLine":33,"file":"main.c","line":27},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[32],"returns":"int","sub":"function"}
+function total  {"def":{"endLine":23,"file":"main.c","line":16},"flags":["static"],"lang":"c","name":"total","params":[{"name":"orders","type":"const struct order*"},{"name":"n","type":"int"},{"name":"discount","type":"double"}],"rets":[22],"returns":"double","sub":"function"}
+function valid  {"def":{"endLine":12,"file":"main.c","line":12},"flags":["static"],"lang":"c","name":"valid","params":[{"name":"o","type":"const struct order*"}],"rets":[12],"returns":"bool","sub":"function","uses":[{"lines":[12],"path":["qty"],"type":"order"},{"lines":[12],"path":["item"],"type":"order"}]}
+function with_tax  {"def":{"endLine":25,"file":"main.c","line":25},"flags":["static"],"lang":"c","name":"with_tax","params":[{"name":"amount","type":"double"}],"rets":[25],"returns":"double","sub":"function"}
+
+[relations] 5
+call  function main  ->  function total  {"conf":"exact","count":2,"sites":[{"args":["orders","3","0.1"],"file":"main.c","into":"t","line":29},{"args":["orders","3","0.0"],"file":"main.c","into":"full","line":30}]}
+call  function main  ->  function with_tax  {"conf":"exact","count":1,"sites":[{"args":["t"],"file":"main.c","line":31}]}
+call  function total  ->  function line_total  {"conf":"exact","count":1,"sites":[{"args":["&orders[i]","discount"],"file":"main.c","into":"sum","line":20}]}
+call  function total  ->  function valid  {"conf":"exact","count":1,"sites":[{"args":["&orders[i]"],"file":"main.c","into":"ok","line":19}]}
+instantiate  function main  ->  class order  {"conf":"exact","count":1,"sites":[{"args":["{\"tea\", 3, 2.5}","{\"cake\", 1, 4.0}","{\"\", 2, 1.0}"],"file":"main.c","into":"orders","line":28}]}

@@ -127,6 +127,23 @@ async function outside(lang: string): Promise<{ ends: string[]; wires: string[] 
   };
 }
 
+/** The pins example: a function block's input pins, output pin and rows (see webview/pins.ts), by qualified name. */
+async function pins(lang: string, qname: string): Promise<{ inputs: string[]; output?: string; rows: string[] }> {
+  const { buildTree, project, ALL_KINDS } = await import('../src/webview/projection');
+  const { blockPins, inputText, rowText } = await import('../src/webview/pins');
+  const { g } = await open(ex(lang, 'pins'));
+  const p = project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
+  const n = [...p.nodes.values()].find((x) => x.t.entity?.qname === qname);
+  assert.ok(n, qname);
+  const byId = new Map(g.entities.map((e) => [e.id, e]));
+  const b = blockPins(n, p, {
+    entity: (id) => byId.get(id),
+    ctor: (cls) => g.entities.find((e) => e.parent === cls.id && e.sub === 'ctor'),
+  });
+  assert.ok(b, `${qname} has pins`);
+  return { inputs: b.inputs.map(inputText), output: b.output, rows: b.rows.map((r) => rowText(r)) };
+}
+
 /** Wires only the run revealed (what the view adds with `augmentGraph`). */
 async function runtimeWires(g: CodeGraph, tr: RunTrace): Promise<string[]> {
   const { augmentGraph } = await import('../src/webview/traceview');
@@ -187,6 +204,16 @@ describe('examples: C', () => {
       'say → 10.0.0.5:7000 (send)',
       'serve_client → *:7000 (send)',
     ]);
+  });
+
+  it('pins', async () => {
+    assert.deepEqual(await pins('c', 'total'), {
+      inputs: ['orders: const struct order*', 'n: int', 'discount: double'],
+      output: 'double',
+      rows: ['valid(o = &orders[i]) → bool → ok', 'line_total(o = &orders[i], discount = discount) → double → sum'],
+    });
+    const main = await pins('c', 'main');
+    assert.deepEqual(main.rows.slice(1), ['total(orders = orders, n = 3, discount = 0.1) → double → t', 'total(orders = orders, n = 3, discount = 0.0) → double → full', 'with_tax(amount = t) → double']);
   });
 
   it('trace and failures', { skip: !tc.cc }, async () => {
@@ -254,6 +281,20 @@ describe('examples: C++', () => {
       '*:$LISTEN_PORT → net::Server::run (bind)',
       'net::Client::open → 192.168.1.20:7100 (connect)',
       'net::Client::ping → 192.168.1.20:7100 (send)',
+    ]);
+  });
+
+  it('pins', async () => {
+    assert.deepEqual(await pins('cpp', 'Cart::total'), {
+      inputs: ['this: Cart*', 'discount: double'],
+      output: 'double',
+      rows: ['valid(it = it) → bool → ok', 'lineTotal(it = it, discount = discount) → double → sum'],
+    });
+    assert.deepEqual((await pins('cpp', 'main')).rows, [
+      'add(name = "tea", qty = 3, price = 2.5)',
+      'add(name = "cake", qty = 1, price = 4.0)',
+      'total(discount = 0.1) → double → t',
+      'withTax(amount = t) → double',
     ]);
   });
 
@@ -325,6 +366,21 @@ describe('examples: Python', () => {
       'main.Peer.ask → 10.0.0.7:9000 (sendall)',
       'main.fetch_items → api.example.com:443 (requests.get)',
       'main.handle → *:8080 (sendall)',
+    ]);
+  });
+
+  it('pins', async () => {
+    assert.deepEqual(await pins('python', 'main.Cart.total'), {
+      inputs: ['self: Cart', 'discount: float'],
+      output: 'float',
+      rows: ['valid(item = item) → bool → ok', 'line_total(item = item, discount = discount) → float → total'],
+    });
+    assert.deepEqual((await pins('python', 'main.main')).rows, [
+      'Cart(owner = "ana") → Cart → cart',
+      'add(name = "tea", qty = 3, price = 2.5)',
+      'add(name = "cake", qty = 1, price = 4.0)',
+      'total(discount = 0.1) → float → t',
+      'with_tax(amount = t) → float',
     ]);
   });
 
