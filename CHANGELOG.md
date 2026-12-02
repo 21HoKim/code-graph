@@ -39,6 +39,10 @@
 ### Fixed
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments
+- Live runs: a block clicked during a run lost its light at the next update, a few times a second
+  - It stays selected, with only its activity: the threads in it, the calls along its wires, its call counts; Esc or a click on empty space for everything again
+  - Replay alike: only its calls pulse and show their values, and choosing a thread no longer takes its light away
+  - A thread or container chosen in a replay stays lit when the circuit is laid out again (another level, a block opened)
 - Replay: 1× played any run in about 15 s, whatever its length — a 300 s recording went 20 times faster than real time, and even 0.1× was faster than real time
   - 1× is real time; a run shorter than 10 s starts slowed down (down to 0.0001×) so its replay lasts at least 10 s
   - Speeds from 0.0001× to 100×

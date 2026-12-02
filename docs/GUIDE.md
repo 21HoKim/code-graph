@@ -142,6 +142,7 @@
   - Bottom bar: threads, time, **■ Stop**, swimlanes of every thread's stack scrolling with the run
   - Drag back or Shift + wheel: an earlier moment / **⏭ Now** or double-click: follow again
   - Thread click (chip or name in the lanes): only that thread followed in the circuit, its path kept lit; click again for all threads
+  - Block or wire click: kept selected through the updates, with only its activity (the threads in it, the calls along its wires, its call counts); Esc or a click on empty space: everything again
   - Duration: until the program ends or Stop (`run.timeoutSeconds` for a limit; 0, the default, none)
   - After Stop: everything recorded kept, replay right away
   - Long runs: first `run.maxEvents` calls in detail in the replay, the whole run in the live view
@@ -150,6 +151,7 @@
   - Speed: 1× is real time (a 300 s run plays in 300 s); a run shorter than 10 s starts slowed down so its replay lasts at least 10 s (0.5× … 0.0001×)
   - Blocks on each thread's call stack in the thread's colour, pulses along the wires, values riding into blocks
   - Blocks that never ran: faded / calls only the run revealed (virtual dispatch, callbacks): wires of their own
+  - A selected block or wire: only its calls pulse and show their values; a thread chosen meanwhile only decides whose
   - Drag the playhead or time axis: scrub / drag elsewhere: move the view
   - Scrollbar under the lanes when zoomed in
   - Shift + wheel (down: later, up: earlier), sideways trackpad scroll: move sideways
