@@ -280,6 +280,12 @@ class App {
   private fileCounts = new Map<string, number>();
   private fitPending = true;
   private selectedEdge: string | null = null;
+  /**
+   * What the selected block or wire lights up: `own` the block and what it contains (nothing for a wire), `nodes`
+   * every lit block, `edges` every lit wire. While something is selected, a live run and a replay show its activity
+   * only, and the thread or container choice no longer changes what is lit.
+   */
+  private lit: { own: Set<string>; nodes: Set<string>; edges: Set<string> } | null = null;
   private dir: FlowDir = 'RIGHT';
   private diagSets = new Map<DiagSet, { diags: Diagnostic[]; info?: VerifyInfo }>();
   private health?: Health;
@@ -1358,11 +1364,13 @@ class App {
     this.save();
     const p = this.proj;
     if (!id || !p?.nodes.has(id)) {
+      this.lit = null;
       this.renderer.highlight(null);
       this.flow.setFocus(null);
       this.details.hidden = true;
       this.timeline?.setHighlight(new Set());
       if (this.follow) this.setFollow(null);
+      this.restoreRunFocus();
       return;
     }
     const inside = (nid: string) => {
@@ -1382,14 +1390,17 @@ class App {
     }
     for (const n of [...nodes]) for (let c = p.nodes.get(n)?.parent ?? null; c; c = p.nodes.get(c)?.parent ?? null) nodes.add(c);
     // children of a selected container stay lit
+    const own = new Set<string>([id]);
     const stack = [id];
     while (stack.length) {
       const c = p.nodes.get(stack.pop()!)!;
       for (const ch of c.children) {
         nodes.add(ch);
+        own.add(ch);
         stack.push(ch);
       }
     }
+    this.lit = { own, nodes, edges };
     this.renderer.highlight({ node: id, nodes, edges });
     this.renderer.dataLabels(
       touching.map((e) => ({ edge: e, text: this.wireText(e) })),
@@ -1405,7 +1416,8 @@ class App {
     const e = p?.edges.find((x) => x.id === id);
     if (!p || !e) return;
     this.selectedEdge = id;
-    this.renderer.highlight({ nodes: new Set([e.src, e.dst, ...this.ancestorsVisible(e.src), ...this.ancestorsVisible(e.dst)]), edges: new Set([id]) });
+    this.lit = { own: new Set(), nodes: new Set([e.src, e.dst, ...this.ancestorsVisible(e.src), ...this.ancestorsVisible(e.dst)]), edges: new Set([id]) };
+    this.renderer.highlight({ nodes: this.lit.nodes, edges: this.lit.edges });
     this.renderer.dataLabels([{ edge: e, text: this.wireText(e) }], this.measure);
     this.flow.setFocus(new Set([id]));
     this.renderEdgeDetails(e);
@@ -2177,6 +2189,7 @@ class App {
     if (solo !== null) for (const st of u.stacks) if (st.th === solo) for (const f of st.fns) this.liveSoloPath.add(f);
     const onPath = (a: string, b: string) => solo === null || this.liveSoloPath.has(a) || this.liveSoloPath.has(b);
     const focused = solo !== null || this.procSel.size > 0;
+    const lit = this.lit;
     // where every thread is: its stack, innermost first
     const active = new Map<string, { color: string; top: boolean }>();
     const owner = new Map<string, number>();
@@ -2192,8 +2205,10 @@ class App {
         top = false;
       }
     }
-    this.renderer.setActive(active);
     if (focused) for (const n of active.keys()) this.liveLit.nodes.add(n);
+    // something selected: only the threads in what it lights up
+    if (lit) for (const n of [...active.keys()]) if (!lit.nodes.has(n)) active.delete(n);
+    this.renderer.setActive(active);
     if (!fresh) {
       this.paintLiveFocus(focused);
       return;
@@ -2213,6 +2228,7 @@ class App {
       const edge = na && nb && na !== nb ? this.liveEnds.map.get(na + '\u0001' + nb) : undefined;
       if (!edge) continue;
       if (focused) this.liveLit.edges.add(edge);
+      if (lit && !lit.edges.has(edge)) continue;
       const th = owner.get(b) ?? owner.get(a);
       this.flow.pulse(edge, th !== undefined ? threadColor(th) : pal.call, false, 600);
       fired++;
@@ -2220,7 +2236,9 @@ class App {
     // the busiest functions of the last moment
     const now = performance.now();
     const labelled = new Set(this.live.filter((x) => now - x.born < 900).map((x) => x.node));
-    for (const [e, n] of u.hot.filter(([e, , p]) => procOk(p) && (solo === null || this.liveSoloPath.has(e))).slice(0, 5)) {
+    const counted = ([e, , p]: LiveUpdate['hot'][number]) =>
+      procOk(p) && (solo === null || this.liveSoloPath.has(e)) && (!lit || lit.own.has(proj.repOf(e) ?? ''));
+    for (const [e, n] of u.hot.filter(counted).slice(0, 5)) {
       const node = proj.repOf(e);
       if (!node || labelled.has(node)) continue;
       labelled.add(node);
@@ -2237,6 +2255,7 @@ class App {
   }
 
   private paintLiveFocus(focused: boolean): void {
+    if (this.lit) return; // a selected block or wire keeps its own highlight
     if (!focused) {
       this.renderer.highlight(null);
       return;
@@ -2244,6 +2263,12 @@ class App {
     const nodes = new Set(this.liveLit.nodes);
     for (const n of [...nodes]) for (const a of this.ancestorsVisible(n)) nodes.add(a);
     this.renderer.highlight({ nodes, edges: this.liveLit.edges });
+  }
+
+  /** Nothing selected any more: a run lights up again what its thread or container choice shows. */
+  private restoreRunFocus(): void {
+    if (this.lastLive) this.paintLiveFocus(this.liveSolo !== null || this.procSel.size > 0);
+    else if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
   }
 
   /** Live: follow one thread in the circuit (null: all of them). */
@@ -2416,18 +2441,27 @@ class App {
     const tr = m.tr;
     const s = tr.spans;
     const now = performance.now();
-    const starts = m.startedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]));
+    const edgeOf = (i: number): string | undefined => {
+      const p = s.parent[i];
+      if (p >= 0) return rt.edgeOf(s.fn[p], s.fn[i]);
+      const th = tr.threads.find((x) => x.id === s.th[i]);
+      return th?.parent !== undefined ? rt.spawnEdge(th.parent, s.fn[i], s.t[i]) : undefined;
+    };
+    // with a block or wire selected, only the calls along its wires or into it
+    const lit = this.lit;
+    const mine = (i: number) => {
+      if (!lit) return true;
+      const node = rt.fnNode[s.fn[i]];
+      if (node && lit.own.has(node)) return true;
+      const e = edgeOf(i);
+      return !!e && lit.edges.has(e);
+    };
+    const starts = m.startedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]) && mine(i));
     const readable = starts.length <= 6;
     const seen = new Set<string>();
     for (const i of starts) {
       const f = s.fn[i];
-      const p = s.parent[i];
-      let edge: string | undefined;
-      if (p >= 0) edge = rt.edgeOf(s.fn[p], f);
-      else {
-        const th = tr.threads.find((x) => x.id === s.th[i]);
-        if (th?.parent !== undefined) edge = rt.spawnEdge(th.parent, f, s.t[i]);
-      }
+      const edge = edgeOf(i);
       const color = threadColor(s.th[i]);
       if (edge && !seen.has(edge) && seen.size < 40) {
         seen.add(edge);
@@ -2439,7 +2473,7 @@ class App {
         if (node && txt) this.live.push({ node, text: txt, color, born: now });
       }
     }
-    const ends = m.endedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]));
+    const ends = m.endedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]) && mine(i));
     if (ends.length <= 6) {
       const ret = readPalette().ret;
       for (const i of ends) {
@@ -2455,7 +2489,7 @@ class App {
     for (const x of tr.exceptions) {
       if (x.t <= t0 || x.t > t1 || x.fn < 0) continue;
       const node = rt.fnNode[x.fn];
-      if (node) this.live.push({ node, text: `✕ ${x.type}`, color: '#ff4d5e', born: now });
+      if (node && (!lit || lit.nodes.has(node))) this.live.push({ node, text: `✕ ${x.type}`, color: '#ff4d5e', born: now });
     }
   }
 
@@ -2474,7 +2508,7 @@ class App {
         let top = true;
         for (let i = span; i >= 0; i = s.parent[i]) {
           const node = rt.fnNode[s.fn[i]];
-          if (node && !active.has(node)) active.set(node, { color, top });
+          if (node && !active.has(node) && (!this.lit || this.lit.nodes.has(node))) active.set(node, { color, top });
           top = false;
         }
       }
@@ -2570,10 +2604,11 @@ class App {
     this.soloThread = th;
     const rt = this.rtmap;
     const ths = th !== null ? new Set([th]) : this.procThreads;
-    if (!ths || !rt) {
+    // a selected block or wire stays lit: the thread choice then only decides whose activity the replay shows
+    if (!this.lit && (!ths || !rt)) {
       this.renderer.highlight(null);
       this.flow.setFocus(null);
-    } else {
+    } else if (!this.lit && ths && rt) {
       const nodes = new Set<string>();
       const edges = new Set<string>();
       for (const [id, b] of rt.overlay.blocks) if (b.threads.some((x) => ths.has(x))) nodes.add(id);
