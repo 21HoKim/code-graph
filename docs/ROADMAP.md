@@ -6,10 +6,10 @@
 
 ## Seeing more of a function
 
-- **Method blocks as nodes with pins**
-  - Input pin per parameter (name and type), output pin for the return value
-  - One row per call: which argument into which parameter, what comes back and where it is stored, the wire leaving from that row
-  - Values of the moment on the pins during a replay
+- **Pins, further**
+  - Return values of C and C++ calls recorded in a run, for the output pin (Python's are)
+  - Between two blocks with pins, each argument wired to its parameter's pin
+  - A class type on a pin leading to its class
 - **Members from configuration**
   - A value read from a configuration file followed to the member chain it ends up in
   - Types the analysis can only guess (`auto`, templates) marked as guesses

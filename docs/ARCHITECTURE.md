@@ -57,6 +57,7 @@
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
 | `procbar.ts` | container cards (live and replay), shown containers |
 | `render.ts` | SVG zones, blocks, wires, labels and live glows |
+| `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
 | `transition.ts` | open / close / level change without a jump: blocks sliding and resizing from their old boxes (FLIP) |
 | `flow.ts` | canvas layer: moving charges, replay pulses |
 | `viewport.ts` | pan, zoom, pinch, tap |
@@ -82,7 +83,8 @@
 - `RawCall`
   - Call *form*: `plain`, `qualified`, `member`, `super`, `new`
   - Receiver path; receiver type when locally inferable (parameters, `auto x = new T`, `T x(…)`, `make_unique<T>`, `x = Foo()`, `with Foo() as x`, `for (auto& x : container)`)
-  - Argument texts
+  - Argument texts (Python keywords as `name=value`, unpacked ones as `*xs` / `**kw`)
+  - `into`: where the value goes in the caller — the variable or member it is stored in (`n`, `cfg.port`, `self.sock`), or `return` when handed straight back (`intoOf` in `extract/common.ts`, given each language's declarations, assignments and the wrappers a value passes through: parentheses, `await`, casts)
   - *Spawn* flag (a function reference handed to a thread/task API) or *instantiation* flag
 - `MemberUse` per function (`uses`)
   - Member chains read or written by the body (`cfg.link.peer.port`, `p->len = 0`, `this->x`, a bare member name in a method, `self.x`)
@@ -208,6 +210,12 @@
     - No animation under `prefers-reduced-motion`
   - Invisible wide twin per wire for hovering
   - Zoomed-out views: secondary text dropped (level of detail)
+- **Pins** (`pins.ts`): a function block opened like a blueprint node, at the user's request (`UIState.pins`)
+  - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
+  - `bindArgs`: arguments bound to the callee's parameters by position, Python keywords by name; nothing after an unpacked argument
+  - `pinGeometry`: the block's size and where each pin sits, given to the layout
+  - Layout: ELK ports with fixed positions (`elk.portConstraints: FIXED_POS`) — calls come in at the title, each wire leaves from the row of its first call; drawn as elbows from the same points in the compact layout
+  - Replay: the arguments of the function's last call begun at that moment, the value returned once it has (`TraceModel.lastCallOf`)
 - Flow layer: one `<canvas>` above the SVG (pointer-events: none)
   - Each wire sampled into a polyline with cumulative lengths
   - Particles: pre-rendered radial-gradient sprites, `drawImage` in additive mode
@@ -486,6 +494,10 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
   - A call anywhere in a function body, a `return` included: a call of that function
     - `return g();`, `return ok ? g() : h();`, `return a().b();`, the language's own forms (`return await g()`, `yield from g()`, `co_return g();`)
     - Calls inside a lambda: counted for the function writing the lambda
+  - Where a call's value goes (`into`): the same in every language — a declaration or an assignment storing it (a member or an unpacking target included), `return` when it is handed straight back, nothing when it is used inside an expression
+    - `intoOf` given the language's node types (`IntoRules`)
+    - A block for the new language in the test *where the value of a call goes (every language)* in `test/analyzer.test.ts`
+  - Named arguments (Python keywords): bound by name in `bindArgs` (`pins.ts`)
   - A function's `rets`: its own only
     - `ownReturns` given the language's return statements and the nodes starting another function (lambdas, nested functions, local classes)
     - No `return`: `[]`

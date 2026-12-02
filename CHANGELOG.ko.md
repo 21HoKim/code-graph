@@ -27,6 +27,13 @@
   - 확실한 정도: 코드에 적힌 주소, 환경 변수·인자로 바뀔 수 있는 기본값, 실행할 때 정해지는 주소
   - C/C++: POSIX 소켓, libcurl / Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn
 
+- 핀: 블루프린트 노드처럼 펼치는 함수 블록(선택한 함수에서 **P**, 블록 가장자리의 **⊞**, 상세의 **⊞ 핀 펼치기**)
+  - `this` / `self`와 매개변수의 입력 핀, 반환 타입의 출력 핀, 타입 계열별 색
+  - 호출마다 한 줄: 피호출 함수의 매개변수에 맞춘 인자(Python 키워드 인자는 이름으로), 돌아오는 값과 그 값이 가는 곳(`lookup(dst = pkt.dst) → int → port`, `→ return`)
+  - 피호출 함수로 가는 전선은 그 줄의 핀에서 출발, 실행에서만 본 호출은 다른 호출 뒤에
+  - 재생: 그 시점 호출의 인자는 입력 핀에, 반환값은 출력 핀에(Python)
+  - 호출 결과가 가는 곳은 모든 추출기가 같은 규칙으로 기록(선언, 대입, `return`)
+
 ### 수정
 - C++: `std::thread t(worker, std::ref(items));`처럼 인자에 호출(`std::ref(x)`, `make(x)` 등)이 있는 `T t(…)`로 시작한 스레드의 ⚡ 전선 누락
   - 원인: 이런 줄을 함수 선언으로 읽는 문법(이름을 찾아보지 못함)

@@ -12,8 +12,10 @@ values.
 
 1. Open a folder with C, C++ or Python code and click **CodeGraph** in the activity bar.
 2. **Open Circuit View**: the project as blocks and wires. Click a block to see what travels on its wires,
-   double-click it to open it; `1`–`5` change the level, `/` searches. Sockets and HTTP calls lead to the
-   **Outside** block: the hosts and ports the program talks to, and where each address comes from.
+   double-click it to open it; `1`–`5` change the level, `/` searches. **P** on a function shows its pins: the
+   parameters it takes, what it returns, and for every call it makes which argument goes to which parameter and
+   where the result goes. Sockets and HTTP calls lead to the **Outside** block: the hosts and ports the program
+   talks to, and where each address comes from.
 3. **▶ Run & Trace**: CodeGraph builds the program and runs it. While it runs, every thread lights up the blocks it
    is in and calls flow along the wires, live. When it ends (or you press **■ Stop**) the run is replayed with the
    values on the wires, and a crash shows where each thread was. **♨ Heat** then shows where the time went: the
