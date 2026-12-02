@@ -974,6 +974,8 @@ class CppExtractor {
     const parts = qualifiedParts(type);
     const last = parts[parts.length - 1];
     if (!decl) return (parts.length === 1 && (!!f.names?.has(last) || f.locals.has(last))) || this.fns.has(last);
+    // `argv[1]`: an element of a variable in reach, read by the grammar as an unnamed array of that type
+    if (decl.type === 'abstract_array_declarator') return parts.length === 1 && (!!f.names?.has(last) || f.locals.has(last)) ? true : undefined;
     // a call of a name with its arguments: `ref(items)`, `std::make_shared<Cfg>(x)`
     if (decl.type !== 'abstract_function_declarator' || decl.childForFieldName('declarator')) return undefined;
     let value = this.fns.has(last) || this.valueFn(parts);
