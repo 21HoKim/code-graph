@@ -4,6 +4,7 @@
  *   network – layered top→down, polyline wires drawn as smooth curves
  * Both use INCLUDE_CHILDREN so wires are routed across nesting levels.
  */
+import type { PinGeometry } from './pins';
 import type { PEdge, PNode, Projection } from './projection';
 
 export type LayoutStyle = 'circuit' | 'network';
@@ -53,6 +54,15 @@ export interface ElkNode {
   height?: number;
   children?: ElkNode[];
   edges?: ElkEdge[];
+  ports?: ElkPort[];
+  layoutOptions?: Record<string, string>;
+}
+interface ElkPort {
+  id: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
   layoutOptions?: Record<string, string>;
 }
 interface ElkEdge {
@@ -192,6 +202,7 @@ export function buildElkGraph(
   measure: Measure,
   counts: (n: PNode) => string,
   hierarchy: 'INCLUDE_CHILDREN' | 'SEPARATE_CHILDREN' = 'INCLUDE_CHILDREN',
+  pins?: ReadonlyMap<string, PinGeometry>,
 ): ElkNode {
   const root: ElkNode = { id: '__root', layoutOptions: rootOptions(style, dir, hierarchy), children: [], edges: [] };
   const byId = new Map<string, ElkNode>([['__root', root]]);
@@ -208,6 +219,16 @@ export function buildElkGraph(
         'elk.nodeSize.minimum': `(${Math.ceil(headW)}, 64)`,
       };
       for (const c of n.children) build(c, e);
+    } else if (pins?.has(id)) {
+      // a block with pins: calls come in at its title, and each wire leaves from the row of its call
+      const g = pins.get(id)!;
+      e.width = g.w;
+      e.height = g.h;
+      e.layoutOptions = { 'elk.portConstraints': 'FIXED_POS' };
+      e.ports = [
+        { id: portIn(id), x: -1, y: g.entryY - 0.5, width: 1, height: 1, layoutOptions: { 'elk.port.side': 'WEST' } },
+        ...[...g.ports].map(([edge, y]) => ({ id: portOut(id, edge), x: g.w, y: y - 0.5, width: 1, height: 1, layoutOptions: { 'elk.port.side': 'EAST' } })),
+      ];
     } else {
       const s = leafSize(n, labelOf(n, counts), measure);
       e.width = s.w;
@@ -219,10 +240,13 @@ export function buildElkGraph(
     byId.set(id, e);
   };
   for (const r of p.roots) build(r, root);
+  // a block with pins: the wire leaves from its call's row and comes in at the title
+  const from = (id: string, e: PEdge) => (pins?.get(id)?.ports.has(e.id) ? portOut(id, e.id) : id);
+  const to = (id: string) => (pins?.has(id) ? portIn(id) : id);
   if (hierarchy === 'INCLUDE_CHILDREN') {
     for (const e of p.edges) {
       const host = (e.lca && byId.get(e.lca)) || root;
-      const [a, b] = fromOutside(p, e) ? [e.dst, e.src] : [e.src, e.dst];
+      const [a, b] = fromOutside(p, e) ? [e.dst, e.src] : [from(e.src, e), to(e.dst)];
       host.edges!.push({ id: e.id, sources: [a], targets: [b] });
     }
   } else {
@@ -241,10 +265,22 @@ export function buildElkGraph(
       if (a === b || seen.has(a + '>' + b)) continue;
       seen.add(a + '>' + b);
       const host = (e.lca && byId.get(e.lca)) || root;
+      if (!back && a === e.src && b === e.dst) {
+        host.edges!.push({ id: e.id, sources: [from(a, e)], targets: [to(b)] });
+        continue;
+      }
       host.edges!.push({ id: 'L' + seen.size, sources: [a], targets: [b] });
     }
   }
   return root;
+}
+
+/** Ports of a block with pins (see pins.ts): where calls come in, where the wire of a call leaves. */
+function portIn(id: string): string {
+  return `${id}\u0001in`;
+}
+function portOut(id: string, edge: string): string {
+  return `${id}\u0001out\u0001${edge}`;
 }
 
 /**
@@ -291,6 +327,23 @@ function elbow(a: Box, b: Box, dir: FlowDir): Pt[] {
   return Math.abs(s.x - e.x) < 1 ? [s, e] : [s, { x: s.x, y: my }, { x: e.x, y: my }, e];
 }
 
+/**
+ * A wire drawn without ELK from or to a block with pins: out of the right edge at its call's row (`out`), into the
+ * left edge at the title (`into`), turning once halfway (or around, when the callee stands to the left).
+ */
+function pinElbow(a: Box, b: Box, out: number | undefined, into: number | undefined): Pt[] {
+  const s = out !== undefined ? { x: a.x + a.w, y: a.y + out } : { x: a.x + a.w, y: a.y + a.h / 2 };
+  const e = into !== undefined ? { x: b.x, y: b.y + into } : { x: b.x, y: b.y + b.h / 2 };
+  if (e.x - s.x >= 24) {
+    const mx = (s.x + e.x) / 2;
+    return Math.abs(s.y - e.y) < 1 ? [s, e] : [s, { x: mx, y: s.y }, { x: mx, y: e.y }, e];
+  }
+  const right = s.x + 16;
+  const left = e.x - 16;
+  const mid = e.y > s.y ? Math.max(a.y + a.h, b.y) + 10 : Math.min(a.y, b.y + b.h) - 10;
+  return [s, { x: right, y: s.y }, { x: right, y: mid }, { x: left, y: mid }, { x: left, y: e.y }, e];
+}
+
 function collect(n: ElkNode, boxes: Map<string, Box>, routes: Map<string, Pt[]>): void {
   for (const c of n.children ?? []) {
     boxes.set(c.id, { x: c.x ?? 0, y: c.y ?? 0, w: c.width ?? 0, h: c.height ?? 0 });
@@ -327,20 +380,21 @@ export async function runLayout(
   measure: Measure,
   counts: (n: PNode) => string,
   routing: 'auto' | 'full' | 'fast' = 'auto',
+  pins?: ReadonlyMap<string, PinGeometry>,
 ): Promise<LayoutResult> {
   const t0 = performance.now();
   const fast = routing === 'fast' || (routing === 'auto' && (p.edges.length > FULL_ROUTING_MAX_WIRES || p.leaves > FULL_ROUTING_MAX_BLOCKS));
   let fallback = false;
   let out: ElkNode;
   const separate = () => {
-    const g = buildElkGraph(p, style, dir, measure, counts, 'SEPARATE_CHILDREN');
+    const g = buildElkGraph(p, style, dir, measure, counts, 'SEPARATE_CHILDREN', pins);
     tuneFast(g);
     return elk.layout(g);
   };
   if (fast) out = await separate();
   else {
     try {
-      out = await elk.layout(buildElkGraph(p, style, dir, measure, counts));
+      out = await elk.layout(buildElkGraph(p, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
     } catch (err) {
       console.warn('[CodeGraph] hierarchical layout failed, falling back', err);
       fallback = true;
@@ -357,7 +411,10 @@ export async function runLayout(
     const a = boxes.get(e.src);
     const b = boxes.get(e.dst);
     if (!a || !b) continue;
-    routes.set(e.id, style === 'circuit' ? elbow(a, b, dir) : [borderPoint(a, center(b)), borderPoint(b, center(a))]);
+    const out = pins?.get(e.src)?.ports.get(e.id);
+    const into = pins?.get(e.dst)?.entryY;
+    if (out !== undefined || into !== undefined) routes.set(e.id, pinElbow(a, b, out, into));
+    else routes.set(e.id, style === 'circuit' ? elbow(a, b, dir) : [borderPoint(a, center(b)), borderPoint(b, center(a))]);
   }
   return { boxes, routes, width: out.width ?? 0, height: out.height ?? 0, ms: performance.now() - t0, fallback, fast };
 }

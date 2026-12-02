@@ -3,6 +3,7 @@
  * Built as strings and swapped in one go — fast for thousands of elements.
  */
 import type { HeatMark, HeatOverlay, Overlay } from './overlay';
+import { PIN_ROW, PIN_HEAD, inputText, outputText, rowParts, rowText, typeClass, type BlockPins, type PinGeometry } from './pins';
 import type { PEdge, PNode, Projection } from './projection';
 import { threadColor, type RuntimeOverlay } from './traceview';
 import { applyFit, play, type Fit } from './transition';
@@ -44,6 +45,20 @@ export interface Highlight {
   /** Blocks that read / write a chosen member (class panel): outlined in their own colours. */
   reads?: Set<string>;
   writes?: Set<string>;
+}
+
+/** A function block drawn with its pins (see pins.ts), and the text of its last line. */
+export interface PinnedBlock {
+  pins: BlockPins;
+  geo: PinGeometry;
+  moreText: string;
+}
+
+/** Replay values on a block's pins: by parameter name (`this` / `self` included), and the value returned. */
+export interface PinValues {
+  args: ReadonlyMap<string, string>;
+  ret?: string;
+  color: string;
 }
 
 export function edgePath(pts: Pt[], style: LayoutStyle): string {
@@ -134,6 +149,7 @@ export class Renderer {
     extraClass?: (e: PEdge) => string,
     runtime?: RuntimeOverlay,
     heat?: HeatOverlay,
+    pinned?: ReadonlyMap<string, PinnedBlock>,
   ): void {
     const tr = this.pending;
     this.pending = undefined;
@@ -151,7 +167,7 @@ export class Renderer {
       const b = layout.boxes.get(n.id);
       if (!b) continue;
       if (n.container) zones.push(this.zone(n, b, measure, overlay, heat?.zones.get(n.id)));
-      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime, heat?.blocks.get(n.id)));
+      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime, heat?.blocks.get(n.id), pinned?.get(n.id)));
     }
     const edges: string[] = [];
     const hits: string[] = [];
@@ -254,6 +270,7 @@ export class Renderer {
     overlay?: Overlay,
     runtime?: RuntimeOverlay,
     hb?: HeatMark,
+    pb?: PinnedBlock,
   ): string {
     const t = n.t;
     const lab = labelOf(n, counts);
@@ -283,7 +300,7 @@ export class Renderer {
       .join(' ');
     const h = b.h;
     const w = b.w;
-    const y1 = lab.sub ? 17.5 : h / 2 + 4.2;
+    const y1 = pb ? PIN_HEAD / 2 + 4.2 : lab.sub ? 17.5 : h / 2 + 4.2;
     const pins =
       dir === 'RIGHT'
         ? `<circle class="pin" cx="0" cy="${h / 2}" r="2.6"/><circle class="pin" cx="${w}" cy="${h / 2}" r="2.6"/>`
@@ -323,6 +340,24 @@ export class Renderer {
     if (thread) badge('⚡ thread', 'bd-thread');
     if (t.children.length) badge(`+${n.t.children.length}`, 'bd-more', 'expand');
     if (n.internal) badge(`↻${n.internal}`, 'bd-int', 'internal');
+    // a function's pins: open (⊟ folds them), or offered when the pointer is on the block (⊞)
+    if (t.kind === 'function' && t.entity && !t.children.length) badge(pb ? '⊟' : '⊞', pb ? 'bd-pins' : 'bd-pins bd-hover', 'pins');
+    if (pb) {
+      return (
+        `<g class="${cls} pinned" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
+        `<rect class="nb" width="${w}" height="${h}" rx="6"/>` +
+        (hot ? `<rect class="hf" width="${w}" height="${h}" rx="6"/>` : '') +
+        `<rect class="na" width="3.5" height="${h}" rx="1.75"/>` +
+        `<rect class="tg" x="10" y="${y1 - 9.8}" width="${tw}" height="13" rx="3"/>` +
+        `<text class="tt" x="${10 + tw / 2}" y="${y1 - 0.4}" text-anchor="middle">${esc(t.tag)}</text>` +
+        `<text class="t1" x="${16 + tw}" y="${y1}">${esc(truncate(lab.title, 34))}</text>` +
+        pinContent(pb, w) +
+        badges +
+        strip +
+        heatBar +
+        `</g>`
+      );
+    }
     return (
       `<g class="${cls}" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
       `<rect class="nb" width="${w}" height="${h}" rx="6"/>` +
@@ -427,6 +462,25 @@ export class Renderer {
     this.gLive.innerHTML = out.join('');
   }
 
+  /** Replay: the values on the pins of blocks with pins (blocks not in `values` are cleared); a new value flashes. */
+  pinValues(values: ReadonlyMap<string, PinValues>): void {
+    for (const g of this.gNodes.querySelectorAll<SVGGElement>('.n.pinned')) {
+      const v = values.get(g.getAttribute('data-id') ?? '');
+      for (const ts of g.querySelectorAll<SVGTSpanElement>('tspan.pv')) {
+        const raw = !v ? '' : ts.classList.contains('pv-ret') ? (v.ret ?? '') : (v.args.get(ts.getAttribute('data-pin') ?? '') ?? '');
+        const text = raw ? ` = ${clipLabel(raw, Number(ts.getAttribute('data-max') ?? 12))}` : '';
+        if (ts.textContent === text) continue;
+        ts.textContent = text;
+        ts.style.setProperty('--pv', v?.color ?? '');
+        ts.classList.remove('pv-new');
+        if (text) {
+          void ts.getBoundingClientRect(); // restart the flash
+          ts.classList.add('pv-new');
+        }
+      }
+    }
+  }
+
   pulseNode(id: string | null): void {
     for (const el of this.svg.querySelectorAll('.cursor')) el.classList.remove('cursor');
     if (id) for (const el of this.els.get(id) ?? []) el.classList.add('cursor');
@@ -435,6 +489,57 @@ export class Renderer {
   elementsOf(id: string): Element[] {
     return this.els.get(id) ?? [];
   }
+}
+
+/**
+ * Inside a block with pins: calls come in at the title and feed the input pins below it; the output pin gives the
+ * return value back; each call row ends in the pin its wire leaves from (later calls to the same block joined to it).
+ * Values of a replay go into the empty `pv` spans (`Renderer.pinValues`).
+ */
+function pinContent(pb: PinnedBlock, w: number): string {
+  const { pins, geo } = pb;
+  const base = (cy: number) => (cy + 3.6).toFixed(1);
+  let out = `<circle class="pin pin-entry" cx="0" cy="${geo.entryY}" r="3"/>`;
+  if (geo.inY.length) out += `<path class="pbus" d="M0,${geo.entryY} V${geo.inY[geo.inY.length - 1]}"/>`;
+  pins.inputs.forEach((inp, i) => {
+    const cy = geo.inY[i];
+    const room = i === 0 ? geo.firstInChars : geo.rowChars;
+    const label = truncate(inputText(inp), room);
+    const max = room - label.length - 3;
+    out +=
+      `<circle class="pin pi ty-${typeClass(inp.type)}" cx="0" cy="${cy}" r="3.2"/>` +
+      `<text class="pl${inp.self ? ' pself' : ''}" x="10" y="${base(cy)}">${esc(label)}` +
+      (max >= 4 ? `<tspan class="pv" data-pin="${esc(inp.name ?? '')}" data-max="${max}"></tspan>` : '') +
+      `</text>`;
+  });
+  if (pins.output !== undefined && geo.outY !== undefined) {
+    const cy = geo.outY;
+    out +=
+      `<path class="po ty-${typeClass(pins.output)}" d="M${w - 3.8},${cy} L${w},${cy - 3.8} L${w + 3.8},${cy} L${w},${cy + 3.8} Z"/>` +
+      `<text class="pl pout" x="${w - 10}" y="${base(cy)}" text-anchor="end">${esc(outputText(pins.output))}<tspan class="pv pv-ret" data-max="14"></tspan></text>`;
+  }
+  if (geo.divY !== undefined) out += `<line class="pdiv" x1="8" x2="${w - 8}" y1="${geo.divY}" y2="${geo.divY}"/>`;
+  let prev: { edge: string; y: number } | undefined;
+  pins.rows.forEach((r, i) => {
+    const cy = geo.rowY[i];
+    const tip = `${rowText(r)}${r.qname ? `\n${r.qname}` : ''}${r.site ? `\n${r.site.file}:${r.site.line}` : ''}`;
+    const parts = rowParts(r, geo.rowChars)
+      .map((p) => (p.cls ? `<tspan class="${p.cls}">${esc(p.text)}</tspan>` : esc(p.text)))
+      .join('');
+    const same = prev?.edge === r.edge;
+    out +=
+      `<g class="prow k-${r.kind}" data-wire="${esc(r.edge)}"><title>${esc(tip)}</title>` +
+      `<rect class="prh" x="5" y="${cy - PIN_ROW / 2}" width="${w - 10}" height="${PIN_ROW}" rx="3"/>` +
+      `<text class="pr" x="10" y="${base(cy)}">${parts}</text>` +
+      (same ? `<line class="pjoin" x1="${w}" x2="${w}" y1="${prev!.y}" y2="${cy}"/>` : '') +
+      `<circle class="pin pc${same ? ' dup' : ''}" cx="${w}" cy="${cy}" r="${same ? 2.2 : 3}"/></g>`;
+    prev = { edge: r.edge, y: cy };
+  });
+  if (geo.moreY !== undefined) {
+    out += `<text class="pmore" x="10" y="${base(geo.moreY)}">${esc(pb.moreText)}</text>`;
+    if (pins.hidden.length) out += `<circle class="pin pc" cx="${w}" cy="${geo.moreY}" r="3"/>`;
+  }
+  return out;
 }
 
 /** Where along a cut wire the break is drawn (and where its current dies). */

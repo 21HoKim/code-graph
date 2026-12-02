@@ -1,6 +1,8 @@
 const en = {
   changes: 'Changes', changesHint: 'What changed since a git version, and everything it reaches', changesAgainst: 'against {base}',
   whatIfLabel: 'if {name} were removed', whatIfRemoved: 'If removed…', whatIfHint: 'Everything using this block today, as if it were gone (nothing changes on disk)',
+  pinsShow: '⊞ Pins', pinsHide: '⊟ Fold pins', pinsMore: '+{n} more calls',
+  pinsHint: 'Parameters in, the return value out, a row per call with its arguments and where its result goes (P)',
   changedN: '{n} changed', cutN: '{n} cut', riskN: '{n} at risk', behaviorN: '{n} may behave differently', changedList: 'Changed',
   lvCut: 'Cut: no longer fits', lvRisk: 'At risk', lvBehavior: 'May behave differently',
   cutText: 'Calls something removed, or with its old parameters or return type', riskText: 'Depends on a block that no longer fits',
@@ -77,6 +79,8 @@ export type Strings = typeof en;
 const ko: Strings = {
   changes: '변경 영향', changesHint: 'git 버전 이후 바뀐 코드와 그것이 닿는 모든 곳', changesAgainst: '{base} 기준',
   whatIfLabel: '{name} 삭제 시', whatIfRemoved: '지운다면…', whatIfHint: '이 블록이 없다고 치고 지금 이것을 쓰는 곳을 모두 보여 줘요(파일은 그대로)',
+  pinsShow: '⊞ 핀 펼치기', pinsHide: '⊟ 핀 접기', pinsMore: '호출 {n}개 더',
+  pinsHint: '매개변수가 들어오고 반환값이 나가요. 호출마다 한 줄씩 인자와 결과가 가는 곳을 보여 줘요(P)',
   changedN: '변경 {n}', cutN: '끊김 {n}', riskN: '위험 {n}', behaviorN: '동작 변경 가능 {n}', changedList: '바뀐 코드',
   lvCut: '끊김: 더는 맞지 않음', lvRisk: '위험', lvBehavior: '동작 변경 가능',
   cutText: '지워진 것을 부르거나, 바뀌기 전의 매개변수·반환 타입으로 부르는 곳', riskText: '더는 맞지 않는 블록에 기대는 곳',
