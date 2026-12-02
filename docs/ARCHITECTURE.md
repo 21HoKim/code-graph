@@ -20,8 +20,9 @@
 | file | role |
 | --- | --- |
 | `pool.ts`, `parseWorker.ts` | file parsing on worker threads |
-| `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names |
+| `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses |
 | `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler |
+| `outside.ts` | the network facts of all files → endpoints outside the program and `net` wires to and from them, each address followed back to where it is written |
 | `analyze.ts` | file walk, `compile_commands.json`, cache by modification time |
 | `verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
@@ -48,7 +49,7 @@
 
 | file | role |
 | --- | --- |
-| `projection.ts` | containment tree (files or symbols) + level → visible blocks and merged wires |
+| `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires |
 | `layout.ts` | ELK layered layout in a web worker |
 | `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |
 | `traceview.ts` | trace → what ran in the current view, time queries, data trails |
@@ -67,7 +68,7 @@
 **Opening the view**
 
 1. `host/service.ts`: source file list, parsing on worker threads (`extract/`)
-2. `link.ts`: names resolved across files → `CodeGraph`, posted to the webview by the panel
+2. `link.ts`: names resolved across files, endpoints outside the program (`outside.ts`) → `CodeGraph`, posted to the webview by the panel
 3. Compile check (`verify.ts`) in the background → diagnostics posted; impact computed in the webview (`health.ts`), repaint
 4. Run & Trace (`host/run.ts` → `runner.ts`) → `RunTrace` posted, replayed by the webview on the same graph
 
@@ -447,12 +448,36 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 - Blocks and containers: the self or CPU time of their functions; total: the calls coming in from outside (calls between their own functions would count twice), then wires carry their calls' time
 - Mostly waiting (CPU under half of self): drawn cool; CPU / waiting bar along a hot block's top edge
 
-## 9. Adding a language
+## 9. Outside (what a program talks to)
+
+**Found per file** (`extract/net-cpp.ts`, `extract/net-python.ts`)
+- A second walk of the syntax tree the extractor parsed, looking only at calls by the APIs' names: the rest of the extraction untouched
+- APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FN_API`, `METHOD_API`)
+  - C/C++ socket calls checked by argument count: a program's own `connect(x)` is not one
+  - Python calls through the file's imports and aliases; methods only on a known socket, session or app
+- `RawBoundary` per call
+  - Role: `socket`, `connect`, `listen`, `accept`, `send`, `recv`, `request`, `route`, `address`, `adopt` (a member set from a parameter)
+  - The socket it acts on and the one it makes (`SockRef`: a parameter, a local, a member path, a file variable), the protocol when the call tells it
+  - Host, port or URL as an `AddrExpr`: the value when written; otherwise what decides it — an environment variable and its default, `argv[i]`, an option (`argparse`) and its default, a configuration key and its default, a parameter, a member, a constant's name — followed back through the function's own assignments (`via`)
+- `RawConstant`: file-level constants (`#define`, `const`, module assignments), looked up by name across files
+- `RawPass`: arguments whose origin the function tells (an address handed on may end in a `connect` elsewhere)
+
+**Resolved across files** (`outside.ts`, called by `link.ts` once the calls are linked)
+- Sockets by identity (`P|fn|i` a parameter, `L|fn|name` a local, `M|class|member`, `G|file|name`), flowing through call and thread arguments, members set from parameters and the constructors reached by `instantiate`
+- An accepted connection: the listening socket's endpoint
+- Addresses: a parameter followed to the calls giving it, a member to the constructor calls setting it; every step kept (`AddrStep`) for the details panel
+- `Endpoint` per role, protocol and address, or per socket when nothing tells the address; `conf`: `known` (all written), `likely` (a default an environment variable, an argument or a configuration key may change), `unknown`
+- Wires: `net` relations function → endpoint (connect, send, request) and endpoint → function (listen, accept, recv, routes, handlers), one per pair, its sites naming the APIs
+- `CodeGraph.outside` → in the view, the container `net:outside` with one child per endpoint (`projection.ts`)
+  - Laid out last (ELK `layerConstraint`); wires coming in from it handed to ELK the other way round, so they run straight across instead of around the circuit, and drawn back in their own direction (`layout.ts`)
+
+## 10. Adding a language
 
 1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
 2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports
 3. The language's scoping and import rules in `link.ts` (or reuse of the C++ or Python path)
-4. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
+4. `extract/net-<lang>.ts`: the language's socket, HTTP and server APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), cases in `test/outside.test.ts`
+5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
 
 - Rules shared by every extractor (same behaviour in every language)
   - A call anywhere in a function body, a `return` included: a call of that function
