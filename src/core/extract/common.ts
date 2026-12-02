@@ -85,11 +85,18 @@ export interface ReturnRules {
  */
 export function ownReturns(body: Node | null | undefined, rules: ReturnRules): number[] {
   const out: number[] = [];
+  for (const r of ownReturnNodes(body, rules)) if (out[out.length - 1] !== lineOf(r)) out.push(lineOf(r));
+  return out;
+}
+
+/** The function's own return statements (see `ownReturns`), as syntax nodes in the order they are written. */
+export function ownReturnNodes(body: Node | null | undefined, rules: ReturnRules): Node[] {
+  const out: Node[] = [];
   const walk = (n: Node, depth: number): void => {
     if (depth > 400) return;
     for (const c of named(n)) {
       if (rules.stops.has(c.type)) continue;
-      if (rules.returns.has(c.type) && out[out.length - 1] !== lineOf(c)) out.push(lineOf(c));
+      if (rules.returns.has(c.type)) out.push(c);
       walk(c, depth + 1);
     }
   };

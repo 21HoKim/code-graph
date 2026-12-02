@@ -66,7 +66,7 @@
   - Output pin on the right: the return type
   - A row per call, in the order the code makes them: `lookup(dst = pkt.dst) → int → port` — each argument with the parameter it goes to (Python keywords by name), what comes back, where it goes (a variable, a member, `return`)
   - The wire to a callee leaves from the pin at the end of its row; calls to one block joined to one wire; calls only a run showed last (`send(…) → bool ⟲ ×74`); click a row for its wire
-  - Replay: the arguments of that moment's call on the input pins, the value returned on the output pin (Python), in the thread's colour
+  - Replay: the arguments of that moment's call on the input pins, the value returned on the output pin, in the thread's colour
 - **Current**: arguments from caller to callee, return values back in amber; click a block for what travels on its wires (`(pkt, 100) ⟲ bool`)
 - **Threads, statically**: `std::thread`, `std::async`, `std::jthread`, `pthread_create`, `threading.Thread(target=…)`, `executor.submit`, `asyncio.create_task` and more as orange ⚡ wires
 - **Link confidence**: *exact*, *likely* (type inference), *guess* (name only, dashed)
@@ -127,7 +127,8 @@
 - **One click**: compile check → build (C/C++) → traced run → replay; build, link and runtime failures as red blocks
 - **C / C++**
   - Copied sources with one probe per function body on the line of the `{` → unchanged compiler line numbers
-  - Small runtime recording per-thread calls, argument values, `this` and pointer identities
+  - Small runtime recording per-thread calls, argument and return values, `this` and pointer identities
+  - Each `return e;` of a function rewritten on its own line to record the value on the way out (moves and references kept)
   - On a crash (`SIGSEGV`, an uncaught exception): the function every thread was in
 - **Built the way your project builds it**
   - Makefile or CMake: each program's sources, defines (`-DNODE_A`), include and library flags and run folder from a `make -n` dry run or CMake's link files → relative paths like `../cfg` resolved
@@ -309,7 +310,7 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
 - **Run & Trace**
   - Builds read: makefiles (the default goal's `make -n`), CMake; others through `run.build`
   - Programs run without stdin
-  - C/C++: argument values only, no return values
+  - C/C++ return values not recorded for return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), for `return {…};`, and in C for structs returned by value
 - **Docker Compose**
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)
   - Image built from a context outside the workspace: not rebuilt

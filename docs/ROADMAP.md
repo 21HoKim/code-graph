@@ -7,7 +7,6 @@
 ## Seeing more of a function
 
 - **Pins, further**
-  - Return values of C and C++ calls recorded in a run, for the output pin (Python's are)
   - Between two blocks with pins, each argument wired to its parameter's pin
   - A class type on a pin leading to its class
 - **Members from configuration**

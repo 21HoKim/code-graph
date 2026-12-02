@@ -54,6 +54,7 @@
 
 #define CGT_BUF (64 * 1024)
 #define CGT_DEPTH 256
+#define CGT_RV 360 /* a return value as written on its return line */
 #define CGT_MAX_THREADS 1024
 
 typedef struct cgt_ts {
@@ -70,6 +71,11 @@ typedef struct cgt_ts {
   uint64_t pin[CGT_DEPTH];
   uint64_t inner[CGT_DEPTH];
   int eslot[CGT_DEPTH];
+  unsigned char logged[CGT_DEPTH]; /* its call line was written: so may its return value be */
+  /* the value a call returns, from its `return` to its return line: slot depth % 4 holds depth + 1 (0: none) and
+     the value, so the calls a `return` still makes (a conversion, the destructors of locals) keep their own */
+  int rv_d[4];
+  char rv[4][CGT_RV];
   volatile int busy; /* inside a probe: the CPU sampler leaves the thread to its next round */
   volatile int cal;  /* calibrating: its CPU time is nobody's */
   /* CPU time: the thread's clock, the last reading, the CPU time given out, this tracer's time (all probes)
@@ -180,18 +186,18 @@ static void cgt_putf(cgt_ts *ts, const char *fmt, ...) {
   if (n > 0) cgt_put(ts, tmp, (size_t)(n < (int)sizeof tmp ? n : (int)sizeof tmp - 1));
 }
 
-/* JSON string body: quotes, backslashes and control characters escaped, at most `max` bytes */
-static void cgt_put_str(cgt_ts *ts, const char *s, size_t max) {
-  char tmp[400];
+/* JSON string into tmp (cap >= 16): quotes, backslashes and control characters escaped, at most `max` bytes of
+   s; returns its length */
+static size_t cgt_str(char *tmp, size_t cap, const char *s, size_t max) {
   size_t o = 0, i = 0;
   tmp[o++] = '"';
-  for (; s[i] && i < max && o < sizeof tmp - 12; i++) {
+  for (; s[i] && i < max && o < cap - 12; i++) {
     unsigned char c = (unsigned char)s[i];
     if (c == '"' || c == '\\') {
       tmp[o++] = '\\';
       tmp[o++] = (char)c;
     } else if (c < 0x20) {
-      o += (size_t)snprintf(tmp + o, sizeof tmp - o, "\\u%04x", c);
+      o += (size_t)snprintf(tmp + o, cap - o, "\\u%04x", c);
     } else
       tmp[o++] = (char)c;
   }
@@ -200,7 +206,13 @@ static void cgt_put_str(cgt_ts *ts, const char *s, size_t max) {
     o += 3;
   }
   tmp[o++] = '"';
-  cgt_put(ts, tmp, o);
+  tmp[o] = 0;
+  return o;
+}
+
+static void cgt_put_str(cgt_ts *ts, const char *s, size_t max) {
+  char tmp[400];
+  cgt_put(ts, tmp, cgt_str(tmp, sizeof tmp, s, max));
 }
 
 static void cgt_close(cgt_ts *ts) {
@@ -522,14 +534,18 @@ void cgt_enter(unsigned fid, const void *self) {
   ts->depth++;
   if (mine) {
     cgt_close(ts);
-    if (cgt_take_event()) {
+    int logged = cgt_take_event();
+    if (logged) {
       if (self)
         cgt_putf(ts, "[\"c\",%llu,%d,%u,\"%p\",[", (unsigned long long)a, ts->id, fid, self);
       else
         cgt_putf(ts, "[\"c\",%llu,%d,%u,null,[", (unsigned long long)a, ts->id, fid);
       ts->open = 1;
     }
-  }
+    if (d < CGT_DEPTH) ts->logged[d] = (unsigned char)logged;
+  } else if (d < CGT_DEPTH)
+    ts->logged[d] = 0;
+  if (d < CGT_DEPTH && ts->rv_d[d & 3] == d + 1) ts->rv_d[d & 3] = 0;
   /* the call's own time starts now: this probe's time is the caller's to lose */
   uint64_t b = cgt_now();
   if (d < CGT_DEPTH) {
@@ -601,7 +617,14 @@ void cgt_leave(unsigned fid) {
   int d = ts->depth;
   if (fid < CGT_NFN) {
     cgt_close(ts);
-    if (cgt_take_event()) cgt_putf(ts, "[\"r\",%llu,%d,%u]\n", (unsigned long long)a, ts->id, fid);
+    int rv = d < CGT_DEPTH && ts->rv_d[d & 3] == d + 1;
+    if (cgt_take_event()) {
+      if (rv)
+        cgt_putf(ts, "[\"r\",%llu,%d,%u,%s]\n", (unsigned long long)a, ts->id, fid, ts->rv[d & 3]);
+      else
+        cgt_putf(ts, "[\"r\",%llu,%d,%u]\n", (unsigned long long)a, ts->id, fid);
+    }
+    if (rv) ts->rv_d[d & 3] = 0;
   }
   uint64_t own = d < CGT_DEPTH && ts->stack[d] == fid ? cgt_account(ts, d, a) : 0;
   uint64_t b = cgt_now();
@@ -686,6 +709,112 @@ void cgt_arg_c(const char *name, const void *p, unsigned long long size) {
   if (!ts) return;
   cgt_putf(ts, "\"c\",\"size %llu\",\"%p\",%llu]", size, p, size);
   cgt_arg_end(ts);
+}
+/* an object passed by value: a copy, with no address worth following and nothing more to say */
+void cgt_arg_o(const char *name) {
+  cgt_ts *ts = cgt_arg_begin(name);
+  if (!ts) return;
+  const char *t = "\"o\",\"{\xe2\x80\xa6}\"]";
+  cgt_put(ts, t, strlen(t));
+  cgt_arg_end(ts);
+}
+
+/* The value the current call returns: the instrumenter makes `return e;` record it first. Kept for the call's
+   return line (cgt_leave); writing it is the tracer's time, not the function's. */
+static cgt_ts *cgt_ret_begin(uint64_t *a) {
+  cgt_ts *ts = t_ts;
+  if (!ts || !g_values || ts->done || t_busy) return 0;
+  int d = ts->depth - 1;
+  if (d < 0 || d >= CGT_DEPTH || !ts->logged[d]) return 0;
+  *a = cgt_now();
+  ts->busy = 1;
+  return ts;
+}
+
+static void cgt_ret_end(cgt_ts *ts, uint64_t a, const char *v, int n) {
+  int d = ts->depth - 1;
+  if (n > 0 && n < CGT_RV) {
+    memcpy(ts->rv[d & 3], v, (size_t)n + 1);
+    ts->rv_d[d & 3] = d + 1;
+  }
+  uint64_t b = cgt_now();
+  ts->ov[d] += b - a;
+  ts->tov += b - a;
+  ts->busy = 0;
+}
+
+int cgt_rets(void) {
+  cgt_ts *ts = t_ts;
+  int d = ts ? ts->depth - 1 : -1;
+  return g_values && d >= 0 && d < CGT_DEPTH && !ts->done && ts->logged[d];
+}
+
+void cgt_ret_i(long long v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[64];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"i\",\"%lld\"]", v));
+}
+void cgt_ret_u(unsigned long long v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[64];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"i\",\"%llu\"]", v));
+}
+void cgt_ret_d(double v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[64];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"d\",\"%.6g\"]", v));
+}
+void cgt_ret_b(int v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  const char *t = v ? "[\"b\",\"true\"]" : "[\"b\",\"false\"]";
+  cgt_ret_end(ts, a, t, (int)strlen(t));
+}
+void cgt_ret_s(const char *s) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  if ((uintptr_t)s < 4096) {
+    cgt_ret_end(ts, a, "[\"n\",\"NULL\"]", (int)strlen("[\"n\",\"NULL\"]"));
+    return;
+  }
+  char t[CGT_RV];
+  size_t o = 5;
+  memcpy(t, "[\"s\",", 5);
+  o += cgt_str(t + o, sizeof t - o - 32, s, 48);
+  o += (size_t)snprintf(t + o, sizeof t - o, ",\"%p\"]", (const void *)s);
+  cgt_ret_end(ts, a, t, (int)o);
+}
+void cgt_ret_p(const void *p) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[80];
+  if (!p)
+    cgt_ret_end(ts, a, "[\"n\",\"null\"]", (int)strlen("[\"n\",\"null\"]"));
+  else
+    cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"o\",\"%p\",\"%p\"]", p, p));
+}
+void cgt_ret_o(void) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  const char *t = "[\"o\",\"{\xe2\x80\xa6}\"]";
+  cgt_ret_end(ts, a, t, (int)strlen(t));
+}
+void cgt_ret_c(const void *p, unsigned long long size) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[96];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"c\",\"size %llu\",\"%p\",%llu]", size, p, size));
 }
 
 void cgt_note_exception(const char *what) {
