@@ -274,7 +274,9 @@ describe('examples: C++', () => {
       return t0 && th.tr.fns[t0.by!]?.name;
     };
     assert.equal(by('Server::handle'), 'Server::start');
+    // jobs::sweep and jobs::fill are defined on one line: each keeps its own calls
     assert.equal(by('jobs::sweep'), 'main');
+    assert.equal(by('jobs::fill'), 'main');
   });
 });
 
