@@ -27,7 +27,7 @@ import {
 import { CppNames, type LibKind } from './cppnames';
 
 /** A function's own returns: lambdas, local functions and local classes inside it return for themselves. */
-const CPP_RETURNS: ReturnRules = {
+export const CPP_RETURNS: ReturnRules = {
   returns: new Set(['return_statement', 'co_return_statement', 'co_yield_statement']),
   stops: new Set(['lambda_expression', 'function_definition', 'class_specifier', 'struct_specifier', 'union_specifier']),
 };
