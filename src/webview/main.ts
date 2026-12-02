@@ -34,7 +34,7 @@ import {
 import { buildHeatOverlay, buildImpactOverlay, buildOverlay, type HeatOverlay, type Overlay } from './overlay';
 import { Renderer, esc, pctText, type PinnedBlock, type PinValues } from './render';
 import { blockPins, pinGeometry, type PinLookup } from './pins';
-import { Timeline } from './timeline';
+import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
 import { RuntimeMap, TraceModel, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
@@ -2057,6 +2057,8 @@ class App {
       });
       this.root.insertBefore(this.timeline.el, this.status);
       this.timeline.setTime(0);
+      // each run starts at its own speed: real time, slowed down when the run is short
+      this.replay.speed = this.timeline.speed;
     }
     if (tr?.procs && tr.procs.length > 1) {
       this.ensureProcBar().update(traceCards(tr, this.trace!));
@@ -2384,9 +2386,9 @@ class App {
     }
   }
 
-  /** ns of program time per ms of replay: the whole run takes ~15 s at 1×. */
+  /** ns of program time per ms of replay: 1× is real time. */
   private rate(): number {
-    return ((this.trace?.duration ?? 1) / 15000) * this.replay.speed;
+    return replayRate(this.replay.speed);
   }
 
   private tick = (now: number): void => {
