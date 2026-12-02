@@ -28,7 +28,7 @@
 | `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
 | `changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
 | `impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
-| `instrument.ts` | copies of C/C++ sources with one probe per function body |
+| `instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
 | `buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; libraries behind undefined symbols |
 | `runner.ts` | build (C/C++) or start (Python) of the program with a tracer, result collection |
 | `compose.ts` | Run & Trace with Docker Compose: services to trace, override file, trace collection |
@@ -304,11 +304,22 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 ```
 
 - C: `__attribute__((cleanup))` for the exit event; headers included by C files keep the C form
+- The function's own `return e;` statements replaced on their lines (`returnEdits`), so the value is recorded on its way out:
+
+```cpp
+CGT_RETURN(0, (a + b));      // binds the value, cgt::ret, returns it as it was (a reference stays one)
+CGT_RETURN_NAME(0, result);  // `return x;`: records x, then `return x;` as written (still moved or elided)
+do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);  // C, the declared type
+```
+
+  - Left as written: no value (`void`, constructors), return types not spelled out (`auto`, `decltype(auto)`, a template parameter: the value may be `void`), `return {…};`, a preprocessor line inside the value; in C, types without a summary (structs by value)
+  - Lambdas and local classes inside keep their own returns (`ownReturnNodes`, shared with the extractors)
 - Skipped: constexpr functions, coroutines, function-try-blocks
 - `cg_trace.h` force-included (`-include`), no added `#include`
-- `cgt::arg`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address
+- `cgt::arg` / `cgt::ret`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address, other objects by value as `{…}`; one classification for both, written to an argument or to the return value
 - Runtime (`cg_trace.c`)
   - Buffer and shadow stack per thread
+  - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
   - Whole lines appended to the trace under one mutex (a full buffer keeps the line being written)
   - On `SIGSEGV`/`SIGABRT`/…: every thread's stack written before re-raising
 - `cg_trace_cxx.cpp`: type and `what()` of an uncaught exception

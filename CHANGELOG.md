@@ -26,17 +26,20 @@
   - Addresses followed through literals, constants, environment variables, command-line arguments and options, configuration keys, parameters and members; each step linked to the code in an endpoint's details
   - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
   - C/C++: POSIX sockets, libcurl; Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn
-
 - Pins: a function block opened like a blueprint node (**P** on a selected function, the **⊞** on its edge, or **⊞ Pins** in its details)
   - Input pins for `this` / `self` and the parameters, an output pin for the return type, coloured by the family of the type
   - A row per call: the arguments bound to the callee's parameters (Python keywords by name), what comes back and where it goes (`lookup(dst = pkt.dst) → int → port`, `→ return`)
   - The wire to each callee leaves from the pin of its row; calls only a run showed listed after the others
-  - Replay: the arguments of the moment's call on the input pins, the value returned on the output pin (Python)
+  - Replay: the arguments of the moment's call on the input pins, the value returned on the output pin
   - Where a call's value goes is read by every extractor with the same rule (a declaration, an assignment, `return`)
+- Run & Trace (C, C++): return values recorded, as Python's already were — on the output pin of a block with pins, on the wires back (⟲) and in a call's details
+  - Each `return e;` of a function rewritten on its own line to record the value on its way out; a local is still moved or elided, a reference stays one
+  - Not recorded: return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), `return {…};`, and in C structs returned by value
 
 ### Fixed
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments
+- Run & Trace (C++): an object passed by value showed as `null` among a call's values; it shows `{…}`
 - Run & Trace (C, C++): two functions defined on one line (`void a() {} void b() {}`) were one function in the run, the calls, values and threads of one shown as the other's
 - Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)
   - One line per row; a number too long for the card: in full in its tooltip
