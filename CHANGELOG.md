@@ -39,6 +39,9 @@
 ### Fixed
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments
+- Replay: 1× played any run in about 15 s, whatever its length — a 300 s recording went 20 times faster than real time, and even 0.1× was faster than real time
+  - 1× is real time; a run shorter than 10 s starts slowed down (down to 0.0001×) so its replay lasts at least 10 s
+  - Speeds from 0.0001× to 100×
 - Run & Trace (C++): an object passed by value showed as `null` among a call's values; it shows `{…}`
 - Run & Trace (C, C++): two functions defined on one line (`void a() {} void b() {}`) were one function in the run, the calls, values and threads of one shown as the other's
 - Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)
