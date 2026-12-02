@@ -15,6 +15,7 @@ import {
   ALL_KINDS,
   CONF_RANK,
   LEVELS,
+  OUTSIDE,
   ancestorsOf,
   availableLevels,
   buildTree,
@@ -111,6 +112,8 @@ interface UIState {
   health: boolean;
   /** The legend is folded to its title. */
   legendFolded?: boolean;
+  /** Wires to the outside were offered once (a state saved before them gets them switched on). */
+  netSeen?: boolean;
   /** With a run: blocks glow by their share of its time, measured as `heatMetric`. */
   heat?: boolean;
   heatMetric?: HeatMetric;
@@ -136,7 +139,10 @@ const LEGEND_THREADS = 8;
 /** A container card's calls per second: over this much of the run. */
 const RATE_WINDOW_MS = 1000;
 
-const KIND_ICON: Record<RelationKind, string> = { call: '→', spawn: '⚡', instantiate: '✚', inherit: '△', include: '#', import: '⇣' };
+const KIND_ICON: Record<RelationKind, string> = { call: '→', spawn: '⚡', instantiate: '✚', inherit: '△', include: '#', import: '⇣', net: '⇄' };
+
+/** How sure an endpoint's address is, as the panel says it. */
+const CONF_TEXT = { known: 'confKnown', likely: 'confLikely', unknown: 'confUnknown' } as const;
 
 /** Thread of every recorded call. */
 function s_th(tr: RunTrace): number[] {
@@ -239,6 +245,7 @@ function readPalette(): FlowPalette {
     include: v('--cc-include', '#7d8a9c'),
     ret: v('--cc-ret', '#ffb347'),
     broken: v('--cc-broken', '#ff4d5e'),
+    net: v('--cc-net', '#7ee0a6'),
   };
 }
 
@@ -355,6 +362,10 @@ class App {
   constructor() {
     const saved = api.getState() as Partial<UIState> | undefined;
     this.state = { ...DEFAULT_STATE, ...(saved ?? {}) };
+    if (!this.state.netSeen) {
+      if (!this.state.kinds.includes('net')) this.state.kinds = [...this.state.kinds, 'net'];
+      this.state.netSeen = true;
+    }
     setLang(document.body.dataset.lang ?? navigator.language);
     this.measure = makeMeasure();
     this.elk = createElk();
@@ -506,6 +517,7 @@ class App {
     this.rebuildTree();
     this.recomputeHealth();
     this.recomputeImpact();
+    this.buildLegend(); // wires to the outside come and go with the code
     if (!this.state.levelChosen && (first || reason === 'initial')) {
       this.state.level = settings.defaultLevel === 'auto' ? pickLevel(this.tree!, this.blockBudget()) : settings.defaultLevel;
     }
@@ -518,6 +530,8 @@ class App {
     if (!this.graph) return;
     if (this.state.mode === 'symbols' && !hasSymbolsMode(this.graph)) this.state.mode = 'files';
     this.tree = buildTree(this.graph, this.state.mode, { pairSources: this.settings?.headerWrapsSource !== false });
+    const out = this.tree.nodes.get(OUTSIDE);
+    if (out) out.label = t('outside');
     this.fileCounts.clear();
   }
 
@@ -532,6 +546,8 @@ class App {
 
   private counts = (n: PNode): string => {
     const tn = n.t;
+    if (tn.endpoint) return `${t(tn.endpoint.role === 'server' ? 'epServer' : 'epClient')}${tn.endpoint.proto ? ' · ' + tn.endpoint.proto.toUpperCase() : ''}`;
+    if (tn.outside) return t('endpointsN', { n: tn.children.length });
     switch (tn.kind) {
       case 'dir':
         return `${t('filesN', { n: this.fileCount(tn) })} · ${t('fns', { n: tn.fnCount })}`;
@@ -1046,6 +1062,7 @@ class App {
       item('instantiate', `${KIND_ICON.instantiate} ${t('instantiate')}`) +
       item('inherit', `${KIND_ICON.inherit} ${t('inherit')}`) +
       item('include', `${t('include')} / ${t('import')}`, true) +
+      (this.graph?.outside?.length ? item('net', `${KIND_ICON.net} ${t('net')}`, true) : '') +
       (this.trace
         ? // every thread once "+N more" is clicked, in a list of its own that the wheel scrolls
           `<div class="lg-threads${this.legendAllThreads ? ' all' : ''}">` +
@@ -1369,6 +1386,35 @@ class App {
     return this.entities.get(id)?.qname ?? id;
   }
 
+  /** An endpoint: what it is, its address and how the code arrives at it; the Outside container: its endpoints. */
+  private outsideSection(tn: TNode): string {
+    const ep = tn.endpoint;
+    if (!ep) {
+      if (!tn.outside || !this.graph?.outside) return '';
+      let html = `<div class="row q">${esc(t('outsideHint'))}</div><ul class="lst">`;
+      for (const x of this.graph.outside)
+        html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(x.label)}</a><span class="cnt">${esc(t(x.role === 'server' ? 'epServer' : 'epClient'))}</span><span class="args">${esc([x.proto?.toUpperCase(), t(CONF_TEXT[x.conf])].filter(Boolean).join(' · '))}</span></li>`;
+      return html + '</ul>';
+    }
+    let html =
+      `<div class="row"><span class="flag net">⇄ ${esc(t(ep.role === 'server' ? 'epServer' : 'epClient'))}</span>` +
+      (ep.proto ? `<span class="flag">${esc(ep.proto.toUpperCase())}</span>` : '') +
+      `<span class="flag ${ep.conf === 'unknown' ? 'warn' : ''}">${esc(t(CONF_TEXT[ep.conf]))}</span></div>`;
+    html += `<h3>${esc(t('addrTitle'))}</h3><ul class="lst">`;
+    for (const [key, a] of [
+      ['addrUrl', ep.url],
+      ['addrHost', ep.host],
+      ['addrPort', ep.port],
+    ] as const) {
+      if (!a) continue;
+      const chain = a.steps
+        .map((s) => `${esc(s.text)}${s.file && s.line ? ` <span class="q">(${this.locLink(s.file, s.line)})</span>` : ''}`)
+        .join(' <span class="q">←</span> ');
+      html += `<li><span class="dot" style="background:var(--cc-net)"></span><b>${esc(t(key))}</b><span class="cnt mono">${esc(a.value ?? '?')}</span><span class="args">${chain}</span></li>`;
+    }
+    return html + '</ul>';
+  }
+
   private locLink(file: string, line: number): string {
     return `<a data-open="${esc(file)}" data-line="${line}">${esc(file)}:${line}</a>`;
   }
@@ -1543,7 +1589,7 @@ class App {
     const d = this.details;
     const asks: CodeSlot[] = [];
     const host = this.settings?.host !== false;
-    const k = `--k:var(--cc-${tn.kind})`;
+    const k = `--k:var(--cc-${tn.outside ? 'net' : tn.kind})`;
     let html = `<h2><span class="pill" style="${k}">${esc(tn.tag)}</span>${esc(tn.label)}<button class="close" title="Esc">✕</button></h2>`;
     html += `<div class="qn">${esc(e?.qname ?? tn.file?.path ?? tn.label)}</div>`;
     const flags = (e?.flags ?? []).filter((f) => f !== 'threadEntry');
@@ -1557,6 +1603,7 @@ class App {
     if (e?.decl && (e.decl.file !== e.def?.file || e.decl.line !== e.def?.line)) locs.push(this.locLink(e.decl.file, e.decl.line));
     if (!e && tn.loc) locs.push(this.locLink(tn.loc.file, tn.loc.line));
     if (locs.length) html += `<div class="row">${locs.join(' · ')}</div>`;
+    html += this.outsideSection(tn);
     if (e?.kind === 'function') {
       const sig = declText(e);
       html += `<h3>${esc(t('params'))} → ${esc(t('returns'))}</h3><div class="sig code-slot" data-slot="sig">${esc(sig)}</div>`;

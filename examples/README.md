@@ -29,6 +29,7 @@ Each language has the same feature folders, so the same thing can be compared ac
 | `<lang>/features/failures` | a crash or an uncaught exception: the function turns red, with every thread's stack | compiler / Python |
 | `<lang>/features/live` | runs until **■ Stop**: the live view, live swimlanes, following one thread | compiler / Python |
 | `<lang>/features/heat` | **♨ Heat** after a run: where the time went — computing, waiting, called often but cheap | compiler / Python |
+| `<lang>/features/outside` | **Outside**: servers the code connects to and addresses it serves on, where each address comes from (a literal, a constant, the environment, an option) | — |
 | `<lang>/features/problems` | broken on purpose: compile errors, what depends on them, code that gets no current | compiler / Python |
 
 ## Programs — a few hundred lines that look like real code

@@ -5,7 +5,10 @@
 - [Install](#install)
 - [The circuit view](#the-circuit-view)
 - [Compile check](#compile-check)
+- [Change impact](#change-impact)
+- [Outside](#outside)
 - [Run & Trace](#run--trace)
+- [Heat](#heat)
 - [Docker Compose](#docker-compose)
 - [.codegraph.json](#codegraphjson)
 - [Commands, keys and settings](#commands-keys-and-settings)
@@ -29,7 +32,7 @@
 
   - Development build without installing: `code --extensionDevelopmentPath="$PWD" examples/cpp/router`
 - **Something to try it on**: [examples/](../examples/README.md)
-  - Per-feature folders for C, C++ and Python (calls, threads, classes, returns, trace, failures, live, problems), each with a checklist
+  - Per-feature folders for C, C++ and Python (calls, threads, classes, returns, trace, failures, live, problems, heat, outside), each with a checklist
   - A few realistic programs, including two containers for Docker Compose
 - **Requirements**
   - Untrusted workspaces: compile check and Run & Trace off (they run your compiler and your program)
@@ -96,6 +99,22 @@
   - The rest of the circuit fades
 - **Changes panel**: the changes (with the signature before and after; for a removed function, who used it), then cut, at risk and may behave differently, nearest first, and the entry points reached (`main`, thread entry functions)
 - **What if it were removed**: **If removed…** in a function's or class's details → the same view as if it were gone, nothing changed on disk (a class goes with its methods)
+
+## Outside
+
+- **What the program talks to beyond itself**, found in its code: a block **Outside** beside the files
+  - Inside it, one block per endpoint (one level below File / Module, or with a double-click): a host and port, a URL, or a socket whose address the code does not give
+  - Dashed green wires (**talks outside**): from the functions connecting, sending or requesting to an endpoint; from an endpoint to the functions listening, accepting, receiving or handling what comes in
+  - **Wires ▾ → talks outside**: shown or hidden
+- **A socket followed through the code**, from where it is made to where it is used: a variable, a member set in a constructor, an argument of a call or of a new thread, a connection accepted from a listening socket, a server's handlers and routes
+- **Where the address comes from**: an endpoint's details give its host, port or URL, each with the steps back to where it is written, linked to the code
+  - Literals, constants (`#define`, `const`, module constants), environment variables with their defaults (`getenv`, `os.environ.get`), command-line arguments and option defaults (`argv[1]`, `argparse`), configuration keys (`cfg.get("port", 7000)`), parameters followed to the calls giving them, members to the constructor calls setting them
+  - **Address in the code**: every part written in the code
+  - **A default the environment or arguments may change**: a part from an environment variable, an argument or a configuration key, shown with the code's default
+  - **Address decided at run time** (dashed border): a part the code does not give (an environment variable without a default, a socket handed in from elsewhere)
+- **Recognised**
+  - C/C++: POSIX sockets (`socket`, `connect`, `bind`, `listen`, `accept`, `send…`, `recv…`) and their addresses (`inet_pton`, `inet_addr`, `getaddrinfo`, `htons`, `INADDR_ANY`), libcurl (`CURLOPT_URL`)
+  - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio` streams, `requests`, `httpx`, `aiohttp`, `websockets`, Flask and FastAPI routes, `uvicorn.run`
 
 ## Run & Trace
 
@@ -291,6 +310,7 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
 - **Identities = addresses**: an address reused by Python or the C allocator after a free may mix two lifetimes in a long trail
 - **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts and times only
 - **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
+- **Outside**: from the code only, not yet confirmed by a run; socket libraries (Boost.Asio, Qt, POCO, ZeroMQ) not recognised yet; a temporary object's constructor arguments (`Server(port).run()`) not followed
 
 - Contributions: welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md)
 - License: MIT © 김호 (21HoKim); third-party components in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

@@ -17,7 +17,9 @@
 
 export type Lang = 'c' | 'cpp' | 'python';
 export type EntityKind = 'namespace' | 'class' | 'function';
-export type RelationKind = 'call' | 'spawn' | 'instantiate' | 'inherit' | 'include' | 'import';
+/** `net`: data crossing the program's edge — from a function to an outside endpoint (connecting, sending,
+ *  requesting) or from one to a function (listening, accepting, receiving); see core/outside.ts. */
+export type RelationKind = 'call' | 'spawn' | 'instantiate' | 'inherit' | 'include' | 'import' | 'net';
 export type Confidence = 'exact' | 'likely' | 'guess';
 
 /** Workspace-relative POSIX path + 1-based inclusive line range. */
@@ -113,12 +115,48 @@ export interface CodeGraph {
   files: FileInfo[];
   entities: Entity[];
   relations: Relation[];
+  /** What the program talks to outside itself (servers it connects to, addresses it listens on), found in the code;
+   *  `net` relations wire them to the functions doing it. */
+  outside?: Endpoint[];
   stats: GraphStats;
   /** Problems found without running a compiler: parse failures, missing implementations, undefined names. */
   diagnostics?: Diagnostic[];
   /** Result of a real compile check, when the producer ran one (CLI `--verify`, exported graphs). */
   compile?: { diagnostics: Diagnostic[]; info: VerifyInfo };
   warnings?: string[];
+}
+
+export type NetProto = 'tcp' | 'udp' | 'unix' | 'http' | 'https' | 'ws' | 'wss';
+
+/** One step in finding an address: a literal, a constant, an environment variable, a program argument… */
+export interface AddrStep {
+  text: string;
+  kind: 'literal' | 'constant' | 'env' | 'argv' | 'config' | 'param' | 'member' | 'expr';
+  file?: string;
+  line?: number;
+}
+
+/** A host, port or URL as far as the code tells it: its value when known, and how it was found (outermost first). */
+export interface AddrInfo {
+  value?: string;
+  steps: AddrStep[];
+}
+
+/** Something outside the program: a server it connects to, or an address it serves on. */
+export interface Endpoint {
+  /** 'net:' + a key */
+  id: string;
+  /** '10.0.0.5:7000', '*:8080', '$PEER_HOST:7000', 'api.example.com' — '?' for what only a run decides */
+  label: string;
+  /** client: the program connects or sends to it; server: the program listens there, data comes in */
+  role: 'client' | 'server';
+  proto?: NetProto;
+  host?: AddrInfo;
+  port?: AddrInfo;
+  url?: AddrInfo;
+  /** known: written in the code (a literal, a constant) · likely: a default that the environment or arguments may
+   *  change · unknown: decided at run time (an environment variable, a program argument, input) */
+  conf: 'known' | 'likely' | 'unknown';
 }
 
 export interface VerifyInfo {
@@ -225,6 +263,91 @@ export interface RawCall {
   assumed?: string;
 }
 
+/** What a network call does: open a socket, connect, listen (bind / listen / serve), accept, send, receive, or make
+ *  an HTTP request; `route`: a function serving an HTTP path (Flask, FastAPI…). Not calls of their own:
+ *  `address`, a function putting a host and port into an address for its caller to connect or bind with
+ *  (`sockaddr_in endpoint(ip, port)`); `adopt`, a member taking a socket given as a parameter (`fd_(fd)`). */
+export type BoundaryRole = 'socket' | 'connect' | 'listen' | 'accept' | 'send' | 'recv' | 'request' | 'route' | 'address' | 'adopt';
+
+/** A socket or connection as code names it: a local, a parameter, a member of the object a method runs on, or a
+ *  variable of the file or module. */
+export interface SockRef {
+  local?: string;
+  param?: number;
+  /** `this->fd_`, `self.sock`, a bare member in a method (C: a variable of the file): the member path */
+  self?: string[];
+  /** a module-level variable (Python) */
+  global?: string;
+}
+
+/** An address part as written, followed back inside its function (see `RawBoundary`). */
+export interface AddrExpr {
+  /** as written (clipped) */
+  text: string;
+  value?: string;
+  /** an environment variable (`getenv("X")`, `os.environ.get("X", fallback)`) */
+  env?: string;
+  fallback?: string;
+  /** a program argument (`argv[1]`, `sys.argv[1]`) */
+  argv?: number;
+  /** a name to look up (a `#define`, a constant, a module-level name) */
+  name?: string;
+  /** a parameter of the function: followed through its callers */
+  param?: number;
+  /** a member of the object (`self.host`, `cfg_.host`): its path */
+  self?: string[];
+  /** a command-line option (`args.host` with `add_argument("--host", default=…)`) */
+  option?: string;
+  /** a setting read by key (`cfg.get("local_ip", "0.0.0.0")`, `config["server"]["host"]`) */
+  config?: string;
+  line: number;
+  /** the assignments followed to get here, inside the function */
+  via?: { text: string; line: number }[];
+}
+
+/**
+ * A call at the program's edge: a socket API, an HTTP client, a server's route. Recorded with the socket it acts
+ * on, where its result goes and its address parts as far as the function tells them; core/outside.ts makes the
+ * endpoints and `net` wires of them.
+ */
+export interface RawBoundary {
+  /** RawEntity.key of the enclosing function; '' = file / module level code. */
+  caller: string;
+  line: number;
+  /** the API as written after resolving import aliases: `connect`, `socket.create_connection`, `requests.get` */
+  api: string;
+  role: BoundaryRole;
+  proto?: NetProto;
+  /** the socket it acts on (methods on a socket object: only when that object is known to be one) */
+  on?: SockRef;
+  /** a method of an object that must turn out to be a socket or a session */
+  method?: boolean;
+  /** where its result goes: `c` in `int c = accept(fd, …)`, `self.sock = socket.socket(…)` */
+  into?: SockRef;
+  host?: AddrExpr;
+  port?: AddrExpr;
+  url?: AddrExpr;
+  /** a handler serving what comes in: a function or class name (`start_server(handle, …)`, `TCPServer(…, Handler)`) */
+  handler?: string;
+}
+
+/** A call argument whose value or origin its function tells (see `FileFacts.passes`). */
+export interface RawPass {
+  caller: string;
+  line: number;
+  arg: number;
+  expr: AddrExpr;
+}
+
+/** A named value a file defines: `#define PORT 7000`, `static const char *HOST = "…"`, Python `PORT = 7000`. */
+export interface RawConstant {
+  name: string;
+  value?: string;
+  /** set from the environment / an argument, with a fallback */
+  expr?: AddrExpr;
+  line: number;
+}
+
 export interface RawInclude {
   path: string;
   system: boolean;
@@ -298,6 +421,13 @@ export interface FileFacts {
   typedefs?: RawTypedef[];
   /** Python: every name bound anywhere in the module (defs, assignments, params, imports, …). */
   boundNames?: string[];
+  /** Calls at the program's edge (sockets, HTTP clients, served routes). */
+  boundaries?: RawBoundary[];
+  /** Named values the file defines, for addresses written as names. */
+  constants?: RawConstant[];
+  /** Call arguments naming something the function knows the value or origin of (`connect_to(host)` after
+   *  `host = getenv("PEER")`): an address handed to a parameter is followed back through them. */
+  passes?: RawPass[];
   /** Python: `from x import *` present, so unbound names cannot be judged. */
   wildcardImport?: boolean;
   /** Python: has `if __name__ == "__main__":` — a program entry point. */

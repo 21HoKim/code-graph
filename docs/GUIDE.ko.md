@@ -5,7 +5,10 @@
 - [설치](#설치)
 - [회로도](#회로도)
 - [컴파일 검사](#컴파일-검사)
+- [변경 영향](#변경-영향)
+- [외부 통신](#외부-통신)
 - [실행 & 추적](#실행--추적)
+- [발열](#발열)
 - [Docker Compose](#docker-compose)
 - [.codegraph.json](#codegraphjson)
 - [명령, 단축키, 설정](#명령-단축키-설정)
@@ -29,7 +32,7 @@
 
   - 설치 없이 개발 빌드 실행: `code --extensionDevelopmentPath="$PWD" examples/cpp/router`
 - **예제 코드**: [examples/](../examples/README.ko.md)
-  - C·C++·Python별 기능 폴더(calls, threads, classes, returns, trace, failures, live, problems)와 폴더별 확인표
+  - C·C++·Python별 기능 폴더(calls, threads, classes, returns, trace, failures, live, problems, heat, outside)와 폴더별 확인표
   - 실제 코드에 가까운 프로그램 몇 개, Docker Compose용 컨테이너 두 개짜리 예제
 - **요구 사항**
   - 신뢰하지 않는 워크스페이스: 컴파일 검사·실행 & 추적 비활성(내 컴파일러와 프로그램을 실행하는 기능)
@@ -96,6 +99,22 @@
   - 나머지 회로: 흐리게
 - **변경 패널**: 바뀐 코드(시그니처는 전후, 지운 함수는 쓰던 곳), 끊김·위험·동작 변경 가능 목록(가까운 순), 닿는 진입점(`main`, 스레드 진입 함수)
 - **지운다면**: 함수·클래스 상세의 **지운다면…** → 파일은 그대로 두고 그 블록이 없을 때와 같은 화면(클래스는 메서드와 함께)
+
+## 외부 통신
+
+- **프로그램이 바깥과 주고받는 상대**를 코드에서 찾아 표시: 파일 옆의 **외부** 블록
+  - 그 안에 상대마다 블록 하나(파일·모듈보다 한 단계 아래, 또는 더블클릭): 호스트와 포트, URL, 코드가 주소를 정하지 않는 소켓
+  - 초록 점선 전선(**외부 통신**): 상대에게 연결·전송·요청하는 함수에서 상대로, 상대에서 대기·수락·수신하거나 들어온 연결을 처리하는 함수로
+  - **전선 ▾ → 외부 통신**: 표시·숨기기
+- **코드를 따라간 소켓**, 만든 곳부터 쓰는 곳까지: 변수, 생성자에서 채운 멤버, 호출이나 새 스레드의 인자, 대기 소켓에서 수락한 연결, 서버의 핸들러와 라우트
+- **주소의 출처**: 상대 블록 상세에 호스트·포트·URL과 각각이 코드에 적힌 곳까지의 단계(코드 링크 포함)
+  - 리터럴, 상수(`#define`, `const`, 모듈 상수), 기본값이 있는 환경 변수(`getenv`, `os.environ.get`), 명령줄 인자와 옵션 기본값(`argv[1]`, `argparse`), 설정 키(`cfg.get("port", 7000)`), 그 값을 넘기는 호출까지 따라간 매개변수, 그 값을 채우는 생성자 호출까지 따라간 멤버
+  - **코드에 적힌 주소**: 모든 부분이 코드에 적힌 경우
+  - **환경 변수·인자로 바뀔 수 있는 기본값**: 환경 변수·인자·설정 키에서 오는 부분, 코드의 기본값으로 표시
+  - **실행할 때 정해지는 주소**(점선 테두리): 코드가 정하지 않는 부분(기본값 없는 환경 변수, 다른 곳에서 넘겨받은 소켓)
+- **인식하는 API**
+  - C/C++: POSIX 소켓(`socket`, `connect`, `bind`, `listen`, `accept`, `send…`, `recv…`)과 그 주소(`inet_pton`, `inet_addr`, `getaddrinfo`, `htons`, `INADDR_ANY`), libcurl(`CURLOPT_URL`)
+  - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio` 스트림, `requests`, `httpx`, `aiohttp`, `websockets`, Flask·FastAPI 라우트, `uvicorn.run`
 
 ## 실행 & 추적
 
@@ -291,6 +310,7 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
 - **식별자 = 주소**: Python·C 할당기가 해제된 객체의 주소를 재사용하면 긴 경로에서 두 객체 혼동 가능
 - **추적 비용**: 워크스페이스 Python 호출마다 약 1µs, C/C++는 그보다 적은 비용, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록
 - **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
+- **외부 통신**: 코드만 보고 찾은 결과(실행으로 확인하는 기능은 아직 없음), 소켓 라이브러리(Boost.Asio, Qt, POCO, ZeroMQ) 미인식, 임시 객체의 생성자 인자(`Server(port).run()`) 미추적
 
 - 기여: 언제든 환영, [CONTRIBUTING.md](../CONTRIBUTING.md) 참고
 - 라이선스: MIT © 김호 (21HoKim), 서드파티 구성 요소는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

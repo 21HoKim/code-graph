@@ -66,6 +66,7 @@ function graphText(dir: string, g: CodeGraph): string {
   const label = new Map<string, string>();
   for (const e of g.entities) label.set(e.id, `${e.kind} ${e.qname}`);
   for (const f of g.files) label.set(f.id, `file ${f.path}`);
+  for (const ep of g.outside ?? []) label.set(ep.id, `outside ${ep.label}`);
   const name = (id: string | undefined) => (id ? (label.get(id) ?? id) : '-');
   const { parseMs: _p, linkMs: _l, ...stats } = g.stats as unknown as Record<string, unknown>;
   const files = g.files.map((f) => `${f.path} ${f.lang} ${f.lines}${f.names ? ' names=' + stable(f.names) : ''}`).sort();
@@ -95,6 +96,9 @@ function graphText(dir: string, g: CodeGraph): string {
     `[relations] ${relations.length}`,
     ...relations,
     '',
+    ...(g.outside?.length
+      ? [`[outside] ${g.outside.length}`, ...g.outside.map(({ id: _id, label: l, ...rest }) => `${l}  ${stable(rest)}`).sort(), '']
+      : []),
   ].join('\n');
 }
 

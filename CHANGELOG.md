@@ -20,6 +20,12 @@
   - Self, total or CPU time; time spent mostly waiting (I/O, locks, queues, sleeping) drawn blue, CPU and waiting along a hot block's top edge (CPU per call in Python, sampled every 5 ms per thread in C/C++ on Linux)
   - Heat panel: the hottest functions, where each thread's time goes, the hottest files, how it was measured; a block's details: its time, who calls it and what it calls, most time first
   - Command line: the hottest functions after `trace`, the full profile in the JSON
+- Outside: what a program talks to beyond itself, found in its code (a block **Outside** beside the files)
+  - One block per endpoint (a host and port, a URL, or a socket whose address the code does not give); dashed green wires from the functions connecting, sending or requesting, and to the functions listening, accepting, receiving or handling what comes in
+  - Sockets followed through variables, members, call and thread arguments and accepted connections
+  - Addresses followed through literals, constants, environment variables, command-line arguments and options, configuration keys, parameters and members; each step linked to the code in an endpoint's details
+  - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
+  - C/C++: POSIX sockets, libcurl; Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn
 
 ### Fixed
 - Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)

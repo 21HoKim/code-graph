@@ -76,7 +76,7 @@ export class Renderer {
         <pattern id="cc-grid" width="24" height="24" patternUnits="userSpaceOnUse">
           <circle cx="1" cy="1" r="1" class="grid-dot"/>
         </pattern>
-        ${['call', 'spawn', 'instantiate', 'include', 'import']
+        ${['call', 'spawn', 'instantiate', 'include', 'import', 'net']
           .map(
             (k) => `<marker id="cc-a-${k}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
             <path d="M0,1.2 L9,5 L0,8.8 z" class="mk mk-${k}"/></marker>`,
@@ -214,7 +214,7 @@ export class Renderer {
     const t = n.t;
     const tw = tagWidth(t.tag, measure);
     const zs = overlay?.zones.get(n.id);
-    const cls = `z k-${t.kind}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}${hz?.level ? ` zh-${hz.level}${hz.waiting ? ' zwait' : ''}` : ''}`;
+    const cls = `z k-${t.kind}${t.outside ? ' outside' : ''}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}${hz?.level ? ` zh-${hz.level}${hz.waiting ? ' zwait' : ''}` : ''}`;
     const internalW = n.internal ? 7 * String(n.internal).length + 18 : 0;
     let errW = zs?.errors ? 7 * (2 + String(zs.errors).length) + 8 : 0;
     const room = (w: number) => Math.floor((b.w - tw - 50 - internalW - w) / 7);
@@ -273,6 +273,8 @@ export class Renderer {
       flags.includes('abstract') ? 'abstract' : '',
       t.children.length ? 'collapsed' : '',
       t.fragment ? 'fragment' : '',
+      t.outside ? 'outside' : '',
+      t.endpoint ? `endpoint ep-${t.endpoint.conf}` : '',
       // blocks without functions (plain structs, empty headers) neither run nor sit idle
       runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',
       hot ? `ht ht-${hot.level}${hot.waiting ? ' hwait' : ''}` : '',

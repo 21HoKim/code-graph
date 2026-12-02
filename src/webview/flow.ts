@@ -38,6 +38,7 @@ export interface FlowPalette {
   include: string;
   ret: string;
   broken: string;
+  net: string;
 }
 
 /** Optional live events (dynamic tracing): bright pulses fired on demand. */
@@ -49,7 +50,7 @@ interface Burst {
   dur: number;
 }
 
-const SPEED: Partial<Record<RelationKind, number>> = { call: 75, instantiate: 60, spawn: 120 };
+const SPEED: Partial<Record<RelationKind, number>> = { call: 75, instantiate: 60, spawn: 120, net: 60 };
 const SPACING = 60;
 /** ambient (not highlighted) wires carry sparser, dimmer charges */
 const AMBIENT = 2.4;

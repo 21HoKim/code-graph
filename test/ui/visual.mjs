@@ -58,6 +58,7 @@ export const SCENARIOS = [
       await p.click('[data-role=heat]');
     },
   },
+  { name: 'python-outside', sample: SAMPLE.outside, run: (p) => level(p, 'function') },
   { name: 'python-start', sample: SAMPLE.python },
   { name: 'c-start', sample: SAMPLE.c },
   { name: 'broken-cpp', sample: SAMPLE.brokenCpp },

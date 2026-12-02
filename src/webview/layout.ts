@@ -4,7 +4,7 @@
  *   network – layered top→down, polyline wires drawn as smooth curves
  * Both use INCLUDE_CHILDREN so wires are routed across nesting levels.
  */
-import type { PNode, Projection } from './projection';
+import type { PEdge, PNode, Projection } from './projection';
 
 export type LayoutStyle = 'circuit' | 'network';
 /** Main signal direction. Circuit flows left→right on wide screens, top→down on tall (phone) screens. */
@@ -213,6 +213,8 @@ export function buildElkGraph(
       e.width = s.w;
       e.height = s.h;
     }
+    // what the program talks to outside itself stands at the far edge of the circuit
+    if (n.t.outside && !n.t.endpoint && parent.id === '__root') e.layoutOptions = { ...e.layoutOptions, 'elk.layered.layering.layerConstraint': 'LAST' };
     parent.children!.push(e);
     byId.set(id, e);
   };
@@ -220,7 +222,8 @@ export function buildElkGraph(
   if (hierarchy === 'INCLUDE_CHILDREN') {
     for (const e of p.edges) {
       const host = (e.lca && byId.get(e.lca)) || root;
-      host.edges!.push({ id: e.id, sources: [e.src], targets: [e.dst] });
+      const [a, b] = fromOutside(p, e) ? [e.dst, e.src] : [e.src, e.dst];
+      host.edges!.push({ id: e.id, sources: [a], targets: [b] });
     }
   } else {
     // fallback: only sibling edges guide placement; wires are drawn straight
@@ -232,8 +235,9 @@ export function buildElkGraph(
     };
     const seen = new Set<string>();
     for (const e of p.edges) {
-      const a = lift(e.src, e.lca);
-      const b = lift(e.dst, e.lca);
+      const back = fromOutside(p, e);
+      const a = lift(back ? e.dst : e.src, e.lca);
+      const b = lift(back ? e.src : e.dst, e.lca);
       if (a === b || seen.has(a + '>' + b)) continue;
       seen.add(a + '>' + b);
       const host = (e.lca && byId.get(e.lca)) || root;
@@ -241,6 +245,15 @@ export function buildElkGraph(
     }
   }
   return root;
+}
+
+/**
+ * A wire coming into the program from what it talks to outside itself. Laid out the other way round, as one going
+ * out to it: the Outside stays at the far edge with its wires straight across instead of around the whole circuit;
+ * `runLayout` turns the route back so it is drawn, and flows, in its own direction.
+ */
+function fromOutside(p: Projection, e: PEdge): boolean {
+  return !!p.nodes.get(e.src)?.t.outside && !p.nodes.get(e.dst)?.t.outside;
 }
 
 /** Cheap per-container settings for big views: pack crowded containers, light layering elsewhere. */
@@ -338,6 +351,7 @@ export async function runLayout(
   const routes = new Map<string, Pt[]>();
   collect(out, boxes, routes);
   if (fast || fallback) routes.clear();
+  else for (const e of p.edges) if (fromOutside(p, e)) routes.get(e.id)?.reverse();
   for (const e of p.edges) {
     if (routes.has(e.id)) continue;
     const a = boxes.get(e.src);
