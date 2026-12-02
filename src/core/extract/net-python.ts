@@ -1,15 +1,17 @@
 /**
- * The program's network edge in Python: sockets (`socket`, `create_connection`, `.connect`, `.bind`, `.accept`,
- * `.send…`, `.recv…`), HTTP clients (requests, httpx, urllib, http.client, aiohttp, websockets), asyncio streams,
- * socketserver / http.server servers and web routes (Flask, FastAPI) — with the object each call acts on and its
- * address as far as the code tells it: a literal, a module constant, `os.environ`, `sys.argv`, an argparse option,
+ * The program's edge in Python: sockets (`socket`, `create_connection`, `.connect`, `.bind`, `.accept`, `.send…`,
+ * `.recv…`), HTTP clients (requests, httpx, urllib, http.client, aiohttp, websockets), asyncio streams,
+ * socketserver / http.server servers and web routes (Flask, FastAPI), and files (`open`, `pathlib.Path`, the reads
+ * and writes through a file, `json.dump(obj, f)` and the like) — with the object each call acts on and its address
+ * or path as far as the code tells it: a literal, a module constant, `os.environ`, `sys.argv`, an argparse option,
  * a parameter (followed through its callers by core/outside.ts, which makes endpoints and wires of all this).
  *
  * A separate pass over the syntax tree the extractor already parsed; names go through the module's imports, so
  * `import socket as so` or `from requests import get` are recognised.
  */
 import type { Node } from 'web-tree-sitter';
-import type { AddrExpr, BoundaryRole, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
+import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
+import type { HandleType } from '../outside';
 import { clip, lineOf, named } from './common';
 
 interface Api {
@@ -22,8 +24,35 @@ interface Api {
   url?: number;
   /** argument naming the function or class handling what comes in */
   handler?: number;
-  /** the result is a socket, connection or session that later calls act on */
+  /** the result is a socket, connection, session or file that later calls act on */
   into?: boolean;
+  /** `open`: the path's argument, and the mode's (`"rb"`) or the flags' (`os.O_WRONLY`) */
+  path?: number;
+  mode?: number;
+  flags?: number;
+  /** a read or a write: the argument holding the file or socket (`json.dump(obj, f)`) */
+  on?: number;
+}
+
+/** What a Python annotation says of a handle: a socket, or a file object. */
+export function pyHandleType(type: string): HandleType | undefined {
+  const t = type.trim();
+  if (/^(?:socket\.)?socket$/.test(t)) return { kind: 'socket', proto: 'tcp' };
+  if (/\b(?:TextIO|BinaryIO|IO|TextIOWrapper|BufferedReader|BufferedWriter|FileIO)\b/.test(t)) return { kind: 'file' };
+  return undefined;
+}
+
+/** `"rb"`, `"a+"`: how `open` opens a file. */
+function openMode(m: string): FileMode {
+  return m.includes('+') ? 'rw' : /^[wax]/.test(m) ? 'w' : 'r';
+}
+
+/** `os.O_WRONLY | os.O_CREAT`: how `os.open` opens a file, when written. */
+function flagsMode(flags: string): FileMode | undefined {
+  if (/\bO_RDWR\b/.test(flags)) return 'rw';
+  if (/\bO_WRONLY\b/.test(flags)) return 'w';
+  if (/\bO_RDONLY\b/.test(flags)) return 'r';
+  return undefined;
 }
 
 const HTTP_VERBS = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options'];
@@ -63,6 +92,17 @@ for (const v of HTTP_VERBS) {
   FN_API[`requests.${v}`] = { role: 'request', url: 0 };
   FN_API[`httpx.${v}`] = { role: 'request', url: 0 };
 }
+// files: opened (the built-in `open` unless the module defines its own), and the libraries reading or writing them
+for (const f of ['open', 'io.open', 'codecs.open', 'gzip.open', 'bz2.open', 'lzma.open']) FN_API[f] = { role: 'open', path: 0, mode: 1, into: true };
+FN_API['os.open'] = { role: 'open', path: 0, flags: 1, into: true };
+for (const f of ['json.load', 'pickle.load', 'marshal.load', 'yaml.load', 'yaml.safe_load', 'yaml.full_load', 'tomllib.load', 'csv.reader', 'csv.DictReader', 'shutil.copyfileobj'])
+  FN_API[f] = { role: 'read', on: 0 };
+for (const f of ['json.dump', 'pickle.dump', 'marshal.dump', 'yaml.dump', 'yaml.safe_dump']) FN_API[f] = { role: 'write', on: 1 };
+for (const f of ['csv.writer', 'csv.DictWriter']) FN_API[f] = { role: 'write', on: 0 };
+
+/** `pathlib.Path(p).read_text()`: a file read or written in one call, its path the `Path`'s. */
+const PATH_METHODS: Record<string, FileMode | undefined> = { read_text: 'r', read_bytes: 'r', write_text: 'w', write_bytes: 'w', open: undefined };
+const PATH_TYPES = new Set(['pathlib.Path', 'pathlib.PurePath', 'pathlib.PosixPath', 'pathlib.WindowsPath']);
 
 /** Methods, on an object that must turn out to be a socket, connection, session or web app. */
 const METHOD_API: Record<string, Api> = {
@@ -85,6 +125,13 @@ const METHOD_API: Record<string, Api> = {
   recvmsg: { role: 'recv' },
   request: { role: 'request', url: 1 },
   ws_connect: { role: 'connect', proto: 'ws', url: 0 },
+  // a file or a socket, as the object turns out to be (a stream reader, a file)
+  read: { role: 'read' },
+  readline: { role: 'read' },
+  readlines: { role: 'read' },
+  readinto: { role: 'read' },
+  write: { role: 'write' },
+  writelines: { role: 'write' },
 };
 for (const v of HTTP_VERBS) METHOD_API[v] = { role: 'request', url: 0 };
 
@@ -107,6 +154,8 @@ interface Scope {
 export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundaries: RawBoundary[]; constants: RawConstant[]; passes: RawPass[] } {
   const alias = importAliases(root);
   const options = argparseOptions(root);
+  // a module defining its own `open` is not calling the built-in one
+  const ownOpen = entities.some((e) => e.kind === 'function' && e.name === 'open' && !e.parentKey);
   const boundaries: RawBoundary[] = [];
   const constants: RawConstant[] = [];
   const passes: RawPass[] = [];
@@ -146,6 +195,13 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (n.type === 'decorated_definition') route(n);
     // a decorator's call (`@app.post("/x")`) declares a route, it does not send anything
     if (n.type === 'call' && n.parent?.type !== 'decorator') call(n, scopeOf(fn));
+    // `for line in f:` reads the file, if `f` turns out to be one
+    if (n.type === 'for_statement') {
+      const over = n.childForFieldName('right');
+      const s = scopeOf(fn);
+      const on = over && (over.type === 'identifier' || over.type === 'attribute') ? sockRef(over, s) : undefined;
+      if (on) boundaries.push({ caller: s.key, line: lineOf(n), api: 'for … in', role: 'read', on, method: true });
+    }
     if (!fn && n.type === 'assignment' && n.parent?.type === 'expression_statement' && n.parent.parent?.type === 'module') moduleConstant(n);
     // `self.sock = sock`: a member taking a socket given as a parameter, if it is one
     if (fn && n.type === 'assignment') adopt(n, scopeOf(fn));
@@ -164,14 +220,22 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
         if (e.env || e.argv !== undefined || e.option || e.config || e.value !== undefined) passes.push({ caller: s.key, line, arg: i, expr: e });
       });
     const full = dotted(f);
-    const api = full ? FN_API[full] : undefined;
+    const api = full && !(full === 'open' && ownOpen) ? FN_API[full] : undefined;
     if (api) {
       push(n, s, full!, api, line);
+      if (full === 'shutil.copyfileobj' && positional(n)[1]) push(n, s, full, { role: 'write', on: 1 }, line);
       return;
     }
-    // a method on an object: kept when that object turns out to be a socket, connection, session or app
+    // `print(…, file=f)`: a write to `f`, if it turns out to be a file
+    if (full === 'print' && keywords(n).has('file')) {
+      const on = sockRef(keywords(n).get('file')!, s);
+      if (on) boundaries.push({ caller: s.key, line, api: 'print', role: 'write', on, method: true });
+      return;
+    }
+    // a method on an object: kept when that object turns out to be a socket, connection, session, app or file
     if (f?.type !== 'attribute') return;
     const name = f.childForFieldName('attribute')?.text ?? '';
+    if (Object.hasOwn(PATH_METHODS, name) && pathOpen(n, f, name, s, line)) return;
     const m = METHOD_API[name];
     const on = f.childForFieldName('object');
     if (!m || !on) return;
@@ -202,11 +266,57 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (portNode) b.port = resolve(portNode, s, line, 0);
     const urlNode = (a.url !== undefined ? args[a.url] : undefined) ?? kw.get('url');
     if (urlNode) b.url = resolve(urlNode, s, line, 0);
+    if (a.role === 'open') {
+      const pathNode = (a.path !== undefined ? args[a.path] : undefined) ?? kw.get('file') ?? kw.get('path') ?? kw.get('filename');
+      if (pathNode) b.path = resolve(pathNode, s, line, 0);
+      const modeNode = (a.mode !== undefined ? args[a.mode] : undefined) ?? kw.get('mode');
+      const flagsNode = (a.flags !== undefined ? args[a.flags] : undefined) ?? kw.get('flags');
+      const how = modeNode ? stringValue(modeNode) : undefined;
+      // `open(p)` reads: the default mode is "r"
+      const mode = how !== undefined ? openMode(how) : flagsNode ? flagsMode(flagsNode.text) : a.flags === undefined && !modeNode ? 'r' : undefined;
+      if (mode) b.mode = mode;
+    }
+    if (a.on !== undefined) {
+      const h = args[a.on] ? sockRef(args[a.on], s) : undefined;
+      if (!h) return;
+      b.on = h;
+      b.method = true;
+    }
     if (api === 'uvicorn.run' && args[0]) b.on = sockRef(args[0], s);
     const h = a.handler !== undefined ? (args[a.handler] ?? kw.get('RequestHandlerClass') ?? kw.get('client_connected_cb')) : undefined;
     if (h && (h.type === 'identifier' || h.type === 'attribute')) b.handler = h.text;
     if (a.into) b.into = resultRef(n, s);
     boundaries.push(b);
+  };
+
+  /**
+   * `Path("config.json").read_text()`, `p.write_bytes(data)` with `p = Path(…)`, `Path(name).open("w")`: a file
+   * opened, read or written in one call, its path the `Path`'s first argument. False for any other object.
+   */
+  const pathOpen = (n: Node, f: Node, name: string, s: Scope, line: number): boolean => {
+    let obj = f.childForFieldName('object');
+    const via: { text: string; line: number }[] = [];
+    if (obj?.type === 'identifier') {
+      const def = (defsOf(s).get(obj.text) ?? []).filter((d) => d.line <= line).pop();
+      if (def) {
+        via.push({ text: def.text, line: def.line });
+        obj = def.value;
+      }
+    }
+    if (obj?.type !== 'call' || !PATH_TYPES.has(dotted(obj.childForFieldName('function')) ?? '')) return false;
+    const arg = positional(obj)[0];
+    const b: RawBoundary = { caller: s.key, line, api: `Path.${name}`, role: 'open' };
+    if (arg) {
+      const r = resolve(arg, s, line, 0);
+      const steps = [...via, ...(r.via ?? [])];
+      b.path = { ...r, via: steps.length ? steps : undefined };
+    }
+    const how = name === 'open' ? (positional(n)[0] ?? keywords(n).get('mode')) : undefined;
+    const mode = PATH_METHODS[name] ?? (how ? (stringValue(how) !== undefined ? openMode(stringValue(how)!) : undefined) : 'r');
+    if (mode) b.mode = mode;
+    if (name === 'open') b.into = resultRef(n, s);
+    boundaries.push(b);
+    return true;
   };
 
   /** `@app.route("/x")`, `@router.get("/x")`: the function serves that path on the app's server. */
