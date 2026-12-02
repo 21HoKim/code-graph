@@ -42,4 +42,4 @@ import  file main.py  ->  file shop/pricing.py  {"conf":"exact","count":2,"sites
 import  file shop/__init__.py  ->  file shop/cart.py  {"conf":"exact","count":1,"sites":[{"file":"shop/__init__.py","line":1}]}
 import  file shop/cart.py  ->  file shop/pricing.py  {"conf":"exact","count":1,"sites":[{"file":"shop/cart.py","line":1}]}
 inherit  class shop.cart.Cart  ->  class shop.cart.Basket  {"conf":"exact","count":1,"sites":[{"file":"shop/cart.py","line":12}]}
-instantiate  function main.main  ->  class shop.cart.Cart  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":13}]}
+instantiate  function main.main  ->  class shop.cart.Cart  {"conf":"exact","count":1,"sites":[{"file":"main.py","into":"cart","line":13}]}

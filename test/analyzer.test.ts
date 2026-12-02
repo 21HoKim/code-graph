@@ -613,6 +613,84 @@ describe('return statements (every language)', () => {
   });
 });
 
+describe('where the value of a call goes (every language)', () => {
+  // One rule for every extractor: the variable or member a call's value is stored in, `return` when the caller hands
+  // it straight back, nothing when it is used inside an expression, passed on or dropped.
+  let g: CodeGraph;
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-into-'));
+    fs.writeFileSync(
+      path.join(dir, 'a.cpp'),
+      [
+        'struct Point { Point(int x, int y) {} };', // 1
+        'struct Cfg { int port; };', // 2
+        'int g(int a) { return a; }', // 3
+        'int h() { return 1; }', // 4
+        'int f(Cfg& cfg) {', // 5
+        '  int n = g(1);', // 6
+        '  cfg.port = h();', // 7
+        '  n += g(n);', // 8
+        '  Point p(1, 2);', // 9
+        '  Point* q = new Point(3, 4);', // 10
+        '  int m = static_cast<int>(h());', // 11
+        '  int k{(h())};', // 12
+        '  g(g(n));', // 13
+        '  if (h() > 1) n = 0;', // 14
+        '  return g(n);', // 15
+        '}', // 16
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(dir, 'b.c'), ['static int cg(int v) { return v; }', 'int cf(void) {', '  int r = cg(1);', '  r = (int)cg(r);', '  return cg(r);', '}'].join('\n'));
+    fs.writeFileSync(
+      path.join(dir, 'p.py'),
+      [
+        'class Peer:', // 1
+        '    def __init__(self, host):', // 2
+        '        self.host = host', // 3
+        'def pg(x=1): return x', // 4
+        'async def pa(): return 1', // 5
+        'async def main():', // 6
+        '    peer = Peer("h")', // 7
+        '    peer.host = pg()', // 8
+        '    n = pg(x=2)', // 9
+        '    n += pg()', // 10
+        '    a, b = pg(), 2', // 11
+        '    v = await pa()', // 12
+        '    if (w := pg()):', // 13
+        '        print(pg())', // 14
+        '    return pg(n)', // 15
+      ].join('\n'),
+    );
+    g = await analyze(dir);
+  });
+  /** `line → into` of every site of the relations from `from` to `to` */
+  const into = (from: string, to: string) =>
+    Object.fromEntries(
+      g.relations
+        .filter((r) => r.from === from && r.to === to)
+        .flatMap((r) => r.sites ?? [])
+        .map((s) => [s.line, s.into ?? '-']),
+    );
+
+  it('C++: declarations, assignments, members, objects made, casts and parentheses, return', () => {
+    assert.deepEqual(into('cc:f', 'cc:g'), { 6: 'n', 8: 'n', 13: '-', 15: 'return' });
+    assert.deepEqual(into('cc:f', 'cc:h'), { 7: 'cfg.port', 11: 'm', 12: 'k', 14: '-' });
+    assert.deepEqual(into('cc:f', 'cc:Point'), { 9: 'p', 10: 'q' });
+  });
+
+  it('C: declarations, assignments through a cast, return', () => {
+    const cg = g.entities.find((e) => e.qname === 'cg')!.id;
+    assert.deepEqual(into('cc:cf', cg), { 3: 'r', 4: 'r', 5: 'return' });
+  });
+
+  it('Python: assignments to names and attributes, augmented, await, walrus, return; nothing in a tuple or an argument', () => {
+    const id = (n: string) => `py:p.py:${n}`;
+    assert.deepEqual(into(id('main'), id('pg')), { 8: 'peer.host', 9: 'n', 10: 'n', 11: '-', 13: 'w', 14: '-', 15: 'return' });
+    assert.deepEqual(into(id('main'), id('pa')), { 12: 'v' });
+    assert.deepEqual(into(id('main'), id('Peer')), { 7: 'peer' });
+  });
+});
+
 describe('robustness & incremental updates', () => {
   it('survives syntax errors and only re-parses changed files', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));

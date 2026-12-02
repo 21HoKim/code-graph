@@ -1280,7 +1280,9 @@ class Linker {
           fl.add('threadEntry');
           t.to.flags = [...fl];
         }
-        this.addRelation(kind, caller.id, t.to.id, conf, { file: f.path, line: c.line, args: c.args }, c.spawn);
+        const site: CallSite = { file: f.path, line: c.line, args: c.args };
+        if (c.into && kind !== 'spawn') site.into = c.into;
+        this.addRelation(kind, caller.id, t.to.id, conf, site, c.spawn);
       }
     }
   }

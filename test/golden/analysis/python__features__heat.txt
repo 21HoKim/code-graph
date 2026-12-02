@@ -17,7 +17,7 @@ namespace main  {"def":{"endLine":52,"file":"main.py","line":1},"flags":["entry"
 
 [relations] 5
 call  function main.main  ->  function main.checksum  {"conf":"exact","count":1,"sites":[{"args":["block"],"file":"main.py","line":41}]}
-call  function main.main  ->  function main.normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.py","line":44}]}
-call  function main.main  ->  function main.read_input  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":40}]}
+call  function main.main  ->  function main.normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.py","into":"total","line":44}]}
+call  function main.main  ->  function main.read_input  {"conf":"exact","count":1,"sites":[{"file":"main.py","into":"block","line":40}]}
 call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":51}]}
 spawn  function main.main  ->  function main.log_writer  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":38}],"via":"threading.Thread"}

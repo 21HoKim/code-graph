@@ -34,7 +34,7 @@ namespace app::geo  in namespace app  {"lang":"cpp","name":"geo","sub":"namespac
 
 [relations] 15
 call  function app::geo::distance  ->  function app::geo::distance  {"conf":"exact","count":1,"sites":[{"args":["a","Point(0, 0)"],"file":"geo.cpp","line":15}]}
-call  function area  ->  function app::geo::Shape::area  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":11}]}
+call  function area  ->  function app::geo::Shape::area  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","into":"return","line":11}]}
 call  function main  ->  function app::geo::distance  {"conf":"exact","count":3,"sites":[{"args":["p","Point(4, 6)"],"file":"main.cpp","line":18},{"args":["p","3.0"],"file":"main.cpp","line":19},{"args":["p","1.0"],"file":"main.cpp","line":22}]}
 call  function main  ->  function area  {"conf":"exact","count":2,"sites":[{"args":["*c"],"file":"main.cpp","line":17},{"args":["sq"],"file":"main.cpp","line":17}]}
 call  function main  ->  function checksum  {"conf":"exact","count":1,"sites":[{"args":["&p","sizeof p"],"file":"main.cpp","line":24}]}
@@ -45,6 +45,6 @@ include  file main.cpp  ->  file geo.hpp  {"conf":"exact","count":1,"sites":[{"f
 inherit  class app::geo::Circle  ->  class app::geo::Shape  {"conf":"exact","count":1,"sites":[{"file":"geo.hpp","line":19}]}
 inherit  class app::geo::Square  ->  class app::geo::Shape  {"conf":"exact","count":1,"sites":[{"file":"geo.hpp","line":27}]}
 instantiate  function app::geo::distance  ->  class app::geo::Point  {"conf":"likely","count":1,"sites":[{"args":["0","0"],"file":"geo.cpp","line":15}]}
-instantiate  function main  ->  class app::geo::Circle  {"conf":"exact","count":1,"sites":[{"args":["p","2.0"],"file":"main.cpp","line":15}]}
-instantiate  function main  ->  class app::geo::Point  {"conf":"exact","count":2,"sites":[{"args":["1","2"],"file":"main.cpp","line":14},{"args":["4","6"],"file":"main.cpp","line":18}]}
-instantiate  function main  ->  class app::geo::Square  {"conf":"exact","count":1,"sites":[{"args":["p","3"],"file":"main.cpp","line":16}]}
+instantiate  function main  ->  class app::geo::Circle  {"conf":"exact","count":1,"sites":[{"args":["p","2.0"],"file":"main.cpp","into":"c","line":15}]}
+instantiate  function main  ->  class app::geo::Point  {"conf":"exact","count":2,"sites":[{"args":["1","2"],"file":"main.cpp","into":"p","line":14},{"args":["4","6"],"file":"main.cpp","line":18}]}
+instantiate  function main  ->  class app::geo::Square  {"conf":"exact","count":1,"sites":[{"args":["p","3"],"file":"main.cpp","into":"sq","line":16}]}

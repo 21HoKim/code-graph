@@ -14,11 +14,14 @@ import {
   clip,
   elemCppType,
   endLineOf,
+  intoOf,
   lineOf,
   named,
   normCppType,
   ownReturns,
+  sameNode,
   stripTemplateArgs,
+  type IntoRules,
   type ReturnRules,
 } from './common';
 import { CppNames, type LibKind } from './cppnames';
@@ -65,6 +68,52 @@ function ownFunctions(root: Node): Set<string> {
   };
   visit(root, 0);
   return out;
+}
+
+/** Calls handing their one argument on unchanged: `static_cast<int>(g())`, `std::move(g())`. */
+const PASS_ON = new Set(['static_cast', 'const_cast', 'reinterpret_cast', 'dynamic_cast', 'std::move', 'std::forward']);
+
+/** Where a call's value is stored (see `intoOf`): `int n = g();`, `cfg.port = g();`, `T x(g());`, `return g();`. */
+const CPP_INTO: IntoRules = {
+  through: (p, c) => {
+    switch (p.type) {
+      case 'parenthesized_expression':
+      case 'co_await_expression':
+        return true;
+      case 'cast_expression':
+        return sameNode(p.childForFieldName('value'), c);
+      case 'argument_list':
+      case 'initializer_list': {
+        if (named(p).filter((x) => x.type !== 'comment').length !== 1) return false;
+        const up = p.parent;
+        // `T x(g())`, `T x{g()}`: the one value x is made from
+        if (up?.type === 'init_declarator') return sameNode(up.childForFieldName('value'), p);
+        return up?.type === 'call_expression' && p.type === 'argument_list' && passesOn(up);
+      }
+      case 'call_expression':
+        return sameNode(p.childForFieldName('arguments'), c) && passesOn(p);
+      default:
+        return false;
+    }
+  },
+  returns: new Set(['return_statement', 'co_return_statement']),
+  target: (p, c) => {
+    if (p.type === 'init_declarator' && sameNode(p.childForFieldName('value'), c)) return declTarget(p.childForFieldName('declarator'));
+    if (p.type === 'assignment_expression' && sameNode(p.childForFieldName('right'), c)) return p.childForFieldName('left');
+    return undefined;
+  },
+};
+
+/** A call handing its one argument on unchanged (`static_cast<int>(x)`, `std::move(x)`). */
+function passesOn(call: Node): boolean {
+  const fn = call.childForFieldName('function');
+  return !!fn && PASS_ON.has(qualifiedParts(fn).join('::')) && named(call.childForFieldName('arguments')).filter((x) => x.type !== 'comment').length === 1;
+}
+
+/** `{ into }` for a call whose value is stored or returned, nothing otherwise. */
+function into(call: Node): Pick<RawCall, 'into'> {
+  const v = intoOf(call, CPP_INTO);
+  return v ? { into: v } : {};
 }
 
 interface Scope {
@@ -201,6 +250,16 @@ function declName(d: Node | null): string | undefined {
     }
   }
   return undefined;
+}
+
+/** The variable a declarator declares, as the code names it: `p` for `*p`, `[a, b]` for a structured binding. */
+function declTarget(d: Node | null): Node | null {
+  let cur = d;
+  for (let guard = 0; cur && guard < 10; guard++) {
+    if (cur.type === 'identifier' || cur.type === 'field_identifier' || cur.type === 'qualified_identifier' || cur.type === 'structured_binding_declarator') return cur;
+    cur = innerDeclarator(cur);
+  }
+  return null;
 }
 
 function parseParams(list: Node | null): Param[] {
@@ -717,6 +776,7 @@ class CppExtractor {
             qualifier: parts.length > 1 ? parts.slice(0, -1) : undefined,
             line: lineOf(n),
             args: argTexts(n.childForFieldName('arguments')),
+            ...into(n),
             instantiate: true,
           });
         }
@@ -865,6 +925,7 @@ class CppExtractor {
           qualifier: parts.length > 1 ? parts.slice(0, -1) : undefined,
           line: lineOf(n),
           args: value ? argTexts(value) : init.map((a) => clip(a.text, 32)),
+          ...(name ? { into: name } : {}),
           instantiate: true,
         });
       }
@@ -1010,6 +1071,7 @@ class CppExtractor {
                 qualifier: tp.length > 1 ? tp.slice(0, -1) : undefined,
                 line,
                 args: argT,
+                ...into(n),
                 instantiate: true,
               });
             }
@@ -1018,8 +1080,8 @@ class CppExtractor {
             const name = p[p.length - 1];
             const call: RawCall =
               p.length === 1
-                ? { caller: f.key, form: 'plain', name, line, args: argT }
-                : { caller: f.key, form: 'qualified', name, qualifier: p.slice(0, -1), line, args: argT };
+                ? { caller: f.key, form: 'plain', name, line, args: argT, ...into(n) }
+                : { caller: f.key, form: 'qualified', name, qualifier: p.slice(0, -1), line, args: argT, ...into(n) };
             const usingNames = this.names.scoped(p);
             if (usingNames) call.usingNames = usingNames;
             this.calls.push(call);
@@ -1073,7 +1135,7 @@ class CppExtractor {
             this.spawnRef(first, f, line, how, depth, args.slice(1));
             skipArgs = true;
           } else if (name) {
-            this.calls.push({ caller: f.key, form: 'member', name, qualifier, receiverType, line, args: argT });
+            this.calls.push({ caller: f.key, form: 'member', name, qualifier, receiverType, line, args: argT, ...into(n) });
           }
           if (recv) this.body(recv, f, depth + 1);
           break;

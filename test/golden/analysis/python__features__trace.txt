@@ -18,5 +18,5 @@ namespace main  {"def":{"endLine":37,"file":"main.py","line":1},"flags":["entry"
 
 [relations] 3
 call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":36}]}
-instantiate  function main.main  ->  class main.Ledger  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":26}]}
+instantiate  function main.main  ->  class main.Ledger  {"conf":"exact","count":1,"sites":[{"file":"main.py","into":"ledger","line":26}]}
 spawn  function main.main  ->  function main.work  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":27}],"via":"threading.Thread"}

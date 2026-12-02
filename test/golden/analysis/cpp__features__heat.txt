@@ -18,8 +18,8 @@ function main  {"def":{"endLine":70,"file":"main.cpp","line":59},"flags":["entry
 function normalize  {"def":{"endLine":32,"file":"main.cpp","line":32},"flags":["static"],"lang":"cpp","name":"normalize","params":[{"name":"x","type":"unsigned"}],"rets":[32],"returns":"unsigned","sub":"function"}
 
 [relations] 5
-call  function main  ->  function Checker::checksum  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":64}]}
+call  function main  ->  function Checker::checksum  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","into":"sum","line":64}]}
 call  function main  ->  function Checker::readInput  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":63}]}
 call  function main  ->  function LogWriter::post  {"conf":"likely","count":1,"sites":[{"args":["sum ^ n"],"file":"main.cpp","line":67}]}
-call  function main  ->  function normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.cpp","line":66}]}
+call  function main  ->  function normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.cpp","into":"n","line":66}]}
 spawn  function main  ->  function LogWriter::run  {"conf":"exact","count":1,"sites":[{"args":["&log"],"file":"main.cpp","line":61}],"via":"std::thread"}

@@ -22,13 +22,13 @@ function rb_init  {"decl":{"endLine":14,"file":"ringbuf.h","line":14},"def":{"en
 function rb_put  {"decl":{"endLine":16,"file":"ringbuf.h","line":16},"def":{"endLine":31,"file":"ringbuf.c","line":23},"lang":"c","name":"rb_put","params":[{"name":"rb","type":"ringbuf_t*"},{"name":"value","type":"int"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[24,25,30],"path":["lock"],"type":"ringbuf_t","write":true},{"lines":[25],"path":["count"],"type":"ringbuf_t"},{"lines":[25],"path":["cap"],"type":"ringbuf_t"},{"lines":[25],"path":["not_full"],"type":"ringbuf_t","write":true},{"lines":[26],"path":["data"],"type":"ringbuf_t"},{"lines":[26,27],"path":["tail"],"type":"ringbuf_t"},{"lines":[27],"path":["tail"],"type":"ringbuf_t","write":true},{"lines":[28],"path":["count"],"type":"ringbuf_t","write":true},{"lines":[29],"path":["not_empty"],"type":"ringbuf_t","write":true}]}
 
 [relations] 11
-call  function consume_all  ->  function rb_get  {"conf":"exact","count":1,"sites":[{"args":["rb"],"file":"main.c","line":19}]}
-call  function consumer  ->  function consume_all  {"conf":"exact","count":1,"sites":[{"args":["arg"],"file":"main.c","line":25}]}
+call  function consume_all  ->  function rb_get  {"conf":"exact","count":1,"sites":[{"args":["rb"],"file":"main.c","into":"v","line":19}]}
+call  function consumer  ->  function consume_all  {"conf":"exact","count":1,"sites":[{"args":["arg"],"file":"main.c","into":"*result","line":25}]}
 call  function main  ->  function rb_free  {"conf":"exact","count":1,"sites":[{"args":["&rb"],"file":"main.c","line":39}]}
 call  function main  ->  function rb_init  {"conf":"exact","count":1,"sites":[{"args":["&rb","64"],"file":"main.c","line":32}]}
 call  function producer  ->  function rb_put  {"conf":"exact","count":2,"sites":[{"args":["rb","i"],"file":"main.c","line":12},{"args":["rb","-1"],"file":"main.c","line":13}]}
-call  function rb_get  ->  function next_index  {"conf":"exact","count":1,"sites":[{"args":["rb","rb->head"],"file":"ringbuf.c","line":37}]}
-call  function rb_put  ->  function next_index  {"conf":"exact","count":1,"sites":[{"args":["rb","rb->tail"],"file":"ringbuf.c","line":27}]}
+call  function rb_get  ->  function next_index  {"conf":"exact","count":1,"sites":[{"args":["rb","rb->head"],"file":"ringbuf.c","into":"rb->head","line":37}]}
+call  function rb_put  ->  function next_index  {"conf":"exact","count":1,"sites":[{"args":["rb","rb->tail"],"file":"ringbuf.c","into":"rb->tail","line":27}]}
 include  file main.c  ->  file ringbuf.h  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":6}]}
 include  file ringbuf.c  ->  file ringbuf.h  {"conf":"exact","count":1,"sites":[{"file":"ringbuf.c","line":1}]}
 spawn  function main  ->  function consumer  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":34}],"via":"pthread_create"}

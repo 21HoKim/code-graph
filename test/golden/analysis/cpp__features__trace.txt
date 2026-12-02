@@ -22,7 +22,7 @@ function main  {"def":{"endLine":55,"file":"main.cpp","line":47},"flags":["entry
 function produce  {"def":{"endLine":36,"file":"main.cpp","line":36},"flags":["threadEntry"],"lang":"cpp","name":"produce","params":[{"name":"q","type":"Queue&"},{"name":"n","type":"int"}],"rets":[],"returns":"void","sub":"function"}
 
 [relations] 6
-call  function consume  ->  function Queue::pop  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":39}]}
+call  function consume  ->  function Queue::pop  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","into":"v","line":39}]}
 call  function consume  ->  function Sink::put  {"conf":"likely","count":1,"sites":[{"args":["\"item \" + std::to_string(v)"],"file":"main.cpp","line":41}]}
 call  function produce  ->  function Queue::push  {"conf":"likely","count":2,"sites":[{"args":["i"],"file":"main.cpp","line":36},{"args":["-1"],"file":"main.cpp","line":36}]}
 inherit  class Console  ->  class Sink  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":15}]}

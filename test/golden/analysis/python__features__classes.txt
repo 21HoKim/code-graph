@@ -32,6 +32,6 @@ call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":
 import  file main.py  ->  file legacy.py  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":3}]}
 import  file main.py  ->  file models.py  {"conf":"exact","count":2,"sites":[{"file":"main.py","line":2},{"file":"main.py","line":2}]}
 instantiate  function main.main  ->  class legacy.Config  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":23}]}
-instantiate  function main.main  ->  class main.Link  {"conf":"exact","count":1,"sites":[{"args":["Config(Peer(\"localhost\", 7000))"],"file":"main.py","line":20}]}
+instantiate  function main.main  ->  class main.Link  {"conf":"exact","count":1,"sites":[{"args":["Config(Peer(\"localhost\", 7000))"],"file":"main.py","into":"link","line":20}]}
 instantiate  function main.main  ->  class models.Config  {"conf":"exact","count":1,"sites":[{"args":["Peer(\"localhost\", 7000)"],"file":"main.py","line":20}]}
 instantiate  function main.main  ->  class models.Peer  {"conf":"exact","count":2,"sites":[{"args":["\"localhost\"","7000"],"file":"main.py","line":20},{"args":["\"backup\"","7001"],"file":"main.py","line":22}]}

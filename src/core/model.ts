@@ -78,8 +78,11 @@ export interface Entity {
 export interface CallSite {
   file: string;
   line: number;
-  /** Argument expressions as written (truncated). This is the "data on the wire". */
+  /** Argument expressions as written (truncated). This is the "data on the wire". Python keyword arguments are
+   *  written `name=value`, unpacked ones `*xs` / `**kw`. */
   args?: string[];
+  /** Where the value the call returns goes (see `RawCall.into`). */
+  into?: string;
 }
 
 export interface Relation {
@@ -248,6 +251,10 @@ export interface RawCall {
   receiverType?: string;
   line: number;
   args?: string[];
+  /** Where the value it returns goes in the caller: the variable or member it is stored in (`n` in
+   *  `int n = g(x);`, `cfg.port` in `cfg.port = g();`, `self.sock` in `self.sock = g()`), or `return` when the
+   *  caller hands it straight back. None when it is used inside an expression, passed on or dropped. */
+  into?: string;
   /** Function reference handed to a thread / task API instead of a direct call. */
   spawn?: string;
   /** For container-based spawns (`workers_.emplace_back(&C::run, this)`) the receiver, so the

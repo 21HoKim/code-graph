@@ -21,7 +21,7 @@ call  function main.later  ->  function main.base  {"conf":"exact","count":1,"si
 call  function main.numbers  ->  function main.base  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.py","line":14}]}
 call  function main.outer  ->  function main.base  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.py","line":24}]}
 call  function main.outer  ->  function main.outer.inner  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.py","line":25}]}
-call  function main.outer.inner  ->  function main.pick  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.py","line":23}]}
+call  function main.outer.inner  ->  function main.pick  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.py","into":"return","line":23}]}
 call  function main.pick  ->  function main.base  {"conf":"exact","count":2,"sites":[{"args":["x"],"file":"main.py","line":10},{"args":["-x"],"file":"main.py","line":10}]}
 call  namespace main  ->  function main.later  {"conf":"exact","count":1,"sites":[{"args":["1"],"file":"main.py","line":30}]}
 call  namespace main  ->  function main.numbers  {"conf":"exact","count":1,"sites":[{"args":["3"],"file":"main.py","line":30}]}
