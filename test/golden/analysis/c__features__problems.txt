@@ -18,10 +18,10 @@ function main  {"def":{"endLine":10,"file":"main.c","line":5},"flags":["entry"],
 function sensor_read  {"decl":{"endLine":4,"file":"sensor.h","line":4},"def":{"endLine":7,"file":"sensor.c","line":7},"lang":"c","name":"sensor_read","params":[{"name":"s","type":"struct sensor*"}],"rets":[7],"returns":"int","sub":"function"}
 
 [relations] 7
-call  function calibrate  ->  function clamp  {"conf":"exact","count":1,"sites":[{"args":["s->raw - s->ofset"],"file":"sensor.c","line":5}]}
+call  function calibrate  ->  function clamp  {"conf":"exact","count":1,"sites":[{"args":["s->raw - s->ofset"],"file":"sensor.c","into":"return","line":5}]}
 call  function main  ->  function log_flush  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":8}]}
 call  function main  ->  function sensor_read  {"conf":"exact","count":1,"sites":[{"args":["&s"],"file":"main.c","line":7}]}
 call  function sensor_read  ->  function calibrate  {"conf":"exact","count":1,"sites":[{"args":["s"],"file":"sensor.c","line":7}]}
 include  file main.c  ->  file sensor.h  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":3}]}
 include  file sensor.c  ->  file sensor.h  {"conf":"exact","count":1,"sites":[{"file":"sensor.c","line":1}]}
-instantiate  function main  ->  class sensor  {"conf":"exact","count":1,"sites":[{"args":["0","2"],"file":"main.c","line":6}]}
+instantiate  function main  ->  class sensor  {"conf":"exact","count":1,"sites":[{"args":["0","2"],"file":"main.c","into":"s","line":6}]}

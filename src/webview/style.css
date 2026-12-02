@@ -728,3 +728,46 @@ body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
 .n.endpoint.ep-unknown .nb { stroke-dasharray: 4 3; }
 .n.endpoint .t1 { font-family: var(--cc-mono); }
 .flag.net { border-color: var(--cc-net); color: var(--cc-net); }
+
+/* pins: a function block opened like a blueprint node (pins.ts) */
+.n .bd-hover { opacity: 0; transition: opacity 0.12s; }
+.n:hover .bd-hover, .n.sel .bd-hover { opacity: 1; }
+.n.pinned .nb { stroke-width: 1.5; }
+.n.pinned .pin { stroke-width: 1.4; }
+.n .pbus, .n .pjoin { stroke: color-mix(in srgb, var(--k) 55%, transparent); stroke-width: 1.2; fill: none; }
+.n .pdiv { stroke: var(--cc-border); stroke-width: 1; }
+.n .pl { fill: var(--cc-fg); font: 10.5px var(--cc-mono); }
+.n .pl.pself { fill: var(--cc-muted); }
+.n .pout { fill: var(--cc-ret); }
+.n .pr { fill: var(--cc-muted); font: 10.5px var(--cc-mono); pointer-events: none; }
+.n .pr .pn { fill: var(--cc-fg); font-weight: 600; }
+.n .pr .pp { fill: var(--cc-muted); }
+.n .pr .pa { fill: var(--cc-fg); }
+.n .pr .pt { fill: var(--cc-ret); }
+.n .pr .pto { fill: var(--cc-accent); }
+.n .pmore { fill: var(--cc-muted); font: italic 10px var(--cc-font); }
+.n .prh { fill: transparent; }
+.n .prow:hover .prh { fill: var(--cc-faint); }
+.n .pc { stroke: var(--cc-call); }
+.n .prow.k-spawn .pc { stroke: var(--cc-spawn); }
+.n .prow.k-instantiate .pc { stroke: var(--cc-instantiate); }
+.n .pc.dup { fill: var(--cc-call); }
+.n .po { fill: var(--cc-ret); stroke: none; }
+/* pin colours by the family of the type (pins.ts typeClass) */
+.n .pi.ty-bool { stroke: #ff6b6b; }
+.n .pi.ty-num { stroke: #7ee787; }
+.n .pi.ty-str { stroke: #f778ba; }
+.n .pi.ty-list { stroke: #ffd166; }
+.n .pi.ty-obj { stroke: #79c0ff; }
+.n .pi.ty-none { stroke: var(--cc-muted); }
+body.vscode-light .n .pi.ty-bool { stroke: #c62828; }
+body.vscode-light .n .pi.ty-num { stroke: #1a7f37; }
+body.vscode-light .n .pi.ty-str { stroke: #bf3989; }
+body.vscode-light .n .pi.ty-list { stroke: #9a6700; }
+body.vscode-light .n .pi.ty-obj { stroke: #0969da; }
+/* replay values on the pins, in the colour of the thread that made the call; a new one flashes */
+.n .pv { fill: var(--pv, var(--cc-accent)); font-weight: 600; }
+.n .pv.pv-new { animation: cc-pv 0.6s ease-out; }
+@keyframes cc-pv { from { opacity: 0.2; } to { opacity: 1; } }
+.far .n .pl, .far .n .pr, .far .n .pmore, .far .n .pdiv { display: none; }
+.n .pr .prun { fill: var(--cc-muted); font-style: italic; }

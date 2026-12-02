@@ -16,6 +16,6 @@ function read_slot  {"def":{"endLine":8,"file":"main.c","line":8},"flags":["stat
 
 [relations] 4
 call  function crasher  ->  function read_slot  {"conf":"exact","count":1,"sites":[{"args":["arg"],"file":"main.c","line":12}]}
-instantiate  function main  ->  class job  {"conf":"exact","count":1,"sites":[{"args":["NULL"],"file":"main.c","line":19}]}
+instantiate  function main  ->  class job  {"conf":"exact","count":1,"sites":[{"args":["NULL"],"file":"main.c","into":"j","line":19}]}
 spawn  function main  ->  function crasher  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":22}],"via":"pthread_create"}
 spawn  function main  ->  function idler  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":21}],"via":"pthread_create"}

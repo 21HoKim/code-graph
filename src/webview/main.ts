@@ -32,7 +32,8 @@ import {
   type ViewTree,
 } from './projection';
 import { buildHeatOverlay, buildImpactOverlay, buildOverlay, type HeatOverlay, type Overlay } from './overlay';
-import { Renderer, esc, pctText } from './render';
+import { Renderer, esc, pctText, type PinnedBlock, type PinValues } from './render';
+import { blockPins, pinGeometry, type PinLookup } from './pins';
 import { Timeline } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
@@ -114,6 +115,8 @@ interface UIState {
   legendFolded?: boolean;
   /** Wires to the outside were offered once (a state saved before them gets them switched on). */
   netSeen?: boolean;
+  /** Function blocks drawn with their pins (entity ids). */
+  pins?: string[];
   /** With a run: blocks glow by their share of its time, measured as `heatMetric`. */
   heat?: boolean;
   heatMetric?: HeatMetric;
@@ -294,6 +297,12 @@ class App {
   /** Where the run's time went (per function), and on the circuit now. */
   private heat?: HeatModel;
   private heatOverlay?: HeatOverlay;
+  /** Blocks of the current projection drawn with their pins. */
+  private pinned = new Map<string, PinnedBlock>();
+  /** Constructors by class id, for the arguments of objects made. */
+  private ctors = new Map<string, Entity[]>();
+  /** Replay: the trace's function index of each entity. */
+  private fnOfEntity = new Map<string, number>();
   private timeline?: Timeline;
   private traceNotes: string[] = [];
   /** This view shows one process (container) of a trace of several. */
@@ -505,6 +514,13 @@ class App {
     setLang(settings.lang);
     this.flow.maxParticles = settings.maxParticles;
     this.entities = new Map(g.entities.map((e) => [e.id, e]));
+    this.ctors.clear();
+    for (const e of g.entities) {
+      if (e.kind !== 'function' || e.sub !== 'ctor' || !e.parent) continue;
+      const list = this.ctors.get(e.parent);
+      if (list) list.push(e);
+      else this.ctors.set(e.parent, [e]);
+    }
     if (g.compile && !this.diagSets.has('compile')) this.diagSets.set('compile', { diags: g.compile.diagnostics, info: g.compile.info });
     this.empty.hidden = g.files.length > 0;
     if (!g.files.length) this.empty.innerHTML = `<div>${esc(t('empty'))}</div>`;
@@ -607,9 +623,11 @@ class App {
     }, 160);
     let layout: LayoutResult;
     const dir = this.direction();
+    const pinned = this.pinsOf(proj);
     try {
       const routing = (window as unknown as { CODE_GRAPH_ROUTING?: 'auto' | 'full' | 'fast' }).CODE_GRAPH_ROUTING ?? 'auto';
-      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, routing);
+      const geo = new Map([...pinned].map(([id, pb]) => [id, pb.geo]));
+      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, routing, geo);
     } catch (err) {
       clearTimeout(busyTimer);
       this.busy.hidden = true;
@@ -623,6 +641,7 @@ class App {
     const before = this.proj && this.layout && this.proj.nodes.size && animate ? { x: this.vp.x, y: this.vp.y, k: this.vp.k } : undefined;
     this.proj = proj;
     this.layout = layout;
+    this.pinned = pinned;
     this.dir = dir;
     if (anchor) {
       // the block that was clicked keeps its place on screen
@@ -729,7 +748,7 @@ class App {
     const rt = this.rtmap?.overlay;
     const rm = this.rtmap;
     this.heatOverlay = s.heat && this.heat && rm ? buildHeatOverlay(proj, this.heat, this.heatMetric(), rm.fnNode, (a, b) => rm.edgeOf(a, b)) : undefined;
-    this.renderer.draw(proj, layout, s.style, this.dir, this.measure, this.counts, this.overlay, (e) => this.wireClass(e), rt, this.heatOverlay);
+    this.renderer.draw(proj, layout, s.style, this.dir, this.measure, this.counts, this.overlay, (e) => this.wireClass(e), rt, this.heatOverlay, this.pinned);
     this.flow.setPaths(
       proj.edges
         .map((e) => {
@@ -1166,6 +1185,39 @@ class App {
     void this.refresh(this.anchorOf(id));
   }
 
+  /** What the rows of a block with pins look up: callees, and the constructor an object is made with. */
+  private readonly pinLookup: PinLookup = {
+    entity: (id) => this.entities.get(id),
+    ctor: (cls, argc) => {
+      const list = this.ctors.get(cls.id) ?? [];
+      return list.find((c) => (c.params?.length ?? 0) === argc) ?? list[0];
+    },
+  };
+
+  /** The function blocks of a projection drawn with their pins, with where everything sits in them. */
+  private pinsOf(proj: Projection): Map<string, PinnedBlock> {
+    const out = new Map<string, PinnedBlock>();
+    const want = new Set(this.state.pins ?? []);
+    if (!want.size) return out;
+    for (const n of proj.nodes.values()) {
+      if (!n.t.entity || !want.has(n.t.entity.id)) continue;
+      const pins = blockPins(n, proj, this.pinLookup);
+      if (pins) out.set(n.id, { pins, geo: pinGeometry(pins, n, this.measure), moreText: pins.more ? t('pinsMore', { n: pins.more }) : '' });
+    }
+    return out;
+  }
+
+  /** A function block with its pins, or back to a plain block. */
+  togglePins(id: string): void {
+    const e = this.proj?.nodes.get(id)?.t.entity;
+    if (!e || e.kind !== 'function') return;
+    const pins = new Set(this.state.pins ?? []);
+    if (!pins.delete(e.id)) pins.add(e.id);
+    this.state.pins = [...pins];
+    this.save();
+    void this.refresh(this.anchorOf(id));
+  }
+
   /** Make a tree node visible (expand its ancestors), select and center it. */
   async reveal(id: string, keepFocus = false): Promise<void> {
     if (!this.tree) return;
@@ -1260,6 +1312,16 @@ class App {
     if (target?.closest('[data-act=collapse]') || target?.closest('[data-act=expand]')) {
       const z = target.closest('[data-id]');
       if (z) this.toggle(z.getAttribute('data-id')!);
+      return;
+    }
+    if (target?.closest('[data-act=pins]')) {
+      const z = target.closest('[data-id]');
+      if (z) this.togglePins(z.getAttribute('data-id')!);
+      return;
+    }
+    const row = target?.closest('[data-wire]');
+    if (row) {
+      this.selectEdge(row.getAttribute('data-wire')!);
       return;
     }
     if (target?.closest('[data-act=internal]')) {
@@ -1625,6 +1687,10 @@ class App {
     if (tn.loc) html += `<button class="btn" data-act="open">${esc(t('openSource'))}</button>`;
     html += `<button class="btn" data-act="focus">${esc(t('focus'))}</button>`;
     if (tn.children.length) html += `<button class="btn" data-act="toggle">${esc(n.container ? t('collapse') : t('expand'))}</button>`;
+    if (e?.kind === 'function' && !tn.children.length) {
+      const on = this.pinned.has(n.id);
+      html += `<button class="btn" data-act="pins-toggle" title="${esc(t('pinsHint'))}">${esc(on ? t('pinsHide') : t('pinsShow'))}</button>`;
+    }
     if (e && (e.kind === 'function' || e.kind === 'class')) html += `<button class="btn" data-act="whatif" title="${esc(t('whatIfHint'))}">${esc(t('whatIfRemoved'))}</button>`;
     html += '</div>';
 
@@ -1940,6 +2006,7 @@ class App {
       d.querySelector<HTMLElement>('[data-act=focus]')?.addEventListener('click', () => this.setFocus({ id: nodeId, hops: 1 }));
       d.querySelector<HTMLElement>('[data-act=toggle]')?.addEventListener('click', () => this.toggle(nodeId));
       d.querySelector<HTMLElement>('[data-act=whatif]')?.addEventListener('click', () => tn.entity && this.whatIf(tn.entity.id));
+      d.querySelector<HTMLElement>('[data-act=pins-toggle]')?.addEventListener('click', () => this.togglePins(nodeId));
     }
   }
 
@@ -1968,6 +2035,7 @@ class App {
     this.traceNotes = notes;
     if (tr) {
       this.trace = new TraceModel(tr);
+      this.fnOfEntity = new Map(tr.fns.flatMap((f, i) => (f.id ? [[f.id, i] as [string, number]] : [])));
       this.heat = buildHeat(tr);
       this.timeline = new Timeline(this.trace, {
         seek: (x) => this.seek(x),
@@ -2410,6 +2478,7 @@ class App {
       }
     }
     this.renderer.setActive(active);
+    this.renderer.pinValues(showStacks ? this.pinReplayValues(m, this.replay.t) : new Map());
     const now = performance.now();
     const life = 1500;
     this.live = this.live.filter((x) => now - x.born < life).slice(-30);
@@ -2417,6 +2486,30 @@ class App {
       this.live.map((x) => ({ node: x.node, text: x.text, color: x.color, age: (now - x.born) / life, up: x.up })),
       this.measure,
     );
+  }
+
+  /**
+   * Replay: what the pins of the blocks with pins hold at time `t` — the arguments of the function's last call begun
+   * by then (on a thread shown), and its return value once it has returned.
+   */
+  private pinReplayValues(m: TraceModel, t: number): Map<string, PinValues> {
+    const out = new Map<string, PinValues>();
+    const tr = m.tr;
+    for (const id of this.pinned.keys()) {
+      const e = this.proj?.nodes.get(id)?.t.entity;
+      const f = e ? this.fnOfEntity.get(e.id) : undefined;
+      if (f === undefined) continue;
+      const span = m.lastCallOf(f, t, (i) => this.showsThread(tr.spans.th[i]));
+      if (span < 0) continue;
+      const args = new Map<string, string>();
+      for (const a of tr.args[span] ?? []) args.set(a[0], valText(a[1], a[2], tr.lang, 40));
+      const self = tr.selfs[span];
+      const selfName = tr.lang === 'python' ? 'self' : 'this';
+      if (self && !args.has(selfName)) args.set(selfName, valText('o', self, tr.lang));
+      const ret = tr.spans.end[span] <= t ? retText(tr.rets[span], tr.lang) : '';
+      out.set(id, { args, ret: ret || undefined, color: threadColor(tr.spans.th[span]) });
+    }
+    return out;
   }
 
   private seek(t: number): void {
@@ -3062,6 +3155,7 @@ class App {
       if (this.state.selected || this.selectedEdge) this.select(null);
       else if (this.state.focus) this.setFocus(null);
     } else if (e.key === 'f' || e.key === 'F') this.fit();
+    else if ((e.key === 'p' || e.key === 'P') && this.state.selected) this.togglePins(this.state.selected);
     else if (/^[1-9]$/.test(e.key)) {
       const l = this.levels()[Number(e.key) - 1];
       if (l) this.setLevel(l);

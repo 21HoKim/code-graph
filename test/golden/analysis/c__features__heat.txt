@@ -15,7 +15,7 @@ function normalize  {"def":{"endLine":27,"file":"main.c","line":27},"flags":["st
 function read_input  {"def":{"endLine":16,"file":"main.c","line":13},"flags":["static"],"lang":"c","name":"read_input","params":[],"rets":[],"returns":"void","sub":"function"}
 
 [relations] 4
-call  function main  ->  function checksum  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":42}]}
-call  function main  ->  function normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.c","line":44}]}
+call  function main  ->  function checksum  {"conf":"exact","count":1,"sites":[{"file":"main.c","into":"sum","line":42}]}
+call  function main  ->  function normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.c","into":"n","line":44}]}
 call  function main  ->  function read_input  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":41}]}
 spawn  function main  ->  function log_writer  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":40}],"via":"pthread_create"}

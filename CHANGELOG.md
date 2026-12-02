@@ -27,6 +27,13 @@
   - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
   - C/C++: POSIX sockets, libcurl; Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn
 
+- Pins: a function block opened like a blueprint node (**P** on a selected function, the **⊞** on its edge, or **⊞ Pins** in its details)
+  - Input pins for `this` / `self` and the parameters, an output pin for the return type, coloured by the family of the type
+  - A row per call: the arguments bound to the callee's parameters (Python keywords by name), what comes back and where it goes (`lookup(dst = pkt.dst) → int → port`, `→ return`)
+  - The wire to each callee leaves from the pin of its row; calls only a run showed listed after the others
+  - Replay: the arguments of the moment's call on the input pins, the value returned on the output pin (Python)
+  - Where a call's value goes is read by every extractor with the same rule (a declaration, an assignment, `return`)
+
 ### Fixed
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments

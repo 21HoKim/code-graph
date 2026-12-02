@@ -21,8 +21,8 @@ function square  {"def":{"endLine":5,"file":"main.c","line":5},"flags":["static"
 [relations] 7
 call  function main  ->  function apply  {"conf":"exact","count":1,"sites":[{"args":["square","5"],"file":"main.c","line":12}]}
 call  function main  ->  function rect_area  {"conf":"exact","count":2,"sites":[{"args":["&r"],"file":"main.c","line":11},{"args":["&r"],"file":"main.c","line":13}]}
-call  function main  ->  function rect_make  {"conf":"exact","count":1,"sites":[{"args":["3","4"],"file":"main.c","line":10}]}
+call  function main  ->  function rect_make  {"conf":"exact","count":1,"sites":[{"args":["3","4"],"file":"main.c","into":"r","line":10}]}
 call  function rect_make  ->  function clamp  {"conf":"exact","count":2,"sites":[{"args":["w"],"file":"shapes.c","line":6},{"args":["h"],"file":"shapes.c","line":6}]}
 include  file main.c  ->  file shapes.h  {"conf":"exact","count":1,"sites":[{"file":"main.c","line":3}]}
 include  file shapes.c  ->  file shapes.h  {"conf":"exact","count":1,"sites":[{"file":"shapes.c","line":1}]}
-instantiate  function rect_make  ->  class rect  {"conf":"exact","count":1,"sites":[{"args":["clamp(w)","clamp(h)"],"file":"shapes.c","line":6}]}
+instantiate  function rect_make  ->  class rect  {"conf":"exact","count":1,"sites":[{"args":["clamp(w)","clamp(h)"],"file":"shapes.c","into":"r","line":6}]}

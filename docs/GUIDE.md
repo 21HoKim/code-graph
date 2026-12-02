@@ -61,6 +61,12 @@
   - *Where members are read and written*: number of functions reading and writing each member
     - Through member types and base classes (`cfg.link.peer.port`, `p->len = 0`, `self.port`, a bare `port_` in a method)
     - Opened: those lines listed, the functions lit up on the circuit (blue reads, orange writes)
+- **Pins** (**P** on a selected function, the **⊞** on its top edge, or **⊞ Pins** in its details): the function block opened like a blueprint node
+  - Input pins on the left: `this` / `self` and every parameter with its type, coloured by family (number, text, true / false, collection, object)
+  - Output pin on the right: the return type
+  - A row per call, in the order the code makes them: `lookup(dst = pkt.dst) → int → port` — each argument with the parameter it goes to (Python keywords by name), what comes back, where it goes (a variable, a member, `return`)
+  - The wire to a callee leaves from the pin at the end of its row; calls to one block joined to one wire; calls only a run showed last (`send(…) → bool ⟲ ×74`); click a row for its wire
+  - Replay: the arguments of that moment's call on the input pins, the value returned on the output pin (Python), in the thread's colour
 - **Current**: arguments from caller to callee, return values back in amber; click a block for what travels on its wires (`(pkt, 100) ⟲ bool`)
 - **Threads, statically**: `std::thread`, `std::async`, `std::jthread`, `pthread_create`, `threading.Thread(target=…)`, `executor.submit`, `asyncio.create_task` and more as orange ⚡ wires
 - **Link confidence**: *exact*, *likely* (type inference), *guess* (name only, dashed)
@@ -272,7 +278,7 @@
 | click / double-click a block | its wires · open it, or jump to the source |
 | hover a block / wire | source in your colour theme: the definition's first lines · the line of the call |
 | `Ctrl`+click (`⌘`+click) · `F12` / `Enter` | jump to the code: a block's definition · a wire's call |
-| `1`…`5` · `/` · `F` · `Esc` | levels · search · fit · clear |
+| `1`…`5` · `/` · `F` · `P` · `Esc` | levels · search · fit · pins of the selected function · clear |
 | `Space` · `←` `→` | (with a trace) play / pause · previous / next call |
 
 - Settings (`codeGraph.*`)

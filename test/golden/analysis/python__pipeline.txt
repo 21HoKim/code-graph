@@ -62,10 +62,10 @@ call  function main.main  ->  function pipeline.runner.Runner.stop  {"conf":"lik
 call  function pipeline.runner.Runner._collect  ->  function pipeline.sinks.ConsoleSink.emit  {"conf":"likely","count":1,"sites":[{"args":["{\"spikes\": spikes}"],"file":"pipeline/runner.py","line":57}]}
 call  function pipeline.runner.Runner._collect  ->  function pipeline.stages.Aggregator.add  {"conf":"likely","count":1,"sites":[{"args":["spikes"],"file":"pipeline/runner.py","line":55}]}
 call  function pipeline.runner.Runner._pump  ->  function pipeline.sources.Source.read  {"conf":"likely","count":1,"sites":[{"file":"pipeline/runner.py","line":40}]}
-call  function pipeline.runner.Runner.stop  ->  function pipeline.stages.Aggregator.summary  {"conf":"likely","count":1,"sites":[{"file":"pipeline/runner.py","line":66}]}
-call  function pipeline.runner.process_frame  ->  function pipeline.stages.decode  {"conf":"exact","count":1,"sites":[{"args":["frame"],"file":"pipeline/runner.py","line":13}]}
-call  function pipeline.runner.process_frame  ->  function pipeline.stages.denoise  {"conf":"exact","count":1,"sites":[{"args":["samples"],"file":"pipeline/runner.py","line":14}]}
-call  function pipeline.runner.process_frame  ->  function pipeline.stages.detect_spikes  {"conf":"exact","count":1,"sites":[{"args":["smooth"],"file":"pipeline/runner.py","line":15}]}
+call  function pipeline.runner.Runner.stop  ->  function pipeline.stages.Aggregator.summary  {"conf":"likely","count":1,"sites":[{"file":"pipeline/runner.py","into":"return","line":66}]}
+call  function pipeline.runner.process_frame  ->  function pipeline.stages.decode  {"conf":"exact","count":1,"sites":[{"args":["frame"],"file":"pipeline/runner.py","into":"samples","line":13}]}
+call  function pipeline.runner.process_frame  ->  function pipeline.stages.denoise  {"conf":"exact","count":1,"sites":[{"args":["samples"],"file":"pipeline/runner.py","into":"smooth","line":14}]}
+call  function pipeline.runner.process_frame  ->  function pipeline.stages.detect_spikes  {"conf":"exact","count":1,"sites":[{"args":["smooth"],"file":"pipeline/runner.py","into":"return","line":15}]}
 call  function pipeline.sinks.FileSink.__init__  ->  function pipeline.sinks.ConsoleSink.__init__  {"conf":"exact","count":1,"sites":[{"file":"pipeline/sinks.py","line":16}]}
 call  function pipeline.sources.ReplaySource.__init__  ->  function pipeline.sources.Source.__init__  {"conf":"exact","count":1,"sites":[{"args":["\"replay\""],"file":"pipeline/sources.py","line":40}]}
 call  function pipeline.sources.SensorSource.__init__  ->  function pipeline.sources.Source.__init__  {"conf":"exact","count":1,"sites":[{"args":["name"],"file":"pipeline/sources.py","line":30}]}
@@ -82,11 +82,11 @@ inherit  class pipeline.sinks.FileSink  ->  class pipeline.sinks.ConsoleSink  {"
 inherit  class pipeline.sources.ReplaySource  ->  class pipeline.sources.Source  {"conf":"exact","count":1,"sites":[{"file":"pipeline/sources.py","line":38}]}
 inherit  class pipeline.sources.SensorSource  ->  class pipeline.sources.Source  {"conf":"exact","count":1,"sites":[{"file":"pipeline/sources.py","line":28}]}
 instantiate  function main.build_sources  ->  class pipeline.sources.SensorSource  {"conf":"exact","count":1,"sites":[{"args":["f\"imu{i}\"","rate_hz=100.0"],"file":"main.py","line":8}]}
-instantiate  function main.main  ->  class pipeline.runner.Runner  {"conf":"exact","count":1,"sites":[{"args":["build_sources(args.sensors)"],"file":"main.py","line":16}]}
-instantiate  function pipeline.runner.Runner.__init__  ->  class pipeline.sinks.ConsoleSink  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":23}]}
-instantiate  function pipeline.runner.Runner.__init__  ->  class pipeline.stages.Aggregator  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":22}]}
-instantiate  function pipeline.sources.ReplaySource.read  ->  class pipeline.sources.Frame  {"conf":"exact","count":1,"sites":[{"args":["self.name","time.time()","self._fh.read(16)"],"file":"pipeline/sources.py","line":44}]}
-instantiate  function pipeline.sources.SensorSource.read  ->  class pipeline.sources.Frame  {"conf":"exact","count":1,"sites":[{"args":["self.name","time.time()","bytes(random.getrandbits(8) for…"],"file":"pipeline/sources.py","line":35}]}
+instantiate  function main.main  ->  class pipeline.runner.Runner  {"conf":"exact","count":1,"sites":[{"args":["build_sources(args.sensors)"],"file":"main.py","into":"runner","line":16}]}
+instantiate  function pipeline.runner.Runner.__init__  ->  class pipeline.sinks.ConsoleSink  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","into":"self.sink","line":23}]}
+instantiate  function pipeline.runner.Runner.__init__  ->  class pipeline.stages.Aggregator  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","into":"self.aggregator","line":22}]}
+instantiate  function pipeline.sources.ReplaySource.read  ->  class pipeline.sources.Frame  {"conf":"exact","count":1,"sites":[{"args":["self.name","time.time()","self._fh.read(16)"],"file":"pipeline/sources.py","into":"return","line":44}]}
+instantiate  function pipeline.sources.SensorSource.read  ->  class pipeline.sources.Frame  {"conf":"exact","count":1,"sites":[{"args":["self.name","time.time()","bytes(random.getrandbits(8) for…"],"file":"pipeline/sources.py","into":"return","line":35}]}
 spawn  function pipeline.runner.Runner._dispatch  ->  function pipeline.runner.process_frame  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":50}],"via":"pool.submit"}
 spawn  function pipeline.runner.Runner.start  ->  function pipeline.runner.Runner._dispatch  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":33}],"via":"threading.Thread"}
 spawn  function pipeline.runner.Runner.start  ->  function pipeline.runner.Runner._pump  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":30}],"via":"threading.Thread"}

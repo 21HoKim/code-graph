@@ -273,6 +273,38 @@ test('outside: what the program talks to, where each address comes from, wires t
   await expect(page.locator('svg .e.k-net')).toHaveCount(0);
 });
 
+test('pins: parameters in, the return value out, a row per call with its wire, values of a replay', async ({ page }) => {
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await block(page, 'route').click();
+  await relayout(page, () => page.keyboard.press('p'));
+  const pinned = page.locator('svg .n.pinned');
+  await expect(pinned).toHaveCount(1);
+  await expect(pinned.locator('.pl')).toHaveText(['this: Router*', 'pkt: const Packet&', '→ bool']);
+  await expect(pinned.locator('.pr').first()).toHaveText('lookup(dst = pkt.dst) → int → port');
+  // the wire of a call leaves from the pin at the end of its row (in the circuit's own coordinates: pins are not
+  // drawn when the view is zoomed far out)
+  const gap = await page.evaluate(() => {
+    const row = document.querySelector('svg .n.pinned .prow')!;
+    const pin = row.querySelector<SVGCircleElement>('.pc')!;
+    const at = (row.closest('.n') as SVGGElement).transform.baseVal.consolidate()!.matrix;
+    const wire = document.querySelector<SVGPathElement>(`svg path.e[data-id="${CSS.escape(row.getAttribute('data-wire')!)}"]`)!;
+    const p0 = wire.getPointAtLength(0);
+    return Math.hypot(p0.x - (at.e + pin.cx.baseVal.value), p0.y - (at.f + pin.cy.baseVal.value));
+  });
+  expect(gap, 'distance from the row pin to the start of its wire').toBeLessThan(2);
+  // a replay puts the values of the moment on the pins
+  await page.keyboard.press('Escape');
+  const lanes = (await page.locator('.tl-over').boundingBox())!;
+  await page.mouse.click(lanes.x + lanes.width * 0.5, lanes.y + lanes.height - 6);
+  await expect(pinned.locator('.pv[data-pin="pkt"]')).toHaveText(/^ = @/);
+  // the details of the block fold them again
+  await block(page, 'route').click();
+  await expect(page.locator('.details [data-act=pins-toggle]')).toHaveText('⊟ Fold pins');
+  await relayout(page, () => page.click('.details [data-act=pins-toggle]'));
+  await expect(page.locator('svg .n.pinned')).toHaveCount(0);
+});
+
 test('change impact: what if a function were removed, and back', async ({ page }) => {
   const fn = page.locator('[data-level="function"]');
   if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());

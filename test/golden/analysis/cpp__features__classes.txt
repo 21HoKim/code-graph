@@ -30,4 +30,4 @@ call  function main  ->  function net::Link::send  {"conf":"likely","count":1,"s
 include  file link.cpp  ->  file config.hpp  {"conf":"exact","count":1,"sites":[{"file":"link.cpp","line":1}]}
 include  file main.cpp  ->  file config.hpp  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":3}]}
 inherit  class net::Link  ->  class net::Endpoint  {"conf":"exact","count":1,"sites":[{"file":"config.hpp","line":20}]}
-instantiate  function main  ->  class net::Link  {"conf":"exact","count":1,"sites":[{"args":["cfg"],"file":"main.cpp","line":7}]}
+instantiate  function main  ->  class net::Link  {"conf":"exact","count":1,"sites":[{"args":["cfg"],"file":"main.cpp","into":"link","line":7}]}

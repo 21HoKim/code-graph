@@ -19,7 +19,7 @@ function twice  {"def":{"endLine":5,"file":"main.cpp","line":5},"lang":"cpp","na
 function visit  {"def":{"endLine":15,"file":"main.cpp","line":11},"lang":"cpp","name":"visit","params":[{"name":"n","type":"int"}],"rets":[],"returns":"void","sub":"function"}
 
 [relations] 10
-call  function chain  ->  function Box::amount  {"conf":"guess","count":1,"sites":[{"file":"main.cpp","line":9}]}
+call  function chain  ->  function Box::amount  {"conf":"guess","count":1,"sites":[{"file":"main.cpp","into":"return","line":9}]}
 call  function chain  ->  function Box::grow  {"conf":"guess","count":1,"sites":[{"args":["base(x)"],"file":"main.cpp","line":9}]}
 call  function chain  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.cpp","line":9}]}
 call  function main  ->  function chain  {"conf":"exact","count":1,"sites":[{"args":["1"],"file":"main.cpp","line":19}]}
@@ -28,4 +28,4 @@ call  function main  ->  function visit  {"conf":"exact","count":1,"sites":[{"ar
 call  function pick  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.cpp","line":6}]}
 call  function pick  ->  function twice  {"conf":"exact","count":1,"sites":[{"args":["-x"],"file":"main.cpp","line":6}]}
 call  function twice  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["x"],"file":"main.cpp","line":5}]}
-call  function visit  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.cpp","line":12}]}
+call  function visit  ->  function base  {"conf":"exact","count":1,"sites":[{"args":["y"],"file":"main.cpp","into":"return","line":12}]}

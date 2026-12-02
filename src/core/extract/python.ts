@@ -3,13 +3,30 @@
  */
 import type { Node } from 'web-tree-sitter';
 import type { Param, RawAccess, RawCall, RawEntity, RawImport, ScopeKind } from '../model';
-import { AccessLog, KeyRegistry, argTexts, clip, endLineOf, lineOf, named, ownReturns, type ReturnRules } from './common';
+import { AccessLog, KeyRegistry, argTexts, clip, endLineOf, intoOf, lineOf, named, ownReturns, sameNode, type IntoRules, type ReturnRules } from './common';
 
 /** A function's own returns and yields: nested functions, lambdas and classes inside it return for themselves. */
 const PY_RETURNS: ReturnRules = {
   returns: new Set(['return_statement', 'yield']),
   stops: new Set(['function_definition', 'class_definition', 'lambda', 'decorated_definition']),
 };
+
+/** Where a call's value is stored (see `intoOf`): `n = g()`, `self.sock = g()`, `n += g()`, `(y := g())`, `return g()`. */
+const PY_INTO: IntoRules = {
+  through: (p) => p.type === 'parenthesized_expression' || p.type === 'await',
+  returns: new Set(['return_statement']),
+  target: (p, c) => {
+    if ((p.type === 'assignment' || p.type === 'augmented_assignment') && sameNode(p.childForFieldName('right'), c)) return p.childForFieldName('left');
+    if (p.type === 'named_expression' && sameNode(p.childForFieldName('value'), c)) return p.childForFieldName('name');
+    return undefined;
+  },
+};
+
+/** `{ into }` for a call whose value is stored or returned, nothing otherwise. */
+function into(call: Node): Pick<RawCall, 'into'> {
+  const v = intoOf(call, PY_INTO);
+  return v ? { into: v } : {};
+}
 
 interface Scope {
   names: string[];
@@ -436,7 +453,7 @@ class PyExtractor {
       else if (name === 'start_new_thread') spawn(pos[0], '_thread.start_new_thread');
       else if (name === 'create_task' || name === 'ensure_future') spawn(pos[0], 'asyncio.' + name, true);
       else if (name === 'to_thread' && pos[0]) spawn(pos[0], 'asyncio.to_thread');
-      else this.calls.push({ caller: f.key, form: 'plain', name: fn.text, line, args });
+      else this.calls.push({ caller: f.key, form: 'plain', name: fn.text, line, args, ...into(n) });
     } else if (fn?.type === 'attribute') {
       const obj = fn.childForFieldName('object');
       const attr = fn.childForFieldName('attribute')?.text ?? '';
@@ -458,9 +475,9 @@ class PyExtractor {
       else if ((attr === 'map' || attr === 'imap' || attr === 'imap_unordered' || attr === 'starmap') && isExecutor && pos[0]) {
         spawn(pos[0], `${recvType ?? recvName}.${attr}`);
       } else if (obj?.type === 'call' && obj.childForFieldName('function')?.text === 'super') {
-        this.calls.push({ caller: f.key, form: 'super', name: attr, line, args });
+        this.calls.push({ caller: f.key, form: 'super', name: attr, line, args, ...into(n) });
       } else {
-        this.calls.push({ caller: f.key, form: 'member', name: attr, qualifier: written ?? (recvType ? ['()'] : ['?']), receiverType: recvType, line, args });
+        this.calls.push({ caller: f.key, form: 'member', name: attr, qualifier: written ?? (recvType ? ['()'] : ['?']), receiverType: recvType, line, args, ...into(n) });
       }
       if (obj && obj.type !== 'identifier') this.visit(obj, scope, f, depth + 1);
     } else if (fn) {
