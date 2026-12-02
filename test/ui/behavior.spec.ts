@@ -443,12 +443,16 @@ test('outside: what the program talks to, where each address comes from, wires t
   const fn = page.locator('[data-level="function"]');
   if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
   await expect(page.locator('svg .z.outside'), 'the Outside container').toHaveCount(1);
-  await expect(page.locator('svg .n.endpoint'), 'one block per endpoint').toHaveCount(3);
+  await expect(page.locator('svg .n.endpoint'), 'one block per endpoint: three servers and a file').toHaveCount(4);
   await expect(page.locator('svg .e.k-net'), 'wires to the outside').not.toHaveCount(0);
   await expect(page.locator('.legend')).toContainText('talks outside');
   await block(page, '10.0.0.7:9000').click();
   await expect(page.locator('.details')).toContainText('it connects here');
   await expect(page.locator('.details')).toContainText('--peer (default 10.0.0.7)');
+  // a file: what the program does with it, and where its path comes from
+  await block(page, 'items.json').click();
+  await expect(page.locator('.details')).toContainText('it writes this file');
+  await expect(page.locator('.details')).toContainText('path = "items.json"');
   await page.keyboard.press('Escape');
   // Wires ▾ → talks outside: off
   await page.click('.toolbar .btn:has-text("Wires")');
