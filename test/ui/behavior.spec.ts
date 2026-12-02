@@ -178,6 +178,26 @@ test.describe('replay timeline', () => {
     await expect(time).not.toHaveText(before);
   });
 
+  test('1× is real time; a run shorter than ten seconds starts slowed down', async ({ page }) => {
+    const app = () => page.evaluate(() => {
+      const a = (window as unknown as { codeGraph: { replay: { t: number }; trace: { duration: number } } }).codeGraph;
+      return { t: a.replay.t, duration: a.trace.duration, wall: performance.now() };
+    });
+    const speed = page.locator('.tl-head select[data-a=speed]');
+    const first = await app();
+    expect(first.duration / 1e6 / Number(await speed.inputValue()), 'the replay lasts ten seconds or more').toBeGreaterThanOrEqual(10_000);
+    // 0.1×: a tenth of a millisecond of the run per millisecond, however long the run is
+    await speed.selectOption('0.1');
+    await page.click('.tl-head [data-a=play]');
+    const a = await app();
+    await page.waitForTimeout(1000);
+    const b = await app();
+    await page.click('.tl-head [data-a=play]');
+    const rate = (b.t - a.t) / 1e6 / (b.wall - a.wall);
+    expect(rate, 'ms of the run per ms of replay').toBeGreaterThan(0.06);
+    expect(rate).toBeLessThan(0.13);
+  });
+
   test('the speed list is readable', async ({ page }) => {
     const colors = await page.locator('.tl-head select option').evaluateAll((opts) =>
       opts.map((o) => {
