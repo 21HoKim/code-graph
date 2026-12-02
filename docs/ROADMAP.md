@@ -16,7 +16,7 @@
 ## Between programs
 
 - **Outside, confirmed by a run**: the endpoints a run actually reached (resolved addresses, bytes each way) on the *Outside* block found in the code
-  - Socket libraries beyond POSIX and libcurl (Boost.Asio, Qt, POCO, ZeroMQ)
+  - Socket libraries beyond POSIX, libcurl and Asio (Qt, POCO, ZeroMQ)
 - **Messages between processes**: a `send` in one container paired with the `recv` in another, the hop drawn as a wire between their blocks
 - **Kubernetes pods** and dev containers, with the same wrappers as Compose
 

@@ -21,11 +21,13 @@
   - Heat panel: the hottest functions, where each thread's time goes, the hottest files, how it was measured; a block's details: its time, who calls it and what it calls, most time first
   - Command line: the hottest functions after `trace`, the full profile in the JSON
 - Outside: what a program talks to beyond itself, found in its code (a block **Outside** beside the files)
-  - One block per endpoint (a host and port, a URL, or a socket whose address the code does not give); dashed green wires from the functions connecting, sending or requesting, and to the functions listening, accepting, receiving or handling what comes in
-  - Sockets followed through variables, members, call and thread arguments and accepted connections
+  - One block per endpoint (a host and port, a URL, a socket whose address the code does not give, a file); dashed green wires from the functions connecting, sending, requesting or writing, and to the functions listening, accepting, receiving, reading or handling what comes in
+  - Sockets and files followed through variables, members, call and thread arguments and accepted connections, and known by their declared types (`tcp::socket&`, `std::ofstream`, `FILE *`); a read or a write goes to what its handle turns out to be (`std::cout`, `stderr` and string streams left out)
+  - Files read, written or both, their paths followed like addresses
   - Addresses followed through literals, constants, environment variables, command-line arguments and options, configuration keys, parameters and members; each step linked to the code in an endpoint's details
   - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
-  - C/C++: POSIX sockets, libcurl; Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn
+  - C/C++: POSIX sockets, libcurl, Boost.Asio and Asio (sockets, acceptors, resolvers, endpoints, their `async_` calls, files), Beast (`tcp_stream`, `websocket::stream`, `http::read` / `http::write`); files through `fopen` / `open` and C++ file streams
+  - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn; files through `open`, `pathlib.Path`, and `json` / `pickle` / `yaml` / `csv` on a file
 - Pins: a function block opened like a blueprint node (**P** on a selected function, the **⊞** on its edge, or **⊞ Pins** in its details)
   - Input pins for `this` / `self` and the parameters, an output pin for the return type, coloured by the family of the type
   - A row per call: the arguments bound to the callee's parameters (Python keywords by name), what comes back and where it goes (`lookup(dst = pkt.dst) → int → port`, `→ return`)
@@ -37,7 +39,7 @@
   - Not recorded: return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), `return {…};`, and in C structs returned by value
 
 ### Fixed
-- C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach, a function of the file, a library function such as `std::ref` or `std::move`)
+- C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach or an element of one such as `argv[1]`, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments
 - Wires showed through blocks: a block faded by a run or a selection is see-through, and the wires behind it — many in the compact wiring of large views, which runs wires straight across blocks — showed through; the charges flowing on the wires were drawn over every block
   - Wires and charges now pass under blocks and container titles, hidden there
