@@ -189,6 +189,51 @@ describe('threads started through every spelling of the API (every language)', (
     assert.ok(spawn(g, 'cc:Pool::Pool', 'cc:Pool::work'), 'emplace_back into a vector of jthread');
   });
 
+  it('C++: `T t(f, ref(x))` builds an object, though the grammar reads a function declaration', async () => {
+    // tree-sitter cannot look names up, so `thread t(ns::worker, ref(items));` parses as a function `t` with
+    // parameters of the types `ns::worker` and `ref`. C++ makes it a variable whenever one item cannot be a parameter
+    // declaration: the extractor applies the same rule with the names it knows.
+    const g = await analyze(
+      project({
+        'main.cpp': [
+          '#include <memory>', // 1
+          '#include <thread>', // 2
+          '#include <vector>', // 3
+          'using namespace std;', // 4
+          'namespace ns { void worker(vector<int>& items) {} void tick() {} }', // 5
+          'struct Cfg { int port; };', // 6
+          'struct Router { Router(Cfg c, int p) {} };', // 7
+          'struct Timer { Timer(void (*f)()) {} };', // 8
+          'struct Widget { Widget(Cfg c) {} };', // 9
+          'int make_port(int p) { return p; }', // 10
+          'void w2(int a, int b) {}', // 11
+          'int main() {', // 12
+          '  vector<int> items;', // 13
+          '  int a = 1, b = 2, port = 80;', // 14
+          '  Cfg cfg;', // 15
+          '  thread t1(ns::worker, ref(items));', // 16
+          '  std::thread t2(ns::worker, std::ref(items));', // 17
+          '  thread t3(w2, move(a), cref(b));', // 18
+          '  Router r(cfg, make_port(port));', // 19
+          '  Timer tm(ns::tick);', // 20
+          '  Widget wd(Cfg);', // 21: a function declaration (Cfg is a type)
+          '  int helper(int n, char c);', // 22: a function declaration
+          '  t1.join(); t2.join(); t3.join();', // 23
+          '  return 0;', // 24
+          '}', // 25
+        ],
+      }),
+    );
+    const lines = (kind: string, to: string) => rel(g, kind, 'cc:main', to)?.sites?.map((s) => s.line) ?? [];
+    assert.deepEqual(lines('spawn', 'cc:ns::worker'), [16, 17], 'thread t(ns::worker, ref(items)) with and without std::');
+    assert.deepEqual(rel(g, 'spawn', 'cc:main', 'cc:ns::worker')?.sites?.map((s) => s.args), [['ref(items)'], ['std::ref(items)']]);
+    assert.deepEqual(lines('spawn', 'cc:w2'), [18], 'thread t(f, move(a), cref(b))');
+    assert.deepEqual(lines('instantiate', 'cc:Router'), [19], 'Router r(cfg, make_port(port))');
+    assert.deepEqual(lines('call', 'cc:make_port'), [19], 'the call inside it');
+    assert.deepEqual(lines('instantiate', 'cc:Timer'), [20], 'Timer tm(ns::tick): ns::tick is a function');
+    assert.deepEqual(lines('instantiate', 'cc:Widget'), [], 'Widget wd(Cfg) declares a function');
+  });
+
   it('C++: a bare `thread` is std::thread when an included header says `using namespace std;`, a guess otherwise', async () => {
     const files = (header: string[]) => ({
       'common.h': ['#pragma once', '#include <thread>', ...header],

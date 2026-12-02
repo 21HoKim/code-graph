@@ -25,7 +25,12 @@ export type LibKind =
   /** A container whose elements are its first template argument (`std::vector<T>`). */
   | 'seq'
   /** A container whose elements are its second template argument (`std::map<K, V>`). */
-  | 'map';
+  | 'map'
+  /**
+   * A function whose call is a value, never a type (`std::ref(x)`): in `T t(f, std::ref(x));` it shows the line
+   * builds an object (tree-sitter reads a function declaration).
+   */
+  | 'value';
 
 export interface LibEntry {
   kind: LibKind;
@@ -54,6 +59,10 @@ export const CPP_LIBRARY: ReadonlyMap<string, LibEntry> = new Map([
     'std::multiset', 'std::span', 'std::initializer_list', 'boost::container::vector', 'boost::container::deque',
   ]),
   ...row('map', ['std::map', 'std::unordered_map', 'std::multimap', 'std::unordered_multimap']),
+  ...row('value', [
+    'std::ref', 'std::cref', 'std::move', 'std::forward', 'std::addressof', 'std::as_const', 'std::to_string',
+    'std::make_pair', 'std::make_tuple', 'boost::ref', 'boost::cref',
+  ]),
 ]);
 
 /**

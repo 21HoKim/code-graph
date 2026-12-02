@@ -21,7 +21,7 @@ import * as path from 'path';
 import type { Node } from 'web-tree-sitter';
 import type { Parsers } from './extract';
 import { named } from './extract/common';
-import { findFnDeclarator } from './extract/cpp';
+import { findFnDeclarator, qualifiedParts } from './extract/cpp';
 import type { CodeGraph, Entity } from './model';
 import type { TraceFn } from './trace';
 
@@ -52,8 +52,15 @@ interface ParamProbe {
 }
 
 export function instrumentSources(o: InstrumentInput): InstrumentResult {
-  const defs = new Map<string, Entity>();
-  for (const e of o.graph.entities) if (e.kind === 'function' && e.def) defs.set(`${e.def.file}:${e.def.line}`, e);
+  // definitions by file and line: several when one line defines several functions (`void a() {} void b() {}`)
+  const defs = new Map<string, Entity[]>();
+  for (const e of o.graph.entities) {
+    if (e.kind !== 'function' || !e.def) continue;
+    const k = `${e.def.file}:${e.def.line}`;
+    const list = defs.get(k);
+    if (list) list.push(e);
+    else defs.set(k, [e]);
+  }
   const cHeaders = headersIncludedByC(o.graph);
   const fns: TraceFn[] = [];
   const skipped: InstrumentResult['skipped'] = [];
@@ -96,7 +103,10 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
         }
         const decl = findFnDeclarator(fd.childForFieldName('declarator'));
         if (!decl) continue;
-        const ent = defs.get(`${f.rel}:${line}`);
+        const here = defs.get(`${f.rel}:${line}`) ?? [];
+        const nameNode = decl.childForFieldName('declarator');
+        const written = nameNode ? qualifiedParts(nameNode).at(-1) : undefined;
+        const ent = here.length > 1 ? (here.find((e) => e.name === written) ?? here[0]) : here[0];
         const fid = fns.length;
         fns.push({ id: ent?.id ?? '', name: ent?.qname ?? decl.childForFieldName('declarator')?.text ?? '?', file: f.rel, line });
         const params = paramsOf(decl.childForFieldName('parameters'));

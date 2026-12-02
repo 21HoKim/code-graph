@@ -28,6 +28,11 @@
   - C/C++: POSIX 소켓, libcurl / Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn
 
 ### 수정
+- C++: `std::thread t(worker, std::ref(items));`처럼 인자에 호출(`std::ref(x)`, `make(x)` 등)이 있는 `T t(…)`로 시작한 스레드의 ⚡ 전선 누락
+  - 원인: 이런 줄을 함수 선언으로 읽는 문법(이름을 찾아보지 못함)
+  - 이제 C++와 같은 규칙: 인자 하나라도 매개변수 선언일 수 없으면(호출, 범위 안 변수, 파일의 함수, `std::ref`·`std::move` 같은 라이브러리 함수) 그 인자로 만드는 변수
+  - 그렇게 만드는 객체(`Router r(cfg, make_port(port));`)의 전선과 인자 안의 호출도 함께
+- 실행 추적(C, C++): 한 줄에 정의한 두 함수(`void a() {} void b() {}`)가 실행에서 한 함수로 합쳐져, 한쪽의 호출·값·스레드가 다른 쪽 것으로 보이던 문제
 - 컨테이너 카드: 실시간 숫자가 바뀌어도 같은 크기(전에는 숫자가 길 때만 숫자 줄이 두 줄로 넘어가 업데이트마다 커지고 작아지던 카드, 한국어 화면에서 특히 자주)
   - 줄마다 한 줄, 카드보다 긴 숫자는 툴팁에 전체
   - 초당 호출 수: 최근 0.25초 대신 최근 1초 기준, 상태 줄 오른쪽
