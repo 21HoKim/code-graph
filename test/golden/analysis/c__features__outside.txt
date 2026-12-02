@@ -2,39 +2,46 @@
 # Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
 
 [stats]
-{"callSites":31,"classes":0,"entities":7,"files":3,"functions":7,"relations":14,"resolvedCalls":5,"unresolvedCalls":26}
+{"callSites":38,"classes":0,"entities":8,"files":3,"functions":8,"relations":18,"resolvedCalls":6,"unresolvedCalls":32}
 
 [files] 3
-client.c c 31
-net.h c 3
-server.c c 37
+client.c c 39
+net.h c 6
+server.c c 44
 
-[entities] 7
-function hear  {"def":{"endLine":21,"file":"client.c","line":21},"flags":["static"],"lang":"c","name":"hear","params":[{"name":"buf","type":"char*"},{"name":"len","type":"int"}],"rets":[],"returns":"void","sub":"function"}
-function main  {"def":{"endLine":30,"file":"client.c","line":23},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[29],"returns":"int","sub":"function"}
-function main  {"def":{"endLine":36,"file":"server.c","line":23},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[],"returns":"int","sub":"function","uses":[{"lines":[26],"path":["sin_addr","s_addr"],"type":"sockaddr_in","write":true},{"lines":[27],"path":["sin_port"],"type":"sockaddr_in","write":true}]}
-function open_link  {"def":{"endLine":17,"file":"client.c","line":10},"flags":["static"],"lang":"c","name":"open_link","params":[{"name":"host","type":"const char*"},{"name":"port","type":"int"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[13],"path":["sin_family"],"type":"sockaddr_in","write":true},{"lines":[14],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[15],"path":["sin_addr"],"type":"sockaddr_in","write":true}]}
-function report  {"def":{"endLine":21,"file":"server.c","line":13},"flags":["static"],"lang":"c","name":"report","params":[{"name":"line","type":"const char*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[17],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[18],"path":["sin_addr"],"type":"sockaddr_in","write":true}]}
-function say  {"def":{"endLine":19,"file":"client.c","line":19},"flags":["static"],"lang":"c","name":"say","params":[{"name":"msg","type":"const char*"}],"rets":[],"returns":"void","sub":"function"}
-function serve_client  {"def":{"endLine":11,"file":"server.c","line":7},"flags":["static"],"lang":"c","name":"serve_client","params":[{"name":"c","type":"int"}],"rets":[],"returns":"void","sub":"function"}
+[entities] 8
+function hear  {"def":{"endLine":23,"file":"client.c","line":23},"flags":["static"],"lang":"c","name":"hear","params":[{"name":"buf","type":"char*"},{"name":"len","type":"int"}],"rets":[],"returns":"void","sub":"function"}
+function main  {"def":{"endLine":38,"file":"client.c","line":25},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[37],"returns":"int","sub":"function"}
+function main  {"def":{"endLine":43,"file":"server.c","line":30},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[],"returns":"int","sub":"function","uses":[{"lines":[33],"path":["sin_addr","s_addr"],"type":"sockaddr_in","write":true},{"lines":[34],"path":["sin_port"],"type":"sockaddr_in","write":true}]}
+function note  {"def":{"endLine":9,"file":"server.c","line":9},"flags":["static"],"lang":"c","name":"note","params":[{"name":"log","type":"FILE*"},{"name":"what","type":"const char*"}],"rets":[],"returns":"void","sub":"function"}
+function open_link  {"def":{"endLine":19,"file":"client.c","line":12},"flags":["static"],"lang":"c","name":"open_link","params":[{"name":"host","type":"const char*"},{"name":"port","type":"int"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[15],"path":["sin_family"],"type":"sockaddr_in","write":true},{"lines":[16],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[17],"path":["sin_addr"],"type":"sockaddr_in","write":true}]}
+function report  {"def":{"endLine":28,"file":"server.c","line":20},"flags":["static"],"lang":"c","name":"report","params":[{"name":"line","type":"const char*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[24],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[25],"path":["sin_addr"],"type":"sockaddr_in","write":true}]}
+function say  {"def":{"endLine":21,"file":"client.c","line":21},"flags":["static"],"lang":"c","name":"say","params":[{"name":"msg","type":"const char*"}],"rets":[],"returns":"void","sub":"function"}
+function serve_client  {"def":{"endLine":18,"file":"server.c","line":11},"flags":["static"],"lang":"c","name":"serve_client","params":[{"name":"c","type":"int"}],"rets":[],"returns":"void","sub":"function"}
 
-[relations] 14
-call  function main  ->  function hear  {"conf":"exact","count":1,"sites":[{"args":["buf","sizeof buf"],"file":"client.c","line":28}]}
-call  function main  ->  function open_link  {"conf":"exact","count":1,"sites":[{"args":["host","SERVER_PORT"],"file":"client.c","line":26}]}
-call  function main  ->  function report  {"conf":"exact","count":1,"sites":[{"args":["\"up\""],"file":"server.c","line":30}]}
-call  function main  ->  function say  {"conf":"exact","count":1,"sites":[{"args":["\"hello\""],"file":"client.c","line":27}]}
-call  function main  ->  function serve_client  {"conf":"exact","count":1,"sites":[{"args":["c"],"file":"server.c","line":33}]}
-include  file client.c  ->  file net.h  {"conf":"exact","count":1,"sites":[{"file":"client.c","line":6}]}
-include  file server.c  ->  file net.h  {"conf":"exact","count":1,"sites":[{"file":"server.c","line":5}]}
-net  function open_link  ->  outside 10.0.0.5:7000  {"conf":"exact","count":1,"sites":[{"args":["connect"],"file":"client.c","line":16}],"via":"connect"}
-net  function report  ->  outside 127.0.0.1:5140  {"conf":"exact","count":1,"sites":[{"args":["sendto"],"file":"server.c","line":19}],"via":"sendto"}
-net  function say  ->  outside 10.0.0.5:7000  {"conf":"exact","count":1,"sites":[{"args":["send"],"file":"client.c","line":19}],"via":"send"}
-net  function serve_client  ->  outside *:7000  {"conf":"exact","count":1,"sites":[{"args":["send"],"file":"server.c","line":10}],"via":"send"}
-net  outside *:7000  ->  function main  {"conf":"exact","count":3,"sites":[{"args":["bind"],"file":"server.c","line":28},{"args":["listen"],"file":"server.c","line":29},{"args":["accept"],"file":"server.c","line":32}],"via":"bind"}
-net  outside *:7000  ->  function serve_client  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"server.c","line":9}],"via":"recv"}
-net  outside 10.0.0.5:7000  ->  function hear  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"client.c","line":21}],"via":"recv"}
+[relations] 18
+call  function main  ->  function hear  {"conf":"exact","count":1,"sites":[{"args":["buf","sizeof buf"],"file":"client.c","line":36}]}
+call  function main  ->  function open_link  {"conf":"exact","count":1,"sites":[{"args":["host","SERVER_PORT"],"file":"client.c","line":34}]}
+call  function main  ->  function report  {"conf":"exact","count":1,"sites":[{"args":["\"up\""],"file":"server.c","line":37}]}
+call  function main  ->  function say  {"conf":"exact","count":1,"sites":[{"args":["msg"],"file":"client.c","line":35}]}
+call  function main  ->  function serve_client  {"conf":"exact","count":1,"sites":[{"args":["c"],"file":"server.c","line":40}]}
+call  function serve_client  ->  function note  {"conf":"exact","count":1,"sites":[{"args":["log","\"served\""],"file":"server.c","line":16}]}
+include  file client.c  ->  file net.h  {"conf":"exact","count":1,"sites":[{"file":"client.c","line":8}]}
+include  file server.c  ->  file net.h  {"conf":"exact","count":1,"sites":[{"file":"server.c","line":7}]}
+net  function note  ->  outside connections.log  {"conf":"exact","count":1,"sites":[{"args":["fprintf"],"file":"server.c","line":9}],"via":"fprintf"}
+net  function open_link  ->  outside 10.0.0.5:7000  {"conf":"exact","count":1,"sites":[{"args":["connect"],"file":"client.c","line":18}],"via":"connect"}
+net  function report  ->  outside 127.0.0.1:5140  {"conf":"exact","count":1,"sites":[{"args":["sendto"],"file":"server.c","line":26}],"via":"sendto"}
+net  function say  ->  outside 10.0.0.5:7000  {"conf":"exact","count":1,"sites":[{"args":["send"],"file":"client.c","line":21}],"via":"send"}
+net  function serve_client  ->  outside *:7000  {"conf":"exact","count":1,"sites":[{"args":["send"],"file":"server.c","line":14}],"via":"send"}
+net  function serve_client  ->  outside connections.log  {"conf":"exact","count":1,"sites":[{"args":["fopen"],"file":"server.c","line":15}],"via":"fopen"}
+net  outside *:7000  ->  function main  {"conf":"exact","count":3,"sites":[{"args":["bind"],"file":"server.c","line":35},{"args":["listen"],"file":"server.c","line":36},{"args":["accept"],"file":"server.c","line":39}],"via":"bind"}
+net  outside *:7000  ->  function serve_client  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"server.c","line":13}],"via":"recv"}
+net  outside 10.0.0.5:7000  ->  function hear  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"client.c","line":23}],"via":"recv"}
+net  outside greeting.txt  ->  function main  {"conf":"exact","count":2,"sites":[{"args":["fopen"],"file":"client.c","line":29},{"args":["fgets"],"file":"client.c","line":31}],"via":"fopen"}
 
-[outside] 3
-*:7000  {"conf":"known","host":{"steps":[{"file":"server.c","kind":"literal","line":26,"text":"INADDR_ANY"}],"value":"*"},"port":{"steps":[{"file":"net.h","kind":"constant","line":2,"text":"SERVER_PORT = 7000"}],"value":"7000"},"proto":"tcp","role":"server"}
-10.0.0.5:7000  {"conf":"likely","host":{"steps":[{"file":"client.c","kind":"param","line":26,"text":"host = host"},{"file":"client.c","kind":"expr","line":24,"text":"*host = getenv(\"PEER_HOST\") ? getenv(\"PEER_HOST\") : \"10.0.0…"},{"file":"client.c","kind":"env","line":24,"text":"$PEER_HOST (default 10.0.0.5)"}],"value":"10.0.0.5"},"port":{"steps":[{"file":"client.c","kind":"param","line":26,"text":"port = SERVER_PORT"},{"file":"net.h","kind":"constant","line":2,"text":"SERVER_PORT = 7000"}],"value":"7000"},"proto":"tcp","role":"client"}
-127.0.0.1:5140  {"conf":"known","host":{"steps":[{"file":"server.c","kind":"literal","line":18,"text":"\"127.0.0.1\""}],"value":"127.0.0.1"},"port":{"steps":[{"file":"server.c","kind":"literal","line":17,"text":"5140"}],"value":"5140"},"proto":"udp","role":"client"}
+[outside] 5
+*:7000  {"conf":"known","host":{"steps":[{"file":"server.c","kind":"literal","line":33,"text":"INADDR_ANY"}],"value":"*"},"port":{"steps":[{"file":"net.h","kind":"constant","line":2,"text":"SERVER_PORT = 7000"}],"value":"7000"},"proto":"tcp","role":"server"}
+10.0.0.5:7000  {"conf":"likely","host":{"steps":[{"file":"client.c","kind":"param","line":34,"text":"host = host"},{"file":"client.c","kind":"expr","line":26,"text":"*host = getenv(\"PEER_HOST\") ? getenv(\"PEER_HOST\") : \"10.0.0…"},{"file":"client.c","kind":"env","line":26,"text":"$PEER_HOST (default 10.0.0.5)"}],"value":"10.0.0.5"},"port":{"steps":[{"file":"client.c","kind":"param","line":34,"text":"port = SERVER_PORT"},{"file":"net.h","kind":"constant","line":2,"text":"SERVER_PORT = 7000"}],"value":"7000"},"proto":"tcp","role":"client"}
+127.0.0.1:5140  {"conf":"known","host":{"steps":[{"file":"server.c","kind":"literal","line":25,"text":"\"127.0.0.1\""}],"value":"127.0.0.1"},"port":{"steps":[{"file":"server.c","kind":"literal","line":24,"text":"5140"}],"value":"5140"},"proto":"udp","role":"client"}
+connections.log  {"access":"w","conf":"known","path":{"steps":[{"file":"net.h","kind":"constant","line":5,"text":"LOG_FILE = connections.log"}],"value":"connections.log"},"role":"file"}
+greeting.txt  {"access":"r","conf":"known","path":{"steps":[{"file":"client.c","kind":"literal","line":29,"text":"\"greeting.txt\""}],"value":"greeting.txt"},"role":"file"}

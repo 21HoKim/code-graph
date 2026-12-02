@@ -2,31 +2,38 @@
 # Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
 
 [stats]
-{"callSites":25,"classes":2,"entities":8,"files":1,"functions":5,"relations":8,"resolvedCalls":4,"unresolvedCalls":21}
+{"callSites":29,"classes":2,"entities":9,"files":1,"functions":6,"relations":12,"resolvedCalls":5,"unresolvedCalls":24}
 
 [files] 1
-main.cpp cpp 60
+main.cpp cpp 69
 
-[entities] 8
-class net::Client  in namespace net  {"def":{"endLine":28,"file":"main.cpp","line":15},"fields":[{"name":"fd_","type":"int"}],"lang":"cpp","name":"Client","sub":"class"}
-class net::Server  in namespace net  {"def":{"endLine":49,"file":"main.cpp","line":30},"lang":"cpp","name":"Server","sub":"class"}
-function main  {"def":{"endLine":59,"file":"main.cpp","line":53},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
-function net::Client::open  in class net::Client  {"def":{"endLine":23,"file":"main.cpp","line":17},"lang":"cpp","name":"open","params":[{"name":"host","type":"const std::string&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[18],"path":["fd_"],"self":true,"write":true},{"lines":[20],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[21],"path":["sin_addr"],"type":"sockaddr_in","write":true},{"lines":[22],"path":["fd_"],"self":true}]}
-function net::Client::ping  in class net::Client  {"def":{"endLine":24,"file":"main.cpp","line":24},"lang":"cpp","name":"ping","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[24],"path":["fd_"],"self":true}]}
-function net::Server::handle  in class net::Server  {"def":{"endLine":48,"file":"main.cpp","line":44},"flags":["threadEntry"],"lang":"cpp","name":"handle","params":[{"name":"c","type":"int"}],"rets":[],"returns":"void","sub":"method"}
-function net::Server::run  in class net::Server  {"def":{"endLine":43,"file":"main.cpp","line":32},"lang":"cpp","name":"run","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[35],"path":["sin_addr","s_addr"],"type":"sockaddr_in","write":true},{"lines":[36],"path":["sin_port"],"type":"sockaddr_in","write":true}]}
+[entities] 9
+class net::Client  in namespace net  {"def":{"endLine":29,"file":"main.cpp","line":16},"fields":[{"name":"fd_","type":"int"}],"lang":"cpp","name":"Client","sub":"class"}
+class net::Server  in namespace net  {"def":{"endLine":55,"file":"main.cpp","line":31},"fields":[{"name":"log_","type":"std::ofstream"}],"lang":"cpp","name":"Server","sub":"class"}
+function main  {"def":{"endLine":68,"file":"main.cpp","line":59},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
+function net::Client::open  in class net::Client  {"def":{"endLine":24,"file":"main.cpp","line":18},"lang":"cpp","name":"open","params":[{"name":"host","type":"const std::string&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[19],"path":["fd_"],"self":true,"write":true},{"lines":[21],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[22],"path":["sin_addr"],"type":"sockaddr_in","write":true},{"lines":[23],"path":["fd_"],"self":true}]}
+function net::Client::ping  in class net::Client  {"def":{"endLine":25,"file":"main.cpp","line":25},"lang":"cpp","name":"ping","params":[{"name":"msg","type":"const std::string&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[25],"path":["fd_"],"self":true}]}
+function net::Server::Server  in class net::Server  {"def":{"endLine":33,"file":"main.cpp","line":33},"flags":["explicit"],"lang":"cpp","name":"Server","params":[{"name":"logPath","type":"const std::string&"}],"rets":[],"sub":"ctor","uses":[{"lines":[33],"path":["log_"],"self":true,"write":true}]}
+function net::Server::handle  in class net::Server  {"def":{"endLine":51,"file":"main.cpp","line":46},"flags":["threadEntry"],"lang":"cpp","name":"handle","params":[{"name":"c","type":"int"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[49],"path":["log_"],"self":true}]}
+function net::Server::run  in class net::Server  {"def":{"endLine":45,"file":"main.cpp","line":34},"lang":"cpp","name":"run","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[37],"path":["sin_addr","s_addr"],"type":"sockaddr_in","write":true},{"lines":[38],"path":["sin_port"],"type":"sockaddr_in","write":true}]}
 namespace net  {"lang":"cpp","name":"net","sub":"namespace"}
 
-[relations] 8
-call  function main  ->  function net::Client::open  {"conf":"likely","count":1,"sites":[{"args":["\"192.168.1.20\""],"file":"main.cpp","line":55}]}
-call  function main  ->  function net::Client::ping  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":56}]}
-call  function main  ->  function net::Server::run  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":58}]}
-net  function net::Client::open  ->  outside 192.168.1.20:7100  {"conf":"exact","count":1,"sites":[{"args":["connect"],"file":"main.cpp","line":22}],"via":"connect"}
-net  function net::Client::ping  ->  outside 192.168.1.20:7100  {"conf":"exact","count":1,"sites":[{"args":["send"],"file":"main.cpp","line":24}],"via":"send"}
-net  outside *:$LISTEN_PORT  ->  function net::Server::handle  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"main.cpp","line":46}],"via":"recv"}
-net  outside *:$LISTEN_PORT  ->  function net::Server::run  {"conf":"exact","count":3,"sites":[{"args":["bind"],"file":"main.cpp","line":37},{"args":["listen"],"file":"main.cpp","line":38},{"args":["accept"],"file":"main.cpp","line":40}],"via":"bind"}
-spawn  function net::Server::run  ->  function net::Server::handle  {"conf":"exact","count":1,"sites":[{"args":["this","c"],"file":"main.cpp","line":41}],"via":"std::thread"}
+[relations] 12
+call  function main  ->  function net::Client::open  {"conf":"likely","count":1,"sites":[{"args":["\"192.168.1.20\""],"file":"main.cpp","line":64}]}
+call  function main  ->  function net::Client::ping  {"conf":"likely","count":1,"sites":[{"args":["greeting"],"file":"main.cpp","line":65}]}
+call  function main  ->  function net::Server::run  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":67}]}
+instantiate  function main  ->  class net::Server  {"conf":"exact","count":1,"sites":[{"args":["\"server.log\""],"file":"main.cpp","into":"server","line":66}]}
+net  function net::Client::open  ->  outside 192.168.1.20:7100  {"conf":"exact","count":1,"sites":[{"args":["connect"],"file":"main.cpp","line":23}],"via":"connect"}
+net  function net::Client::ping  ->  outside 192.168.1.20:7100  {"conf":"exact","count":1,"sites":[{"args":["send"],"file":"main.cpp","line":25}],"via":"send"}
+net  function net::Server::Server  ->  outside server.log  {"conf":"exact","count":1,"sites":[{"args":["log_(logPath)"],"file":"main.cpp","line":33}],"via":"log_(logPath)"}
+net  function net::Server::handle  ->  outside server.log  {"conf":"exact","count":1,"sites":[{"args":["operator<<"],"file":"main.cpp","line":49}],"via":"operator<<"}
+net  outside *:$LISTEN_PORT  ->  function net::Server::handle  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"main.cpp","line":48}],"via":"recv"}
+net  outside *:$LISTEN_PORT  ->  function net::Server::run  {"conf":"exact","count":3,"sites":[{"args":["bind"],"file":"main.cpp","line":39},{"args":["listen"],"file":"main.cpp","line":40},{"args":["accept"],"file":"main.cpp","line":42}],"via":"bind"}
+net  outside greeting.txt  ->  function main  {"conf":"exact","count":2,"sites":[{"args":["std::ifstream"],"file":"main.cpp","line":61},{"args":["getline"],"file":"main.cpp","line":62}],"via":"std::ifstream"}
+spawn  function net::Server::run  ->  function net::Server::handle  {"conf":"exact","count":1,"sites":[{"args":["this","c"],"file":"main.cpp","line":43}],"via":"std::thread"}
 
-[outside] 2
-*:$LISTEN_PORT  {"conf":"unknown","host":{"steps":[{"file":"main.cpp","kind":"literal","line":35,"text":"INADDR_ANY"}],"value":"*"},"port":{"steps":[{"file":"main.cpp","kind":"env","line":36,"text":"$LISTEN_PORT"}]},"proto":"tcp","role":"server"}
-192.168.1.20:7100  {"conf":"known","host":{"steps":[{"file":"main.cpp","kind":"param","line":55,"text":"host = \"192.168.1.20\""}],"value":"192.168.1.20"},"port":{"steps":[{"file":"main.cpp","kind":"constant","line":13,"text":"kPort = 7100"}],"value":"7100"},"proto":"udp","role":"client"}
+[outside] 4
+*:$LISTEN_PORT  {"conf":"unknown","host":{"steps":[{"file":"main.cpp","kind":"literal","line":37,"text":"INADDR_ANY"}],"value":"*"},"port":{"steps":[{"file":"main.cpp","kind":"env","line":38,"text":"$LISTEN_PORT"}]},"proto":"tcp","role":"server"}
+192.168.1.20:7100  {"conf":"known","host":{"steps":[{"file":"main.cpp","kind":"param","line":64,"text":"host = \"192.168.1.20\""}],"value":"192.168.1.20"},"port":{"steps":[{"file":"main.cpp","kind":"constant","line":14,"text":"kPort = 7100"}],"value":"7100"},"proto":"udp","role":"client"}
+greeting.txt  {"access":"r","conf":"known","path":{"steps":[{"file":"main.cpp","kind":"literal","line":61,"text":"\"greeting.txt\""}],"value":"greeting.txt"},"role":"file"}
+server.log  {"access":"w","conf":"known","path":{"steps":[{"file":"main.cpp","kind":"param","line":66,"text":"logPath = \"server.log\""}],"value":"server.log"},"role":"file"}
