@@ -24,7 +24,23 @@ const ROW = 4;
 const ROWS = 6;
 const LANE = ROWS * ROW + 8;
 
-export const SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4, 10];
+/** Replay speeds: program time per wall-clock time (1× is real time, below 1 slowed down). */
+export const SPEEDS = [0.0001, 0.001, 0.01, 0.1, 0.25, 0.5, 1, 2, 4, 10, 100];
+
+/** A replay at the speed it starts at lasts at least this long: a shorter run starts slowed down. */
+const MIN_REPLAY_MS = 10_000;
+
+/** The speed a replay starts at: real time, or for a run shorter than ten seconds the fastest that lasts ten. */
+export function defaultSpeed(durationNs: number): number {
+  let best = SPEEDS[0];
+  for (const s of SPEEDS) if (s <= 1 && durationNs / 1e6 / s >= MIN_REPLAY_MS) best = s;
+  return best;
+}
+
+/** Program time (ns) a replay goes through per millisecond of wall-clock time at `speed`. */
+export function replayRate(speed: number): number {
+  return 1e6 * speed;
+}
 
 export class Timeline {
   readonly el: HTMLElement;
@@ -48,13 +64,14 @@ export class Timeline {
   /** The view keeps the playhead in sight while playing, until the user moves the view away. */
   private follow = true;
   playing = false;
-  speed = 1;
+  speed: number;
 
   constructor(
     private m: TraceModel,
     private host: TimelineHost,
   ) {
     this.v1 = m.duration;
+    this.speed = defaultSpeed(m.duration);
     this.threads = m.tr.threads.map((t) => t.id);
     this.el = document.createElement('div');
     this.el.className = 'timeline ui';
@@ -101,7 +118,7 @@ export class Timeline {
     this.head.innerHTML =
       `<button class="btn" data-a="play" title="Space">▶</button>` +
       `<button class="btn" data-a="prev" title="←">⏮</button><button class="btn" data-a="next" title="→">⏭</button>` +
-      `<select data-a="speed" title="${esc(t('speed'))}">${SPEEDS.map((s) => `<option value="${s}"${s === 1 ? ' selected' : ''}>${s}×</option>`).join('')}</select>` +
+      `<select data-a="speed" title="${esc(t('speed'))}">${SPEEDS.map((s) => `<option value="${s}"${s === this.speed ? ' selected' : ''}>${s}×</option>`).join('')}</select>` +
       `<span class="tl-time mono"></span>` +
       status +
       (exc ? `<button class="chip bad" data-a="exc">✕ ${exc}</button>` : '') +

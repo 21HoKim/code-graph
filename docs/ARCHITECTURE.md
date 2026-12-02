@@ -438,7 +438,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - `augmentGraph`: relations for calls and thread starts only the run revealed (`via: 'runtime'`: a callback, a thread started through a function pointer)
 - `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
-- Replay: program time advanced by `duration / 15 s × speed` per frame, `FlowLayer.pulse` along the projected wire of each call
+- Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call
 
 ## 8. Heat (time per function)
 

@@ -147,6 +147,7 @@
   - Long runs: first `run.maxEvents` calls in detail in the replay, the whole run in the live view
 - **Replay**
   - Thread swimlanes with play, scrub and step
+  - Speed: 1× is real time (a 300 s run plays in 300 s); a run shorter than 10 s starts slowed down so its replay lasts at least 10 s (0.5× … 0.0001×)
   - Blocks on each thread's call stack in the thread's colour, pulses along the wires, values riding into blocks
   - Blocks that never ran: faded / calls only the run revealed (virtual dispatch, callbacks): wires of their own
   - Drag the playhead or time axis: scrub / drag elsewhere: move the view
