@@ -117,6 +117,16 @@ async function checkHeat(t: TestContext, lang: string, names: { read: string; wr
 /** Share of `checksum`'s time with the CPU from which the machine counts as quiet (alone: 98–100%). */
 const QUIET_CPU = 0.95;
 
+/** The outside example: endpoints as `role proto label conf`, wires as `from → to (api)` by qualified names. */
+async function outside(lang: string): Promise<{ ends: string[]; wires: string[] }> {
+  const { g } = await open(ex(lang, 'outside'));
+  const q = new Map<string, string>([...g.entities.map((e) => [e.id, e.qname] as [string, string]), ...(g.outside ?? []).map((e) => [e.id, e.label] as [string, string])]);
+  return {
+    ends: (g.outside ?? []).map((e) => `${e.role} ${e.proto} ${e.label} ${e.conf}`).sort(),
+    wires: g.relations.filter((r) => r.kind === 'net').map((r) => `${q.get(r.from)} → ${q.get(r.to)} (${r.via})`).sort(),
+  };
+}
+
 /** Wires only the run revealed (what the view adds with `augmentGraph`). */
 async function runtimeWires(g: CodeGraph, tr: RunTrace): Promise<string[]> {
   const { augmentGraph } = await import('../src/webview/traceview');
@@ -164,6 +174,20 @@ describe('examples: C', () => {
   });
 
   it('heat', { skip: !tc.cc || process.platform !== 'linux' }, (t) => checkHeat(t, 'c', { read: 'read_input', writer: 'log_writer' }, 0.03));
+
+  it('outside', async () => {
+    const o = await outside('c');
+    assert.deepEqual(o.ends, ['client tcp 10.0.0.5:7000 likely', 'client udp 127.0.0.1:5140 known', 'server tcp *:7000 known']);
+    assert.deepEqual(o.wires, [
+      '*:7000 → main (bind)',
+      '*:7000 → serve_client (recv)',
+      '10.0.0.5:7000 → hear (recv)',
+      'open_link → 10.0.0.5:7000 (connect)',
+      'report → 127.0.0.1:5140 (sendto)',
+      'say → 10.0.0.5:7000 (send)',
+      'serve_client → *:7000 (send)',
+    ]);
+  });
 
   it('trace and failures', { skip: !tc.cc }, async () => {
     const t = await run(ex('c', 'trace'));
@@ -222,6 +246,17 @@ describe('examples: C++', () => {
 
   it('heat', { skip: !tc.cxx || process.platform !== 'linux' }, (t) => checkHeat(t, 'cpp', { read: 'readInput', writer: 'run' }, 0.03));
 
+  it('outside', async () => {
+    const o = await outside('cpp');
+    assert.deepEqual(o.ends, ['client udp 192.168.1.20:7100 known', 'server tcp *:$LISTEN_PORT unknown']);
+    assert.deepEqual(o.wires, [
+      '*:$LISTEN_PORT → net::Server::handle (recv)',
+      '*:$LISTEN_PORT → net::Server::run (bind)',
+      'net::Client::open → 192.168.1.20:7100 (connect)',
+      'net::Client::ping → 192.168.1.20:7100 (send)',
+    ]);
+  });
+
   it('trace and failures', { skip: !tc.cxx }, async () => {
     const t = await run(ex('cpp', 'trace'));
     assert.deepEqual(t.tr.threads.map((x) => x.name).sort(), ['consume', 'main', 'produce']);
@@ -276,6 +311,20 @@ describe('examples: Python', () => {
   });
 
   it('heat', { skip: !tc.python }, (t) => checkHeat(t, 'python', { read: 'read_input', writer: 'log_writer' }, 0.02));
+
+  it('outside', async () => {
+    const o = await outside('python');
+    assert.deepEqual(o.ends, ['client https api.example.com:443 likely', 'client tcp 10.0.0.7:9000 likely', 'server tcp *:8080 known']);
+    assert.deepEqual(o.wires, [
+      '*:8080 → main.handle (recv)',
+      '*:8080 → main.serve (socket.create_server)',
+      '10.0.0.7:9000 → main.Peer.ask (recv)',
+      'main.Peer.__init__ → 10.0.0.7:9000 (socket.create_connection)',
+      'main.Peer.ask → 10.0.0.7:9000 (sendall)',
+      'main.fetch_items → api.example.com:443 (requests.get)',
+      'main.handle → *:8080 (sendall)',
+    ]);
+  });
 
   it('trace and failures', { skip: !tc.python }, async () => {
     const t = await run(ex('python', 'trace'));
