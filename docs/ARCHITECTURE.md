@@ -98,7 +98,7 @@
   - `io::post` after `namespace io = boost::asio;` → `boost::asio::post`
   - `Worker` after `using Worker = std::thread;` → `std::thread`
 - Library names: full names looked up in **one table**, `CPP_LIBRARY`
-  - Thread types, task functions, C thread functions with the argument position of the function, `make_unique` & co., `bind`, wrapper and container types
+  - Thread types, task functions, C thread functions with the argument position of the function, `make_unique` & co., `bind`, wrapper and container types, functions whose call is a value (`std::ref`, `std::move` …)
   - New library API: a new row in that table
 - A name declared by the file itself: the file's own, not the library's
 - Bare `thread` / `async` the file never brings in: recorded with `assumed`
@@ -109,7 +109,10 @@
 - `using ns::f;`, `using namespace` inside a function: carried with the call as `usingNames`, tried by the linker right after the class's own methods
 
 **Forms read as C++ reads them**
-- `std::thread t(worker);`, `Router r(cfg);`: function declarations in the grammar, variables built from `worker` / `cfg` inside a function (other types: only when every argument is a variable in reach)
+- `T t(a, f(b));` inside a function (`std::thread t(worker, std::ref(items));`, `Router r(cfg, make_port(port));`): a function declaration in the grammar, which cannot look names up. C++ makes it a variable when one item cannot be a parameter declaration; the extractor applies that rule with the names it knows (`ctorArgs` in `cpp.ts`)
+  - Every item reads as an expression: a name, or a call of one (`ref(items)`); a named parameter (`int n`), `const`, `*`, `&` make it a real declaration
+  - A thread type is enough; any other type needs one item that is a value: a variable in reach, a function of the file, a library function whose call is a value, or a call with such an argument
+  - Calls among the items (`make_port(port)`) are calls of the function
 - `T t{…}`: a construction too
 - Thread members started in a constructor's initializer list: confirmed by the member's declared type
 - Default member initializer (`std::thread tx_{&Pool::txLoop, this};`): recorded for the class, run by its constructors
