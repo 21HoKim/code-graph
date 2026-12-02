@@ -32,7 +32,7 @@ import {
   type ViewTree,
 } from './projection';
 import { buildHeatOverlay, buildImpactOverlay, buildOverlay, type HeatOverlay, type Overlay } from './overlay';
-import { Renderer, esc, pctText, type PinnedBlock, type PinValues } from './render';
+import { Renderer, coverBoxes, esc, pctText, type PinnedBlock, type PinValues } from './render';
 import { blockPins, pinGeometry, type PinLookup } from './pins';
 import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
@@ -769,6 +769,7 @@ class App {
         })
         .filter((p): p is NonNullable<typeof p> => !!p),
     );
+    this.flow.setCovers(coverBoxes(proj, layout));
     // a soloed thread or chosen containers stay lit on the new picture
     if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
     else if (this.trace) this.applyReplay();

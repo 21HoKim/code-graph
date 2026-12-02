@@ -209,6 +209,7 @@
     - Wires: faded in at the end
     - No animation under `prefers-reduced-motion`
   - Invisible wide twin per wire for hovering
+  - Wires pass under blocks: the wire layers clipped (even-odd) to the picture with a hole per block and per container title (`coverBoxes`), so a block made see-through by a run or a selection does not show the wires behind it; the outer rectangle is bounded by the picture (one millions of units wide loses the holes in Chromium)
   - Zoomed-out views: secondary text dropped (level of detail)
 - **Pins** (`pins.ts`): a function block opened like a blueprint node, at the user's request (`UIState.pins`)
   - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
@@ -220,6 +221,7 @@
   - Each wire sampled into a polyline with cumulative lengths
   - Particles: pre-rendered radial-gradient sprites, `drawImage` in additive mode
   - Global particle budget scaling the spacing, off-screen wires culled, loop stopped while the document is hidden
+  - Charges erased over the same boxes after each frame (`destination-out`): they go under blocks like their wires
   - `FlowLayer.pulse(edgeId, colour)`: single charges — the hook for trace replay
 
 ## 5. Problems: compile check and impact

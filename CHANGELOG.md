@@ -39,6 +39,8 @@
 ### Fixed
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments
+- Wires showed through blocks: a block faded by a run or a selection is see-through, and the wires behind it — many in the compact wiring of large views, which runs wires straight across blocks — showed through; the charges flowing on the wires were drawn over every block
+  - Wires and charges now pass under blocks and container titles, hidden there
 - Live runs: a block clicked during a run lost its light at the next update, a few times a second
   - It stays selected, with only its activity: the threads in it, the calls along its wires, its call counts; Esc or a click on empty space for everything again
   - Replay alike: only its calls pulse and show their values, and choosing a thread no longer takes its light away

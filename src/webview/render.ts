@@ -65,6 +65,33 @@ export function edgePath(pts: Pt[], style: LayoutStyle): string {
   return style === 'network' ? smoothPath(pts) : roundedPath(pts);
 }
 
+/**
+ * What wires and the charges on them pass under, hidden, as a cable under a box: every block, and the title bar of
+ * every open container. A block dimmed by a run or a selection is see-through, and no wire may show through it or
+ * run across a name.
+ */
+export function coverBoxes(proj: Projection, layout: LayoutResult): Box[] {
+  const out: Box[] = [];
+  for (const n of proj.nodes.values()) {
+    const b = layout.boxes.get(n.id);
+    if (b) out.push(n.container ? { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) } : b);
+  }
+  return out;
+}
+
+/** Room around a picture that wires may use (loops, wires around the edge): the clip below keeps all of it. */
+const MARGIN = 2000;
+
+/**
+ * The clip of the wire layers (even-odd): the picture and its margin, with a hole for every box. Bounded by the
+ * picture on purpose: an outer rectangle millions of units wide loses the holes in Chromium's clipping.
+ */
+export function coverClip(boxes: readonly Box[], width: number, height: number): string {
+  let d = `M${-MARGIN},${-MARGIN}H${Math.ceil(width) + MARGIN}V${Math.ceil(height) + MARGIN}H${-MARGIN}Z`;
+  for (const b of boxes) d += `M${b.x.toFixed(1)},${b.y.toFixed(1)}h${b.w.toFixed(1)}v${b.h.toFixed(1)}h${(-b.w).toFixed(1)}Z`;
+  return d;
+}
+
 export class Renderer {
   readonly svg: SVGSVGElement;
   private world: SVGGElement;
@@ -77,6 +104,8 @@ export class Renderer {
   private gLabels: SVGGElement;
   private gLive: SVGGElement;
   private gGhosts: SVGGElement;
+  /** The wire layers' clip: a hole for every block. */
+  private cover: SVGPathElement;
   private els = new Map<string, Element[]>();
   /** Set by `transitionFrom`: the next `draw` animates from this picture. */
   private pending?: { boxes: Map<string, Box>; parent: (id: string) => string | null | undefined; world: Fit; maxMove: number };
@@ -99,9 +128,10 @@ export class Renderer {
           .join('')}
         <marker id="cc-a-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
           <path d="M1,1 L11,6 L1,11 z" class="mk mk-inherit"/></marker>
+        <clipPath id="cc-cover" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" d="${coverClip([], 0, 0)}"/></clipPath>
       </defs>
       <g class="world">
-        <g class="grid"></g><g class="zones"></g><g class="edges"></g><g class="breaks"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="live"></g>
+        <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="live"></g>
       </g>`;
     stage.appendChild(this.svg);
     this.world = this.svg.querySelector('.world')!;
@@ -114,6 +144,7 @@ export class Renderer {
     this.gLabels = this.svg.querySelector('.labels')!;
     this.gLive = this.svg.querySelector('.live')!;
     this.gGhosts = this.svg.querySelector('.ghosts')!;
+    this.cover = this.svg.querySelector('#cc-cover path')!;
   }
 
   /**
@@ -196,9 +227,10 @@ export class Renderer {
         );
       }
     }
-    const m = 2000;
+    const m = MARGIN;
     this.gGrid.innerHTML = `<rect x="${-m}" y="${-m}" width="${layout.width + 2 * m}" height="${layout.height + 2 * m}" fill="url(#cc-grid)"/>`;
     this.gZones.innerHTML = zones.join('');
+    this.cover.setAttribute('d', coverClip(coverBoxes(proj, layout), layout.width, layout.height));
     this.gEdges.innerHTML = edges.join('');
     this.gBreaks.innerHTML = breaks.join('');
     this.gHits.innerHTML = hits.join('');

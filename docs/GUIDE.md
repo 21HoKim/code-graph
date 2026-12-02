@@ -46,6 +46,7 @@
   - C: File → Function
   - Python: Package → Module → Class → Function
   - Wires lifted to the visible blocks and merged; double-click to open a block in place
+  - Wires and the charges on them pass under blocks and container titles, hidden there, faded blocks included
 - **Two groupings for C++**: *Files* (physical), *Symbols* (namespaces → classes → methods across files)
 - **A header holds its source** (Files grouping, C/C++): `router.cpp` inside `router.h`, the header it implements
   - Header declarations at the header level (what callers see, where their wires arrive)
