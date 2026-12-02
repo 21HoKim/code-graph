@@ -2,7 +2,7 @@
 # Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
 
 [stats]
-{"callSites":73,"classes":8,"entities":41,"files":6,"functions":26,"relations":34,"resolvedCalls":24,"unresolvedCalls":49}
+{"callSites":73,"classes":8,"entities":41,"files":6,"functions":26,"relations":37,"resolvedCalls":24,"unresolvedCalls":49}
 
 [files] 6
 main.py python 24 names={"Runner":"py:pipeline/runner.py:Runner","SensorSource":"py:pipeline/sources.py:SensorSource"}
@@ -55,7 +55,7 @@ namespace pipeline.sinks  in namespace pipeline  {"def":{"endLine":22,"file":"pi
 namespace pipeline.sources  in namespace pipeline  {"def":{"endLine":45,"file":"pipeline/sources.py","line":1},"lang":"python","name":"sources","sub":"module"}
 namespace pipeline.stages  in namespace pipeline  {"def":{"endLine":34,"file":"pipeline/stages.py","line":1},"lang":"python","name":"stages","sub":"module"}
 
-[relations] 34
+[relations] 37
 call  function main.main  ->  function main.build_sources  {"conf":"exact","count":1,"sites":[{"args":["args.sensors"],"file":"main.py","line":16}]}
 call  function main.main  ->  function pipeline.runner.Runner.start  {"conf":"likely","count":1,"sites":[{"file":"main.py","line":17}]}
 call  function main.main  ->  function pipeline.runner.Runner.stop  {"conf":"likely","count":1,"sites":[{"file":"main.py","line":19}]}
@@ -87,6 +87,13 @@ instantiate  function pipeline.runner.Runner.__init__  ->  class pipeline.sinks.
 instantiate  function pipeline.runner.Runner.__init__  ->  class pipeline.stages.Aggregator  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","into":"self.aggregator","line":22}]}
 instantiate  function pipeline.sources.ReplaySource.read  ->  class pipeline.sources.Frame  {"conf":"exact","count":1,"sites":[{"args":["self.name","time.time()","self._fh.read(16)"],"file":"pipeline/sources.py","into":"return","line":44}]}
 instantiate  function pipeline.sources.SensorSource.read  ->  class pipeline.sources.Frame  {"conf":"exact","count":1,"sites":[{"args":["self.name","time.time()","bytes(random.getrandbits(8) for…"],"file":"pipeline/sources.py","into":"return","line":35}]}
+net  function pipeline.sinks.FileSink.emit  ->  outside ?  {"conf":"exact","count":2,"sites":[{"args":["open"],"file":"pipeline/sinks.py","line":20},{"args":["write"],"file":"pipeline/sinks.py","line":21}],"via":"open"}
+net  outside ?  ->  function pipeline.sources.ReplaySource.__init__  {"conf":"exact","count":1,"sites":[{"args":["open"],"file":"pipeline/sources.py","line":41}],"via":"open"}
+net  outside ?  ->  function pipeline.sources.ReplaySource.read  {"conf":"exact","count":1,"sites":[{"args":["read"],"file":"pipeline/sources.py","line":44}],"via":"read"}
 spawn  function pipeline.runner.Runner._dispatch  ->  function pipeline.runner.process_frame  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":50}],"via":"pool.submit"}
 spawn  function pipeline.runner.Runner.start  ->  function pipeline.runner.Runner._dispatch  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":33}],"via":"threading.Thread"}
 spawn  function pipeline.runner.Runner.start  ->  function pipeline.runner.Runner._pump  {"conf":"exact","count":1,"sites":[{"file":"pipeline/runner.py","line":30}],"via":"threading.Thread"}
+
+[outside] 2
+?  {"access":"r","conf":"unknown","path":{"steps":[{"file":"pipeline/sources.py","kind":"param","line":41,"text":"path (from its callers)"}]},"role":"file"}
+?  {"access":"w","conf":"unknown","path":{"steps":[{"file":"pipeline/sinks.py","kind":"member","line":17,"text":"self.path = path"}]},"role":"file"}

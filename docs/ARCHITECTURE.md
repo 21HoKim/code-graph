@@ -22,7 +22,7 @@
 | `pool.ts`, `parseWorker.ts` | file parsing on worker threads |
 | `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses |
 | `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler |
-| `outside.ts` | the network facts of all files → endpoints outside the program and `net` wires to and from them, each address followed back to where it is written |
+| `outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analyze.ts` | file walk, `compile_commands.json`, cache by modification time |
 | `verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
@@ -476,22 +476,26 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 
 **Found per file** (`extract/net-cpp.ts`, `extract/net-python.ts`)
 - A second walk of the syntax tree the extractor parsed, looking only at calls by the APIs' names: the rest of the extraction untouched
-- APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FN_API`, `METHOD_API`)
-  - C/C++ socket calls checked by argument count: a program's own `connect(x)` is not one
-  - Python calls through the file's imports and aliases; methods only on a known socket, session or app
+- APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FILE_OPEN`, `HANDLE_IO`, `ASIO_FN`, `HANDLE_METHOD`, `FN_API`, `METHOD_API`)
+  - C/C++ socket calls checked by argument count: a program's own `connect(x)` is not one, nor `std::bind(f, a, b)`
+  - Python calls through the file's imports and aliases; methods only on a known socket, session, app or file
+  - C++: locals by their declared type (`tcp::socket s(io)`, `tcp::acceptor a(io, tcp::endpoint(tcp::v4(), port))`, `std::ifstream in(path)`), also when the grammar reads the line as a function declaration (`T x(a, f(b))`, `ctorItems`); Asio's distinctive methods (`async_read_some`, `send_to` …) make their object a socket, the generic ones (`connect`, `read`, `open` …) count on an object known to be one
 - `RawBoundary` per call
-  - Role: `socket`, `connect`, `listen`, `accept`, `send`, `recv`, `request`, `route`, `address`, `adopt` (a member set from a parameter)
+  - Role: `socket`, `connect`, `listen`, `accept`, `send`, `recv`, `request`, `route`, `address`, `adopt` (a member set from a parameter), `open` (a file, with its `path` and `mode`), `read` / `write` (through a handle that may be a file or a socket)
   - The socket it acts on and the one it makes (`SockRef`: a parameter, a local, a member path, a file variable), the protocol when the call tells it
   - Host, port or URL as an `AddrExpr`: the value when written; otherwise what decides it — an environment variable and its default, `argv[i]`, an option (`argparse`) and its default, a configuration key and its default, a parameter, a member, a constant's name — followed back through the function's own assignments (`via`)
 - `RawConstant`: file-level constants (`#define`, `const`, module assignments), looked up by name across files
 - `RawPass`: arguments whose origin the function tells (an address handed on may end in a `connect` elsewhere)
 
 **Resolved across files** (`outside.ts`, called by `link.ts` once the calls are linked)
-- Sockets by identity (`P|fn|i` a parameter, `L|fn|name` a local, `M|class|member`, `G|file|name`), flowing through call and thread arguments, members set from parameters and the constructors reached by `instantiate`
-- An accepted connection: the listening socket's endpoint
+- Sockets and files by identity (`P|fn|i` a parameter, `L|fn|name` a local, `M|class|member`, `G|file|name`), flowing through call and thread arguments, members set from parameters and the constructors reached by `instantiate`
+  - Also by type: parameters and members whose declared type is a socket or a file (`handleType`: `cppHandleType`, `pyHandleType` in the scanners)
+- An accepted connection: the listening socket's endpoint (an acceptor without an address: one decided at run time, shared with what it accepts)
+- A connect without an address of its own: the one a function it calls makes, or one a caller up to three calls away resolved (Asio's `resolve` in `main`, the endpoints handed down), or another method of its class
+- A read or a write: to the endpoints its handle is tied to; on a socket tied to none, one decided at run time; nothing otherwise (a standard stream)
 - Addresses: a parameter followed to the calls giving it, a member to the constructor calls setting it; every step kept (`AddrStep`) for the details panel
-- `Endpoint` per role, protocol and address, or per socket when nothing tells the address; `conf`: `known` (all written), `likely` (a default an environment variable, an argument or a configuration key may change), `unknown`
-- Wires: `net` relations function → endpoint (connect, send, request) and endpoint → function (listen, accept, recv, routes, handlers), one per pair, its sites naming the APIs
+- `Endpoint` per role, protocol and address, or per socket when nothing tells the address; a file per path (or per handle); `conf`: `known` (all written), `likely` (a default an environment variable, an argument or a configuration key may change), `unknown`; a file's `access`: read, written or both
+- Wires: `net` relations function → endpoint (connect, send, request, write) and endpoint → function (listen, accept, recv, read, routes, handlers), one per pair, its sites naming the APIs
 - `CodeGraph.outside` → in the view, the container `net:outside` with one child per endpoint (`projection.ts`)
   - Laid out last (ELK `layerConstraint`); wires coming in from it handed to ELK the other way round, so they run straight across instead of around the circuit, and drawn back in their own direction (`layout.ts`)
 
@@ -500,7 +504,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
 2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports
 3. The language's scoping and import rules in `link.ts` (or reuse of the C++ or Python path)
-4. `extract/net-<lang>.ts`: the language's socket, HTTP and server APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), cases in `test/outside.test.ts`
+4. `extract/net-<lang>.ts`: the language's socket, HTTP, server and file APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), its handle types (`HandleType`), cases in `test/outside.test.ts`
 5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
 
 - Rules shared by every extractor (same behaviour in every language)

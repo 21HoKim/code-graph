@@ -31,7 +31,7 @@ describe('language-aware levels', () => {
     assert.deepEqual(availableLevels(buildTree(py, 'files'), py), ['dir', 'file', 'class', 'function']);
     assert.equal(hasSymbolsMode(py), false);
     const t = buildTree(py, 'symbols');
-    assert.ok(![...t.nodes.values()].some((n) => n.kind === 'namespace'), 'packages/modules are not namespaces');
+    assert.ok(![...t.nodes.values()].some((n) => n.kind === 'namespace' && !n.outside), 'packages/modules are not namespaces');
     assert.equal(t.nodes.get('e:py:pkg:pipeline')?.kind, 'dir');
     assert.equal(t.nodes.get('e:py:mod:pipeline/runner.py')?.kind, 'file');
   });
@@ -39,7 +39,7 @@ describe('language-aware levels', () => {
   it('C has neither namespaces nor classes (structs are not a level)', () => {
     assert.deepEqual(availableLevels(buildTree(c, 'files'), c), ['file', 'function']);
     const t = buildTree(c, 'symbols');
-    assert.ok(![...t.nodes.values()].some((n) => n.kind === 'namespace'), 'no "(global)" namespace for C');
+    assert.ok(![...t.nodes.values()].some((n) => n.kind === 'namespace' && !n.outside), 'no "(global)" namespace for C');
   });
 
   it('marks Python package folders', () => {

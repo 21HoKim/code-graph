@@ -6,7 +6,7 @@ import ELK from 'elkjs/lib/elk-api.js';
 import './style.css';
 import { attachDiagnostics, computeHealth, impactPath, type Health } from '../core/health';
 import { computeImpact, impactChain, impactCounts, whatIfRemoved, type ChangeSet, type Impact, type ImpactLevel } from '../core/impact';
-import type { CodeGraph, Confidence, Diagnostic, Entity, Relation, RelationKind } from '../core/model';
+import type { CodeGraph, Confidence, Diagnostic, Endpoint, Entity, Relation, RelationKind } from '../core/model';
 import type { CodeAsk, CodeSnip, DiagSet, HostMessage, VerifyInfo, ViewSettings, WebviewMessage } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode, type FlowPalette } from './flow';
 import { setLang, t } from './i18n';
@@ -144,8 +144,19 @@ const RATE_WINDOW_MS = 1000;
 
 const KIND_ICON: Record<RelationKind, string> = { call: '→', spawn: '⚡', instantiate: '✚', inherit: '△', include: '#', import: '⇣', net: '⇄' };
 
-/** How sure an endpoint's address is, as the panel says it. */
+/** How sure an endpoint's address (a file's path) is, as the panel says it. */
 const CONF_TEXT = { known: 'confKnown', likely: 'confLikely', unknown: 'confUnknown' } as const;
+const CONF_PATH = { known: 'confKnownPath', likely: 'confLikely', unknown: 'confUnknownPath' } as const;
+
+/** What the program does with an endpoint: connects there, serves there, reads or writes the file. */
+function epRoleText(ep: Endpoint): string {
+  if (ep.role === 'file') return t(ep.access === 'w' ? 'epFileW' : ep.access === 'rw' ? 'epFileRW' : 'epFileR');
+  return t(ep.role === 'server' ? 'epServer' : 'epClient');
+}
+
+function epConfText(ep: Endpoint): string {
+  return t((ep.role === 'file' ? CONF_PATH : CONF_TEXT)[ep.conf]);
+}
 
 /** Thread of every recorded call. */
 function s_th(tr: RunTrace): number[] {
@@ -568,7 +579,7 @@ class App {
 
   private counts = (n: PNode): string => {
     const tn = n.t;
-    if (tn.endpoint) return `${t(tn.endpoint.role === 'server' ? 'epServer' : 'epClient')}${tn.endpoint.proto ? ' · ' + tn.endpoint.proto.toUpperCase() : ''}`;
+    if (tn.endpoint) return `${epRoleText(tn.endpoint)}${tn.endpoint.proto ? ' · ' + tn.endpoint.proto.toUpperCase() : ''}`;
     if (tn.outside) return t('endpointsN', { n: tn.children.length });
     switch (tn.kind) {
       case 'dir':
@@ -1468,18 +1479,19 @@ class App {
       if (!tn.outside || !this.graph?.outside) return '';
       let html = `<div class="row q">${esc(t('outsideHint'))}</div><ul class="lst">`;
       for (const x of this.graph.outside)
-        html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(x.label)}</a><span class="cnt">${esc(t(x.role === 'server' ? 'epServer' : 'epClient'))}</span><span class="args">${esc([x.proto?.toUpperCase(), t(CONF_TEXT[x.conf])].filter(Boolean).join(' · '))}</span></li>`;
+        html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(x.label)}</a><span class="cnt">${esc(epRoleText(x))}</span><span class="args">${esc([x.proto?.toUpperCase(), epConfText(x)].filter(Boolean).join(' · '))}</span></li>`;
       return html + '</ul>';
     }
     let html =
-      `<div class="row"><span class="flag net">⇄ ${esc(t(ep.role === 'server' ? 'epServer' : 'epClient'))}</span>` +
+      `<div class="row"><span class="flag net">⇄ ${esc(epRoleText(ep))}</span>` +
       (ep.proto ? `<span class="flag">${esc(ep.proto.toUpperCase())}</span>` : '') +
-      `<span class="flag ${ep.conf === 'unknown' ? 'warn' : ''}">${esc(t(CONF_TEXT[ep.conf]))}</span></div>`;
-    html += `<h3>${esc(t('addrTitle'))}</h3><ul class="lst">`;
+      `<span class="flag ${ep.conf === 'unknown' ? 'warn' : ''}">${esc(epConfText(ep))}</span></div>`;
+    html += `<h3>${esc(t(ep.role === 'file' ? 'pathTitle' : 'addrTitle'))}</h3><ul class="lst">`;
     for (const [key, a] of [
       ['addrUrl', ep.url],
       ['addrHost', ep.host],
       ['addrPort', ep.port],
+      ['addrPath', ep.path],
     ] as const) {
       if (!a) continue;
       const chain = a.steps

@@ -1,13 +1,20 @@
-/* A server: it listens on every address, and each connection it accepts is served by another function. */
+/* A server: it listens on every address, and each connection it accepts is served by another function and noted
+   in a file. */
 #include <arpa/inet.h>
+#include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "net.h"
+
+static void note(FILE *log, const char *what) { fprintf(log, "%s\n", what); }
 
 static void serve_client(int c) {
   char buf[64];
   recv(c, buf, sizeof buf, 0);
   send(c, "ok", 2, 0);
+  FILE *log = fopen(LOG_FILE, "a");
+  note(log, "served");
+  fclose(log);
 }
 
 static void report(const char *line) {

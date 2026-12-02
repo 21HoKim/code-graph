@@ -1,6 +1,7 @@
 """What a program talks to beyond itself: a peer from a command-line option, an API from the environment, a server
-handing each connection to another function."""
+handing each connection to another function, a file the fetched items are saved to."""
 import argparse
+import json
 import os
 import socket
 
@@ -23,6 +24,11 @@ def fetch_items():
     return requests.get(API + "/items").json()
 
 
+def save(items, path):
+    with open(path, "w") as f:
+        json.dump(items, f)
+
+
 def serve(port):
     srv = socket.create_server(("", port))
     while True:
@@ -40,7 +46,7 @@ def main():
     p.add_argument("--peer", default="10.0.0.7")
     args = p.parse_args()
     Peer(args.peer).ask(b"hi")
-    fetch_items()
+    save(fetch_items(), "items.json")
     serve(8080)
 
 

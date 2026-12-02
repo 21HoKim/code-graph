@@ -221,6 +221,10 @@ describe('threads started through every spelling of the API (every language)', (
           '  t1.join(); t2.join(); t3.join();', // 23
           '  return 0;', // 24
           '}', // 25
+          'int run(int argc, char** argv) {', // 26
+          '  Router r(Cfg(), std::atoi(argv[1]));', // 27: `(argv[1])` reads as a declarator in parentheses
+          '  return 0;', // 28
+          '}', // 29
         ],
       }),
     );
@@ -232,6 +236,11 @@ describe('threads started through every spelling of the API (every language)', (
     assert.deepEqual(lines('call', 'cc:make_port'), [19], 'the call inside it');
     assert.deepEqual(lines('instantiate', 'cc:Timer'), [20], 'Timer tm(ns::tick): ns::tick is a function');
     assert.deepEqual(lines('instantiate', 'cc:Widget'), [], 'Widget wd(Cfg) declares a function');
+    assert.deepEqual(
+      rel(g, 'instantiate', 'cc:run', 'cc:Router')?.sites?.map((s) => [s.line, s.args]),
+      [[27, ['Cfg()', 'std::atoi(argv[1])']]],
+      'Router r(Cfg(), std::atoi(argv[1])): a call of a subscript',
+    );
   });
 
   it('C++: a bare `thread` is std::thread when an included header says `using namespace std;`, a guess otherwise', async () => {

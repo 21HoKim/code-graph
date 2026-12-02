@@ -18,7 +18,8 @@
 export type Lang = 'c' | 'cpp' | 'python';
 export type EntityKind = 'namespace' | 'class' | 'function';
 /** `net`: data crossing the program's edge — from a function to an outside endpoint (connecting, sending,
- *  requesting) or from one to a function (listening, accepting, receiving); see core/outside.ts. */
+ *  requesting, writing a file) or from one to a function (listening, accepting, receiving, reading a file); see
+ *  core/outside.ts. */
 export type RelationKind = 'call' | 'spawn' | 'instantiate' | 'inherit' | 'include' | 'import' | 'net';
 export type Confidence = 'exact' | 'likely' | 'guess';
 
@@ -145,18 +146,26 @@ export interface AddrInfo {
   steps: AddrStep[];
 }
 
-/** Something outside the program: a server it connects to, or an address it serves on. */
+/** How a file is opened: read, written (or appended to), or both. */
+export type FileMode = 'r' | 'w' | 'rw';
+
+/** Something outside the program: a server it connects to, an address it serves on, a file it reads or writes. */
 export interface Endpoint {
   /** 'net:' + a key */
   id: string;
-  /** '10.0.0.5:7000', '*:8080', '$PEER_HOST:7000', 'api.example.com' — '?' for what only a run decides */
+  /** '10.0.0.5:7000', '*:8080', '$PEER_HOST:7000', 'api.example.com', 'config.json' — '?' for what only a run decides */
   label: string;
-  /** client: the program connects or sends to it; server: the program listens there, data comes in */
-  role: 'client' | 'server';
+  /** client: the program connects or sends to it; server: the program listens there, data comes in; file: a file
+   *  the program opens */
+  role: 'client' | 'server' | 'file';
   proto?: NetProto;
   host?: AddrInfo;
   port?: AddrInfo;
   url?: AddrInfo;
+  /** a file's path */
+  path?: AddrInfo;
+  /** a file: read, written or both, by the functions wired to it */
+  access?: FileMode;
   /** known: written in the code (a literal, a constant) · likely: a default that the environment or arguments may
    *  change · unknown: decided at run time (an environment variable, a program argument, input) */
   conf: 'known' | 'likely' | 'unknown';
@@ -270,11 +279,26 @@ export interface RawCall {
   assumed?: string;
 }
 
-/** What a network call does: open a socket, connect, listen (bind / listen / serve), accept, send, receive, or make
- *  an HTTP request; `route`: a function serving an HTTP path (Flask, FastAPI…). Not calls of their own:
- *  `address`, a function putting a host and port into an address for its caller to connect or bind with
- *  (`sockaddr_in endpoint(ip, port)`); `adopt`, a member taking a socket given as a parameter (`fd_(fd)`). */
-export type BoundaryRole = 'socket' | 'connect' | 'listen' | 'accept' | 'send' | 'recv' | 'request' | 'route' | 'address' | 'adopt';
+/** What a call at the program's edge does: open a socket, connect, listen (bind / listen / serve), accept, send,
+ *  receive, or make an HTTP request; `route`: a function serving an HTTP path (Flask, FastAPI…); `open`: open a file
+ *  (`path`, `mode`); `read` / `write`: read or write through a handle that may be a file or a socket (`read(fd, …)`,
+ *  `f.write(…)`, `out << x`), told apart by what the handle turns out to be. Not calls of their own: `address`, a
+ *  function putting a host and port into an address for its caller to connect or bind with (`sockaddr_in
+ *  endpoint(ip, port)`); `adopt`, a member taking a socket or file given as a parameter (`fd_(fd)`). */
+export type BoundaryRole =
+  | 'socket'
+  | 'connect'
+  | 'listen'
+  | 'accept'
+  | 'send'
+  | 'recv'
+  | 'request'
+  | 'route'
+  | 'address'
+  | 'adopt'
+  | 'open'
+  | 'read'
+  | 'write';
 
 /** A socket or connection as code names it: a local, a parameter, a member of the object a method runs on, or a
  *  variable of the file or module. */
@@ -313,9 +337,9 @@ export interface AddrExpr {
 }
 
 /**
- * A call at the program's edge: a socket API, an HTTP client, a server's route. Recorded with the socket it acts
- * on, where its result goes and its address parts as far as the function tells them; core/outside.ts makes the
- * endpoints and `net` wires of them.
+ * A call at the program's edge: a socket API, an HTTP client, a server's route, a file opened, read or written.
+ * Recorded with the socket or file it acts on, where its result goes and its address or path as far as the function
+ * tells them; core/outside.ts makes the endpoints and `net` wires of them.
  */
 export interface RawBoundary {
   /** RawEntity.key of the enclosing function; '' = file / module level code. */
@@ -334,6 +358,9 @@ export interface RawBoundary {
   host?: AddrExpr;
   port?: AddrExpr;
   url?: AddrExpr;
+  /** `open`: the file's path, and how it is opened when the code says (`"rb"`, `O_WRONLY`, `std::ofstream`) */
+  path?: AddrExpr;
+  mode?: FileMode;
   /** a handler serving what comes in: a function or class name (`start_server(handle, …)`, `TCPServer(…, Handler)`) */
   handler?: string;
 }
