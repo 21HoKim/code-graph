@@ -210,6 +210,91 @@ test.describe('replay timeline', () => {
   });
 });
 
+test.describe('wires pass under blocks', () => {
+  /** The compact wiring of large views runs wires straight across blocks: a wire segment through a block's middle. */
+  async function crossing(page: Page) {
+    await page.evaluate(() => ((window as unknown as { CODE_GRAPH_ROUTING: string }).CODE_GRAPH_ROUTING = 'fast'));
+    const fn = page.locator('[data-level="function"]');
+    if (await fn.evaluate((b) => b.classList.contains('on'))) await relayout(page, () => page.click('[data-level="class"]'));
+    await relayout(page, () => fn.click());
+    return page.evaluate(() => {
+      type B = { x: number; y: number; w: number; h: number };
+      const app = (window as unknown as {
+        codeGraph: { layout: { boxes: Map<string, B>; routes: Map<string, { x: number; y: number }[]> }; proj: { nodes: Map<string, { container: boolean }>; edges: { id: string; src: string; dst: string }[] } };
+      }).codeGraph;
+      const { boxes, routes } = app.layout;
+      for (const e of app.proj.edges) {
+        const pts = routes.get(e.id) ?? [];
+        for (let i = 1; i < pts.length; i++) {
+          const [a, b] = [pts[i - 1], pts[i]];
+          for (const [id, bx] of boxes) {
+            if (app.proj.nodes.get(id)?.container || id === e.src || id === e.dst) continue;
+            const through =
+              a.x === b.x
+                ? a.x > bx.x + 12 && a.x < bx.x + bx.w - 12 && Math.min(a.y, b.y) < bx.y && Math.max(a.y, b.y) > bx.y + bx.h
+                : a.y === b.y && a.y > bx.y + 8 && a.y < bx.y + bx.h - 8 && Math.min(a.x, b.x) < bx.x && Math.max(a.x, b.x) > bx.x + bx.w;
+            if (through) return { edge: e.id, from: e.src, block: id, x: a.x === b.x ? a.x : bx.x + bx.w / 2, y: a.x === b.x ? bx.y + bx.h / 2 : a.y };
+          }
+        }
+      }
+      return null;
+    });
+  }
+
+  test('a wire across a block does not show through it, even dimmed', async ({ page }) => {
+    const c = await crossing(page);
+    expect(c, 'the compact wiring has a wire across a block').not.toBeNull();
+    // the wire's caller selected: the wire lit, the block it crosses dimmed (see-through)
+    await page.evaluate((id) => (window as unknown as { codeGraph: { select(id: string): void } }).codeGraph.select(id), c!.from);
+    await expect(page.locator(`svg .n[data-id="${c!.block}"]`)).not.toHaveClass(/\bhl\b/);
+    await page.evaluate((s) => (window as unknown as { codeGraph: { vp: { fit(...a: unknown[]): void } } }).codeGraph.vp.fit(s.x - 60, s.y - 40, 120, 80, 0, 3, false), c!);
+    await page.evaluate(() => document.querySelectorAll('canvas').forEach((x) => (x.style.visibility = 'hidden')));
+    await page.waitForTimeout(200);
+    const at = await page.evaluate((s) => {
+      const m = (document.querySelector('svg .world') as SVGGraphicsElement).getScreenCTM()!;
+      return { x: Math.round(m.a * s.x + m.e) - 3, y: Math.round(m.d * s.y + m.f) - 3 };
+    }, c!);
+    const shot = () => page.screenshot({ clip: { ...at, width: 7, height: 7 } });
+    const covered = await shot();
+    await page.evaluate(() => document.querySelector('svg .edges')!.removeAttribute('clip-path'));
+    expect(Buffer.compare(covered, await shot()), 'without the cover the wire would show').not.toBe(0);
+    await page.evaluate((id) => {
+      document.querySelector('svg .edges')!.setAttribute('clip-path', 'url(#cc-cover)');
+      document.querySelectorAll<SVGElement>(`svg .e[data-id="${id}"]`).forEach((e) => (e.style.display = 'none'));
+    }, c!.edge);
+    expect(Buffer.compare(covered, await shot()), 'covered: as if the wire were not there').toBe(0);
+  });
+
+  test('no charge is drawn over a block', async ({ page }) => {
+    await crossing(page);
+    await page.waitForTimeout(400);
+    const r = await page.evaluate(() => {
+      type B = { x: number; y: number; w: number; h: number };
+      const app = (window as unknown as { codeGraph: { layout: { boxes: Map<string, B> }; proj: { nodes: Map<string, { container: boolean }> } } }).codeGraph;
+      const canvas = [...document.querySelectorAll('canvas')].find((c) => c.width > 300)!;
+      const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+      const m = (document.querySelector('svg .world') as SVGGraphicsElement).getScreenCTM()!;
+      const cr = canvas.getBoundingClientRect();
+      const sx = canvas.width / cr.width;
+      let drawn = 0;
+      let over = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i]) drawn++;
+      for (const [id, b] of app.layout.boxes) {
+        if (app.proj.nodes.get(id)?.container) continue;
+        const x0 = Math.ceil((m.a * b.x + m.e - cr.left) * sx) + 2;
+        const y0 = Math.ceil((m.d * b.y + m.f - cr.top) * sx) + 2;
+        const x1 = Math.floor((m.a * (b.x + b.w) + m.e - cr.left) * sx) - 2;
+        const y1 = Math.floor((m.d * (b.y + b.h) + m.f - cr.top) * sx) - 2;
+        for (let y = Math.max(0, y0); y < Math.min(canvas.height, y1); y++)
+          for (let x = Math.max(0, x0); x < Math.min(canvas.width, x1); x++) if (data[(y * canvas.width + x) * 4 + 3]) over++;
+      }
+      return { drawn, over };
+    });
+    expect(r.drawn, 'charges are flowing').toBeGreaterThan(0);
+    expect(r.over, 'pixels of charges inside blocks').toBe(0);
+  });
+});
+
 test.describe('a selected block during a run', () => {
   /** Two functions joined by a call wire, and a call elsewhere in the circuit: their entities and blocks. */
   async function twoCalls(page: Page) {
