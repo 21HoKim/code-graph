@@ -255,6 +255,24 @@ test('heat: where the run’s time went, on the circuit and in a panel', async (
   await expect(page.locator('[data-role=heat]')).not.toHaveClass(/\bon\b/);
 });
 
+test('outside: what the program talks to, where each address comes from, wires that can be hidden', async ({ page }) => {
+  await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.outside)));
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await expect(page.locator('svg .z.outside'), 'the Outside container').toHaveCount(1);
+  await expect(page.locator('svg .n.endpoint'), 'one block per endpoint').toHaveCount(3);
+  await expect(page.locator('svg .e.k-net'), 'wires to the outside').not.toHaveCount(0);
+  await expect(page.locator('.legend')).toContainText('talks outside');
+  await block(page, '10.0.0.7:9000').click();
+  await expect(page.locator('.details')).toContainText('it connects here');
+  await expect(page.locator('.details')).toContainText('--peer (default 10.0.0.7)');
+  await page.keyboard.press('Escape');
+  // Wires ▾ → talks outside: off
+  await page.click('.toolbar .btn:has-text("Wires")');
+  await relayout(page, () => page.locator('.pop.wires label', { hasText: 'talks outside' }).locator('input').click());
+  await expect(page.locator('svg .e.k-net')).toHaveCount(0);
+});
+
 test('change impact: what if a function were removed, and back', async ({ page }) => {
   const fn = page.locator('[data-level="function"]');
   if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
