@@ -59,11 +59,43 @@ export const SCENARIOS = [
     },
   },
   { name: 'python-outside', sample: SAMPLE.outside, run: (p) => level(p, 'function') },
+  {
+    name: 'cpp-pins',
+    sample: SAMPLE.cpp,
+    run: async (p) => {
+      await level(p, 'function');
+      await pinsOn(p, 'route');
+    },
+  },
+  {
+    name: 'python-pins-replay',
+    sample: SAMPLE.python,
+    run: async (p) => {
+      await level(p, 'function');
+      await pinsOn(p, 'process_frame');
+      const box = await p.locator('.tl-over').boundingBox();
+      await p.mouse.click(box.x + box.width * 0.6, box.y + box.height - 6);
+    },
+  },
   { name: 'python-start', sample: SAMPLE.python },
   { name: 'c-start', sample: SAMPLE.c },
   { name: 'broken-cpp', sample: SAMPLE.brokenCpp },
   { name: 'broken-python', sample: SAMPLE.brokenPython },
 ];
+
+/** Pins on a function block (P), the view zoomed in on it so its rows can be read. */
+async function pinsOn(page, name) {
+  await block(page, name).click();
+  await relayout(page, () => page.keyboard.press('p'));
+  await page.keyboard.press('Escape');
+  await page.evaluate((label) => {
+    const app = window.codeGraph;
+    const n = [...app.proj.nodes.values()].find((x) => x.t.label === label);
+    const b = app.layout.boxes.get(n.id);
+    const r = document.querySelector('.stage').getBoundingClientRect();
+    app.vp.set(r.width / 2 - (b.x + b.w / 2) * 1.4, r.height / 2 - (b.y + b.h / 2) * 1.4, 1.4);
+  }, name);
+}
 
 async function level(page, l) {
   const b = page.locator(`[data-level="${l}"]`);
