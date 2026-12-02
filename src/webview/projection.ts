@@ -114,13 +114,14 @@ export function buildTree(g: CodeGraph, mode: GroupMode, opts: TreeOptions = {})
 
 /**
  * What the program talks to outside itself: one container at the top, as a file is (a block next to the files at
- * the File level, open below it), and a block per endpoint inside it. The `net` wires reach them like any other.
+ * the File level, open below it), and a block per endpoint inside it (a server, a client, a file). The `net` wires
+ * reach them like any other.
  */
 function addOutside(t: ViewTree, g: CodeGraph): void {
   if (!g.outside?.length) return;
   addNode(t, { id: OUTSIDE, kind: 'file', label: 'Outside', tag: 'net', parent: null, children: [], fnCount: 0, depth: 0, outside: true });
   for (const ep of g.outside) {
-    addNode(t, { id: ep.id, kind: 'namespace', label: ep.label, tag: ep.proto ?? 'net', parent: OUTSIDE, children: [], fnCount: 0, depth: 0, outside: true, endpoint: ep });
+    addNode(t, { id: ep.id, kind: 'namespace', label: ep.label, tag: ep.role === 'file' ? 'file' : (ep.proto ?? 'net'), parent: OUTSIDE, children: [], fnCount: 0, depth: 0, outside: true, endpoint: ep });
     t.entityNode.set(ep.id, ep.id);
   }
 }
