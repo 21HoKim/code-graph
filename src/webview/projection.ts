@@ -11,14 +11,16 @@
  *
  * Pure functions, no DOM: unit-tested in Node.
  */
-import type { CodeGraph, Confidence, Entity, FileInfo, Loc, Relation, RelationKind } from '../core/model';
+import type { CodeGraph, Confidence, Endpoint, Entity, FileInfo, Loc, Relation, RelationKind } from '../core/model';
 
 export type ViewKind = 'dir' | 'file' | 'namespace' | 'class' | 'function';
 export type GroupMode = 'files' | 'symbols';
 export const LEVELS: ViewKind[] = ['dir', 'file', 'namespace', 'class', 'function'];
 export const RANK: Record<ViewKind, number> = { dir: 0, file: 1, namespace: 2, class: 3, function: 4 };
 export const CONF_RANK: Record<Confidence, number> = { exact: 3, likely: 2, guess: 1 };
-export const ALL_KINDS: RelationKind[] = ['call', 'spawn', 'instantiate', 'inherit', 'include', 'import'];
+export const ALL_KINDS: RelationKind[] = ['call', 'spawn', 'instantiate', 'inherit', 'include', 'import', 'net'];
+/** The container of what the program talks to outside itself (see `addOutside`). */
+export const OUTSIDE = 'net:outside';
 
 export interface TNode {
   id: string;
@@ -33,6 +35,9 @@ export interface TNode {
   loc?: Loc;
   /** Class implementation fragment living in another file than the class itself. */
   fragment?: boolean;
+  /** Outside: the container (`OUTSIDE`) or one of its endpoints. */
+  outside?: boolean;
+  endpoint?: Endpoint;
   /** Number of function nodes in this subtree (self included). */
   fnCount: number;
   depth: number;
@@ -99,11 +104,25 @@ export interface TreeOptions {
 
 export function buildTree(g: CodeGraph, mode: GroupMode, opts: TreeOptions = {}): ViewTree {
   const t = mode === 'files' ? buildFilesTree(g, opts.pairSources ?? true) : buildSymbolsTree(g);
+  addOutside(t, g);
   compact(t, 'dir', '/');
   compact(t, 'namespace', '::');
   finalize(t);
   rememberLevels(t, g);
   return t;
+}
+
+/**
+ * What the program talks to outside itself: one container at the top, as a file is (a block next to the files at
+ * the File level, open below it), and a block per endpoint inside it. The `net` wires reach them like any other.
+ */
+function addOutside(t: ViewTree, g: CodeGraph): void {
+  if (!g.outside?.length) return;
+  addNode(t, { id: OUTSIDE, kind: 'file', label: 'Outside', tag: 'net', parent: null, children: [], fnCount: 0, depth: 0, outside: true });
+  for (const ep of g.outside) {
+    addNode(t, { id: ep.id, kind: 'namespace', label: ep.label, tag: ep.proto ?? 'net', parent: OUTSIDE, children: [], fnCount: 0, depth: 0, outside: true, endpoint: ep });
+    t.entityNode.set(ep.id, ep.id);
+  }
 }
 
 function isFileLevelNamespace(e: Entity): boolean {

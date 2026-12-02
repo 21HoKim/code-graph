@@ -28,6 +28,7 @@
   --cc-affected: #ffa94d;
   --cc-changed: #f778ba;
   --cc-behavior: #e3b341;
+  --cc-net: #7ee0a6;
   /* heat: share of the run, 1% … 50% and over; time spent waiting */
   --cc-heat-1: #d9c26a;
   --cc-heat-2: #f2b33d;
@@ -42,6 +43,7 @@ body.vscode-light {
   --cc-affected: #d9480f;
   --cc-changed: #bf3989;
   --cc-behavior: #9a6700;
+  --cc-net: #1a7f4b;
   --cc-heat-1: #a8891a;
   --cc-heat-2: #c97a00;
   --cc-heat-3: #d55a00;
@@ -714,3 +716,15 @@ body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
 .hpath { display: flex; flex-wrap: wrap; gap: 2px 4px; align-items: baseline; }
 .hpath .arr { color: var(--cc-muted); }
 .legend .lg-grid .lg-sub { grid-column: 1 / -1; color: var(--cc-muted); margin-top: 2px; }
+
+/* outside: what the program talks to beyond itself (core/outside.ts) */
+.e.k-net { stroke: var(--cc-net); stroke-dasharray: 7 3; }
+.mk-net { fill: var(--cc-net); }
+.z.outside .zb { stroke: color-mix(in srgb, var(--cc-net) 70%, transparent); stroke-dasharray: 5 3; fill: color-mix(in srgb, var(--cc-net) 4%, transparent); }
+.z.outside .zh { fill: color-mix(in srgb, var(--cc-net) 14%, var(--cc-block)); }
+.z.outside .tg, .n.outside .tg { fill: color-mix(in srgb, var(--cc-net) 30%, transparent); }
+.n.outside .na { fill: var(--cc-net); }
+.n.outside .nb { stroke: color-mix(in srgb, var(--cc-net) 75%, transparent); }
+.n.endpoint.ep-unknown .nb { stroke-dasharray: 4 3; }
+.n.endpoint .t1 { font-family: var(--cc-mono); }
+.flag.net { border-color: var(--cc-net); color: var(--cc-net); }
