@@ -210,6 +210,84 @@ test.describe('replay timeline', () => {
   });
 });
 
+test.describe('a selected block during a run', () => {
+  /** Two functions joined by a call wire, and a call elsewhere in the circuit: their entities and blocks. */
+  async function twoCalls(page: Page) {
+    const fn = page.locator('[data-level="function"]');
+    if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+    return page.evaluate(() => {
+      type N = { t: { entity?: { id: string } } };
+      type E = { kind: string; src: string; dst: string };
+      const app = (window as unknown as { codeGraph: { proj: { nodes: Map<string, N>; edges: E[] } } }).codeGraph;
+      const p = app.proj;
+      const ent = (id: string) => p.nodes.get(id)?.t.entity?.id;
+      const calls = p.edges.filter((e) => e.kind === 'call' && e.src !== e.dst && ent(e.src) && ent(e.dst));
+      const mine = calls[0];
+      const other = calls.find((e) => ![mine.src, mine.dst].includes(e.src) && ![mine.src, mine.dst].includes(e.dst))!;
+      return {
+        mine: { a: ent(mine.src)!, b: ent(mine.dst)!, from: mine.src, to: mine.dst },
+        other: { a: ent(other.src)!, b: ent(other.dst)!, from: other.src, to: other.dst },
+      };
+    });
+  }
+
+  const update = (i: number, c: Awaited<ReturnType<typeof twoCalls>>) => ({
+    elapsedMs: 250 * i,
+    threads: [
+      { id: 1, name: 'main' },
+      { id: 2, name: 'worker' },
+    ],
+    stacks: [
+      { th: 1, fns: [c.mine.a, c.mine.b] },
+      { th: 2, fns: [c.other.a, c.other.b] },
+    ],
+    edges: [
+      [c.mine.a, c.mine.b, 3],
+      [c.other.a, c.other.b, 5],
+    ],
+    hot: [
+      [c.other.b, 5],
+      [c.mine.a, 3],
+    ],
+    calls: 8 * i,
+  });
+  const post = (page: Page, u: unknown) => page.evaluate((m) => window.postMessage({ type: 'live', update: m }, '*'), u);
+
+  test('live: a clicked block stays selected through the updates, with only its activity', async ({ page }) => {
+    const c = await twoCalls(page);
+    await relayout(page, () => post(page, update(1, c)));
+    await page.locator(`svg .n[data-id="${c.mine.from}"]`).click();
+    for (let i = 2; i <= 5; i++) {
+      await post(page, update(i, c));
+      await page.waitForTimeout(120);
+    }
+    await expect(page.locator('svg.has-sel'), 'still a selection after the updates').toHaveCount(1);
+    await expect(page.locator(`svg .n[data-id="${c.mine.from}"]`)).toHaveClass(/\bsel\b/);
+    await expect(page.locator(`svg .n[data-id="${c.mine.to}"]`), 'its callee lit').toHaveClass(/\bhl\b/);
+    await expect(page.locator(`svg .n[data-id="${c.other.to}"]`), 'the rest dimmed').not.toHaveClass(/\bhl\b/);
+    await expect(page.locator(`svg .n[data-id="${c.other.to}"]`), 'no thread shown outside the selection').not.toHaveClass(/\blive\b/);
+    await expect(page.locator(`svg .n[data-id="${c.mine.to}"]`), 'the thread in it shown').toHaveClass(/\blive\b/);
+    // nothing selected: every thread again
+    await page.keyboard.press('Escape');
+    await post(page, update(6, c));
+    await expect(page.locator('svg.has-sel')).toHaveCount(0);
+    await expect(page.locator(`svg .n[data-id="${c.other.to}"]`)).toHaveClass(/\blive\b/);
+  });
+
+  test('replay: a selected block keeps its light when a thread is chosen', async ({ page }) => {
+    const c = await twoCalls(page);
+    await page.locator(`svg .n[data-id="${c.mine.from}"]`).click();
+    await page.locator('.tl-head .chip.th').first().click();
+    await page.waitForTimeout(150);
+    await expect(page.locator(`svg .n[data-id="${c.mine.from}"]`)).toHaveClass(/\bsel\b/);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('svg.has-sel'), 'nothing selected: the chosen thread lit').toHaveCount(1);
+    // and still after the circuit is laid out again
+    await relayout(page, () => page.click('[data-level="file"]'));
+    await expect(page.locator('svg.has-sel'), 'the chosen thread lit on the new picture').toHaveCount(1);
+  });
+});
+
 test.describe('live run of several containers', () => {
   /** A live update of two containers: calls so far, calls in the last quarter second, threads running now. */
   const update = (i: number, calls: number, recent: number, threads: number, pid?: number) => ({
