@@ -3,6 +3,7 @@
  * small flame chart, a playhead to scrub, exceptions marked in red. Drives the
  * replay on the circuit (the app listens to seek / play / select).
  */
+import { AXIS_H, axisColors, drawAxis } from './axis';
 import { timelineWheel } from './wheel';
 import type { TraceModel } from './traceview';
 import { fmtNs, threadColor } from './traceview';
@@ -96,6 +97,8 @@ export class Timeline {
     this.buildHead();
     this.body.style.height = `${Math.min(6, this.threads.length) * LANE + 18}px`;
     new ResizeObserver(() => this.resize()).observe(this.body);
+    // the axis stays on top of the lanes in view
+    this.body.addEventListener('scroll', () => this.draw(), { passive: true });
     this.bind();
     this.bindBar();
   }
@@ -207,6 +210,12 @@ export class Timeline {
     this.draw();
   }
 
+  /** Times of the axis ticks in view. */
+  private ticks(W: number): number[] {
+    const n = Math.max(2, Math.min(6, Math.floor((W - NAME_W) / 120)));
+    return Array.from({ length: n + 1 }, (_, i) => this.v0 + ((this.v1 - this.v0) * i) / n);
+  }
+
   private x(t: number, w: number): number {
     return NAME_W + ((t - this.v0) / (this.v1 - this.v0)) * (w - NAME_W - 8);
   }
@@ -232,7 +241,7 @@ export class Timeline {
       const lane = this.threads.indexOf(x.th);
       if (lane < 0 || x.t < this.v0 || x.t > this.v1) continue;
       const px = this.x(x.t, W);
-      const y = 14 + lane * LANE;
+      const y = AXIS_H + lane * LANE;
       c.fillStyle = '#ff4d5e';
       c.beginPath();
       c.moveTo(px - 5, y - 1);
@@ -249,7 +258,7 @@ export class Timeline {
       const lane = this.threads.indexOf(mk.th);
       if (lane < 0 || mk.t < this.v0 || mk.t > this.v1) continue;
       const px = this.x(mk.t, W);
-      const y = 14 + lane * LANE + LANE - 6;
+      const y = AXIS_H + lane * LANE + LANE - 6;
       if (dense) {
         if (lane === lastLane && px - lastPx < 1) continue;
         lastPx = px;
@@ -264,6 +273,11 @@ export class Timeline {
       c.lineTo(px - 4, y);
       c.fill();
     }
+    // time axis, at the top of the lanes in view
+    const top = this.body.scrollTop;
+    const col = axisColors(this.el);
+    c.font = `11px ${getComputedStyle(document.body).getPropertyValue('--cc-font').trim() || 'sans-serif'}`;
+    drawAxis(c, top, W, this.ticks(W).map((tt) => ({ x: this.x(tt, W), label: fmtNs(tt) })), col.bg, col.ink, col.line);
     // playhead
     const px = this.x(this.now, W);
     if (px >= NAME_W) {
@@ -291,20 +305,18 @@ export class Timeline {
     c.fillStyle = muted;
     c.strokeStyle = border;
     c.lineWidth = 1;
-    const ticks = Math.max(2, Math.min(6, Math.floor((W - NAME_W) / 120)));
-    for (let i = 0; i <= ticks; i++) {
-      const tt = this.v0 + ((this.v1 - this.v0) * i) / ticks;
+    // grid lines; the labels are on the axis (drawn over the lanes, see draw)
+    for (const tt of this.ticks(W)) {
       const x = this.x(tt, W);
       c.globalAlpha = 0.35;
       c.beginPath();
-      c.moveTo(x, 10);
+      c.moveTo(x, AXIS_H);
       c.lineTo(x, H);
       c.stroke();
       c.globalAlpha = 1;
-      c.fillText(fmtNs(tt), x + 3, 9);
     }
     this.threads.forEach((th, lane) => {
-      const y0 = 14 + lane * LANE;
+      const y0 = AXIS_H + lane * LANE;
       const info = this.m.tr.threads.find((x) => x.id === th);
       const dim = this.solo !== null && this.solo !== th;
       c.globalAlpha = dim ? 0.3 : 1;
@@ -355,7 +367,7 @@ export class Timeline {
       this.follow = true;
       this.host.seek(Math.max(0, Math.min(this.m.duration, this.tAt(px, w))));
     };
-    const onPlayhead = (px: number, py: number, w: number) => py < 14 || Math.abs(px - this.x(this.now, w)) <= 5;
+    const onPlayhead = (px: number, py: number, w: number) => py - this.body.scrollTop < AXIS_H || Math.abs(px - this.x(this.now, w)) <= 5;
     this.over.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const p = at(e);
@@ -513,11 +525,11 @@ export class Timeline {
   }
 
   private spanAt(px: number, py: number, w: number): number {
-    if (px < NAME_W) return -1;
-    const lane = Math.floor((py - 14) / LANE);
+    if (px < NAME_W || py - this.body.scrollTop < AXIS_H) return -1; // under the axis
+    const lane = Math.floor((py - AXIS_H) / LANE);
     const th = this.threads[lane];
     if (th === undefined) return -1;
-    const depth = Math.floor((py - 14 - lane * LANE - 6) / ROW);
+    const depth = Math.floor((py - AXIS_H - lane * LANE - 6) / ROW);
     if (depth < 0 || depth >= ROWS) return -1;
     const t = this.tAt(px, w);
     const tol = ((this.v1 - this.v0) / w) * 2;
