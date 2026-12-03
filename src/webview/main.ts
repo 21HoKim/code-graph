@@ -37,6 +37,7 @@ import { blockPins, pinGeometry, type PinLookup } from './pins';
 import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
+import { ReplayCards } from './replaycards';
 import { RuntimeMap, TraceModel, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
 import type { LiveUpdate } from '../core/live';
 import type { Peek } from '../core/peek';
@@ -334,6 +335,9 @@ class App {
   private live: { node: string; text: string; color: string; born: number; up?: boolean }[] = [];
   private follow: string | null = null;
   private soloThread: number | null = null;
+  /** Replay of several containers: their cards at the playhead (`cardsAt`: when they were last drawn). */
+  private replayCards?: ReplayCards;
+  private cardsAt = 0;
   /** Containers chosen in the container cards (empty: all), kept from the live view into its replay. */
   private procSel = new Set<string>();
   /** Threads of the chosen containers in what is shown now (null: every thread). */
@@ -1113,6 +1117,7 @@ class App {
             : '') +
           `<div class="lg-x"><span class="sw" style="background:var(--cc-muted);opacity:.35"></span>${esc(t('coldCode'))}</div>`
         : '') +
+      (this.trace || this.liveBar ? this.runLegend() : '') +
       (this.heatOverlay ? this.heatLegend() : '') +
       (this.overlay?.impact
         ? `<div class="lg-x"><span class="sw-b chg"></span>Δ ${esc(t('lgChanged'))}</div>` +
@@ -2025,7 +2030,7 @@ class App {
     for (const a of d.querySelectorAll<HTMLElement>('[data-node]')) a.onclick = () => this.select(a.dataset.node!);
     for (const a of d.querySelectorAll<HTMLElement>('[data-follow]')) a.onclick = () => this.setFollow(a.dataset.follow!);
     for (const a of d.querySelectorAll<HTMLElement>('[data-span]')) a.onclick = () => this.seek(this.trace!.tr.spans.t[Number(a.dataset.span)]);
-    for (const a of d.querySelectorAll<HTMLElement>('[data-th]')) a.onclick = () => this.setSolo(Number(a.dataset.th) === this.soloThread ? null : Number(a.dataset.th));
+    for (const a of d.querySelectorAll<HTMLElement>('[data-th]')) a.onclick = () => this.chooseThread(Number(a.dataset.th) === this.soloThread ? null : Number(a.dataset.th), true);
     if (nodeId && tn) {
       d.querySelector<HTMLElement>('[data-act=open]')?.addEventListener('click', () => tn.loc && this.openLoc(tn.loc.file, tn.loc.line));
       d.querySelector<HTMLElement>('[data-act=focus]')?.addEventListener('click', () => this.setFocus({ id: nodeId, hops: 1 }));
@@ -2050,6 +2055,7 @@ class App {
     this.follow = null;
     this.soloThread = null;
     this.procThreads = null;
+    this.replayCards = undefined;
     this.live = [];
     this.replay.t = 0;
   }
@@ -2072,7 +2078,7 @@ class App {
           this.shareReplay();
         },
         selectSpan: (sp) => this.selectSpan(sp),
-        soloThread: (th) => this.setSolo(th, false),
+        soloThread: (th) => this.chooseThread(th, false),
         close: () => {
           this.setTrace(null, []);
           if (this.settings?.host !== false) api.postMessage({ type: 'clearTrace' });
@@ -2086,7 +2092,8 @@ class App {
       this.replay.speed = this.timeline.speed;
     }
     if (tr?.procs && tr.procs.length > 1) {
-      this.ensureProcBar().update(traceCards(tr, this.trace!));
+      this.replayCards = new ReplayCards(tr, this.trace!, (k, v) => t(k as never, v));
+      this.ensureProcBar().update(this.replayCards.at(0, true));
       this.procBar!.select(this.procSel);
       this.procThreads = this.procSel.size ? new Set(tr.procs.filter((p) => this.procSel.has(p.name)).flatMap((p) => p.threads)) : null;
       this.timeline?.setLanes(this.procThreads);
@@ -2136,6 +2143,7 @@ class App {
     cancelAnimationFrame(this.replay.raf);
     if (!this.replay.playing) return;
     this.replay.playing = false;
+    this.paintReplayCards(this.replay.t > 0); // the moment it stopped at, not the last throttled one
     this.timeline?.setPlaying(false);
     this.flow.setMode(this.state.flow);
     this.shareReplay();
@@ -2172,6 +2180,7 @@ class App {
       this.liveBar.append(this.liveLanes.el);
       this.liveThreads = '';
       this.root.insertBefore(this.liveBar, this.status);
+      this.buildLegend(); // what a run's blocks show
     }
     const prev = this.lastLive;
     this.lastLive = u;
@@ -2243,7 +2252,9 @@ class App {
       if (focused) this.liveLit.edges.add(edge);
       if (lit && !lit.edges.has(edge)) continue;
       const th = owner.get(b) ?? owner.get(a);
-      this.flow.pulse(edge, th !== undefined ? threadColor(th) : pal.call, false, 600);
+      const color = th !== undefined ? threadColor(th) : pal.call;
+      this.flow.pulse(edge, color, false, 600);
+      if (nb) this.renderer.blink(nb, color);
       fired++;
     }
     // the busiest functions of the last moment
@@ -2400,6 +2411,7 @@ class App {
     this.renderer.highlight(null);
     this.renderer.liveLabels([], this.measure);
     this.flow.setMode(this.state.flow);
+    this.buildLegend();
   }
 
   /** Views of one run (one per container) play together: tell the others where this one is. */
@@ -2472,10 +2484,17 @@ class App {
     const starts = m.startedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]) && mine(i));
     const readable = starts.length <= 6;
     const seen = new Set<string>();
+    const blinked = new Set<string>();
     for (const i of starts) {
       const f = s.fn[i];
       const edge = edgeOf(i);
       const color = threadColor(s.th[i]);
+      // the block called blinks (once per call while the replay is slow enough to show each)
+      const callee = rt.fnNode[f];
+      if (callee && !blinked.has(callee)) {
+        blinked.add(callee);
+        this.renderer.blink(callee, color);
+      }
       if (edge && !seen.has(edge) && seen.size < 40) {
         seen.add(edge);
         this.flow.pulse(edge, color, false, readable ? 700 : 450);
@@ -2528,6 +2547,7 @@ class App {
     }
     this.renderer.setActive(active);
     this.renderer.pinValues(showStacks ? this.pinReplayValues(m, this.replay.t) : new Map());
+    this.paintReplayCards(showStacks);
     const now = performance.now();
     const life = 1500;
     this.live = this.live.filter((x) => now - x.born < life).slice(-30);
@@ -2535,6 +2555,15 @@ class App {
       this.live.map((x) => ({ node: x.node, text: x.text, color: x.color, age: (now - x.born) / life, up: x.up })),
       this.measure,
     );
+  }
+
+  /** The container cards follow the playhead: a few times a second while playing, at once after a seek. */
+  private paintReplayCards(started: boolean): void {
+    if (!this.replayCards || !this.procBar) return;
+    const now = performance.now();
+    if (this.replay.playing && now - this.cardsAt < 200) return;
+    this.cardsAt = now;
+    this.procBar.update(this.replayCards.at(this.replay.t, !started));
   }
 
   /**
@@ -2613,6 +2642,17 @@ class App {
   }
 
   /** Show only one thread's work (or the chosen containers'): its blocks and wires lit, the others dimmed. */
+  /** A thread chosen by the user (a chip): its path lit, in place of a selected block, wire or followed object. */
+  private chooseThread(th: number | null, fromPanel: boolean): void {
+    if (th !== null && (this.lit || this.selectedEdge || this.follow)) {
+      this.soloThread = th;
+      this.select(null); // lights the chosen thread (restoreRunFocus)
+      if (fromPanel) this.showTraceSummary();
+      return;
+    }
+    this.setSolo(th, fromPanel);
+  }
+
   private setSolo(th: number | null, fromPanel = true): void {
     this.soloThread = th;
     const rt = this.rtmap;
@@ -2627,7 +2667,7 @@ class App {
       for (const [id, b] of rt.overlay.blocks) if (b.threads.some((x) => ths.has(x))) nodes.add(id);
       for (const [id, w] of rt.overlay.wires) if (w.threads.some((x) => ths.has(x))) edges.add(id);
       for (const n of [...nodes]) for (const a of this.ancestorsVisible(n)) nodes.add(a);
-      this.renderer.highlight({ nodes, edges });
+      this.renderer.highlight({ nodes, edges, color: th !== null ? threadColor(th) : undefined });
       this.flow.setFocus(edges);
     }
     this.applyReplay();
@@ -2793,6 +2833,18 @@ class App {
     this.redraw();
     this.buildLegend();
     this.showHeat();
+  }
+
+  /** What the blocks show during a run and its replay: each look has one meaning, none of them heat. */
+  private runLegend(): string {
+    return (
+      `<div class="lg-x lg-sub">${esc(t('lgRunHead'))}</div>` +
+      `<div class="lg-x" title="${esc(t('lgOnStackHint'))}"><span class="sw-r"></span>${esc(t('lgOnStack'))}</div>` +
+      `<div class="lg-x" title="${esc(t('lgOnTopHint'))}"><span class="sw-r top"></span>${esc(t('lgOnTop'))}</div>` +
+      `<div class="lg-x" title="${esc(t('lgBlinkHint'))}"><span class="sw-r blink"></span>${esc(t('lgBlink'))}</div>` +
+      (this.liveBar ? `<div class="lg-x" title="${esc(t('lgRecentHint'))}"><span class="lg-n">+N</span>${esc(t('lgRecent'))}</div>` : '') +
+      (this.heat && !this.heatOverlay ? `<div class="lg-x lg-sub">♨ ${esc(t('lgHeatOff'))}</div>` : '')
+    );
   }
 
   private heatLegend(): string {
@@ -3225,35 +3277,4 @@ const app = new App();
 if (window.__CODE_GRAPH_DEMO__) {
   const d = window.__CODE_GRAPH_DEMO__;
   setTimeout(() => app.loadDemo(d.graph, d.settings, d.trace), 0);
-}
-
-/** The container cards of a replay: how each process ended, its threads and calls, and its calls over the run. */
-function traceCards(tr: RunTrace, m: TraceModel): ProcCard[] {
-  const BUCKETS = 40;
-  const procOf = new Map<number, number>();
-  tr.procs!.forEach((p, i) => p.threads.forEach((th) => procOf.set(th, i)));
-  const calls = tr.procs!.map(() => 0);
-  const spark = tr.procs!.map(() => new Array<number>(BUCKETS).fill(0));
-  const dur = Math.max(1, m.duration);
-  const s = tr.spans;
-  for (let i = 0; i < s.t.length; i++) {
-    const p = procOf.get(s.th[i]);
-    if (p === undefined) continue;
-    calls[p]++;
-    spark[p][Math.min(BUCKETS - 1, Math.floor((s.t[i] / dur) * BUCKETS))]++;
-  }
-  return tr.procs!.map((p, i) => {
-    const e = p.exit;
-    const crash = e.crash && e.crash !== 'SIGTERM' && e.crash !== 'SIGINT' ? e.crash : undefined;
-    const [state, status]: [ProcCard['state'], string] = crash
-      ? ['bad', `✕ ${crash}`]
-      : e.code
-        ? ['bad', t('exitCode', { n: e.code })]
-        : e.stopped
-          ? ['stop', t('stoppedByYou')]
-          : e.timedOut || e.signal
-            ? ['stop', t('stopped')]
-            : ['ok', t('exitOk')];
-    return { name: p.name, state, status, pid: p.pid, threads: p.threads.length, calls: calls[i], spark: spark[i], colors: p.threads.map((th) => threadColor(th)) };
-  });
 }

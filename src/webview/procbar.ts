@@ -17,6 +17,8 @@ export interface ProcCard {
   rate?: number;
   /** Activity over time, oldest first (any scale). */
   spark: number[];
+  /** Replay: where the playhead is on the activity line (0 … 1). */
+  at?: number;
   /** Colours of its threads. */
   colors: string[];
 }
@@ -107,7 +109,7 @@ export class ProcBar {
           .map((col) => `<i style="background:${col}"></i>`)
           .join('')}</span>` + (c.colors.length > MAX_DOTS ? `<span class="pb-more">+${c.colors.length - MAX_DOTS}</span>` : '');
       dots.title = t('procThreads', { n: c.colors.length });
-      el.querySelector('.pb-spark')!.innerHTML = sparkPath(c.spark);
+      el.querySelector('.pb-spark')!.innerHTML = sparkPath(c.spark, c.at);
     }
     // a container that is gone is no longer selected
     for (const s of [...this.sel]) if (!names.has(s)) this.sel.delete(s);
@@ -162,13 +164,14 @@ function setText(el: HTMLElement, text: string): void {
   el.title = text;
 }
 
-/** A filled sparkline in a 100 × 16 box. */
-export function sparkPath(values: number[]): string {
+/** A filled sparkline in a 100 × 16 box; `at` (0 … 1): a replay's playhead on it. */
+export function sparkPath(values: number[], at?: number): string {
   if (values.length < 2) return '';
   const max = Math.max(1, ...values);
   const step = 100 / (values.length - 1);
   const pts = values.map((v, i) => `${(i * step).toFixed(1)},${(15.5 - (v / max) * 14).toFixed(1)}`);
-  return `<path class="area" d="M0,16 L${pts.join(' L')} L100,16 Z"/><path class="line" d="M${pts.join(' L')}"/>`;
+  const head = at !== undefined ? `<line class="at" x1="${(at * 100).toFixed(1)}" x2="${(at * 100).toFixed(1)}" y1="0" y2="16"/>` : '';
+  return `<path class="area" d="M0,16 L${pts.join(' L')} L100,16 Z"/><path class="line" d="M${pts.join(' L')}"/>${head}`;
 }
 
 function esc(s: string): string {

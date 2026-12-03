@@ -198,6 +198,32 @@ test.describe('replay timeline', () => {
     expect(rate).toBeLessThan(0.13);
   });
 
+  test('the time axis stays on top while the lanes scroll', async ({ page }) => {
+    const body = page.locator('.timeline .tl-body');
+    await body.evaluate((b) => ((b as HTMLElement).style.maxHeight = '60px'));
+    await page.waitForTimeout(100);
+    const axisPixels = async () =>
+      body.evaluate((b) => {
+        const c = b.querySelector('.tl-over') as HTMLCanvasElement;
+        const dpr = c.width / c.getBoundingClientRect().width;
+        const top = Math.round(b.scrollTop * dpr);
+        const d = c.getContext('2d')!.getImageData(0, top, c.width, Math.round(12 * dpr)).data;
+        let ink = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i]) ink++;
+        return ink;
+      });
+    const before = await axisPixels();
+    await body.evaluate((b) => (b.scrollTop = 40));
+    await page.waitForTimeout(100);
+    expect(await body.evaluate((b) => b.scrollTop), 'the lanes scrolled').toBeGreaterThan(0);
+    expect(await axisPixels(), 'the axis is drawn where the lanes in view begin').toBeGreaterThan(before * 0.8);
+  });
+
+  test('the legend says what a run’s blocks show', async ({ page }) => {
+    await expect(page.locator('.legend')).toContainText('a thread is in it now');
+    await expect(page.locator('.legend')).toContainText('blink: called just now');
+  });
+
   test('the speed list is readable', async ({ page }) => {
     const colors = await page.locator('.tl-head select option').evaluateAll((opts) =>
       opts.map((o) => {
@@ -359,17 +385,36 @@ test.describe('a selected block during a run', () => {
     await expect(page.locator(`svg .n[data-id="${c.other.to}"]`)).toHaveClass(/\blive\b/);
   });
 
-  test('replay: a selected block keeps its light when a thread is chosen', async ({ page }) => {
+  test('replay: everything outside a selected block is dimmed, wires of the run and heat included', async ({ page }) => {
+    const c = await twoCalls(page);
+    await page.click('[data-role=heat]');
+    await page.click('.details [data-metric=total]'); // wires carry time: drawn bright
+    await page.locator(`svg .n[data-id="${c.mine.from}"]`).click();
+    await page.click('.tl-head [data-a=play]');
+    await page.waitForTimeout(300);
+    await page.click('.tl-head [data-a=play]');
+    const bright = await page.evaluate(() =>
+      [...document.querySelectorAll('svg.cc-svg .e:not(.hl)')].filter((e) => Number(getComputedStyle(e).opacity) > 0.3).length,
+    );
+    expect(bright, 'wires outside the selection left bright').toBe(0);
+    await expect(page.locator('svg .z:not(.hl)').first()).toHaveCSS('opacity', '0.45');
+  });
+
+  test('replay: a thread chip lights that thread’s path in its colour, in place of a selected block', async ({ page }) => {
     const c = await twoCalls(page);
     await page.locator(`svg .n[data-id="${c.mine.from}"]`).click();
     await page.locator('.tl-head .chip.th').first().click();
     await page.waitForTimeout(150);
-    await expect(page.locator(`svg .n[data-id="${c.mine.from}"]`)).toHaveClass(/\bsel\b/);
-    await page.keyboard.press('Escape');
-    await expect(page.locator('svg.has-sel'), 'nothing selected: the chosen thread lit').toHaveCount(1);
-    // and still after the circuit is laid out again
-    await relayout(page, () => page.click('[data-level="file"]'));
-    await expect(page.locator('svg.has-sel'), 'the chosen thread lit on the new picture').toHaveCount(1);
+    await expect(page.locator(`svg .n[data-id="${c.mine.from}"]`), 'the block gives way to the thread').not.toHaveClass(/\bsel\b/);
+    await expect(page.locator('svg.cc-svg.has-sel.solo'), 'the thread’s path lit').toHaveCount(1);
+    await expect(page.locator('svg .e.hl').first()).toHaveCSS('stroke', /rgb/);
+    // and still after the circuit is laid out again, at another level
+    await relayout(page, () => page.click('[data-level="class"]'));
+    await expect(page.locator('svg.cc-svg.has-sel.solo'), 'the chosen thread lit on the new picture').toHaveCount(1);
+    expect(await page.locator('svg .n.hl').count(), 'its blocks at the class level').toBeGreaterThan(0);
+    // the chip again: every thread
+    await page.locator('.tl-head .chip.th').first().click();
+    await expect(page.locator('svg.has-sel')).toHaveCount(0);
   });
 });
 

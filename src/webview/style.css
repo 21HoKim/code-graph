@@ -288,9 +288,8 @@ button, input { font: inherit; color: inherit; }
 .has-sel .brk { opacity: 0.25; }
 .n.entry .na { fill: var(--cc-instantiate); }
 
-/* selection dimming */
-.has-sel .n:not(.hl), .has-sel .e:not(.hl) { opacity: 0.18; }
-.has-sel .z:not(.hl) .zb { opacity: 0.6; }
+/* selection dimming (wires: at the end of this file, after every wire state it has to win over) */
+.has-sel .n:not(.hl) { opacity: 0.18; }
 
 /* data labels on wires */
 .dl rect { fill: color-mix(in srgb, var(--cc-bg) 90%, transparent); stroke: var(--w, var(--cc-call)); stroke-width: 1; }
@@ -507,15 +506,21 @@ h3 a.bad, h3 .nocase { text-transform: none; letter-spacing: 0; font-size: 12px;
 /* ---------- runtime trace ---------- */
 .n.cold { opacity: 0.42; }
 .n.ran .nb { stroke-width: 1.5; }
-.n.live .nb { stroke: var(--live); stroke-width: 2.2; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--live) 55%, transparent)); }
-.n.live-top .nb { stroke-width: 3; fill: color-mix(in srgb, var(--live) 16%, var(--cc-block)); filter: drop-shadow(0 0 10px var(--live)); }
+/* a run, each with one meaning (legend: runLegend): outline = a thread is in it now (on its call stack),
+   filled = running its own code (top of the stack), blink = called just now (one blink per call) */
+.n.live .nb { stroke: var(--live); stroke-width: 2.2; }
+.n.live-top .nb { stroke-width: 3; fill: color-mix(in srgb, var(--live) 18%, var(--cc-block)); }
+.n.blink .nb { animation: cc-blink 0.45s ease-out; }
+@keyframes cc-blink {
+  0%, 35% { fill: color-mix(in srgb, var(--blink) 55%, var(--cc-block)); stroke: var(--blink); stroke-width: 3.2; filter: drop-shadow(0 0 8px var(--blink)); }
+}
+@media (prefers-reduced-motion: reduce) { .n.blink .nb { animation: none; } }
 .n .ts { opacity: 0.95; }
 .bd-run rect { stroke: color-mix(in srgb, var(--cc-call) 60%, transparent); }
 .bd-run text { fill: var(--cc-call); }
 .e.cold { opacity: 0.12; }
 .e.ran { opacity: 0.85; }
 .e.ran.observed { stroke-dasharray: 2 3; opacity: 1; }
-.has-sel .e.cold { opacity: 0.06; }
 .lv rect { fill: color-mix(in srgb, var(--cc-panel) 94%, transparent); stroke-width: 1.2; }
 .lv text { fill: var(--cc-fg); font: 10px var(--cc-mono); }
 .btn.run { border-color: color-mix(in srgb, var(--cc-instantiate) 70%, transparent); color: var(--cc-instantiate); }
@@ -596,6 +601,7 @@ body.vscode-high-contrast-light .tl-head select { color-scheme: light; }
 .pb-spark { display: block; width: 100%; height: 16px; margin: 3px 0 2px; }
 .pb-spark .area { fill: color-mix(in srgb, var(--cc-call) 22%, transparent); }
 .pb-spark .line { fill: none; stroke: var(--cc-call); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.pb-spark .at { stroke: var(--cc-fg); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .pb-threads { display: flex; gap: 3px; align-items: center; height: 11px; }
 .pb-dots { display: flex; gap: 3px; min-width: 0; overflow: hidden; }
 .pb-more { flex: none; color: var(--cc-muted); font-size: 10px; line-height: 11px; }
@@ -702,6 +708,11 @@ body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
 .legend .sw-h.cpu { --hc: var(--cc-heat-3); height: 4px; }
 .legend .sw-h.wait { --hc: color-mix(in srgb, var(--cc-wait) 55%, transparent); height: 4px; }
 .legend .sw-h.waiting { --hc: var(--cc-wait); }
+.legend .sw-r { width: 14px; height: 9px; border-radius: 3px; border: 2px solid var(--cc-call); box-sizing: border-box; }
+.legend .sw-r.top { background: color-mix(in srgb, var(--cc-call) 35%, transparent); }
+.legend .sw-r.blink { background: var(--cc-call); box-shadow: 0 0 6px var(--cc-call); animation: lg-blink 1s steps(1) infinite; }
+@keyframes lg-blink { 50% { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { .legend .sw-r.blink { animation: none; } }
 /* heat panel: a share bar per function, CPU and waiting */
 .lst li.hrow { grid-template-columns: 44px minmax(0, 1fr) auto; }
 .hrow .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -716,6 +727,7 @@ body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
 .hpath { display: flex; flex-wrap: wrap; gap: 2px 4px; align-items: baseline; }
 .hpath .arr { color: var(--cc-muted); }
 .legend .lg-grid .lg-sub { grid-column: 1 / -1; color: var(--cc-muted); margin-top: 2px; }
+.legend .lg-n { display: inline-block; min-width: 14px; font: 700 9px var(--cc-mono); color: var(--cc-fg); }
 
 /* outside: what the program talks to beyond itself (core/outside.ts) */
 .e.k-net { stroke: var(--cc-net); stroke-dasharray: 7 3; }
@@ -771,3 +783,11 @@ body.vscode-light .n .pi.ty-obj { stroke: #0969da; }
 @keyframes cc-pv { from { opacity: 0.2; } to { opacity: 1; } }
 .far .n .pl, .far .n .pr, .far .n .pmore, .far .n .pdiv { display: none; }
 .n .pr .prun { fill: var(--cc-muted); font-style: italic; }
+
+/* Selection dimming of wires and containers, last: a selected block, wire or thread keeps only its own wires lit,
+   whatever else a wire shows (a run's calls, calls seen only at run time, heat). */
+.cc-svg.has-sel .e:not(.hl) { opacity: 0.12; }
+.cc-svg.has-sel .e.cold:not(.hl) { opacity: 0.05; }
+.cc-svg.has-sel .z:not(.hl) { opacity: 0.45; }
+/* a thread chosen: its path in its colour */
+.cc-svg.has-sel.solo .e.hl { stroke: var(--solo); }

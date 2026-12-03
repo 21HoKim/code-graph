@@ -45,6 +45,8 @@ export interface Highlight {
   /** Blocks that read / write a chosen member (class panel): outlined in their own colours. */
   reads?: Set<string>;
   writes?: Set<string>;
+  /** A thread's path: its wires drawn in this colour (the thread's). */
+  color?: string;
 }
 
 /** A function block drawn with its pins (see pins.ts), and the text of its last line. */
@@ -409,6 +411,8 @@ export class Renderer {
 
   highlight(h: Highlight | null): void {
     this.svg.classList.toggle('has-sel', !!h);
+    this.svg.classList.toggle('solo', !!h?.color);
+    if (h?.color) this.svg.style.setProperty('--solo', h.color);
     for (const el of this.svg.querySelectorAll('.hl, .sel')) el.classList.remove('hl', 'sel', 'hl-r', 'hl-w');
     this.gLabels.innerHTML = '';
     if (!h) return;
@@ -465,6 +469,21 @@ export class Renderer {
         (el as SVGElement).style.setProperty('--live', a.color);
         this.activeIds.push(id);
       }
+    }
+  }
+
+  /**
+   * A call into this block just now: it blinks once in the calling thread's colour. A block called again while it
+   * still blinks keeps blinking, so a busy function blinks steadily and a rarely called one once per call.
+   */
+  blink(id: string, color: string): void {
+    for (const el of this.els.get(id) ?? []) {
+      if (!el.classList.contains('n') || el.classList.contains('blink')) continue;
+      (el as SVGElement).style.setProperty('--blink', color);
+      el.classList.add('blink');
+      el.addEventListener('animationend', () => el.classList.remove('blink'), { once: true });
+      // no animation to end it (reduced motion, hidden view): the next blink may come after a moment
+      setTimeout(() => el.classList.remove('blink'), 600);
     }
   }
 

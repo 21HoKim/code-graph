@@ -45,13 +45,24 @@
   - Wires and charges now pass under blocks and container titles, hidden there
 - Live runs: a block clicked during a run lost its light at the next update, a few times a second
   - It stays selected, with only its activity: the threads in it, the calls along its wires, its call counts; Esc or a click on empty space for everything again
-  - Replay alike: only its calls pulse and show their values, and choosing a thread no longer takes its light away
+  - Replay alike: only its calls pulse and show their values
   - A thread or container chosen in a replay stays lit when the circuit is laid out again (another level, a block opened)
 - Replay: 1× played any run in about 15 s, whatever its length — a 300 s recording went 20 times faster than real time, and even 0.1× was faster than real time
   - 1× is real time; a run shorter than 10 s starts slowed down (down to 0.0001×) so its replay lasts at least 10 s
   - Speeds from 0.0001× to 100×
 - Run & Trace (C++): an object passed by value showed as `null` among a call's values; it shows `{…}`
 - Run & Trace (C, C++): two functions defined on one line (`void a() {} void b() {}`) were one function in the run, the calls, values and threads of one shown as the other's
+- Replay: a selected block left wires bright — calls seen only at run time, wires carrying time with Heat on — and open containers barely dimmed
+  - Everything outside the selection is dimmed alike: wires of every kind, containers with their titles
+- Replay: a thread chip did nothing while a block was selected, so choosing a thread seemed to light nothing, at the class level especially
+  - A thread chip (bottom bar or details) lights that thread's path, its wires in the thread's colour, in place of a selected block, wire or followed object; again: every thread
+- Replay: container cards stood still at the end of the run while it played
+  - They follow the playhead: calls so far, threads alive, calls per second around that moment, running until the container's last call; a mark on the activity line; the whole run before the replay starts
+- Swimlanes (replay and live): the time axis scrolled away with the lanes
+  - It stays on top of the lanes in view, like an editor's ruler; dragging it still scrubs
+- Run and replay: blocks glowing on and off read like a heat warning without saying what they measured
+  - One look, one meaning: outline in the thread's colour = a thread is in it now; filled = running its own code; a blink = called just now (one per call, so a busy function keeps blinking); time per function stays with **♨ Heat**
+  - Legend: a section saying so, with a hint on each line
 - Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)
   - One line per row; a number too long for the card: in full in its tooltip
   - Calls per second over the last second instead of the last quarter second, on the state row

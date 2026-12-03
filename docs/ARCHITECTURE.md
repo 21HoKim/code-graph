@@ -440,6 +440,9 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - `augmentGraph`: relations for calls and thread starts only the run revealed (`via: 'runtime'`: a callback, a thread started through a function pointer)
 - `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
+- Replay cards (`replaycards.ts`): per container its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
+- Swimlane axis (`axis.ts`): drawn last at the lanes' scroll offset, over the lanes, shared by the replay timeline and the live lanes
+- What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Renderer.blink`, a CSS animation, not restarted while running); selection dimming last in `style.css`, so it wins over every wire state
 - Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call
 
 ## 8. Heat (time per function)
