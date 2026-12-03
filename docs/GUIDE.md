@@ -145,7 +145,7 @@
   - Other builds (a script, Meson, Bazel…): `run.build` and `run.program` in `.codegraph.json`, run in a traced copy with every compiler wrapped
 - **Python**: standard-library tracer (`sys.monitoring` on 3.12+, `sys.setprofile` before) recording calls, returns, exceptions, values and object identities per thread, workspace code only
 - **Live**
-  - Circuit: each thread's current call stack lit in its colour, the latest calls pulsing along their wires, recent call counts on busy functions (`+120`)
+  - Circuit: each thread's current call stack lit in its colour, the latest calls pulsing along their wires and blinking the blocks they call, recent call counts on busy functions (`+120`)
   - Bottom bar: threads, time, **■ Stop**, swimlanes of every thread's stack scrolling with the run
   - Drag back or Shift + wheel: an earlier moment / **⏭ Now** or double-click: follow again
   - Thread click (chip or name in the lanes): only that thread followed in the circuit, its path kept lit; click again for all threads
@@ -157,9 +157,12 @@
   - Thread swimlanes with play, scrub and step
   - Speed: 1× is real time (a 300 s run plays in 300 s); a run shorter than 10 s starts slowed down so its replay lasts at least 10 s (0.5× … 0.0001×)
   - Blocks on each thread's call stack in the thread's colour, pulses along the wires, values riding into blocks
+  - What a block's look means (also in the legend): outlined in a thread's colour — a thread is in it now (on its call stack, maybe waiting for what it called); filled — running its own code (the innermost function); a blink — called just now, one blink per call, so a busy function keeps blinking. None of them is time or CPU: that is **♨ Heat**
   - Blocks that never ran: faded / calls only the run revealed (virtual dispatch, callbacks): wires of their own
-  - A selected block or wire: only its calls pulse and show their values; a thread chosen meanwhile only decides whose
+  - A selected block or wire: only its calls pulse and show their values; everything else dimmed (wires, containers)
+  - Thread chip (bottom bar or a block's details): that thread's path lit, its wires in its colour, in place of a selected block; click it again for every thread
   - Drag the playhead or time axis: scrub / drag elsewhere: move the view
+  - Time axis: stays on top while the lanes scroll (live lanes too)
   - Scrollbar under the lanes when zoomed in
   - Shift + wheel (down: later, up: earlier), sideways trackpad scroll: move sideways
   - Wheel: scroll the lanes / Ctrl (⌘) + wheel, pinch: zoom around the pointer
@@ -195,6 +198,7 @@
   - Workspace untouched: everything built from a traced copy, project taken down at the end
 - **Container cards**: one card per container on the right of the circuit, live and in the replay, when there are several
   - Contents: running or how it ended, calls per second over the last second (live), calls and threads, activity line
+  - Replay: the same at the playhead (calls so far, threads alive, calls per second around that moment, a mark on the activity line); the whole run before it starts
   - Click: only that container (others' code dimmed, only its threads in the lanes)
   - Ctrl (⌘) + click: add or remove / click the only one shown: all again
   - ⧉: own view, also while live
