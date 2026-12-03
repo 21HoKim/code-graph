@@ -26,10 +26,31 @@
   --cc-ret: #ffb347;
   --cc-broken: #ff4d5e;
   --cc-affected: #ffa94d;
+  --cc-changed: #f778ba;
+  --cc-behavior: #e3b341;
+  --cc-net: #7ee0a6;
+  /* heat: share of the run, 1% … 50% and over; time spent waiting */
+  --cc-heat-1: #d9c26a;
+  --cc-heat-2: #f2b33d;
+  --cc-heat-3: #f8862b;
+  --cc-heat-4: #f4511e;
+  --cc-heat-5: #ff2d3d;
+  --cc-wait: #6cb6ff;
+  --cc-wait-ink: #04111f;
 }
 body.vscode-light {
   --cc-broken: #d92d3f;
   --cc-affected: #d9480f;
+  --cc-changed: #bf3989;
+  --cc-behavior: #9a6700;
+  --cc-net: #1a7f4b;
+  --cc-heat-1: #a8891a;
+  --cc-heat-2: #c97a00;
+  --cc-heat-3: #d55a00;
+  --cc-heat-4: #c9300c;
+  --cc-heat-5: #c4001d;
+  --cc-wait: #2f7fd8;
+  --cc-wait-ink: #fff;
   --cc-dir: #5a6b85;
   --cc-file: #1f6feb;
   --cc-namespace: #0d9488;
@@ -243,6 +264,23 @@ button, input { font: inherit; color: inherit; }
 .bd-err text { fill: #fff; }
 .bd-imp rect { stroke: var(--cc-affected); }
 .bd-imp text { fill: var(--cc-affected); }
+/* change impact: changed blocks, callers that no longer fit (cut), above them (risk), code that may behave
+   differently; the rest of the circuit fades */
+.n.st-changed .nb { stroke: var(--cc-changed); stroke-width: 2.4; fill: color-mix(in srgb, var(--cc-changed) 14%, var(--cc-block)); stroke-dasharray: none; }
+.n.st-changed .na { fill: var(--cc-changed); }
+.n.st-cut .nb { stroke: var(--cc-broken); stroke-width: 2; fill: color-mix(in srgb, var(--cc-broken) 10%, var(--cc-block)); stroke-dasharray: none; }
+.n.st-cut .na { fill: var(--cc-broken); }
+.n.st-risk .nb { stroke: var(--cc-affected); stroke-width: 1.8; stroke-dasharray: 5 3; }
+.n.st-risk .na { fill: var(--cc-affected); }
+.n.st-behavior .nb { stroke: var(--cc-behavior); stroke-width: 1.6; stroke-dasharray: 2 3; }
+.n.st-behavior .na { fill: var(--cc-behavior); }
+.cc-svg.impact .n:not(.st-changed):not(.st-cut):not(.st-risk):not(.st-behavior) { opacity: 0.3; }
+.cc-svg.impact .e:not(.cut) { opacity: 0.35; }
+.z .zc { fill: var(--cc-changed); font: 700 11px var(--cc-font); }
+.bd-chg rect { fill: var(--cc-changed); stroke: none; }
+.bd-chg text { fill: #fff; }
+.bd-beh rect { stroke: var(--cc-behavior); }
+.bd-beh text { fill: var(--cc-behavior); }
 .e.cut { stroke: var(--cc-broken); opacity: 0.95; stroke-dasharray: none; }
 .e.dead { opacity: 0.12; }
 .brk circle { fill: var(--cc-broken); opacity: 0.28; }
@@ -250,9 +288,8 @@ button, input { font: inherit; color: inherit; }
 .has-sel .brk { opacity: 0.25; }
 .n.entry .na { fill: var(--cc-instantiate); }
 
-/* selection dimming */
-.has-sel .n:not(.hl), .has-sel .e:not(.hl) { opacity: 0.18; }
-.has-sel .z:not(.hl) .zb { opacity: 0.6; }
+/* selection dimming (wires: at the end of this file, after every wire state it has to win over) */
+.has-sel .n:not(.hl) { opacity: 0.18; }
 
 /* data labels on wires */
 .dl rect { fill: color-mix(in srgb, var(--cc-bg) 90%, transparent); stroke: var(--w, var(--cc-call)); stroke-width: 1; }
@@ -319,6 +356,12 @@ pre.snip .ln { display: inline-block; width: 3.2em; padding-right: 0.8em; text-a
 .conf-guess { opacity: 0.6; font-style: italic; }
 .bad { color: var(--cc-broken) !important; }
 .warn { color: var(--cc-affected) !important; }
+.chg { color: var(--cc-changed) !important; }
+.beh { color: var(--cc-behavior) !important; }
+.flag.chg { border-color: var(--cc-changed); }
+.flag.beh { border-color: var(--cc-behavior); }
+.pill.chg { --k: var(--cc-changed); }
+.btn.changes.on { border-color: var(--cc-changed); color: var(--cc-changed); font-weight: 600; }
 .flag.bad { border-color: var(--cc-broken); }
 .flag.warn { border-color: var(--cc-affected); }
 .pill.bad { --k: var(--cc-broken); }
@@ -387,6 +430,8 @@ h3 a.bad, h3 .nocase { text-transform: none; letter-spacing: 0; font-size: 12px;
 .legend .sw-b.bad { border-color: var(--cc-broken); background: color-mix(in srgb, var(--cc-broken) 25%, transparent); }
 .legend .sw-b.warn { border-color: var(--cc-affected); border-style: dashed; }
 .legend .sw-b.off { border-color: var(--cc-muted); opacity: 0.5; }
+.legend .sw-b.chg { border-color: var(--cc-changed); background: color-mix(in srgb, var(--cc-changed) 25%, transparent); }
+.legend .sw-b.beh { border-color: var(--cc-behavior); border-style: dotted; }
 .tooltip {
   position: absolute;
   pointer-events: none;
@@ -461,15 +506,21 @@ h3 a.bad, h3 .nocase { text-transform: none; letter-spacing: 0; font-size: 12px;
 /* ---------- runtime trace ---------- */
 .n.cold { opacity: 0.42; }
 .n.ran .nb { stroke-width: 1.5; }
-.n.live .nb { stroke: var(--live); stroke-width: 2.2; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--live) 55%, transparent)); }
-.n.live-top .nb { stroke-width: 3; fill: color-mix(in srgb, var(--live) 16%, var(--cc-block)); filter: drop-shadow(0 0 10px var(--live)); }
+/* a run, each with one meaning (legend: runLegend): outline = a thread is in it now (on its call stack),
+   filled = running its own code (top of the stack), blink = called just now (one blink per call) */
+.n.live .nb { stroke: var(--live); stroke-width: 2.2; }
+.n.live-top .nb { stroke-width: 3; fill: color-mix(in srgb, var(--live) 18%, var(--cc-block)); }
+.n.blink .nb { animation: cc-blink 0.45s ease-out; }
+@keyframes cc-blink {
+  0%, 35% { fill: color-mix(in srgb, var(--blink) 55%, var(--cc-block)); stroke: var(--blink); stroke-width: 3.2; filter: drop-shadow(0 0 8px var(--blink)); }
+}
+@media (prefers-reduced-motion: reduce) { .n.blink .nb { animation: none; } }
 .n .ts { opacity: 0.95; }
 .bd-run rect { stroke: color-mix(in srgb, var(--cc-call) 60%, transparent); }
 .bd-run text { fill: var(--cc-call); }
 .e.cold { opacity: 0.12; }
 .e.ran { opacity: 0.85; }
 .e.ran.observed { stroke-dasharray: 2 3; opacity: 1; }
-.has-sel .e.cold { opacity: 0.06; }
 .lv rect { fill: color-mix(in srgb, var(--cc-panel) 94%, transparent); stroke-width: 1.2; }
 .lv text { fill: var(--cc-fg); font: 10px var(--cc-mono); }
 .btn.run { border-color: color-mix(in srgb, var(--cc-instantiate) 70%, transparent); color: var(--cc-instantiate); }
@@ -539,14 +590,22 @@ body.vscode-high-contrast-light .tl-head select { color-scheme: light; }
 .pb-card[data-state='stop'] .pb-dot { background: var(--cc-affected); }
 .pb-open { border: 0; background: none; color: var(--cc-muted); cursor: pointer; padding: 0 2px; font: inherit; }
 .pb-open:hover { color: var(--cc-fg); }
-.pb-status { color: var(--cc-muted); }
+/* one line per row, as high with any text as with none: live numbers never resize a card */
+.pb-row { display: flex; align-items: baseline; gap: 6px; }
+.pb-row, .pb-nums, .pb-pid { height: 14px; line-height: 14px; }
+.pb-status, .pb-nums, .pb-pid { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pb-status { flex: 1; color: var(--cc-muted); }
 .pb-card[data-state='bad'] .pb-status { color: var(--cc-broken); }
-.pb-nums, .pb-pid { color: var(--cc-muted); font-size: 10.5px; }
+.pb-rate { flex: none; }
+.pb-nums, .pb-pid, .pb-rate { color: var(--cc-muted); font-size: 10.5px; }
 .pb-spark { display: block; width: 100%; height: 16px; margin: 3px 0 2px; }
 .pb-spark .area { fill: color-mix(in srgb, var(--cc-call) 22%, transparent); }
 .pb-spark .line { fill: none; stroke: var(--cc-call); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
-.pb-threads { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
-.pb-threads i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
+.pb-spark .at { stroke: var(--cc-fg); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.pb-threads { display: flex; gap: 3px; align-items: center; height: 11px; }
+.pb-dots { display: flex; gap: 3px; min-width: 0; overflow: hidden; }
+.pb-more { flex: none; color: var(--cc-muted); font-size: 10px; line-height: 11px; }
+.pb-threads i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; flex: none; }
 @media (prefers-reduced-motion: reduce) { .pb-card { transition: none; } }
 /* horizontal scrollbar under the lanes, in the editor's scrollbar colours; keeps its height when hidden */
 .tl-hbar { position: relative; height: 10px; margin: 0 8px 2px 0; cursor: default; }
@@ -597,3 +656,138 @@ body.vscode-high-contrast-light .tl-head select { color-scheme: light; }
 .procbar .lg-caret { display: inline-block; transition: transform 160ms ease; }
 /* the demo page has its sample picker in that corner */
 body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
+
+/* heat: how much of the run a block took (fixed shares, see core/heat.ts) */
+.n .hf { pointer-events: none; fill: var(--hc); }
+.n.ht-1 { --hc: var(--cc-heat-1); --ho: 0.1; }
+.n.ht-2 { --hc: var(--cc-heat-2); --ho: 0.16; }
+.n.ht-3 { --hc: var(--cc-heat-3); --ho: 0.24; }
+.n.ht-4 { --hc: var(--cc-heat-4); --ho: 0.32; }
+.n.ht-5 { --hc: var(--cc-heat-5); --ho: 0.42; }
+.n.ht .hf { fill-opacity: var(--ho); }
+.n.ht .nb { stroke: var(--hc); }
+.n.ht-4 .nb, .n.ht-5 .nb { stroke-width: 2; }
+.n.ht-5 .nb { filter: drop-shadow(0 0 5px color-mix(in srgb, var(--hc) 70%, transparent)); }
+/* mostly waiting: the same levels, drawn cool */
+.n.ht.hwait { --hc: var(--cc-wait); }
+.bd-heat.hwait { --hc: var(--cc-wait); }
+.bd-heat.hwait text { fill: var(--cc-wait-ink); }
+
+.bd-heat rect { fill: var(--hc, var(--cc-heat-3)); stroke: none; }
+.bd-heat text { fill: #1a0f05; font-weight: 700; }
+.bh-1 { --hc: var(--cc-heat-1); }
+.bh-2 { --hc: var(--cc-heat-2); }
+.bh-3 { --hc: var(--cc-heat-3); }
+.bh-4 { --hc: var(--cc-heat-4); }
+.bh-5 { --hc: var(--cc-heat-5); }
+.bh-4 text, .bh-5 text { fill: #fff; }
+.hbar { pointer-events: none; }
+.hbar .hb-wait { fill: color-mix(in srgb, var(--cc-wait) 55%, transparent); }
+.hbar .hb-cpu { fill: var(--hc); }
+.z .zht { font: 700 11px var(--cc-font); fill: var(--hc); }
+.z.zh-1 { --hc: var(--cc-heat-1); }
+.z.zh-2 { --hc: var(--cc-heat-2); }
+.z.zh-3 { --hc: var(--cc-heat-3); }
+.z.zh-4 { --hc: var(--cc-heat-4); }
+.z.zh-5 { --hc: var(--cc-heat-5); }
+.z.zh-4 .zb, .z.zh-5 .zb { stroke: color-mix(in srgb, var(--hc) 70%, transparent); }
+.z.zwait[class*='zh-'] { --hc: var(--cc-wait); }
+.heat .e.hw { opacity: 0.95; }
+.heat .e.hw-1 { stroke: var(--cc-heat-1); }
+.heat .e.hw-2 { stroke: var(--cc-heat-2); }
+.heat .e.hw-3 { stroke: var(--cc-heat-3); }
+.heat .e.hw-4 { stroke: var(--cc-heat-4); }
+.heat .e.hw-5 { stroke: var(--cc-heat-5); }
+.btn.heat.on { border-color: var(--cc-heat-3); color: var(--cc-heat-3); font-weight: 600; }
+.legend .sw-h { width: 14px; height: 9px; border-radius: 3px; background: var(--hc); }
+.legend .sw-h.l1 { --hc: var(--cc-heat-1); }
+.legend .sw-h.l2 { --hc: var(--cc-heat-2); }
+.legend .sw-h.l3 { --hc: var(--cc-heat-3); }
+.legend .sw-h.l4 { --hc: var(--cc-heat-4); }
+.legend .sw-h.l5 { --hc: var(--cc-heat-5); }
+.legend .sw-h.cpu { --hc: var(--cc-heat-3); height: 4px; }
+.legend .sw-h.wait { --hc: color-mix(in srgb, var(--cc-wait) 55%, transparent); height: 4px; }
+.legend .sw-h.waiting { --hc: var(--cc-wait); }
+.legend .sw-r { width: 14px; height: 9px; border-radius: 3px; border: 2px solid var(--cc-call); box-sizing: border-box; }
+.legend .sw-r.top { background: color-mix(in srgb, var(--cc-call) 35%, transparent); }
+.legend .sw-r.blink { background: var(--cc-call); box-shadow: 0 0 6px var(--cc-call); animation: lg-blink 1s steps(1) infinite; }
+@keyframes lg-blink { 50% { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { .legend .sw-r.blink { animation: none; } }
+/* heat panel: a share bar per function, CPU and waiting */
+.lst li.hrow { grid-template-columns: 44px minmax(0, 1fr) auto; }
+.hrow .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.hrow .nm a, .hrow .nm span:not(.bar) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hrow .cnt { white-space: nowrap; }
+.hrow .bar { display: inline-flex; width: 64px; height: 6px; border-radius: 3px; overflow: hidden; background: var(--cc-faint); flex: none; }
+.hrow .bar i { display: block; height: 100%; }
+.hrow .bar .c { background: var(--cc-heat-3); }
+.hrow .bar .w { background: color-mix(in srgb, var(--cc-wait) 60%, transparent); }
+.hrow .pct { font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; font-weight: 600; }
+.seg.metric { margin: 4px 0 2px; }
+.hpath { display: flex; flex-wrap: wrap; gap: 2px 4px; align-items: baseline; }
+.hpath .arr { color: var(--cc-muted); }
+.legend .lg-grid .lg-sub { grid-column: 1 / -1; color: var(--cc-muted); margin-top: 2px; }
+.legend .lg-n { display: inline-block; min-width: 14px; font: 700 9px var(--cc-mono); color: var(--cc-fg); }
+
+/* outside: what the program talks to beyond itself (core/outside.ts) */
+.e.k-net { stroke: var(--cc-net); stroke-dasharray: 7 3; }
+.mk-net { fill: var(--cc-net); }
+.z.outside .zb { stroke: color-mix(in srgb, var(--cc-net) 70%, transparent); stroke-dasharray: 5 3; fill: color-mix(in srgb, var(--cc-net) 4%, transparent); }
+.z.outside .zh { fill: color-mix(in srgb, var(--cc-net) 14%, var(--cc-block)); }
+.z.outside .tg, .n.outside .tg { fill: color-mix(in srgb, var(--cc-net) 30%, transparent); }
+.n.outside .na { fill: var(--cc-net); }
+.n.outside .nb { stroke: color-mix(in srgb, var(--cc-net) 75%, transparent); }
+.n.endpoint.ep-unknown .nb { stroke-dasharray: 4 3; }
+.n.endpoint .t1 { font-family: var(--cc-mono); }
+.flag.net { border-color: var(--cc-net); color: var(--cc-net); }
+
+/* pins: a function block opened like a blueprint node (pins.ts) */
+.n .bd-hover { opacity: 0; transition: opacity 0.12s; }
+.n:hover .bd-hover, .n.sel .bd-hover { opacity: 1; }
+.n.pinned .nb { stroke-width: 1.5; }
+.n.pinned .pin { stroke-width: 1.4; }
+.n .pbus, .n .pjoin { stroke: color-mix(in srgb, var(--k) 55%, transparent); stroke-width: 1.2; fill: none; }
+.n .pdiv { stroke: var(--cc-border); stroke-width: 1; }
+.n .pl { fill: var(--cc-fg); font: 10.5px var(--cc-mono); }
+.n .pl.pself { fill: var(--cc-muted); }
+.n .pout { fill: var(--cc-ret); }
+.n .pr { fill: var(--cc-muted); font: 10.5px var(--cc-mono); pointer-events: none; }
+.n .pr .pn { fill: var(--cc-fg); font-weight: 600; }
+.n .pr .pp { fill: var(--cc-muted); }
+.n .pr .pa { fill: var(--cc-fg); }
+.n .pr .pt { fill: var(--cc-ret); }
+.n .pr .pto { fill: var(--cc-accent); }
+.n .pmore { fill: var(--cc-muted); font: italic 10px var(--cc-font); }
+.n .prh { fill: transparent; }
+.n .prow:hover .prh { fill: var(--cc-faint); }
+.n .pc { stroke: var(--cc-call); }
+.n .prow.k-spawn .pc { stroke: var(--cc-spawn); }
+.n .prow.k-instantiate .pc { stroke: var(--cc-instantiate); }
+.n .pc.dup { fill: var(--cc-call); }
+.n .po { fill: var(--cc-ret); stroke: none; }
+/* pin colours by the family of the type (pins.ts typeClass) */
+.n .pi.ty-bool { stroke: #ff6b6b; }
+.n .pi.ty-num { stroke: #7ee787; }
+.n .pi.ty-str { stroke: #f778ba; }
+.n .pi.ty-list { stroke: #ffd166; }
+.n .pi.ty-obj { stroke: #79c0ff; }
+.n .pi.ty-none { stroke: var(--cc-muted); }
+body.vscode-light .n .pi.ty-bool { stroke: #c62828; }
+body.vscode-light .n .pi.ty-num { stroke: #1a7f37; }
+body.vscode-light .n .pi.ty-str { stroke: #bf3989; }
+body.vscode-light .n .pi.ty-list { stroke: #9a6700; }
+body.vscode-light .n .pi.ty-obj { stroke: #0969da; }
+/* replay values on the pins, in the colour of the thread that made the call; a new one flashes */
+.n .pv { fill: var(--pv, var(--cc-accent)); font-weight: 600; }
+.n .pv.pv-new { animation: cc-pv 0.6s ease-out; }
+@keyframes cc-pv { from { opacity: 0.2; } to { opacity: 1; } }
+.far .n .pl, .far .n .pr, .far .n .pmore, .far .n .pdiv { display: none; }
+.n .pr .prun { fill: var(--cc-muted); font-style: italic; }
+
+/* Selection dimming of wires and containers, last: a selected block, wire or thread keeps only its own wires lit,
+   whatever else a wire shows (a run's calls, calls seen only at run time, heat). */
+.cc-svg.has-sel .e:not(.hl) { opacity: 0.12; }
+.cc-svg.has-sel .e.cold:not(.hl) { opacity: 0.05; }
+.cc-svg.has-sel .z:not(.hl) { opacity: 0.45; }
+/* a thread chosen: its path in its colour */
+.cc-svg.has-sel.solo .e.hl { stroke: var(--solo); }

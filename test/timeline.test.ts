@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { panView, scrollThumb, thumbToView } from '../src/webview/timeline';
+import { defaultSpeed, panView, replayRate, scrollThumb, SPEEDS, thumbToView } from '../src/webview/timeline';
 import { shiftPan, timelineWheel } from '../src/webview/wheel';
 
 const wheel = (deltaY: number, o: { deltaX?: number; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; deltaMode?: number } = {}) => ({
@@ -73,5 +73,23 @@ describe('timeline: the scrollbar', () => {
     assert.ok(Math.abs(thumbToView(th.x, 400, th.w, 1, 1000) - 500) < 1e-9, 'round trip');
     assert.equal(thumbToView(-50, 400, th.w, 1, 1000), 0, 'stops at the start');
     assert.equal(thumbToView(1e6, 400, th.w, 1, 1000), 999, 'and at the end');
+  });
+});
+
+describe('timeline: replay speed', () => {
+  it('1× is real time: a second of replay is a second of the run', () => {
+    assert.equal(replayRate(1) * 1000, 1e9);
+    assert.equal(replayRate(0.1) * 1000, 1e8, '0.1×: a tenth of a second of the run per second');
+    assert.equal(replayRate(10) * 1000, 1e10);
+  });
+
+  it('a run of ten seconds or more starts at 1×, a shorter one slowed down to last ten seconds', () => {
+    assert.equal(defaultSpeed(300e9), 1, 'a 300 s recording plays in 300 s');
+    assert.equal(defaultSpeed(10e9), 1);
+    assert.equal(defaultSpeed(5e9), 0.5);
+    assert.equal(defaultSpeed(1e9), 0.1);
+    assert.equal(defaultSpeed(50e6), 0.001, '50 ms: 0.01× would be over in 5 s');
+    assert.equal(defaultSpeed(0.2e6), SPEEDS[0], 'shorter than any speed allows: the slowest');
+    for (const ns of [300e9, 5e9, 1e9, 50e6, 2e6]) assert.ok(SPEEDS.includes(defaultSpeed(ns)), 'always one of the listed speeds');
   });
 });

@@ -14,6 +14,6 @@ function waiter  {"def":{"endLine":18,"file":"main.cpp","line":18},"flags":["thr
 function worker  {"def":{"endLine":16,"file":"main.cpp","line":12},"flags":["threadEntry"],"lang":"cpp","name":"worker","params":[{"name":"fields","type":"std::vector<const char*>"}],"rets":[],"returns":"void","sub":"function"}
 
 [relations] 3
-call  function worker  ->  function parse  {"conf":"exact","count":1,"sites":[{"args":["f"],"file":"main.cpp","line":14}]}
+call  function worker  ->  function parse  {"conf":"exact","count":1,"sites":[{"args":["f"],"file":"main.cpp","into":"sum","line":14}]}
 spawn  function main  ->  function waiter  {"conf":"exact","count":1,"sites":[{"file":"main.cpp","line":21}],"via":"std::thread"}
 spawn  function main  ->  function worker  {"conf":"exact","count":1,"sites":[{"args":["std::vector<const char*>{\"1\", \"…"],"file":"main.cpp","line":22}],"via":"std::thread"}

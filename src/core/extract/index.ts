@@ -5,6 +5,8 @@ import type { FileFacts, Lang } from '../model';
 import { SOURCE_EXTENSIONS } from '../model';
 import { hashText } from './common';
 import { extractCpp } from './cpp';
+import { scanCppBoundaries } from './net-cpp';
+import { scanPyBoundaries } from './net-python';
 import { extractPython } from './python';
 
 export interface Parsers {
@@ -82,6 +84,7 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
       base.boundNames = r.boundNames;
       base.wildcardImport = r.wildcardImport || undefined;
       base.mainGuard = r.mainGuard || undefined;
+      edge(base, scanPyBoundaries(tree.rootNode, r.entities));
     } else {
       const r = extractCpp(tree.rootNode, lang === 'cpp');
       base.entities = r.entities;
@@ -90,6 +93,7 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
       base.usingNamespaces = r.usingNamespaces;
       if (r.typedefs.length) base.typedefs = r.typedefs;
       if (r.accesses.length) base.accesses = r.accesses;
+      edge(base, scanCppBoundaries(tree.rootNode, r.entities));
     }
   } catch (e) {
     base.error = String((e as Error)?.stack ?? e);
@@ -98,6 +102,13 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
   }
   base.parseMs = Date.now() - t0;
   return base;
+}
+
+/** The file's network edge (see net-cpp.ts, net-python.ts), kept only when there is one. */
+function edge(f: FileFacts, r: Pick<FileFacts, 'boundaries' | 'constants' | 'passes'>): void {
+  if (r.boundaries?.length) f.boundaries = r.boundaries;
+  if (r.constants?.length) f.constants = r.constants;
+  if (r.passes?.length) f.passes = r.passes;
 }
 
 /** ERROR / MISSING nodes, outermost only. Positions are approximate (error recovery). */

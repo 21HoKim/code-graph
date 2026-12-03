@@ -68,7 +68,7 @@ namespace util  {"lang":"cpp","name":"util","sub":"namespace"}
 namespace util::(anonymous)  in namespace util  {"lang":"cpp","name":"(anonymous)","sub":"namespace"}
 
 [relations] 54
-call  function crc32  ->  function crc32_update  {"conf":"exact","count":1,"sites":[{"args":["0","data","len"],"file":"src/crc/crc32.c","line":23}]}
+call  function crc32  ->  function crc32_update  {"conf":"exact","count":1,"sites":[{"args":["0","data","len"],"file":"src/crc/crc32.c","into":"return","line":23}]}
 call  function crc32_update  ->  function build_table  {"conf":"exact","count":1,"sites":[{"file":"src/crc/crc32.c","line":17}]}
 call  function main  ->  function net::Router::addInterface  {"conf":"likely","count":2,"sites":[{"args":["std::make_unique<net::EthInterf…"],"file":"src/main.cpp","line":20},{"args":["std::make_unique<net::LoopbackI…"],"file":"src/main.cpp","line":21}]}
 call  function main  ->  function net::Router::start  {"conf":"likely","count":1,"sites":[{"file":"src/main.cpp","line":22}]}
@@ -77,7 +77,7 @@ call  function main  ->  function util::setLevel  {"conf":"exact","count":1,"sit
 call  function net::EthInterface::send  ->  function net::Packet::checksum  {"conf":"likely","count":1,"sites":[{"file":"src/net/interface.cpp","line":10}]}
 call  function net::EthInterface::send  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"%s: tx %zu bytes (crc=%08x)\"","name_.c_str()","pkt.payload.size()","pkt.checksum()"],"file":"src/net/interface.cpp","line":10}]}
 call  function net::LoopbackInterface::send  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"lo: %u -> %u\"","pkt.src","pkt.dst"],"file":"src/net/interface.cpp","line":15}]}
-call  function net::Packet::checksum  ->  function crc32  {"conf":"exact","count":1,"sites":[{"args":["payload.data()","payload.size()"],"file":"src/net/packet.cpp","line":8}]}
+call  function net::Packet::checksum  ->  function crc32  {"conf":"exact","count":1,"sites":[{"args":["payload.data()","payload.size()"],"file":"src/net/packet.cpp","into":"return","line":8}]}
 call  function net::RouteTable::add  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"route add %08x/%d -> %d\"","prefix","length","port"],"file":"src/net/route_table.cpp","line":9}]}
 call  function net::RouteTable::lookup  ->  function net::RouteTable::matches  {"conf":"exact","count":1,"sites":[{"args":["r","dst"],"file":"src/net/route_table.cpp","line":16}]}
 call  function net::Router::Router  ->  function net::RouteTable::add  {"conf":"likely","count":2,"sites":[{"args":["0x0A000000","8","0"],"file":"src/net/router.cpp","line":10},{"args":["0x7F000000","8","1"],"file":"src/net/router.cpp","line":11}]}
@@ -85,8 +85,8 @@ call  function net::Router::addInterface  ->  function net::Interface::name  {"c
 call  function net::Router::addInterface  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"attach %s\"","iface->name().c_str()"],"file":"src/net/router.cpp","line":17}]}
 call  function net::Router::receive  ->  function net::PacketQueue::push  {"conf":"likely","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":38}]}
 call  function net::Router::receive  ->  function net::Router::validate  {"conf":"exact","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":38}]}
-call  function net::Router::route  ->  function net::Interface::send  {"conf":"likely","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":68}]}
-call  function net::Router::route  ->  function net::RouteTable::lookup  {"conf":"likely","count":1,"sites":[{"args":["pkt.dst"],"file":"src/net/router.cpp","line":66}]}
+call  function net::Router::route  ->  function net::Interface::send  {"conf":"likely","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","into":"return","line":68}]}
+call  function net::Router::route  ->  function net::RouteTable::lookup  {"conf":"likely","count":1,"sites":[{"args":["pkt.dst"],"file":"src/net/router.cpp","into":"port","line":66}]}
 call  function net::Router::rxLoop  ->  function net::Router::receive  {"conf":"exact","count":1,"sites":[{"args":["pkt"],"file":"src/net/router.cpp","line":51}]}
 call  function net::Router::rxLoop  ->  function util::log  {"conf":"exact","count":1,"sites":[{"args":["\"rx thread up\""],"file":"src/net/router.cpp","line":42}]}
 call  function net::Router::stop  ->  function net::PacketQueue::close  {"conf":"likely","count":1,"sites":[{"file":"src/net/router.cpp","line":31}]}
@@ -119,6 +119,6 @@ inherit  class net::EthInterface  ->  class net::Interface  {"conf":"exact","cou
 inherit  class net::LoopbackInterface  ->  class net::Interface  {"conf":"exact","count":1,"sites":[{"file":"include/net/interface.h","line":28}]}
 instantiate  function main  ->  class net::EthInterface  {"conf":"exact","count":1,"sites":[{"args":["\"eth0\""],"file":"src/main.cpp","line":20}]}
 instantiate  function main  ->  class net::LoopbackInterface  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":21}]}
-instantiate  function main  ->  class net::Router  {"conf":"exact","count":1,"sites":[{"args":["4"],"file":"src/main.cpp","line":17}]}
+instantiate  function main  ->  class net::Router  {"conf":"exact","count":1,"sites":[{"args":["4"],"file":"src/main.cpp","into":"router","line":17}]}
 spawn  function net::Router::start  ->  function net::Router::rxLoop  {"conf":"exact","count":1,"sites":[{"args":["this"],"file":"src/net/router.cpp","line":23}],"via":"std::thread"}
 spawn  function net::Router::start  ->  function net::Router::txLoop  {"conf":"exact","count":1,"sites":[{"args":["this","i"],"file":"src/net/router.cpp","line":25}],"via":"thread (emplace)"}

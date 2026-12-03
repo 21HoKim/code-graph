@@ -1,0 +1,42 @@
+# examples/python/features/outside: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":22,"classes":1,"entities":9,"files":1,"functions":7,"relations":15,"resolvedCalls":7,"unresolvedCalls":15}
+
+[files] 1
+main.py python 55
+
+[entities] 9
+class main.Peer  in namespace main  {"def":{"endLine":20,"file":"main.py","line":14},"fields":[{"name":"sock"}],"lang":"python","name":"Peer","sub":"class"}
+function main.Peer.__init__  in class main.Peer  {"def":{"endLine":16,"file":"main.py","line":15},"lang":"python","name":"__init__","params":[{"name":"host"}],"rets":[],"sub":"ctor","uses":[{"lines":[16],"path":["sock"],"self":true,"write":true}]}
+function main.Peer.ask  in class main.Peer  {"def":{"endLine":20,"file":"main.py","line":18},"lang":"python","name":"ask","params":[{"name":"msg"}],"rets":[20],"sub":"method","uses":[{"lines":[19,20],"path":["sock"],"self":true}]}
+function main.fetch_items  in namespace main  {"def":{"endLine":24,"file":"main.py","line":23},"lang":"python","name":"fetch_items","params":[],"rets":[24],"sub":"function"}
+function main.handle  in namespace main  {"def":{"endLine":41,"file":"main.py","line":39},"lang":"python","name":"handle","params":[{"name":"conn"}],"rets":[],"sub":"function"}
+function main.main  in namespace main  {"def":{"endLine":50,"file":"main.py","line":44},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.save  in namespace main  {"def":{"endLine":29,"file":"main.py","line":27},"lang":"python","name":"save","params":[{"name":"items"},{"name":"path"}],"rets":[],"sub":"function"}
+function main.serve  in namespace main  {"def":{"endLine":36,"file":"main.py","line":32},"lang":"python","name":"serve","params":[{"name":"port"}],"rets":[],"sub":"function"}
+namespace main  {"def":{"endLine":55,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+
+[relations] 15
+call  function main.main  ->  function main.Peer.ask  {"conf":"likely","count":1,"sites":[{"args":["b\"hi\""],"file":"main.py","line":48}]}
+call  function main.main  ->  function main.fetch_items  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":49}]}
+call  function main.main  ->  function main.save  {"conf":"exact","count":1,"sites":[{"args":["fetch_items()","\"items.json\""],"file":"main.py","line":49}]}
+call  function main.main  ->  function main.serve  {"conf":"exact","count":1,"sites":[{"args":["8080"],"file":"main.py","line":50}]}
+call  function main.serve  ->  function main.handle  {"conf":"exact","count":1,"sites":[{"args":["conn"],"file":"main.py","line":36}]}
+call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":54}]}
+instantiate  function main.main  ->  class main.Peer  {"conf":"exact","count":1,"sites":[{"args":["args.peer"],"file":"main.py","line":48}]}
+net  function main.Peer.__init__  ->  outside 10.0.0.7:9000  {"conf":"exact","count":1,"sites":[{"args":["socket.create_connection"],"file":"main.py","line":16}],"via":"socket.create_connection"}
+net  function main.Peer.ask  ->  outside 10.0.0.7:9000  {"conf":"exact","count":1,"sites":[{"args":["sendall"],"file":"main.py","line":19}],"via":"sendall"}
+net  function main.fetch_items  ->  outside api.example.com:443  {"conf":"exact","count":1,"sites":[{"args":["requests.get"],"file":"main.py","line":24}],"via":"requests.get"}
+net  function main.handle  ->  outside *:8080  {"conf":"exact","count":1,"sites":[{"args":["sendall"],"file":"main.py","line":41}],"via":"sendall"}
+net  function main.save  ->  outside items.json  {"conf":"exact","count":2,"sites":[{"args":["open"],"file":"main.py","line":28},{"args":["json.dump"],"file":"main.py","line":29}],"via":"open"}
+net  outside *:8080  ->  function main.handle  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"main.py","line":40}],"via":"recv"}
+net  outside *:8080  ->  function main.serve  {"conf":"exact","count":2,"sites":[{"args":["socket.create_server"],"file":"main.py","line":33},{"args":["accept"],"file":"main.py","line":35}],"via":"socket.create_server"}
+net  outside 10.0.0.7:9000  ->  function main.Peer.ask  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"main.py","line":20}],"via":"recv"}
+
+[outside] 4
+*:8080  {"conf":"known","host":{"steps":[{"file":"main.py","kind":"literal","line":33,"text":"\"\""}],"value":""},"port":{"steps":[{"file":"main.py","kind":"param","line":50,"text":"port = 8080"}],"value":"8080"},"proto":"tcp","role":"server"}
+10.0.0.7:9000  {"conf":"likely","host":{"steps":[{"file":"main.py","kind":"param","line":48,"text":"host = args.peer"},{"file":"main.py","kind":"argv","line":48,"text":"--peer (default 10.0.0.7)"}],"value":"10.0.0.7"},"port":{"steps":[{"file":"main.py","kind":"expr","line":11,"text":"PORT = 9000"},{"file":"main.py","kind":"literal","line":11,"text":"9000"}],"value":"9000"},"proto":"tcp","role":"client"}
+api.example.com:443  {"conf":"likely","proto":"https","role":"client","url":{"steps":[{"file":"main.py","kind":"expr","line":10,"text":"API = os.environ.get(\"API_URL\", \"https://api.example.com\")"},{"file":"main.py","kind":"env","line":24,"text":"$API_URL (default https://api.example.com/items)"}],"value":"https://api.example.com/items"}}
+items.json  {"access":"w","conf":"known","path":{"steps":[{"file":"main.py","kind":"param","line":49,"text":"path = \"items.json\""}],"value":"items.json"},"role":"file"}

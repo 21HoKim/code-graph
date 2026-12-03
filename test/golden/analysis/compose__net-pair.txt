@@ -2,7 +2,7 @@
 # Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
 
 [stats]
-{"callSites":106,"classes":5,"entities":35,"files":7,"functions":29,"relations":34,"resolvedCalls":32,"unresolvedCalls":74}
+{"callSites":106,"classes":5,"entities":35,"files":7,"functions":29,"relations":39,"resolvedCalls":32,"unresolvedCalls":74}
 
 [files] 7
 src/config.cpp cpp 46
@@ -50,24 +50,24 @@ function net::splitAddr  in namespace net  {"decl":{"endLine":19,"file":"src/con
 function net::trim  in namespace net  {"def":{"endLine":11,"file":"src/config.cpp","line":7},"flags":["static"],"lang":"cpp","name":"trim","params":[{"name":"s","type":"const std::string&"}],"rets":[9,10],"returns":"std::string","sub":"function"}
 namespace net  {"lang":"cpp","name":"net","sub":"namespace"}
 
-[relations] 34
+[relations] 39
 call  function main  ->  function net::Config::get  {"conf":"likely","count":2,"sites":[{"args":["\"peer_addr\""],"file":"src/main.cpp","line":24},{"args":["\"local_ip\"","\"0.0.0.0\""],"file":"src/main.cpp","line":30}]}
 call  function main  ->  function net::Config::getInt  {"conf":"likely","count":2,"sites":[{"args":["\"rounds\"","3"],"file":"src/main.cpp","line":28},{"args":["\"listen_port\"","7000"],"file":"src/main.cpp","line":30}]}
 call  function main  ->  function net::Config::load  {"conf":"likely","count":1,"sites":[{"args":["conf"],"file":"src/main.cpp","line":17}]}
 call  function main  ->  function net::splitAddr  {"conf":"exact","count":1,"sites":[{"args":["cfg.get(\"peer_addr\")","host","port"],"file":"src/main.cpp","line":24}]}
-call  function net::Client::connectWithRetry  ->  function net::endpoint  {"conf":"exact","count":1,"sites":[{"args":["peerIp_","port_"],"file":"src/link.cpp","line":103}]}
+call  function net::Client::connectWithRetry  ->  function net::endpoint  {"conf":"exact","count":1,"sites":[{"args":["peerIp_","port_"],"file":"src/link.cpp","into":"a","line":103}]}
 call  function net::Client::readAcks  ->  function net::Link::readLine  {"conf":"likely","count":1,"sites":[{"args":["line"],"file":"src/link.cpp","line":131}]}
 call  function net::Client::readAcks  ->  function net::Message::body  {"conf":"likely","count":1,"sites":[{"file":"src/link.cpp","line":133}]}
 call  function net::Client::readAcks  ->  function net::Message::decode  {"conf":"exact","count":1,"sites":[{"args":["line","m"],"file":"src/link.cpp","line":133}]}
 call  function net::Client::readAcks  ->  function net::Message::verify  {"conf":"likely","count":1,"sites":[{"file":"src/link.cpp","line":133}]}
-call  function net::Client::run  ->  function net::Client::connectWithRetry  {"conf":"exact","count":1,"sites":[{"file":"src/link.cpp","line":112}]}
+call  function net::Client::run  ->  function net::Client::connectWithRetry  {"conf":"exact","count":1,"sites":[{"file":"src/link.cpp","into":"fd","line":112}]}
 call  function net::Client::run  ->  function net::Link::closeWrite  {"conf":"likely","count":1,"sites":[{"file":"src/link.cpp","line":123}]}
 call  function net::Client::run  ->  function net::Link::sendLine  {"conf":"likely","count":1,"sites":[{"args":["Message(i, \"key-request-\" + std…"],"file":"src/link.cpp","line":120}]}
-call  function net::Config::getInt  ->  function net::Config::get  {"conf":"exact","count":1,"sites":[{"args":["key"],"file":"src/config.cpp","line":33}]}
-call  function net::Config::load  ->  function net::trim  {"conf":"exact","count":3,"sites":[{"args":["line"],"file":"src/config.cpp","line":18},{"args":["line.substr(0, eq)"],"file":"src/config.cpp","line":22},{"args":["line.substr(eq + 1)"],"file":"src/config.cpp","line":22}]}
-call  function net::Message::Message  ->  function net::digest  {"conf":"exact","count":1,"sites":[{"args":["std::to_string(seq_) + ' ' + bo…"],"file":"src/proto.cpp","line":23}]}
+call  function net::Config::getInt  ->  function net::Config::get  {"conf":"exact","count":1,"sites":[{"args":["key"],"file":"src/config.cpp","into":"v","line":33}]}
+call  function net::Config::load  ->  function net::trim  {"conf":"exact","count":3,"sites":[{"args":["line"],"file":"src/config.cpp","into":"line","line":18},{"args":["line.substr(0, eq)"],"file":"src/config.cpp","line":22},{"args":["line.substr(eq + 1)"],"file":"src/config.cpp","into":"values_[trim(line.substr(0, eq)…","line":22}]}
+call  function net::Message::Message  ->  function net::digest  {"conf":"exact","count":1,"sites":[{"args":["std::to_string(seq_) + ' ' + bo…"],"file":"src/proto.cpp","into":"digest_","line":23}]}
 call  function net::Message::verify  ->  function net::digest  {"conf":"exact","count":1,"sites":[{"args":["std::to_string(seq_) + ' ' + bo…"],"file":"src/proto.cpp","line":37}]}
-call  function net::Server::run  ->  function net::endpoint  {"conf":"exact","count":1,"sites":[{"args":["ip_","port_"],"file":"src/link.cpp","line":68}]}
+call  function net::Server::run  ->  function net::endpoint  {"conf":"exact","count":1,"sites":[{"args":["ip_","port_"],"file":"src/link.cpp","into":"a","line":68}]}
 call  function net::Server::serve  ->  function net::Link::readLine  {"conf":"likely","count":1,"sites":[{"args":["line"],"file":"src/link.cpp","line":87}]}
 call  function net::Server::serve  ->  function net::Link::sendLine  {"conf":"likely","count":1,"sites":[{"args":["Message(m.seq(), \"ack\").encode()"],"file":"src/link.cpp","line":94}]}
 call  function net::Server::serve  ->  function net::Message::decode  {"conf":"exact","count":1,"sites":[{"args":["line","m"],"file":"src/link.cpp","line":89}]}
@@ -79,9 +79,19 @@ include  file src/link.cpp  ->  file src/proto.hpp  {"conf":"exact","count":1,"s
 include  file src/main.cpp  ->  file src/config.hpp  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":4}]}
 include  file src/main.cpp  ->  file src/link.hpp  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":5}]}
 include  file src/proto.cpp  ->  file src/proto.hpp  {"conf":"exact","count":1,"sites":[{"file":"src/proto.cpp","line":1}]}
-instantiate  function net::Client::run  ->  class net::Link  {"conf":"exact","count":1,"sites":[{"args":["fd"],"file":"src/link.cpp","line":117}]}
+instantiate  function net::Client::run  ->  class net::Link  {"conf":"exact","count":1,"sites":[{"args":["fd"],"file":"src/link.cpp","into":"link","line":117}]}
 instantiate  function net::Client::run  ->  class net::Message  {"conf":"likely","count":1,"sites":[{"args":["i","\"key-request-\" + std::to_string…"],"file":"src/link.cpp","line":120}]}
-instantiate  function net::Server::run  ->  class net::Link  {"conf":"exact","count":1,"sites":[{"args":["peer"],"file":"src/link.cpp","line":78}]}
+instantiate  function net::Server::run  ->  class net::Link  {"conf":"exact","count":1,"sites":[{"args":["peer"],"file":"src/link.cpp","into":"link","line":78}]}
 instantiate  function net::Server::serve  ->  class net::Message  {"conf":"likely","count":1,"sites":[{"args":["m.seq()","\"ack\""],"file":"src/link.cpp","line":94}]}
+net  function net::Client::connectWithRetry  ->  outside ?:?  {"conf":"exact","count":1,"sites":[{"args":["connect"],"file":"src/link.cpp","line":104}],"via":"connect"}
+net  function net::Link::sendLine  ->  outside ?:?  {"conf":"exact","count":1,"sites":[{"args":["send"],"file":"src/link.cpp","line":30}],"via":"send"}
+net  outside ../cfg/node-b.conf  ->  function net::Config::load  {"conf":"exact","count":2,"sites":[{"args":["std::ifstream"],"file":"src/config.cpp","line":14},{"args":["getline"],"file":"src/config.cpp","line":17}],"via":"std::ifstream"}
+net  outside ?:?  ->  function net::Link::readLine  {"conf":"exact","count":1,"sites":[{"args":["recv"],"file":"src/link.cpp","line":46}],"via":"recv"}
+net  outside ?:?  ->  function net::Server::run  {"conf":"exact","count":3,"sites":[{"args":["bind"],"file":"src/link.cpp","line":69},{"args":["listen"],"file":"src/link.cpp","line":69},{"args":["accept"],"file":"src/link.cpp","line":75}],"via":"bind"}
 spawn  function net::Client::run  ->  function net::Client::readAcks  {"conf":"exact","count":1,"sites":[{"args":["this","std::ref(link)"],"file":"src/link.cpp","line":118}],"via":"std::thread"}
 spawn  function net::Server::run  ->  function net::Server::serve  {"conf":"exact","count":1,"sites":[{"args":["this","std::ref(link)"],"file":"src/link.cpp","line":79}],"via":"std::thread"}
+
+[outside] 3
+../cfg/node-b.conf  {"access":"r","conf":"known","path":{"steps":[{"file":"src/main.cpp","kind":"param","line":17,"text":"path = conf"},{"file":"src/main.cpp","kind":"expr","line":12,"text":"conf = \"../cfg/node-b.conf\""},{"file":"src/main.cpp","kind":"literal","line":12,"text":"\"../cfg/node-b.conf\""}],"value":"../cfg/node-b.conf"},"role":"file"}
+?:?  {"conf":"unknown","host":{"steps":[{"file":"src/link.cpp","kind":"param","line":103,"text":"ip = peerIp_"},{"file":"src/link.cpp","kind":"member","line":98,"text":"peerIp_(peerIp)"}]},"port":{"steps":[{"file":"src/link.cpp","kind":"param","line":103,"text":"port = port_"},{"file":"src/link.cpp","kind":"member","line":98,"text":"port_(port)"}]},"proto":"tcp","role":"client"}
+?:?  {"conf":"unknown","host":{"steps":[{"file":"src/link.cpp","kind":"param","line":68,"text":"ip = ip_"},{"file":"src/link.cpp","kind":"member","line":62,"text":"ip_(ip)"}]},"port":{"steps":[{"file":"src/link.cpp","kind":"param","line":68,"text":"port = port_"},{"file":"src/link.cpp","kind":"member","line":62,"text":"port_(port)"}]},"proto":"tcp","role":"server"}

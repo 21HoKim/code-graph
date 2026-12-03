@@ -20,6 +20,14 @@ With CODE_GRAPH_LIVE=1 the trace also gets, every 200 ms, what runs right now
 (each thread's call stack, call counts, caller → callee counts), flushed at
 once, so a viewer can follow the program while it runs.
 
+Every call is also timed, in wall-clock and in CPU time (the time the tracer
+spends in its own callbacks taken out): the "prof" record at the end says, per
+function, its own and total time, its longest call and its CPU time — what the
+heat view shows. What a traced call costs outside the part the callbacks time
+of themselves is measured once at the end (an empty function called in a loop,
+traced and not, its events written and not) and written along, for the viewer
+to take out of every call.
+
 Output: JSON lines (schema code-graph-trace/1), see src/core/trace.ts.
 """
 import _thread
@@ -32,11 +40,27 @@ import threading
 import time
 
 _now = time.perf_counter_ns  # CLOCK_MONOTONIC on Linux, like the C/C++ runtime
+_cpu = getattr(time, "thread_time_ns", None)  # this thread's CPU time
 _T0 = _now()
 _WALL0 = time.time_ns()
 _MISSING = object()
 _SKIP_DIRS = {"site-packages", "dist-packages", ".venv", "venv", "env", "__pycache__", "node_modules", ".tox", ".git"}
 _PRIM = (int, float, str, bool, type(None))
+_CAL_N = 2000
+_NEVER = 1 << 62  # no call yet: the shortest call so far
+
+
+# -- calibration: a function doing nothing called in a loop (fids -2 and -3 while it runs); it takes an argument and
+#    returns it, as most functions do, so the events written for it are like theirs ----------------------------------
+def _cal_empty(x):
+    return x
+
+
+def _cal_loop(n):
+    f = _cal_empty
+    for i in range(n):
+        f(i)
+
 
 
 def _hostname():
@@ -93,6 +117,20 @@ class Tracer:
         self.stacks = {}
         self.calls = {}
         self.edges = {}
+        # profile: per fid [own time, total time / number / traced calls inside of its outermost calls (a recursion
+        # counts once), longest call and the traced calls inside it, CPU time, calls with their events written,
+        # shortest call];
+        # per caller → callee [calls, total time, traced calls inside, calls written]; per thread its open calls'
+        # [start, callees' time, tracer's time inside, probe time, caller, traced calls inside, written, CPU clock
+        # at the start, callees' CPU time] and its CPU time
+        self.prof = {}
+        self.pedges = {}
+        self.frames = {}
+        self.tcpu = {}
+        self.tover = {}  # per thread: time its callbacks took (summed when its outermost calls end)
+        self.cal_tables = ({}, {}, {}, {})  # the calibration's prof, calls, edges, pedges (see enter)
+        self._calw = False  # calibrating calls whose events are written (to a scratch list)
+        self._scratch = []
         self.done = False
         head = {"k": "h", "schema": "code-graph-trace/1", "lang": "python", "root": self.root[:-1] or "/", "clock": "ns",
                 "pid": os.getpid(), "ppid": os.getppid(), "python": sys.version.split()[0], "argv": sys.argv[1:], "mono": _T0, "wall": _WALL0}
@@ -280,33 +318,202 @@ class Tracer:
 
     # -- events -----------------------------------------------------------------
     def enter(self, code, frame, fid, args=True):
+        a = _now()
         t = self.th()
         st = self.stacks[t]
         caller = st[-1] if st else -1
         st.append(fid)
-        self.calls[fid] = self.calls.get(fid, 0) + 1
+        # the calibration's calls (negative fids) do the same work on tables of their own: same cost, same garbage
+        prof, calls, edges = (self.prof, self.calls, self.edges) if fid >= 0 else self.cal_tables[:3]
+        if fid not in prof:
+            prof[fid] = [0, 0, 0, 0, 0, 0, 0, 0, _NEVER]
+        calls[fid] = calls.get(fid, 0) + 1
         k = (caller, fid, t)
-        self.edges[k] = self.edges.get(k, 0) + 1
-        if self.n < self.max_events:
-            self.n += 1
-            a = self.args(frame, code) if (args and self.values and frame is not None) else None
-            self.write(["c", _now() - _T0, t, fid, a])
-        else:
-            self.dropped += 1
+        edges[k] = edges.get(k, 0) + 1
+        written = 0
+        if fid >= 0:
+            if self.n < self.max_events:
+                self.n += 1
+                written = 1
+                args_ = self.args(frame, code) if (args and self.values and frame is not None) else None
+                self.write(["c", a - _T0, t, fid, args_])
+            else:
+                self.dropped += 1
+        elif self._calw:
+            written = 1
+            self.scratch(["c", a - _T0, t, fid, self.args(frame, code) if (args and self.values and frame is not None) else None])
+        # made before the clocks are read: what allocating costs (the garbage collector) stays in this callback
+        fr = [0, 0, 0, 0, caller, 0, written, 0, 0]
+        self.frames.setdefault(t, []).append(fr)
+        # the call's own time starts now: this callback's time is the caller's to lose
+        b = _now()
+        fr[0] = b
+        fr[3] = b - a
+        if _cpu:
+            fr[7] = _cpu()
 
     def leave(self, fid, value=_MISSING, exc=None, line=0):
+        a = _now()
+        c = _cpu() if _cpu else 0  # read after the wall clock, as at the start: the two spans match
         t = self.th()
         st = self.stacks[t]
+        frames = self.frames.get(t)
+        f = None
         if st and st[-1] == fid:
             st.pop()
-        if self.n < self.max_events:
-            self.n += 1
-            if exc is not None:
-                self.write(["x", _now() - _T0, t, fid, type(exc).__name__, str(exc)[:200], line])
+            if frames:
+                f = frames.pop()
+        if fid >= 0:
+            if self.n < self.max_events:
+                self.n += 1
+                if exc is not None:
+                    self.write(["x", a - _T0, t, fid, type(exc).__name__, str(exc)[:200], line])
+                else:
+                    self.write(["r", a - _T0, t, fid, self.summ(value) if (self.values and value is not _MISSING) else None])
             else:
-                self.write(["r", _now() - _T0, t, fid, self.summ(value) if (self.values and value is not _MISSING) else None])
+                self.dropped += 1
+        elif self._calw:
+            self.scratch(["r", a - _T0, t, fid, self.summ(value) if (self.values and value is not _MISSING) else None])
+        if f is not None:
+            own, cown = self.account(t, fid, f, a, c, fid not in st)
+            if frames:
+                up = frames[-1]
+                up[1] += own
+                up[2] += f[2] + f[3] + (_now() - a)
+                up[5] += 1 + f[5]
+                up[8] += cown
+            else:
+                self.tover[t] = self.tover.get(t, 0) + f[2] + f[3] + (_now() - a)
+
+    def account(self, t, fid, f, end, cend, outermost):
+        """A call ends at `end` (CPU clock `cend`), or is still open when the trace ends: its time goes to the profile.
+        Its own time runs from the end of its enter callback to `end`, less the callbacks of its callees (which run on
+        the CPU: taken out of its CPU time too); its self time is less its callees' own time too."""
+        start, kids, ov, _pin, caller, inner, written, cstart, ckids = f
+        own = end - start - ov
+        if own < 0:
+            own = 0
+        cown = min(own, cend - cstart - ov) if cend else 0
+        if cown < 0:
+            cown = 0
+        prof, pedges = (self.prof, self.pedges) if fid >= 0 else (self.cal_tables[0], self.cal_tables[3])
+        p = prof.get(fid)
+        if p is None:
+            p = prof[fid] = [0, 0, 0, 0, 0, 0, 0, 0, _NEVER]
+        if own > kids:
+            p[0] += own - kids
+        if cown > ckids:
+            p[6] += cown - ckids
+            if fid >= 0:
+                self.tcpu[t] = self.tcpu.get(t, 0) + cown - ckids
+        p[7] += written
+        if outermost:
+            p[1] += own
+            p[2] += 1
+            p[3] += inner
+        if own > p[4]:
+            p[4] = own
+            p[5] = inner
+        if own < p[8]:
+            p[8] = own
+        e = pedges.get((caller, fid))
+        if e is None:
+            pedges[(caller, fid)] = [1, own, inner, written]
         else:
-            self.dropped += 1
+            e[0] += 1
+            e[1] += own
+            e[2] += inner
+            e[3] += written
+        return own, cown
+
+    def close_frames(self, end):
+        """Calls still running when the trace ends (a server stopped, a thread blocked for good) count up to `end`."""
+        me = self.threads.get(threading.get_ident())
+        idents = {t: ident for ident, t in self.threads.items()}
+        # another thread's CPU clock only while it runs: an ended thread's id points at freed memory. A thread leaves
+        # threading._active before it ends, and needs the GIL (held here) to do so.
+        alive = getattr(threading, "_active", {})
+        for t, frames in list(self.frames.items()):
+            st = self.stacks.get(t) or []
+            cend = 0
+            try:
+                if t == me and _cpu:
+                    cend = _cpu()
+                elif hasattr(time, "pthread_getcpuclockid") and t in idents and idents[t] in alive:
+                    cend = time.clock_gettime_ns(time.pthread_getcpuclockid(idents[t]))
+            except (OSError, ValueError, OverflowError):
+                cend = 0
+            for i in range(min(len(frames), len(st)) - 1, -1, -1):
+                f = frames[i]
+                # another thread's CPU time out of reach: its open calls count as waiting
+                own, cown = self.account(t, st[i], f, end, cend or f[7], st[i] not in st[:i])
+                if i > 0:
+                    up = frames[i - 1]
+                    up[1] += own
+                    up[2] += f[2] + f[3]
+                    up[5] += 1 + f[5]
+                    up[8] += cown
+                else:
+                    self.tover[t] = self.tover.get(t, 0) + f[2] + f[3]
+            del frames[:]
+
+    def scratch(self, obj):
+        """An event of the calibration, encoded and kept like a real one, then forgotten."""
+        line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        with self.lock:
+            self._scratch.append(line)
+
+    def calibrate(self):
+        """What a traced call costs beyond what the callbacks time of themselves (calling them, the interpreter's part,
+        and caches cooled by writing events): an empty function called in a loop through the installed hooks, its
+        events not written, then written. Returns per mode the own time of the empty calls and of the loop (best of
+        five after a warm-up, ns), or None; `calibrated` finishes it once the hooks are gone."""
+        E, L = _cal_empty.__code__, _cal_loop.__code__
+        t = self.th()
+        frames = self.frames.setdefault(t, [])
+        keep = list(frames[-1]) if frames else None  # the call this runs inside (exit in the middle of one)
+        tover = self.tover.get(t)  # nor are its callbacks the program's tracing
+        self.code_fid[E] = -2
+        self.code_fid[L] = -3
+        rounds = ([], [])
+        try:
+            # the modes take turns (the machine's moods hit both alike); the first turn only warms up
+            for r in range(6):
+                for written in (0, 1):
+                    self._calw = bool(written)
+                    self.cal_tables = ({}, {}, {}, {})
+                    self._scratch = []
+                    _cal_loop(_CAL_N)
+                    prof = self.cal_tables[0]
+                    if r and -2 in prof and -3 in prof:  # own time of the empty calls and of the loop (its total)
+                        rounds[written].append((prof[-2][1], prof[-3][1]))
+            modes = [(min(x[0] for x in rs), min(x[1] for x in rs)) if rs else (0, 0) for rs in rounds]
+        finally:
+            self._calw = False
+            self._scratch = []
+            if keep is not None and frames:
+                frames[-1][:] = keep
+            if tover is None:
+                self.tover.pop(t, None)
+            else:
+                self.tover[t] = tover
+        return modes if all(m[1] for m in modes) else None
+
+    def calibrated(self, traced):
+        """ns per call [inside the callee's own time, in all] for calls not written, then for calls written: the loop's
+        own time traced less its time untraced."""
+        plain = None
+        for r in range(6):
+            a = _now()
+            _cal_loop(_CAL_N)
+            d = _now() - a
+            if r and (plain is None or d < plain):
+                plain = d
+        out = []
+        for inside, whole in traced:
+            everything = max(0.0, (whole - plain) / _CAL_N)
+            out += [round(min(inside / _CAL_N, everything), 1), round(everything, 1)]
+        return out
 
     # -- sys.monitoring (3.12+) -------------------------------------------------
     def install_monitoring(self):
@@ -475,11 +682,32 @@ class Tracer:
     def finish(self, exit_code, stopped=None):
         if self.done:
             return
+        ended = _now()  # the run ends here: calibrating is not part of it
+        cal = None
+        if self.prof:
+            try:
+                cal = self.calibrate()
+            except Exception:
+                cal = None
         self.done = True
         self.uninstall()
+        if cal is not None:
+            try:
+                cal = self.calibrated(cal)
+            except Exception:
+                cal = None
+        self.close_frames(ended)
+        prof = {"k": "prof", "fns": [[f, self.calls.get(f, 0)] + p[:8] + [p[8] if p[8] != _NEVER else -1]
+                                     for f, p in self.prof.items() if f >= 0],
+                "edges": [[a, b] + e for (a, b), e in self.pedges.items() if b >= 0],
+                "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] for t in self.stacks],
+                "cpu": _cpu is not None, "every": 0}
+        if cal is not None:
+            prof["cal"] = cal
+        self.write(prof)
         self.write({"k": "agg", "calls": [[f, n] for f, n in self.calls.items()],
                     "edges": [[a, b, t, n] for (a, b, t), n in self.edges.items()]})
-        end = {"k": "end", "t": _now() - _T0, "exit": exit_code, "events": self.n, "dropped": self.dropped}
+        end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": self.n, "dropped": self.dropped}
         if stopped:
             end["stopped"] = stopped
         self.write(end)

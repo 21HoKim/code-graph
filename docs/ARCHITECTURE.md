@@ -20,19 +20,23 @@
 | file | role |
 | --- | --- |
 | `pool.ts`, `parseWorker.ts` | file parsing on worker threads |
-| `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names |
+| `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses |
 | `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler |
+| `outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analyze.ts` | file walk, `compile_commands.json`, cache by modification time |
 | `verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
-| `instrument.ts` | copies of C/C++ sources with one probe per function body |
+| `changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
+| `impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
+| `instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
 | `buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; libraries behind undefined symbols |
 | `runner.ts` | build (C/C++) or start (Python) of the program with a tracer, result collection |
 | `compose.ts` | Run & Trace with Docker Compose: services to trace, override file, trace collection |
 | `dockerfile.ts` | where a Dockerfile copies and builds workspace files; the traced Dockerfile |
 | `shims.ts`, `mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
-| `trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects); process merge |
+| `trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out); process merge |
+| `heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `model.ts` | shared types |
 
 **Runtime** (`runtime/`)
@@ -45,14 +49,15 @@
 
 | file | role |
 | --- | --- |
-| `projection.ts` | containment tree (files or symbols) + level → visible blocks and merged wires |
+| `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires |
 | `layout.ts` | ELK layered layout in a web worker |
-| `overlay.ts` | problems → red / orange / grey blocks and cut wires |
+| `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |
 | `traceview.ts` | trace → what ran in the current view, time queries, data trails |
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
 | `procbar.ts` | container cards (live and replay), shown containers |
 | `render.ts` | SVG zones, blocks, wires, labels and live glows |
+| `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
 | `transition.ts` | open / close / level change without a jump: blocks sliding and resizing from their old boxes (FLIP) |
 | `flow.ts` | canvas layer: moving charges, replay pulses |
 | `viewport.ts` | pan, zoom, pinch, tap |
@@ -64,7 +69,7 @@
 **Opening the view**
 
 1. `host/service.ts`: source file list, parsing on worker threads (`extract/`)
-2. `link.ts`: names resolved across files → `CodeGraph`, posted to the webview by the panel
+2. `link.ts`: names resolved across files, endpoints outside the program (`outside.ts`) → `CodeGraph`, posted to the webview by the panel
 3. Compile check (`verify.ts`) in the background → diagnostics posted; impact computed in the webview (`health.ts`), repaint
 4. Run & Trace (`host/run.ts` → `runner.ts`) → `RunTrace` posted, replayed by the webview on the same graph
 
@@ -78,7 +83,8 @@
 - `RawCall`
   - Call *form*: `plain`, `qualified`, `member`, `super`, `new`
   - Receiver path; receiver type when locally inferable (parameters, `auto x = new T`, `T x(…)`, `make_unique<T>`, `x = Foo()`, `with Foo() as x`, `for (auto& x : container)`)
-  - Argument texts
+  - Argument texts (Python keywords as `name=value`, unpacked ones as `*xs` / `**kw`)
+  - `into`: where the value goes in the caller — the variable or member it is stored in (`n`, `cfg.port`, `self.sock`), or `return` when handed straight back (`intoOf` in `extract/common.ts`, given each language's declarations, assignments and the wrappers a value passes through: parentheses, `await`, casts)
   - *Spawn* flag (a function reference handed to a thread/task API) or *instantiation* flag
 - `MemberUse` per function (`uses`)
   - Member chains read or written by the body (`cfg.link.peer.port`, `p->len = 0`, `this->x`, a bare member name in a method, `self.x`)
@@ -94,7 +100,7 @@
   - `io::post` after `namespace io = boost::asio;` → `boost::asio::post`
   - `Worker` after `using Worker = std::thread;` → `std::thread`
 - Library names: full names looked up in **one table**, `CPP_LIBRARY`
-  - Thread types, task functions, C thread functions with the argument position of the function, `make_unique` & co., `bind`, wrapper and container types
+  - Thread types, task functions, C thread functions with the argument position of the function, `make_unique` & co., `bind`, wrapper and container types, functions whose call is a value (`std::ref`, `std::move` …)
   - New library API: a new row in that table
 - A name declared by the file itself: the file's own, not the library's
 - Bare `thread` / `async` the file never brings in: recorded with `assumed`
@@ -105,7 +111,10 @@
 - `using ns::f;`, `using namespace` inside a function: carried with the call as `usingNames`, tried by the linker right after the class's own methods
 
 **Forms read as C++ reads them**
-- `std::thread t(worker);`, `Router r(cfg);`: function declarations in the grammar, variables built from `worker` / `cfg` inside a function (other types: only when every argument is a variable in reach)
+- `T t(a, f(b));` inside a function (`std::thread t(worker, std::ref(items));`, `Router r(cfg, make_port(port));`): a function declaration in the grammar, which cannot look names up. C++ makes it a variable when one item cannot be a parameter declaration; the extractor applies that rule with the names it knows (`ctorArgs` in `cpp.ts`)
+  - Every item reads as an expression: a name, or a call of one (`ref(items)`); a named parameter (`int n`), `const`, `*`, `&` make it a real declaration
+  - A thread type is enough; any other type needs one item that is a value: a variable in reach, a function of the file, a library function whose call is a value, or a call with such an argument
+  - Calls among the items (`make_port(port)`) are calls of the function
 - `T t{…}`: a construction too
 - Thread members started in a constructor's initializer list: confirmed by the member's declared type
 - Default member initializer (`std::thread tx_{&Pool::txLoop, this};`): recorded for the class, run by its constructors
@@ -200,11 +209,19 @@
     - Wires: faded in at the end
     - No animation under `prefers-reduced-motion`
   - Invisible wide twin per wire for hovering
+  - Wires pass under blocks: the wire layers clipped (even-odd) to the picture with a hole per block and per container title (`coverBoxes`), so a block made see-through by a run or a selection does not show the wires behind it; the outer rectangle is bounded by the picture (one millions of units wide loses the holes in Chromium)
   - Zoomed-out views: secondary text dropped (level of detail)
+- **Pins** (`pins.ts`): a function block opened like a blueprint node, at the user's request (`UIState.pins`)
+  - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
+  - `bindArgs`: arguments bound to the callee's parameters by position, Python keywords by name; nothing after an unpacked argument
+  - `pinGeometry`: the block's size and where each pin sits, given to the layout
+  - Layout: ELK ports with fixed positions (`elk.portConstraints: FIXED_POS`) — calls come in at the title, each wire leaves from the row of its first call; drawn as elbows from the same points in the compact layout
+  - Replay: the arguments of the function's last call begun at that moment, the value returned once it has (`TraceModel.lastCallOf`)
 - Flow layer: one `<canvas>` above the SVG (pointer-events: none)
   - Each wire sampled into a polyline with cumulative lengths
   - Particles: pre-rendered radial-gradient sprites, `drawImage` in additive mode
   - Global particle budget scaling the spacing, off-screen wires culled, loop stopped while the document is hidden
+  - Charges erased over the same boxes after each frame (`destination-out`): they go under blocks like their wires
   - `FlowLayer.pulse(edgeId, colour)`: single charges — the hook for trace replay
 
 ## 5. Problems: compile check and impact
@@ -234,7 +251,27 @@
   - **cut** wires: into a broken block; **dead** wires: no current
 - `overlay.ts`: lift to the projection — only the broken block itself red, counts on containers
 
-## 6. Run & Trace
+## 6. Change impact
+
+- `changes.ts` (host, CLI): what changed against a git version
+  - Changed files: `git diff --name-status -M --relative <base>` plus untracked files; only C, C++ and Python sources of the analysis
+  - Base: `HEAD`, any commit / branch / tag, or `git merge-base HEAD <branch>` (what a branch changes, as its pull request would show)
+  - Base version of each changed file (`git show <base>:./<path>`) parsed (`ParseJob.text`) and linked with today's other files (`AnalysisSession.linkWith`) → the base graph
+  - Entities of the changed files compared by id (Python ids and file-local C/C++ names follow renamed files)
+    - Only today: `added` · only before, nowhere today: `removed`, with its users in the base graph still in the workspace (`callers`)
+    - Parameters (types; Python: names too) or return type different: `signature`, before and after
+    - Definition's code different: `body` — comments, whitespace, a Python docstring and string-free layout ignored (`normalize`), string literals and Python indentation kept
+    - Classes: members; Python modules and C/C++ files: the code outside their functions and classes (`f:<path>` for C/C++)
+  - Multi-root workspaces: each folder in its own work tree, paths with the folder prefix
+- `impact.ts` (view, CLI): how far a change set reaches, breadth-first over the dependency relations (call, spawn, instantiate, inherit, include, import), the nearest and most severe cause winning
+  - **cut**: unchanged users of a removed entity (from the base graph) and unchanged callers of a new signature (their wire cut); overrides of a removed or re-signed method
+  - **risk**: above a cut block · **behavior**: above changed code
+  - A caller changed with its callee: taken as adapted
+  - Entry points (`entry`, `threadEntry`) among the changed and reached
+  - `whatIfRemoved`: one block (a class with its methods) as removed, its users from today's graph — no git
+- Host: `CircuitPanel.showChanges` (base picked once, recomputed after every analysis), view: `buildImpactOverlay` instead of the problems overlay while on
+
+## 7. Run & Trace
 
 **Trace format** (`code-graph-trace/1`, JSON lines, written by both runtimes)
 
@@ -246,6 +283,7 @@
 ["x",130002,3,9,"SIGSEGV","segmentation fault …",0]                  // exception / crash in fid
 {"k":"stack","th":3,"fids":[0,4,9]}                                   // every thread's stack at a crash
 {"k":"agg","calls":[[7,99],…]}                                        // complete counts past the event cap
+{"k":"prof","fns":[[7,99,…]],"edges":[…],"threads":[…],"cpu":true,"cal":[33,66]} // time per function (§ 8)
 ```
 
 - Values: `[kind, repr, identity?, size?]`, kinds `i d b s n c o` (int, float, bool, string, null, container with size, object/pointer)
@@ -268,11 +306,22 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 ```
 
 - C: `__attribute__((cleanup))` for the exit event; headers included by C files keep the C form
+- The function's own `return e;` statements replaced on their lines (`returnEdits`), so the value is recorded on its way out:
+
+```cpp
+CGT_RETURN(0, (a + b));      // binds the value, cgt::ret, returns it as it was (a reference stays one)
+CGT_RETURN_NAME(0, result);  // `return x;`: records x, then `return x;` as written (still moved or elided)
+do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);  // C, the declared type
+```
+
+  - Left as written: no value (`void`, constructors), return types not spelled out (`auto`, `decltype(auto)`, a template parameter: the value may be `void`), `return {…};`, a preprocessor line inside the value; in C, types without a summary (structs by value)
+  - Lambdas and local classes inside keep their own returns (`ownReturnNodes`, shared with the extractors)
 - Skipped: constexpr functions, coroutines, function-try-blocks
 - `cg_trace.h` force-included (`-include`), no added `#include`
-- `cgt::arg`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address
+- `cgt::arg` / `cgt::ret`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address, other objects by value as `{…}`; one classification for both, written to an argument or to the return value
 - Runtime (`cg_trace.c`)
   - Buffer and shadow stack per thread
+  - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
   - Whole lines appended to the trace under one mutex (a full buffer keeps the line being written)
   - On `SIGSEGV`/`SIGABRT`/…: every thread's stack written before re-raising
 - `cg_trace_cxx.cpp`: type and `what()` of an uncaught exception
@@ -391,19 +440,84 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 - `augmentGraph`: relations for calls and thread starts only the run revealed (`via: 'runtime'`: a callback, a thread started through a function pointer)
 - `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
-- Replay: program time advanced by `duration / 15 s × speed` per frame, `FlowLayer.pulse` along the projected wire of each call
+- Replay cards (`replaycards.ts`): per container its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
+- Swimlane axis (`axis.ts`): drawn last at the lanes' scroll offset, over the lanes, shared by the replay timeline and the live lanes
+- What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Renderer.blink`, a CSS animation, not restarted while running); selection dimming last in `style.css`, so it wins over every wire state
+- Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call
 
-## 7. Adding a language
+## 8. Heat (time per function)
+
+**Measured by the runtimes**, for every call past the event cap too
+- Per open call: when its own time began (after its probe), its callees' own time, the probes' time inside it, the traced calls inside it
+- Own time = end − start − probes inside; self = own − callees' own; total: outermost calls only (a recursion counts once)
+- Per function: calls, self, total, longest and shortest call; per caller → callee: calls, time; per thread: the probes' time
+- C/C++: argument probes (`cgt_arg_*`) counted as probe time; CPU time sampled every 5 ms per thread (`pthread_getcpuclockid`, Linux) and given to the function on top of its shadow stack, skipped while the thread is inside a probe
+- Python: CPU time per call (`time.thread_time_ns`, read right after the wall clock on both sides → matching spans)
+- Calls still open at the end (a stopped server, a blocked thread; C: also a thread ending in one): closed at the end time
+- Calibration, once, after the run's end time is taken
+  - An empty function in a loop, with probes and without: its calls' own time = what probes add inside a callee, the loop's own time less the plain loop's = what they add in all
+  - Python: also with events written (to a scratch list): encoding events cools caches; the calibration's calls do the same work on tables of their own
+  - Best of several rounds; its own probes and CPU time left out of the run
+
+**Taken out in the viewer** (`readProfile` in `trace.ts`)
+- A function loses `in` per call and `all − in` per call it made; a total loses `in` and then `all` per traced call inside; Python's written calls with their own pair
+- A call shorter than the calibration's: the machine ran slower while calibrating → the calibration scaled down (to half at most)
+- CPU time loses as much as self time, never more than self time
+- Per thread: its probes' time plus the calibrated cost of its calls → the run's length without the tracer (its longest thread)
+
+**Model** (`heat.ts`)
+- `self`, `total`, `cpu` per function, `wait = self − cpu`; shares of the run without the tracer
+- Levels: fixed shares (`HEAT_LEVELS` 1%, 3%, 10%, 25%, 50%), not relative to the hottest function
+- `hotPaths`: from each thread start, the callee taking the most time while it outweighs the function's own time
+- No profile (older traces): self and total from the recorded spans, marked not exact
+
+**On the circuit** (`buildHeatOverlay`)
+- Blocks and containers: the self or CPU time of their functions; total: the calls coming in from outside (calls between their own functions would count twice), then wires carry their calls' time
+- Mostly waiting (CPU under half of self): drawn cool; CPU / waiting bar along a hot block's top edge
+
+## 9. Outside (what a program talks to)
+
+**Found per file** (`extract/net-cpp.ts`, `extract/net-python.ts`)
+- A second walk of the syntax tree the extractor parsed, looking only at calls by the APIs' names: the rest of the extraction untouched
+- APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FILE_OPEN`, `HANDLE_IO`, `ASIO_FN`, `HANDLE_METHOD`, `FN_API`, `METHOD_API`)
+  - C/C++ socket calls checked by argument count: a program's own `connect(x)` is not one, nor `std::bind(f, a, b)`
+  - Python calls through the file's imports and aliases; methods only on a known socket, session, app or file
+  - C++: locals by their declared type (`tcp::socket s(io)`, `tcp::acceptor a(io, tcp::endpoint(tcp::v4(), port))`, `std::ifstream in(path)`), also when the grammar reads the line as a function declaration (`T x(a, f(b))`, `ctorItems`); Asio's distinctive methods (`async_read_some`, `send_to` …) make their object a socket, the generic ones (`connect`, `read`, `open` …) count on an object known to be one
+- `RawBoundary` per call
+  - Role: `socket`, `connect`, `listen`, `accept`, `send`, `recv`, `request`, `route`, `address`, `adopt` (a member set from a parameter), `open` (a file, with its `path` and `mode`), `read` / `write` (through a handle that may be a file or a socket)
+  - The socket it acts on and the one it makes (`SockRef`: a parameter, a local, a member path, a file variable), the protocol when the call tells it
+  - Host, port or URL as an `AddrExpr`: the value when written; otherwise what decides it — an environment variable and its default, `argv[i]`, an option (`argparse`) and its default, a configuration key and its default, a parameter, a member, a constant's name — followed back through the function's own assignments (`via`)
+- `RawConstant`: file-level constants (`#define`, `const`, module assignments), looked up by name across files
+- `RawPass`: arguments whose origin the function tells (an address handed on may end in a `connect` elsewhere)
+
+**Resolved across files** (`outside.ts`, called by `link.ts` once the calls are linked)
+- Sockets and files by identity (`P|fn|i` a parameter, `L|fn|name` a local, `M|class|member`, `G|file|name`), flowing through call and thread arguments, members set from parameters and the constructors reached by `instantiate`
+  - Also by type: parameters and members whose declared type is a socket or a file (`handleType`: `cppHandleType`, `pyHandleType` in the scanners)
+- An accepted connection: the listening socket's endpoint (an acceptor without an address: one decided at run time, shared with what it accepts)
+- A connect without an address of its own: the one a function it calls makes, or one a caller up to three calls away resolved (Asio's `resolve` in `main`, the endpoints handed down), or another method of its class
+- A read or a write: to the endpoints its handle is tied to; on a socket tied to none, one decided at run time; nothing otherwise (a standard stream)
+- Addresses: a parameter followed to the calls giving it, a member to the constructor calls setting it; every step kept (`AddrStep`) for the details panel
+- `Endpoint` per role, protocol and address, or per socket when nothing tells the address; a file per path (or per handle); `conf`: `known` (all written), `likely` (a default an environment variable, an argument or a configuration key may change), `unknown`; a file's `access`: read, written or both
+- Wires: `net` relations function → endpoint (connect, send, request, write) and endpoint → function (listen, accept, recv, read, routes, handlers), one per pair, its sites naming the APIs
+- `CodeGraph.outside` → in the view, the container `net:outside` with one child per endpoint (`projection.ts`)
+  - Laid out last (ELK `layerConstraint`); wires coming in from it handed to ELK the other way round, so they run straight across instead of around the circuit, and drawn back in their own direction (`layout.ts`)
+
+## 10. Adding a language
 
 1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
 2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports
 3. The language's scoping and import rules in `link.ts` (or reuse of the C++ or Python path)
-4. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
+4. `extract/net-<lang>.ts`: the language's socket, HTTP, server and file APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), its handle types (`HandleType`), cases in `test/outside.test.ts`
+5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
 
 - Rules shared by every extractor (same behaviour in every language)
   - A call anywhere in a function body, a `return` included: a call of that function
     - `return g();`, `return ok ? g() : h();`, `return a().b();`, the language's own forms (`return await g()`, `yield from g()`, `co_return g();`)
     - Calls inside a lambda: counted for the function writing the lambda
+  - Where a call's value goes (`into`): the same in every language — a declaration or an assignment storing it (a member or an unpacking target included), `return` when it is handed straight back, nothing when it is used inside an expression
+    - `intoOf` given the language's node types (`IntoRules`)
+    - A block for the new language in the test *where the value of a call goes (every language)* in `test/analyzer.test.ts`
+  - Named arguments (Python keywords): bound by name in `bindArgs` (`pins.ts`)
   - A function's `rets`: its own only
     - `ownReturns` given the language's return statements and the nodes starting another function (lambdas, nested functions, local classes)
     - No `return`: `[]`

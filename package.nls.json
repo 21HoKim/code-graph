@@ -16,6 +16,7 @@
   "cfg.maxFiles": "Maximum number of source files to analyze.",
   "cfg.includePaths": "Extra include directories (workspace-relative) for `#include` resolution. `compile_commands.json` is read automatically.",
   "cfg.workers": "Parser worker threads. `0` = automatic (CPU cores − 1, max 4).",
+  "cmd.changeImpact": "Change Impact",
   "cmd.verify": "Verify (compile check)",
   "cmd.runTrace": "Run & Trace",
   "cmd.loadTrace": "Load Trace File…",

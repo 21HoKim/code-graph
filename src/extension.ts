@@ -33,6 +33,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const p = CircuitPanel.show(ctx, svc);
       await p.verify();
     }),
+    vscode.commands.registerCommand('codeGraph.changeImpact', async () => {
+      const p = CircuitPanel.show(ctx, svc);
+      await p.showChanges(true);
+    }),
     vscode.commands.registerCommand('codeGraph.runTrace', () => runTraceCommand(ctx, svc)),
     vscode.commands.registerCommand('codeGraph.runCompose', () => runComposeCommand(ctx, svc)),
     vscode.commands.registerCommand('codeGraph.createConfig', () => createConfigCommand(svc)),

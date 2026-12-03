@@ -5,7 +5,8 @@
 import ELK from 'elkjs/lib/elk-api.js';
 import './style.css';
 import { attachDiagnostics, computeHealth, impactPath, type Health } from '../core/health';
-import type { CodeGraph, Confidence, Diagnostic, Entity, Relation, RelationKind } from '../core/model';
+import { computeImpact, impactChain, impactCounts, whatIfRemoved, type ChangeSet, type Impact, type ImpactLevel } from '../core/impact';
+import type { CodeGraph, Confidence, Diagnostic, Endpoint, Entity, Relation, RelationKind } from '../core/model';
 import type { CodeAsk, CodeSnip, DiagSet, HostMessage, VerifyInfo, ViewSettings, WebviewMessage } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode, type FlowPalette } from './flow';
 import { setLang, t } from './i18n';
@@ -14,6 +15,7 @@ import {
   ALL_KINDS,
   CONF_RANK,
   LEVELS,
+  OUTSIDE,
   ancestorsOf,
   availableLevels,
   buildTree,
@@ -29,15 +31,18 @@ import {
   type ViewKind,
   type ViewTree,
 } from './projection';
-import { buildOverlay, type Overlay } from './overlay';
-import { Renderer, esc } from './render';
-import { Timeline } from './timeline';
+import { buildHeatOverlay, buildImpactOverlay, buildOverlay, type HeatOverlay, type Overlay } from './overlay';
+import { Renderer, coverBoxes, esc, pctText, type PinnedBlock, type PinValues } from './render';
+import { blockPins, pinGeometry, type PinLookup } from './pins';
+import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
+import { ReplayCards } from './replaycards';
 import { RuntimeMap, TraceModel, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
 import type { LiveUpdate } from '../core/live';
 import type { Peek } from '../core/peek';
 import type { RunTrace } from '../core/trace';
+import { HEAT_LEVELS, buildHeat, calleesOf, callersOf, heatValue, hotPaths, ranking, waitOf, type FnHeat, type HeatMetric, type HeatModel } from '../core/heat';
 import { MemberIndex } from './members';
 import { TypeIndex, typeUsages } from './usage';
 import { Viewport } from './viewport';
@@ -109,6 +114,13 @@ interface UIState {
   health: boolean;
   /** The legend is folded to its title. */
   legendFolded?: boolean;
+  /** Wires to the outside were offered once (a state saved before them gets them switched on). */
+  netSeen?: boolean;
+  /** Function blocks drawn with their pins (entity ids). */
+  pins?: string[];
+  /** With a run: blocks glow by their share of its time, measured as `heatMetric`. */
+  heat?: boolean;
+  heatMetric?: HeatMetric;
 }
 
 const DEFAULT_STATE: UIState = {
@@ -128,8 +140,24 @@ const DEFAULT_STATE: UIState = {
 
 /** Threads listed in the legend; the rest are counted ("+3 more"). */
 const LEGEND_THREADS = 8;
+/** A container card's calls per second: over this much of the run. */
+const RATE_WINDOW_MS = 1000;
 
-const KIND_ICON: Record<RelationKind, string> = { call: '→', spawn: '⚡', instantiate: '✚', inherit: '△', include: '#', import: '⇣' };
+const KIND_ICON: Record<RelationKind, string> = { call: '→', spawn: '⚡', instantiate: '✚', inherit: '△', include: '#', import: '⇣', net: '⇄' };
+
+/** How sure an endpoint's address (a file's path) is, as the panel says it. */
+const CONF_TEXT = { known: 'confKnown', likely: 'confLikely', unknown: 'confUnknown' } as const;
+const CONF_PATH = { known: 'confKnownPath', likely: 'confLikely', unknown: 'confUnknownPath' } as const;
+
+/** What the program does with an endpoint: connects there, serves there, reads or writes the file. */
+function epRoleText(ep: Endpoint): string {
+  if (ep.role === 'file') return t(ep.access === 'w' ? 'epFileW' : ep.access === 'rw' ? 'epFileRW' : 'epFileR');
+  return t(ep.role === 'server' ? 'epServer' : 'epClient');
+}
+
+function epConfText(ep: Endpoint): string {
+  return t((ep.role === 'file' ? CONF_PATH : CONF_TEXT)[ep.conf]);
+}
 
 /** Thread of every recorded call. */
 function s_th(tr: RunTrace): number[] {
@@ -232,6 +260,7 @@ function readPalette(): FlowPalette {
     include: v('--cc-include', '#7d8a9c'),
     ret: v('--cc-ret', '#ffb347'),
     broken: v('--cc-broken', '#ff4d5e'),
+    net: v('--cc-net', '#7ee0a6'),
   };
 }
 
@@ -263,15 +292,35 @@ class App {
   private fileCounts = new Map<string, number>();
   private fitPending = true;
   private selectedEdge: string | null = null;
+  /**
+   * What the selected block or wire lights up: `own` the block and what it contains (nothing for a wire), `nodes`
+   * every lit block, `edges` every lit wire. While something is selected, a live run and a replay show its activity
+   * only, and the thread or container choice no longer changes what is lit.
+   */
+  private lit: { own: Set<string>; nodes: Set<string>; edges: Set<string> } | null = null;
   private dir: FlowDir = 'RIGHT';
   private diagSets = new Map<DiagSet, { diags: Diagnostic[]; info?: VerifyInfo }>();
   private health?: Health;
   private overlay?: Overlay;
+  /** Change impact: what changed (against a git version, or "what if this were removed") and what it reaches. */
+  private changes?: ChangeSet;
+  private impact?: Impact;
+  /** The block of a what-if, made again on every new graph. */
+  private whatIfId?: string;
   private task?: { task: string; state: string; message?: string; done?: number; total?: number };
   /** Graph as analysed; `graph` adds the calls only a run revealed. */
   private staticGraph?: CodeGraph;
   private trace?: TraceModel;
   private rtmap?: RuntimeMap;
+  /** Where the run's time went (per function), and on the circuit now. */
+  private heat?: HeatModel;
+  private heatOverlay?: HeatOverlay;
+  /** Blocks of the current projection drawn with their pins. */
+  private pinned = new Map<string, PinnedBlock>();
+  /** Constructors by class id, for the arguments of objects made. */
+  private ctors = new Map<string, Entity[]>();
+  /** Replay: the trace's function index of each entity. */
+  private fnOfEntity = new Map<string, number>();
   private timeline?: Timeline;
   private traceNotes: string[] = [];
   /** This view shows one process (container) of a trace of several. */
@@ -286,6 +335,9 @@ class App {
   private live: { node: string; text: string; color: string; born: number; up?: boolean }[] = [];
   private follow: string | null = null;
   private soloThread: number | null = null;
+  /** Replay of several containers: their cards at the playhead (`cardsAt`: when they were last drawn). */
+  private replayCards?: ReplayCards;
+  private cardsAt = 0;
   /** Containers chosen in the container cards (empty: all), kept from the live view into its replay. */
   private procSel = new Set<string>();
   /** Threads of the chosen containers in what is shown now (null: every thread). */
@@ -297,6 +349,8 @@ class App {
   private liveSoloPath = new Set<string>();
   private lastLive?: LiveUpdate;
   private liveSpark = new Map<string, number[]>();
+  /** Per container: elapsed time and calls of the updates within the last second (its calls per second). */
+  private liveRate = new Map<string, { t: number; calls: number }[]>();
   /** Live, with a container or thread chosen: what it lit so far, kept lit while the rest is dimmed. */
   private liveLit = { nodes: new Set<string>(), edges: new Set<string>() };
   /** Hover previews of source lines from the host, by `file:line:count`; the one the tooltip waits for. */
@@ -338,6 +392,10 @@ class App {
   constructor() {
     const saved = api.getState() as Partial<UIState> | undefined;
     this.state = { ...DEFAULT_STATE, ...(saved ?? {}) };
+    if (!this.state.netSeen) {
+      if (!this.state.kinds.includes('net')) this.state.kinds = [...this.state.kinds, 'net'];
+      this.state.netSeen = true;
+    }
     setLang(document.body.dataset.lang ?? navigator.language);
     this.measure = makeMeasure();
     this.elk = createElk();
@@ -420,6 +478,12 @@ class App {
       case 'showProblems':
         this.showProblems();
         break;
+      case 'changes':
+        // nothing from the host while the view shows a what-if of its own (its error aside)
+        if (!m.changes && !m.error && this.whatIfId) break;
+        this.whatIfId = undefined;
+        this.setChanges(m.changes, m.error);
+        break;
       case 'replay':
         this.followReplay(m.t, m.playing, m.speed);
         break;
@@ -471,6 +535,13 @@ class App {
     setLang(settings.lang);
     this.flow.maxParticles = settings.maxParticles;
     this.entities = new Map(g.entities.map((e) => [e.id, e]));
+    this.ctors.clear();
+    for (const e of g.entities) {
+      if (e.kind !== 'function' || e.sub !== 'ctor' || !e.parent) continue;
+      const list = this.ctors.get(e.parent);
+      if (list) list.push(e);
+      else this.ctors.set(e.parent, [e]);
+    }
     if (g.compile && !this.diagSets.has('compile')) this.diagSets.set('compile', { diags: g.compile.diagnostics, info: g.compile.info });
     this.empty.hidden = g.files.length > 0;
     if (!g.files.length) this.empty.innerHTML = `<div>${esc(t('empty'))}</div>`;
@@ -482,6 +553,8 @@ class App {
     }
     this.rebuildTree();
     this.recomputeHealth();
+    this.recomputeImpact();
+    this.buildLegend(); // wires to the outside come and go with the code
     if (!this.state.levelChosen && (first || reason === 'initial')) {
       this.state.level = settings.defaultLevel === 'auto' ? pickLevel(this.tree!, this.blockBudget()) : settings.defaultLevel;
     }
@@ -494,6 +567,8 @@ class App {
     if (!this.graph) return;
     if (this.state.mode === 'symbols' && !hasSymbolsMode(this.graph)) this.state.mode = 'files';
     this.tree = buildTree(this.graph, this.state.mode, { pairSources: this.settings?.headerWrapsSource !== false });
+    const out = this.tree.nodes.get(OUTSIDE);
+    if (out) out.label = t('outside');
     this.fileCounts.clear();
   }
 
@@ -508,6 +583,8 @@ class App {
 
   private counts = (n: PNode): string => {
     const tn = n.t;
+    if (tn.endpoint) return `${epRoleText(tn.endpoint)}${tn.endpoint.proto ? ' · ' + tn.endpoint.proto.toUpperCase() : ''}`;
+    if (tn.outside) return t('endpointsN', { n: tn.children.length });
     switch (tn.kind) {
       case 'dir':
         return `${t('filesN', { n: this.fileCount(tn) })} · ${t('fns', { n: tn.fnCount })}`;
@@ -567,9 +644,11 @@ class App {
     }, 160);
     let layout: LayoutResult;
     const dir = this.direction();
+    const pinned = this.pinsOf(proj);
     try {
       const routing = (window as unknown as { CODE_GRAPH_ROUTING?: 'auto' | 'full' | 'fast' }).CODE_GRAPH_ROUTING ?? 'auto';
-      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, routing);
+      const geo = new Map([...pinned].map(([id, pb]) => [id, pb.geo]));
+      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, routing, geo);
     } catch (err) {
       clearTimeout(busyTimer);
       this.busy.hidden = true;
@@ -583,6 +662,7 @@ class App {
     const before = this.proj && this.layout && this.proj.nodes.size && animate ? { x: this.vp.x, y: this.vp.y, k: this.vp.k } : undefined;
     this.proj = proj;
     this.layout = layout;
+    this.pinned = pinned;
     this.dir = dir;
     if (anchor) {
       // the block that was clicked keeps its place on screen
@@ -631,18 +711,65 @@ class App {
     this.health = computeHealth(this.graph, attachDiagnostics(this.graph, this.mergedDiagnostics()));
   }
 
+  /** Change impact on (a change set) or off (null), drawn at once; `error`: why the host has none. */
+  private setChanges(cs: ChangeSet | null, error?: string): void {
+    const was = this.changes;
+    const open = this.details.dataset.panel === 'changes' && !this.details.hidden;
+    this.changes = cs ?? undefined;
+    this.recomputeImpact();
+    this.redraw();
+    this.buildLegend();
+    this.updateToolbarState();
+    // the same comparison again after a save: the panel only follows if it is open
+    const fresh = !was || was.base !== cs?.base || was.label !== cs?.label || !!was.whatIf !== !!cs?.whatIf;
+    if (error) this.showNotice(t('changesError', { msg: error }), 7000);
+    else if (cs && !cs.changes.length && fresh) this.showNotice(t('noChanges', { base: cs.label }), 5000);
+    if (cs && (open || (fresh && cs.changes.length))) this.showChanges();
+    else if (!cs && open) this.select(null);
+  }
+
+  private recomputeImpact(): void {
+    if (this.graph && this.whatIfId) {
+      // a what-if follows the code: made again from today's graph, gone with its block
+      this.changes = this.graph.entities.some((e) => e.id === this.whatIfId) ? whatIfRemoved(this.graph, this.whatIfId) : undefined;
+      if (!this.changes) this.whatIfId = undefined;
+    }
+    this.impact = this.changes && this.graph ? computeImpact(this.graph, this.changes) : undefined;
+  }
+
+  /** "What if this were removed": everything using the block today, nothing changed on disk. */
+  private whatIf(id: string): void {
+    if (!this.graph) return;
+    // a comparison with git the host keeps up to date would come back on the next save: stop it
+    if (this.changes && !this.changes.whatIf && this.settings?.host !== false) api.postMessage({ type: 'changes', off: true });
+    this.whatIfId = id;
+    this.setChanges(whatIfRemoved(this.graph, id));
+  }
+
+  private clearChanges(): void {
+    if (this.changes && !this.changes.whatIf && this.settings?.host !== false) api.postMessage({ type: 'changes', off: true });
+    this.whatIfId = undefined;
+    this.setChanges(null);
+  }
+
   /** Draw the current layout (no ELK run): blocks, wires, overlay, flow. */
   private paint(): void {
     const proj = this.proj;
     const layout = this.layout;
     if (!proj || !layout || !this.graph) return;
     const s = this.state;
-    const had = !!this.overlay;
-    this.overlay = s.health && this.health && (this.health.broken.size || this.health.affected.size) ? buildOverlay(proj, this.graph, this.health) : undefined;
-    if (had !== !!this.overlay) this.buildLegend();
+    const had = this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '';
+    this.overlay = this.impact
+      ? buildImpactOverlay(proj, this.impact)
+      : s.health && this.health && (this.health.broken.size || this.health.affected.size)
+        ? buildOverlay(proj, this.graph, this.health)
+        : undefined;
+    if (had !== (this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '')) this.buildLegend();
     this.rtmap = this.trace ? new RuntimeMap(this.trace, proj) : undefined;
     const rt = this.rtmap?.overlay;
-    this.renderer.draw(proj, layout, s.style, this.dir, this.measure, this.counts, this.overlay, (e) => this.wireClass(e), rt);
+    const rm = this.rtmap;
+    this.heatOverlay = s.heat && this.heat && rm ? buildHeatOverlay(proj, this.heat, this.heatMetric(), rm.fnNode, (a, b) => rm.edgeOf(a, b)) : undefined;
+    this.renderer.draw(proj, layout, s.style, this.dir, this.measure, this.counts, this.overlay, (e) => this.wireClass(e), rt, this.heatOverlay, this.pinned);
     this.flow.setPaths(
       proj.edges
         .map((e) => {
@@ -657,6 +784,7 @@ class App {
         })
         .filter((p): p is NonNullable<typeof p> => !!p),
     );
+    this.flow.setCovers(coverBoxes(proj, layout));
     // a soloed thread or chosen containers stay lit on the new picture
     if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
     else if (this.trace) this.applyReplay();
@@ -807,6 +935,9 @@ class App {
     const healthBtn = h('button', { class: 'btn health', 'data-role': 'health', hidden: '' });
     healthBtn.onclick = () => this.showProblems();
     tb.append(healthBtn);
+    const changesBtn = h('button', { class: 'btn changes', 'data-role': 'changes', title: t('changesHint') });
+    changesBtn.onclick = () => (this.changes ? this.showChanges() : api.postMessage({ type: 'changes' }));
+    tb.append(changesBtn);
     tb.append(h('span', { class: 'spacer' }));
     if (this.trace) {
       const tr = this.trace.tr;
@@ -814,6 +945,11 @@ class App {
       const chip = h('button', { class: 'btn trace-chip', title: t('traceHint') }, `◉ ${esc(label)}`);
       chip.onclick = () => this.showTraceSummary();
       tb.append(chip);
+      if (this.heat) {
+        const hb = h('button', { class: `btn heat${this.state.heat ? ' on' : ''}`, 'data-role': 'heat', title: t('heatHint') }, `♨ ${esc(t('heat'))}`);
+        hb.onclick = () => (this.state.heat && this.details.dataset.panel !== 'heat' ? this.showHeat() : this.setHeat(!this.state.heat));
+        tb.append(hb);
+      }
       if (this.settings?.host !== false && tr.procs && tr.procs.length > 1) {
         const split = h('button', { class: 'btn', 'data-role': 'split', title: t('splitHint') }, `⧉ ${esc(t('split'))}`);
         split.onclick = () => api.postMessage({ type: 'splitTrace' });
@@ -880,6 +1016,15 @@ class App {
       if (vb) vb.disabled = !!this.task || this.settings?.trusted === false;
       const rb = this.toolbar.querySelector<HTMLButtonElement>('[data-role=run]');
       if (rb) rb.disabled = !!this.task || this.settings?.trusted === false;
+    }
+    const cb = this.toolbar.querySelector<HTMLButtonElement>('[data-role=changes]');
+    if (cb) {
+      const n = this.impact ? impactCounts(this.impact) : undefined;
+      cb.hidden = this.settings?.host === false && !this.changes;
+      cb.classList.toggle('on', !!this.changes);
+      cb.textContent = n
+        ? `Δ ${n.changed}` + (n.cut ? `  ✂ ${n.cut}` : '') + (n.risk ? `  ⚠ ${n.risk}` : '') + (n.behavior ? `  ~ ${n.behavior}` : '')
+        : `Δ ${t('changes')}`;
     }
     const chip = this.toolbar.querySelector<HTMLElement>('[data-role=focus]');
     if (chip) {
@@ -958,6 +1103,7 @@ class App {
       item('instantiate', `${KIND_ICON.instantiate} ${t('instantiate')}`) +
       item('inherit', `${KIND_ICON.inherit} ${t('inherit')}`) +
       item('include', `${t('include')} / ${t('import')}`, true) +
+      (this.graph?.outside?.length ? item('net', `${KIND_ICON.net} ${t('net')}`, true) : '') +
       (this.trace
         ? // every thread once "+N more" is clicked, in a list of its own that the wheel scrolls
           `<div class="lg-threads${this.legendAllThreads ? ' all' : ''}">` +
@@ -971,7 +1117,14 @@ class App {
             : '') +
           `<div class="lg-x"><span class="sw" style="background:var(--cc-muted);opacity:.35"></span>${esc(t('coldCode'))}</div>`
         : '') +
-      (this.overlay
+      (this.trace || this.liveBar ? this.runLegend() : '') +
+      (this.heatOverlay ? this.heatLegend() : '') +
+      (this.overlay?.impact
+        ? `<div class="lg-x"><span class="sw-b chg"></span>Δ ${esc(t('lgChanged'))}</div>` +
+          `<div class="lg-x"><span class="sw-b bad"></span>✂ ${esc(t('lgCut'))}</div>` +
+          `<div class="lg-x"><span class="sw-b warn"></span>⚠ ${esc(t('lgRisk'))}</div>` +
+          `<div class="lg-x"><span class="sw-b beh"></span>~ ${esc(t('lgBehavior'))}</div>`
+        : this.overlay
         ? `<div class="lg-x"><span class="sw-b bad"></span>✕ ${esc(t('legendBroken'))}</div>` +
           `<div class="lg-x"><span class="sw-b warn"></span>⚠ ${esc(t('legendAffected'))}</div>` +
           `<div class="lg-x"><span class="sw-b off"></span>○ ${esc(t('legendUnpowered'))}</div>`
@@ -1051,6 +1204,39 @@ class App {
     }
     this.state.expand = [...expand];
     this.state.collapse = [...collapse];
+    this.save();
+    void this.refresh(this.anchorOf(id));
+  }
+
+  /** What the rows of a block with pins look up: callees, and the constructor an object is made with. */
+  private readonly pinLookup: PinLookup = {
+    entity: (id) => this.entities.get(id),
+    ctor: (cls, argc) => {
+      const list = this.ctors.get(cls.id) ?? [];
+      return list.find((c) => (c.params?.length ?? 0) === argc) ?? list[0];
+    },
+  };
+
+  /** The function blocks of a projection drawn with their pins, with where everything sits in them. */
+  private pinsOf(proj: Projection): Map<string, PinnedBlock> {
+    const out = new Map<string, PinnedBlock>();
+    const want = new Set(this.state.pins ?? []);
+    if (!want.size) return out;
+    for (const n of proj.nodes.values()) {
+      if (!n.t.entity || !want.has(n.t.entity.id)) continue;
+      const pins = blockPins(n, proj, this.pinLookup);
+      if (pins) out.set(n.id, { pins, geo: pinGeometry(pins, n, this.measure), moreText: pins.more ? t('pinsMore', { n: pins.more }) : '' });
+    }
+    return out;
+  }
+
+  /** A function block with its pins, or back to a plain block. */
+  togglePins(id: string): void {
+    const e = this.proj?.nodes.get(id)?.t.entity;
+    if (!e || e.kind !== 'function') return;
+    const pins = new Set(this.state.pins ?? []);
+    if (!pins.delete(e.id)) pins.add(e.id);
+    this.state.pins = [...pins];
     this.save();
     void this.refresh(this.anchorOf(id));
   }
@@ -1151,6 +1337,16 @@ class App {
       if (z) this.toggle(z.getAttribute('data-id')!);
       return;
     }
+    if (target?.closest('[data-act=pins]')) {
+      const z = target.closest('[data-id]');
+      if (z) this.togglePins(z.getAttribute('data-id')!);
+      return;
+    }
+    const row = target?.closest('[data-wire]');
+    if (row) {
+      this.selectEdge(row.getAttribute('data-wire')!);
+      return;
+    }
     if (target?.closest('[data-act=internal]')) {
       const z = target.closest('[data-id]');
       if (z) {
@@ -1185,11 +1381,13 @@ class App {
     this.save();
     const p = this.proj;
     if (!id || !p?.nodes.has(id)) {
+      this.lit = null;
       this.renderer.highlight(null);
       this.flow.setFocus(null);
       this.details.hidden = true;
       this.timeline?.setHighlight(new Set());
       if (this.follow) this.setFollow(null);
+      this.restoreRunFocus();
       return;
     }
     const inside = (nid: string) => {
@@ -1209,14 +1407,17 @@ class App {
     }
     for (const n of [...nodes]) for (let c = p.nodes.get(n)?.parent ?? null; c; c = p.nodes.get(c)?.parent ?? null) nodes.add(c);
     // children of a selected container stay lit
+    const own = new Set<string>([id]);
     const stack = [id];
     while (stack.length) {
       const c = p.nodes.get(stack.pop()!)!;
       for (const ch of c.children) {
         nodes.add(ch);
+        own.add(ch);
         stack.push(ch);
       }
     }
+    this.lit = { own, nodes, edges };
     this.renderer.highlight({ node: id, nodes, edges });
     this.renderer.dataLabels(
       touching.map((e) => ({ edge: e, text: this.wireText(e) })),
@@ -1232,7 +1433,8 @@ class App {
     const e = p?.edges.find((x) => x.id === id);
     if (!p || !e) return;
     this.selectedEdge = id;
-    this.renderer.highlight({ nodes: new Set([e.src, e.dst, ...this.ancestorsVisible(e.src), ...this.ancestorsVisible(e.dst)]), edges: new Set([id]) });
+    this.lit = { own: new Set(), nodes: new Set([e.src, e.dst, ...this.ancestorsVisible(e.src), ...this.ancestorsVisible(e.dst)]), edges: new Set([id]) };
+    this.renderer.highlight({ nodes: this.lit.nodes, edges: this.lit.edges });
     this.renderer.dataLabels([{ edge: e, text: this.wireText(e) }], this.measure);
     this.flow.setFocus(new Set([id]));
     this.renderEdgeDetails(e);
@@ -1275,6 +1477,36 @@ class App {
     return this.entities.get(id)?.qname ?? id;
   }
 
+  /** An endpoint: what it is, its address and how the code arrives at it; the Outside container: its endpoints. */
+  private outsideSection(tn: TNode): string {
+    const ep = tn.endpoint;
+    if (!ep) {
+      if (!tn.outside || !this.graph?.outside) return '';
+      let html = `<div class="row q">${esc(t('outsideHint'))}</div><ul class="lst">`;
+      for (const x of this.graph.outside)
+        html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(x.label)}</a><span class="cnt">${esc(epRoleText(x))}</span><span class="args">${esc([x.proto?.toUpperCase(), epConfText(x)].filter(Boolean).join(' · '))}</span></li>`;
+      return html + '</ul>';
+    }
+    let html =
+      `<div class="row"><span class="flag net">⇄ ${esc(epRoleText(ep))}</span>` +
+      (ep.proto ? `<span class="flag">${esc(ep.proto.toUpperCase())}</span>` : '') +
+      `<span class="flag ${ep.conf === 'unknown' ? 'warn' : ''}">${esc(epConfText(ep))}</span></div>`;
+    html += `<h3>${esc(t(ep.role === 'file' ? 'pathTitle' : 'addrTitle'))}</h3><ul class="lst">`;
+    for (const [key, a] of [
+      ['addrUrl', ep.url],
+      ['addrHost', ep.host],
+      ['addrPort', ep.port],
+      ['addrPath', ep.path],
+    ] as const) {
+      if (!a) continue;
+      const chain = a.steps
+        .map((s) => `${esc(s.text)}${s.file && s.line ? ` <span class="q">(${this.locLink(s.file, s.line)})</span>` : ''}`)
+        .join(' <span class="q">←</span> ');
+      html += `<li><span class="dot" style="background:var(--cc-net)"></span><b>${esc(t(key))}</b><span class="cnt mono">${esc(a.value ?? '?')}</span><span class="args">${chain}</span></li>`;
+    }
+    return html + '</ul>';
+  }
+
   private locLink(file: string, line: number): string {
     return `<a data-open="${esc(file)}" data-line="${line}">${esc(file)}:${line}</a>`;
   }
@@ -1288,7 +1520,7 @@ class App {
 
   /** Problems section for a block: its errors, or the path to the break that affects it. */
   private problemsSection(n: PNode): string {
-    const st = this.overlay?.blocks.get(n.id);
+    const st = this.overlay?.impact ? undefined : this.overlay?.blocks.get(n.id);
     const h = this.health;
     if (!st || !h || !this.graph) return '';
     if (st.state === 'broken') {
@@ -1313,6 +1545,84 @@ class App {
       return `<h3 class="warn">⚠ ${esc(t('dependsOn'))}</h3><div class="sig">${chain}</div>`;
     }
     return `<h3>○ ${esc(t('legendUnpowered'))}</h3><div class="row q">${esc(t('unpoweredText'))}</div>`;
+  }
+
+  /** Change impact for a block: what changed in it, or the way back to the change that reaches it. */
+  private impactSection(n: PNode): string {
+    const st = this.overlay?.impact ? this.overlay.blocks.get(n.id) : undefined;
+    const imp = this.impact;
+    if (!st || !imp || !this.graph) return '';
+    const ids = this.idsUnder(n.id);
+    if (st.state === 'changed') {
+      const mine = [...ids].map((id) => imp.changed.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+      const reach = [...imp.reached.values()].filter((r) => ids.has(r.cause)).length;
+      return (
+        `<h3 class="chg">Δ ${esc(t('changedList'))}</h3><ul class="lst">${mine.map((c) => this.changeItem(c)).join('')}</ul>` +
+        (reach ? `<div class="row"><span class="flag chg">${esc(t('reachesN', { n: reach }))}</span></div>` : '')
+      );
+    }
+    const level = st.state as ImpactLevel;
+    const id = [...ids].find((x) => imp.reached.get(x)?.level === level && imp.reached.get(x)?.dist === st.dist);
+    if (!id) return '';
+    const chain = impactChain(imp, this.graph, id)
+      .map((p, i, all) => `<a data-entity="${esc(p.node)}" class="${i === all.length - 1 ? 'chg' : ''}">${esc(this.nameOf(p.node))}</a>` + (p.rel ? ` <span class="q">${esc(KIND_ICON[p.rel.kind])}</span> ` : i < all.length - 1 ? ' ← ' : ''))
+      .join('');
+    const cls = level === 'cut' ? 'bad' : level === 'risk' ? 'warn' : 'beh';
+    const head = level === 'cut' ? 'lvCut' : level === 'risk' ? 'lvRisk' : 'lvBehavior';
+    const text = level === 'cut' ? 'cutText' : level === 'risk' ? 'riskText' : 'behaviorText';
+    return `<h3 class="${cls}">${esc(t(head))}</h3><div class="row q">${esc(t(text))}</div><h3>${esc(t('wayBack'))}</h3><div class="sig">${chain}</div>`;
+  }
+
+  private changeItem(c: ChangeSet['changes'][number]): string {
+    const kind = { body: 'chgBody', signature: 'chgSignature', added: 'chgAdded', removed: 'chgRemoved' }[c.kind] as 'chgBody';
+    const known = this.entities.has(c.id) || (c.id.startsWith('f:') && !!this.tree?.fileNode.get(c.id));
+    const name = known ? `<a data-entity="${esc(c.id)}">${esc(this.nameOf(c.id))}</a>` : `<span>${esc(c.qname)}</span>`;
+    let more = esc(t(kind));
+    if (c.kind === 'signature' && c.before && c.after) more += `: <code>${esc(c.before)}</code> → <code>${esc(c.after)}</code>`;
+    if (c.kind === 'removed' && c.callers?.length) more += ' · ' + esc(t('usedBy', { names: c.callers.slice(0, 4).map((x) => this.nameOf(x)).join(', ') + (c.callers.length > 4 ? ' …' : '') }));
+    return `<li><span class="dot" style="background:var(--cc-changed)"></span>${name}<span class="args">${more}</span></li>`;
+  }
+
+  /** The change impact panel: what changed, what it reaches (cut, at risk, may behave differently), entry points. */
+  showChanges(): void {
+    const cs = this.changes;
+    const imp = this.impact;
+    if (!cs || !imp || !this.graph) return;
+    const n = impactCounts(imp);
+    let html = `<h2><span class="pill chg">Δ</span>${esc(t('changes'))}<button class="close">✕</button></h2>`;
+    html += `<div class="qn">${esc(cs.whatIf ? t('whatIfLabel', { name: cs.label }) : t('changesAgainst', { base: cs.label }))}</div>`;
+    html +=
+      `<div class="row"><span class="flag chg">${esc(t('changedN', { n: n.changed }))}</span>` +
+      (n.cut ? `<span class="flag bad">${esc(t('cutN', { n: n.cut }))}</span>` : '') +
+      (n.risk ? `<span class="flag warn">${esc(t('riskN', { n: n.risk }))}</span>` : '') +
+      (n.behavior ? `<span class="flag beh">${esc(t('behaviorN', { n: n.behavior }))}</span>` : '') +
+      '</div>';
+    if (imp.entries.length) html += `<h3>${esc(t('entriesReached'))}</h3><div class="row">${imp.entries.map((id) => `<a data-entity="${esc(id)}">${esc(this.nameOf(id))}</a>`).join(' · ')}</div>`;
+    html += `<h3 class="chg">Δ ${esc(t('changedList'))}</h3><ul class="lst">${cs.changes.slice(0, 60).map((c) => this.changeItem(c)).join('')}</ul>`;
+    // functions and classes first (files and modules are counted with them), nearest first
+    const order = (id: string) => (this.entities.get(id)?.kind === 'function' ? 0 : this.entities.has(id) ? 1 : 2);
+    for (const [level, head, text, color] of [
+      ['cut', 'lvCut', 'cutText', 'var(--cc-broken)'],
+      ['risk', 'lvRisk', 'riskText', 'var(--cc-affected)'],
+      ['behavior', 'lvBehavior', 'behaviorText', 'var(--cc-behavior)'],
+    ] as const) {
+      const list = [...imp.reached].filter(([, r]) => r.level === level).sort((a, b) => a[1].dist - b[1].dist || order(a[0]) - order(b[0]));
+      if (!list.length) continue;
+      html += `<h3 class="${level === 'cut' ? 'bad' : level === 'risk' ? 'warn' : 'beh'}">${esc(t(head))} (${list.length})</h3><div class="row q">${esc(t(text))}</div><ul class="lst">`;
+      for (const [id, r] of list.slice(0, 40))
+        html += `<li><span class="dot" style="background:${color}"></span><a data-entity="${esc(id)}">${esc(this.nameOf(id))}</a><span class="args">+${r.dist} · ${esc(this.nameOf(r.cause))}</span></li>`;
+      if (list.length > 40) html += `<li class="q">${esc(t('legendMore', { n: list.length - 40 }))}</li>`;
+      html += '</ul>';
+    }
+    html += '<div class="row">';
+    if (this.settings?.host !== false) html += `<button class="btn" data-act="rebase">${esc(t('compareWith'))}</button>`;
+    html += `<button class="btn" data-act="hide">${esc(t('hideChanges'))}</button></div>`;
+    this.details.innerHTML = html;
+    this.details.hidden = false;
+    this.details.querySelector<HTMLElement>('[data-act=rebase]')?.addEventListener('click', () => api.postMessage({ type: 'changes', pick: true }));
+    this.details.querySelector<HTMLElement>('[data-act=hide]')?.addEventListener('click', () => this.clearChanges());
+    this.wireDetails(null);
+    this.details.dataset.panel = 'changes';
   }
 
   /** Entity / file ids represented by a visible node (itself and everything collapsed into it). */
@@ -1371,7 +1681,7 @@ class App {
     const d = this.details;
     const asks: CodeSlot[] = [];
     const host = this.settings?.host !== false;
-    const k = `--k:var(--cc-${tn.kind})`;
+    const k = `--k:var(--cc-${tn.outside ? 'net' : tn.kind})`;
     let html = `<h2><span class="pill" style="${k}">${esc(tn.tag)}</span>${esc(tn.label)}<button class="close" title="Esc">✕</button></h2>`;
     html += `<div class="qn">${esc(e?.qname ?? tn.file?.path ?? tn.label)}</div>`;
     const flags = (e?.flags ?? []).filter((f) => f !== 'threadEntry');
@@ -1385,6 +1695,7 @@ class App {
     if (e?.decl && (e.decl.file !== e.def?.file || e.decl.line !== e.def?.line)) locs.push(this.locLink(e.decl.file, e.decl.line));
     if (!e && tn.loc) locs.push(this.locLink(tn.loc.file, tn.loc.line));
     if (locs.length) html += `<div class="row">${locs.join(' · ')}</div>`;
+    html += this.outsideSection(tn);
     if (e?.kind === 'function') {
       const sig = declText(e);
       html += `<h3>${esc(t('params'))} → ${esc(t('returns'))}</h3><div class="sig code-slot" data-slot="sig">${esc(sig)}</div>`;
@@ -1399,12 +1710,18 @@ class App {
     }
     if (e?.kind === 'class') html += this.classSection(e, host ? asks : undefined);
     html += this.problemsSection(n);
+    html += this.impactSection(n);
     html += this.runtimeSection(n);
     if (n.internal) html += this.internalSection(n, host ? asks : undefined);
     html += '<div class="row">';
     if (tn.loc) html += `<button class="btn" data-act="open">${esc(t('openSource'))}</button>`;
     html += `<button class="btn" data-act="focus">${esc(t('focus'))}</button>`;
     if (tn.children.length) html += `<button class="btn" data-act="toggle">${esc(n.container ? t('collapse') : t('expand'))}</button>`;
+    if (e?.kind === 'function' && !tn.children.length) {
+      const on = this.pinned.has(n.id);
+      html += `<button class="btn" data-act="pins-toggle" title="${esc(t('pinsHint'))}">${esc(on ? t('pinsHide') : t('pinsShow'))}</button>`;
+    }
+    if (e && (e.kind === 'function' || e.kind === 'class')) html += `<button class="btn" data-act="whatif" title="${esc(t('whatIfHint'))}">${esc(t('whatIfRemoved'))}</button>`;
     html += '</div>';
 
     if (e && !n.container && !tn.children.length && e.kind === 'function') {
@@ -1698,6 +2015,7 @@ class App {
 
   private wireDetails(nodeId: string | null, tn?: TNode): void {
     const d = this.details;
+    d.dataset.panel = '';
     d.querySelector('.close')?.addEventListener('click', () => this.select(null));
     for (const a of d.querySelectorAll<HTMLElement>('[data-open]')) a.onclick = () => this.openLoc(a.dataset.open!, Number(a.dataset.line));
     for (const a of d.querySelectorAll<HTMLElement>('[data-entity]')) {
@@ -1712,11 +2030,13 @@ class App {
     for (const a of d.querySelectorAll<HTMLElement>('[data-node]')) a.onclick = () => this.select(a.dataset.node!);
     for (const a of d.querySelectorAll<HTMLElement>('[data-follow]')) a.onclick = () => this.setFollow(a.dataset.follow!);
     for (const a of d.querySelectorAll<HTMLElement>('[data-span]')) a.onclick = () => this.seek(this.trace!.tr.spans.t[Number(a.dataset.span)]);
-    for (const a of d.querySelectorAll<HTMLElement>('[data-th]')) a.onclick = () => this.setSolo(Number(a.dataset.th) === this.soloThread ? null : Number(a.dataset.th));
+    for (const a of d.querySelectorAll<HTMLElement>('[data-th]')) a.onclick = () => this.chooseThread(Number(a.dataset.th) === this.soloThread ? null : Number(a.dataset.th), true);
     if (nodeId && tn) {
       d.querySelector<HTMLElement>('[data-act=open]')?.addEventListener('click', () => tn.loc && this.openLoc(tn.loc.file, tn.loc.line));
       d.querySelector<HTMLElement>('[data-act=focus]')?.addEventListener('click', () => this.setFocus({ id: nodeId, hops: 1 }));
       d.querySelector<HTMLElement>('[data-act=toggle]')?.addEventListener('click', () => this.toggle(nodeId));
+      d.querySelector<HTMLElement>('[data-act=whatif]')?.addEventListener('click', () => tn.entity && this.whatIf(tn.entity.id));
+      d.querySelector<HTMLElement>('[data-act=pins-toggle]')?.addEventListener('click', () => this.togglePins(nodeId));
     }
   }
 
@@ -1730,9 +2050,12 @@ class App {
     this.timeline = undefined;
     this.trace = undefined;
     this.rtmap = undefined;
+    this.heat = undefined;
+    this.heatOverlay = undefined;
     this.follow = null;
     this.soloThread = null;
     this.procThreads = null;
+    this.replayCards = undefined;
     this.live = [];
     this.replay.t = 0;
   }
@@ -1743,6 +2066,8 @@ class App {
     this.traceNotes = notes;
     if (tr) {
       this.trace = new TraceModel(tr);
+      this.fnOfEntity = new Map(tr.fns.flatMap((f, i) => (f.id ? [[f.id, i] as [string, number]] : [])));
+      this.heat = buildHeat(tr);
       this.timeline = new Timeline(this.trace, {
         seek: (x) => this.seek(x),
         togglePlay: () => this.togglePlay(),
@@ -1753,7 +2078,7 @@ class App {
           this.shareReplay();
         },
         selectSpan: (sp) => this.selectSpan(sp),
-        soloThread: (th) => this.setSolo(th, false),
+        soloThread: (th) => this.chooseThread(th, false),
         close: () => {
           this.setTrace(null, []);
           if (this.settings?.host !== false) api.postMessage({ type: 'clearTrace' });
@@ -1763,9 +2088,12 @@ class App {
       });
       this.root.insertBefore(this.timeline.el, this.status);
       this.timeline.setTime(0);
+      // each run starts at its own speed: real time, slowed down when the run is short
+      this.replay.speed = this.timeline.speed;
     }
     if (tr?.procs && tr.procs.length > 1) {
-      this.ensureProcBar().update(traceCards(tr, this.trace!));
+      this.replayCards = new ReplayCards(tr, this.trace!, (k, v) => t(k as never, v));
+      this.ensureProcBar().update(this.replayCards.at(0, true));
       this.procBar!.select(this.procSel);
       this.procThreads = this.procSel.size ? new Set(tr.procs.filter((p) => this.procSel.has(p.name)).flatMap((p) => p.threads)) : null;
       this.timeline?.setLanes(this.procThreads);
@@ -1815,6 +2143,7 @@ class App {
     cancelAnimationFrame(this.replay.raf);
     if (!this.replay.playing) return;
     this.replay.playing = false;
+    this.paintReplayCards(this.replay.t > 0); // the moment it stopped at, not the last throttled one
     this.timeline?.setPlaying(false);
     this.flow.setMode(this.state.flow);
     this.shareReplay();
@@ -1851,6 +2180,7 @@ class App {
       this.liveBar.append(this.liveLanes.el);
       this.liveThreads = '';
       this.root.insertBefore(this.liveBar, this.status);
+      this.buildLegend(); // what a run's blocks show
     }
     const prev = this.lastLive;
     this.lastLive = u;
@@ -1881,6 +2211,7 @@ class App {
     if (solo !== null) for (const st of u.stacks) if (st.th === solo) for (const f of st.fns) this.liveSoloPath.add(f);
     const onPath = (a: string, b: string) => solo === null || this.liveSoloPath.has(a) || this.liveSoloPath.has(b);
     const focused = solo !== null || this.procSel.size > 0;
+    const lit = this.lit;
     // where every thread is: its stack, innermost first
     const active = new Map<string, { color: string; top: boolean }>();
     const owner = new Map<string, number>();
@@ -1896,8 +2227,10 @@ class App {
         top = false;
       }
     }
-    this.renderer.setActive(active);
     if (focused) for (const n of active.keys()) this.liveLit.nodes.add(n);
+    // something selected: only the threads in what it lights up
+    if (lit) for (const n of [...active.keys()]) if (!lit.nodes.has(n)) active.delete(n);
+    this.renderer.setActive(active);
     if (!fresh) {
       this.paintLiveFocus(focused);
       return;
@@ -1917,14 +2250,19 @@ class App {
       const edge = na && nb && na !== nb ? this.liveEnds.map.get(na + '\u0001' + nb) : undefined;
       if (!edge) continue;
       if (focused) this.liveLit.edges.add(edge);
+      if (lit && !lit.edges.has(edge)) continue;
       const th = owner.get(b) ?? owner.get(a);
-      this.flow.pulse(edge, th !== undefined ? threadColor(th) : pal.call, false, 600);
+      const color = th !== undefined ? threadColor(th) : pal.call;
+      this.flow.pulse(edge, color, false, 600);
+      if (nb) this.renderer.blink(nb, color);
       fired++;
     }
     // the busiest functions of the last moment
     const now = performance.now();
     const labelled = new Set(this.live.filter((x) => now - x.born < 900).map((x) => x.node));
-    for (const [e, n] of u.hot.filter(([e, , p]) => procOk(p) && (solo === null || this.liveSoloPath.has(e))).slice(0, 5)) {
+    const counted = ([e, , p]: LiveUpdate['hot'][number]) =>
+      procOk(p) && (solo === null || this.liveSoloPath.has(e)) && (!lit || lit.own.has(proj.repOf(e) ?? ''));
+    for (const [e, n] of u.hot.filter(counted).slice(0, 5)) {
       const node = proj.repOf(e);
       if (!node || labelled.has(node)) continue;
       labelled.add(node);
@@ -1941,6 +2279,7 @@ class App {
   }
 
   private paintLiveFocus(focused: boolean): void {
+    if (this.lit) return; // a selected block or wire keeps its own highlight
     if (!focused) {
       this.renderer.highlight(null);
       return;
@@ -1948,6 +2287,12 @@ class App {
     const nodes = new Set(this.liveLit.nodes);
     for (const n of [...nodes]) for (const a of this.ancestorsVisible(n)) nodes.add(a);
     this.renderer.highlight({ nodes, edges: this.liveLit.edges });
+  }
+
+  /** Nothing selected any more: a run lights up again what its thread or container choice shows. */
+  private restoreRunFocus(): void {
+    if (this.lastLive) this.paintLiveFocus(this.liveSolo !== null || this.procSel.size > 0);
+    else if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
   }
 
   /** Live: follow one thread in the circuit (null: all of them). */
@@ -2026,6 +2371,14 @@ class App {
       spark.push(p.recent);
       if (spark.length > 40) spark.shift();
       this.liveSpark.set(p.name, spark);
+      // calls per second over the last second: one update's count (a quarter of a second) swings from 0 to
+      // hundreds with every burst, the sparkline already shows those swings
+      const seen = this.liveRate.get(p.name) ?? [];
+      seen.push({ t: u.elapsedMs, calls: p.calls });
+      while (seen.length > 2 && u.elapsedMs - seen[1].t >= RATE_WINDOW_MS) seen.shift();
+      this.liveRate.set(p.name, seen);
+      const since = seen[0];
+      const rate = u.elapsedMs > since.t ? ((p.calls - since.calls) * 1000) / (u.elapsedMs - since.t) : p.recent / dt;
       return {
         name: p.name,
         state: p.ended ? 'ok' : 'run',
@@ -2033,7 +2386,7 @@ class App {
         pid: p.pid,
         threads: p.threads,
         calls: p.calls,
-        rate: p.ended ? 0 : p.recent / dt,
+        rate: p.ended ? 0 : rate,
         spark,
         colors: u.threads.filter((x) => x.proc === p.name).map((x) => threadColor(x.id)),
       };
@@ -2050,6 +2403,7 @@ class App {
     this.liveLit = { nodes: new Set(), edges: new Set() };
     this.lastLive = undefined;
     this.liveSpark.clear();
+    this.liveRate.clear();
     this.procThreads = null;
     this.dropProcBar();
     this.live = [];
@@ -2057,6 +2411,7 @@ class App {
     this.renderer.highlight(null);
     this.renderer.liveLabels([], this.measure);
     this.flow.setMode(this.state.flow);
+    this.buildLegend();
   }
 
   /** Views of one run (one per container) play together: tell the others where this one is. */
@@ -2081,9 +2436,9 @@ class App {
     }
   }
 
-  /** ns of program time per ms of replay: the whole run takes ~15 s at 1×. */
+  /** ns of program time per ms of replay: 1× is real time. */
   private rate(): number {
-    return ((this.trace?.duration ?? 1) / 15000) * this.replay.speed;
+    return replayRate(this.replay.speed);
   }
 
   private tick = (now: number): void => {
@@ -2111,19 +2466,35 @@ class App {
     const tr = m.tr;
     const s = tr.spans;
     const now = performance.now();
-    const starts = m.startedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]));
+    const edgeOf = (i: number): string | undefined => {
+      const p = s.parent[i];
+      if (p >= 0) return rt.edgeOf(s.fn[p], s.fn[i]);
+      const th = tr.threads.find((x) => x.id === s.th[i]);
+      return th?.parent !== undefined ? rt.spawnEdge(th.parent, s.fn[i], s.t[i]) : undefined;
+    };
+    // with a block or wire selected, only the calls along its wires or into it
+    const lit = this.lit;
+    const mine = (i: number) => {
+      if (!lit) return true;
+      const node = rt.fnNode[s.fn[i]];
+      if (node && lit.own.has(node)) return true;
+      const e = edgeOf(i);
+      return !!e && lit.edges.has(e);
+    };
+    const starts = m.startedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]) && mine(i));
     const readable = starts.length <= 6;
     const seen = new Set<string>();
+    const blinked = new Set<string>();
     for (const i of starts) {
       const f = s.fn[i];
-      const p = s.parent[i];
-      let edge: string | undefined;
-      if (p >= 0) edge = rt.edgeOf(s.fn[p], f);
-      else {
-        const th = tr.threads.find((x) => x.id === s.th[i]);
-        if (th?.parent !== undefined) edge = rt.spawnEdge(th.parent, f, s.t[i]);
-      }
+      const edge = edgeOf(i);
       const color = threadColor(s.th[i]);
+      // the block called blinks (once per call while the replay is slow enough to show each)
+      const callee = rt.fnNode[f];
+      if (callee && !blinked.has(callee)) {
+        blinked.add(callee);
+        this.renderer.blink(callee, color);
+      }
       if (edge && !seen.has(edge) && seen.size < 40) {
         seen.add(edge);
         this.flow.pulse(edge, color, false, readable ? 700 : 450);
@@ -2134,7 +2505,7 @@ class App {
         if (node && txt) this.live.push({ node, text: txt, color, born: now });
       }
     }
-    const ends = m.endedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]));
+    const ends = m.endedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]) && mine(i));
     if (ends.length <= 6) {
       const ret = readPalette().ret;
       for (const i of ends) {
@@ -2150,7 +2521,7 @@ class App {
     for (const x of tr.exceptions) {
       if (x.t <= t0 || x.t > t1 || x.fn < 0) continue;
       const node = rt.fnNode[x.fn];
-      if (node) this.live.push({ node, text: `✕ ${x.type}`, color: '#ff4d5e', born: now });
+      if (node && (!lit || lit.nodes.has(node))) this.live.push({ node, text: `✕ ${x.type}`, color: '#ff4d5e', born: now });
     }
   }
 
@@ -2169,12 +2540,14 @@ class App {
         let top = true;
         for (let i = span; i >= 0; i = s.parent[i]) {
           const node = rt.fnNode[s.fn[i]];
-          if (node && !active.has(node)) active.set(node, { color, top });
+          if (node && !active.has(node) && (!this.lit || this.lit.nodes.has(node))) active.set(node, { color, top });
           top = false;
         }
       }
     }
     this.renderer.setActive(active);
+    this.renderer.pinValues(showStacks ? this.pinReplayValues(m, this.replay.t) : new Map());
+    this.paintReplayCards(showStacks);
     const now = performance.now();
     const life = 1500;
     this.live = this.live.filter((x) => now - x.born < life).slice(-30);
@@ -2182,6 +2555,39 @@ class App {
       this.live.map((x) => ({ node: x.node, text: x.text, color: x.color, age: (now - x.born) / life, up: x.up })),
       this.measure,
     );
+  }
+
+  /** The container cards follow the playhead: a few times a second while playing, at once after a seek. */
+  private paintReplayCards(started: boolean): void {
+    if (!this.replayCards || !this.procBar) return;
+    const now = performance.now();
+    if (this.replay.playing && now - this.cardsAt < 200) return;
+    this.cardsAt = now;
+    this.procBar.update(this.replayCards.at(this.replay.t, !started));
+  }
+
+  /**
+   * Replay: what the pins of the blocks with pins hold at time `t` — the arguments of the function's last call begun
+   * by then (on a thread shown), and its return value once it has returned.
+   */
+  private pinReplayValues(m: TraceModel, t: number): Map<string, PinValues> {
+    const out = new Map<string, PinValues>();
+    const tr = m.tr;
+    for (const id of this.pinned.keys()) {
+      const e = this.proj?.nodes.get(id)?.t.entity;
+      const f = e ? this.fnOfEntity.get(e.id) : undefined;
+      if (f === undefined) continue;
+      const span = m.lastCallOf(f, t, (i) => this.showsThread(tr.spans.th[i]));
+      if (span < 0) continue;
+      const args = new Map<string, string>();
+      for (const a of tr.args[span] ?? []) args.set(a[0], valText(a[1], a[2], tr.lang, 40));
+      const self = tr.selfs[span];
+      const selfName = tr.lang === 'python' ? 'self' : 'this';
+      if (self && !args.has(selfName)) args.set(selfName, valText('o', self, tr.lang));
+      const ret = tr.spans.end[span] <= t ? retText(tr.rets[span], tr.lang) : '';
+      out.set(id, { args, ret: ret || undefined, color: threadColor(tr.spans.th[span]) });
+    }
+    return out;
   }
 
   private seek(t: number): void {
@@ -2236,20 +2642,32 @@ class App {
   }
 
   /** Show only one thread's work (or the chosen containers'): its blocks and wires lit, the others dimmed. */
+  /** A thread chosen by the user (a chip): its path lit, in place of a selected block, wire or followed object. */
+  private chooseThread(th: number | null, fromPanel: boolean): void {
+    if (th !== null && (this.lit || this.selectedEdge || this.follow)) {
+      this.soloThread = th;
+      this.select(null); // lights the chosen thread (restoreRunFocus)
+      if (fromPanel) this.showTraceSummary();
+      return;
+    }
+    this.setSolo(th, fromPanel);
+  }
+
   private setSolo(th: number | null, fromPanel = true): void {
     this.soloThread = th;
     const rt = this.rtmap;
     const ths = th !== null ? new Set([th]) : this.procThreads;
-    if (!ths || !rt) {
+    // a selected block or wire stays lit: the thread choice then only decides whose activity the replay shows
+    if (!this.lit && (!ths || !rt)) {
       this.renderer.highlight(null);
       this.flow.setFocus(null);
-    } else {
+    } else if (!this.lit && ths && rt) {
       const nodes = new Set<string>();
       const edges = new Set<string>();
       for (const [id, b] of rt.overlay.blocks) if (b.threads.some((x) => ths.has(x))) nodes.add(id);
       for (const [id, w] of rt.overlay.wires) if (w.threads.some((x) => ths.has(x))) edges.add(id);
       for (const n of [...nodes]) for (const a of this.ancestorsVisible(n)) nodes.add(a);
-      this.renderer.highlight({ nodes, edges });
+      this.renderer.highlight({ nodes, edges, color: th !== null ? threadColor(th) : undefined });
       this.flow.setFocus(edges);
     }
     this.applyReplay();
@@ -2355,6 +2773,7 @@ class App {
     let html = `<h3>◉ ${esc(t('runTitle'))}</h3>`;
     html += `<div class="row"><span class="flag">×${calls}</span><span class="flag">${fmtNs(ns)}</span>${[...threads].map((th) => this.threadChip(th)).join('')}</div>`;
     if (threads.size > 1) html += `<div class="row"><span class="flag thread">⚡ ${esc(t('ranOnThreads', { n: threads.size }))}</span></div>`;
+    html += this.timeSection(fns);
     const main = fns.sort((a, b) => m.stats[b].n - m.stats[a].n)[0];
     const recent = m.recentCalls(main, 8);
     if (recent.length) {
@@ -2386,6 +2805,195 @@ class App {
         html += `<li><span class="dot" style="background:var(--cc-broken)"></span><span>${esc(x.type)}: ${esc(x.msg)}</span><span class="cnt">${fmtNs(x.t)}</span></li>`;
       html += '</ul>';
     }
+    return html;
+  }
+
+  // -------------------------------------------------------------------------
+  // heat: where the run's time went
+  // -------------------------------------------------------------------------
+
+  private heatMetric(): HeatMetric {
+    const m = this.state.heatMetric ?? 'self';
+    return m === 'cpu' && !this.heat?.cpu ? 'self' : m;
+  }
+
+  private setHeat(on: boolean): void {
+    this.state.heat = on;
+    this.save();
+    this.buildToolbar();
+    this.redraw();
+    this.buildLegend();
+    if (on) this.showHeat();
+    else if (this.details.dataset.panel === 'heat' && !this.details.hidden) this.select(null);
+  }
+
+  private setHeatMetric(m: HeatMetric): void {
+    this.state.heatMetric = m;
+    this.save();
+    this.redraw();
+    this.buildLegend();
+    this.showHeat();
+  }
+
+  /** What the blocks show during a run and its replay: each look has one meaning, none of them heat. */
+  private runLegend(): string {
+    return (
+      `<div class="lg-x lg-sub">${esc(t('lgRunHead'))}</div>` +
+      `<div class="lg-x" title="${esc(t('lgOnStackHint'))}"><span class="sw-r"></span>${esc(t('lgOnStack'))}</div>` +
+      `<div class="lg-x" title="${esc(t('lgOnTopHint'))}"><span class="sw-r top"></span>${esc(t('lgOnTop'))}</div>` +
+      `<div class="lg-x" title="${esc(t('lgBlinkHint'))}"><span class="sw-r blink"></span>${esc(t('lgBlink'))}</div>` +
+      (this.liveBar ? `<div class="lg-x" title="${esc(t('lgRecentHint'))}"><span class="lg-n">+N</span>${esc(t('lgRecent'))}</div>` : '') +
+      (this.heat && !this.heatOverlay ? `<div class="lg-x lg-sub">♨ ${esc(t('lgHeatOff'))}</div>` : '')
+    );
+  }
+
+  private heatLegend(): string {
+    const lv = HEAT_LEVELS.map((x) => `${Math.round(x * 100)}%`);
+    const ranges = [`${lv[0]}–${lv[1]}`, `${lv[1]}–${lv[2]}`, `${lv[2]}–${lv[3]}`, `${lv[3]}–${lv[4]}`, `≥ ${lv[4]}`];
+    return (
+      `<div class="lg-x lg-sub">♨ ${esc(t('heatOfRun', { metric: t(this.heatMetric() === 'self' ? 'mSelf' : this.heatMetric() === 'total' ? 'mTotal' : 'mCpu') }))}</div>` +
+      ranges.map((r, i) => `<div class="lg-x"><span class="sw-h l${i + 1}"></span>${esc(r)}</div>`).join('') +
+      (this.heat?.cpu && this.heatMetric() === 'self' ? `<div class="lg-x"><span class="sw-h waiting"></span>${esc(t('lgWaiting'))}</div>` : '') +
+      (this.heat?.cpu
+        ? `<div class="lg-x"><span class="sw-h cpu"></span>${esc(t('cpuShort'))}</div><div class="lg-x"><span class="sw-h wait"></span>${esc(t('waitShort'))}</div>`
+        : '')
+    );
+  }
+
+  /** A function's line in heat lists: share, CPU / waiting bar (scaled to the first line), name, time, calls. */
+  private heatRow(fh: FnHeat, m: HeatMetric, top: number): string {
+    const model = this.heat!;
+    const v = heatValue(fh, m);
+    const width = top > 0 ? (64 * v) / top : 0;
+    const wait = waitOf(fh);
+    const split = m !== 'total' && wait !== undefined && fh.self > 0;
+    const cpuPart = split ? (m === 'cpu' ? 1 : fh.cpu / fh.self) : 1;
+    const bar =
+      `<span class="bar" style="width:${Math.max(2, width).toFixed(1)}px">` +
+      `<i class="c" style="width:${(cpuPart * 100).toFixed(1)}%"></i>${split && cpuPart < 1 ? `<i class="w" style="width:${((1 - cpuPart) * 100).toFixed(1)}%"></i>` : ''}</span>`;
+    const id = this.trace?.tr.fns[fh.fn]?.id;
+    const name = id ? `<a data-entity="${esc(id)}">${esc(this.fnName(fh.fn))}</a>` : `<span>${esc(this.fnName(fh.fn))}</span>`;
+    const detail = [
+      this.callsText(fh.calls, fh.calls ? (m === 'total' ? fh.total : fh.self) / fh.calls : 0),
+      split && m === 'self' ? `${t('cpuShort')} ${pctText(fh.cpu / Math.max(1, fh.self))} · ${t('waitShort')} ${pctText(1 - fh.cpu / Math.max(1, fh.self))}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return (
+      `<li class="hrow"><span class="pct">${pctText(v / model.span)}</span><span class="nm">${bar}${name}</span>` +
+      `<span class="cnt">${fmtNs(v)}</span><span class="args">${esc(detail)}</span></li>`
+    );
+  }
+
+  private callsText(n: number, avg: number): string {
+    return n === 1 ? t('callOnce', { avg: fmtNs(avg) }) : t('callsAvg', { n: n.toLocaleString(), avg: fmtNs(avg) });
+  }
+
+  /** The heat panel: the hottest functions, where each thread's time goes, the hottest files. */
+  showHeat(): void {
+    const model = this.heat;
+    const tr = this.trace?.tr;
+    if (!model || !tr) return;
+    const m = this.heatMetric();
+    let html = `<h2><span class="pill" style="--k:var(--cc-heat-3)">♨</span>${esc(t('heatTitle'))}<button class="close">✕</button></h2>`;
+    html += `<div class="seg metric" role="group">${(['self', 'total', 'cpu'] as HeatMetric[])
+      .filter((x) => x !== 'cpu' || model.cpu)
+      .map((x) => `<button data-metric="${x}" class="${x === m ? 'on' : ''}" title="${esc(t(x === 'self' ? 'mSelfHint' : x === 'total' ? 'mTotalHint' : 'mCpuHint'))}">${esc(t(x === 'self' ? 'mSelf' : x === 'total' ? 'mTotal' : 'mCpu'))}</button>`)
+      .join('')}</div>`;
+    html += `<div class="row q">${esc(t(m === 'self' ? 'mSelfHint' : m === 'total' ? 'mTotalHint' : 'mCpuHint'))}</div>`;
+    html += `<div class="row"><span class="flag" title="${esc(t('runTimeHint'))}">${esc(model.wall > model.span * 1.02 ? t('runTimeNet', { t: fmtNs(model.span), wall: fmtNs(model.wall) }) : t('runTime', { t: fmtNs(model.span) }))}</span>`;
+    if (!this.state.heat) html += `<button class="btn" data-act="heat-on">♨ ${esc(t('heatShow'))}</button>`;
+    else html += `<button class="btn" data-act="heat-off">${esc(t('heatHide'))}</button>`;
+    html += '</div>';
+    const list = ranking(model, m, 15);
+    const top = list.length ? heatValue(list[0], m) : 0;
+    if (!list.length || top / model.span < HEAT_LEVELS[0]) html += `<div class="row q">${esc(t('heatNone'))}</div>`;
+    if (list.length) html += `<h3>${esc(t('hotFns'))}</h3><ul class="lst">${list.map((fh) => this.heatRow(fh, m, top)).join('')}</ul>`;
+    // where each thread's time goes
+    const paths = hotPaths(model, 4);
+    if (paths.length) {
+      html += `<h3>${esc(t('hotPath'))}</h3><div class="row q">${esc(t('hotPathHint'))}</div>`;
+      for (const path of paths) {
+        html +=
+          `<div class="row hpath">` +
+          path
+            .map((st, i) => {
+              const id = tr.fns[st.fn]?.id;
+              const name = esc(this.fnName(st.fn).split(/::|\./).pop() ?? '');
+              return (i ? '<span class="arr">→</span>' : '') + (id ? `<a data-entity="${esc(id)}">${name}</a>` : name) + `<span class="q">${pctText(st.time / model.span)}</span>`;
+            })
+            .join('') +
+          `</div>`;
+      }
+    }
+    // by file: the self (or CPU) time of the functions in it
+    const files = new Map<string, number>();
+    for (const fh of model.fns) {
+      const f = tr.fns[fh.fn]?.file;
+      if (f) files.set(f, (files.get(f) ?? 0) + (m === 'cpu' ? Math.max(0, fh.cpu) : fh.self));
+    }
+    const fileList = [...files].filter(([, v]) => v / model.span >= HEAT_LEVELS[0]).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    if (fileList.length > 1) {
+      html += `<h3>${esc(t('byFile'))}</h3><ul class="lst">`;
+      for (const [f, v] of fileList)
+        html += `<li class="hrow"><span class="pct">${pctText(v / model.span)}</span><span class="nm"><a data-entity="${esc('f:' + f)}">${esc(f)}</a></span><span class="cnt">${fmtNs(v)}</span></li>`;
+      html += '</ul>';
+    }
+    // how it was measured
+    const notes: string[] = [];
+    if (!model.exact) notes.push(t('heatFromEvents'));
+    else notes.push(model.cal ? t('heatCalibrated', { t: fmtNs(model.cal[1]) }) : t('heatExact'));
+    if (model.sampledEvery) notes.push(t('heatSampled', { t: fmtNs(model.sampledEvery) }));
+    else if (!model.cpu) notes.push(t('heatNoCpu'));
+    notes.push(t('heatShares'));
+    html += `<h3>${esc(t('notes'))}</h3>${notes.map((x) => `<div class="row q">${esc(x)}</div>`).join('')}`;
+    this.details.innerHTML = html;
+    this.details.hidden = false;
+    this.wireDetails(null);
+    this.details.dataset.panel = 'heat';
+    for (const b of this.details.querySelectorAll<HTMLElement>('[data-metric]')) b.onclick = () => this.setHeatMetric(b.dataset.metric as HeatMetric);
+    this.details.querySelector<HTMLElement>('[data-act=heat-on]')?.addEventListener('click', () => this.setHeat(true));
+    this.details.querySelector<HTMLElement>('[data-act=heat-off]')?.addEventListener('click', () => this.setHeat(false));
+  }
+
+  /** Details of a block: how much of the run it took, CPU or waiting, and who made it spend that time. */
+  private timeSection(fns: number[]): string {
+    const model = this.heat;
+    if (!model) return '';
+    const rows = fns.map((f) => model.byFn.get(f)).filter((x): x is FnHeat => !!x);
+    if (!rows.length) return '';
+    const sum = (k: 'self' | 'total' | 'calls') => rows.reduce((a, r) => a + r[k], 0);
+    const self = sum('self');
+    const calls = sum('calls');
+    const cpuKnown = rows.every((r) => r.cpu >= 0) && model.cpu;
+    const cpu = rows.reduce((a, r) => a + Math.max(0, r.cpu), 0);
+    let html = `<h3>♨ ${esc(t('timeTitle'))}</h3><div class="row">`;
+    html += `<span class="flag" title="${esc(t('mSelfHint'))}">${esc(t('mSelf'))} ${fmtNs(self)} · ${pctText(self / model.span)}</span>`;
+    if (rows.length === 1) html += `<span class="flag" title="${esc(t('mTotalHint'))}">${esc(t('mTotal'))} ${fmtNs(rows[0].total)} · ${pctText(rows[0].total / model.span)}</span>`;
+    if (cpuKnown) html += `<span class="flag">${esc(t('cpuShort'))} ${fmtNs(cpu)}</span><span class="flag">${esc(t('waitShort'))} ${fmtNs(Math.max(0, self - cpu))}</span>`;
+    html += '</div>';
+    html += `<div class="row q">${esc(this.callsText(calls, calls ? self / calls : 0))}${rows.length === 1 ? ' · ' + esc(t('longest', { t: fmtNs(rows[0].max) })) : ''}</div>`;
+    const mine = new Set(fns);
+    const edgeList = (edges: { from: number; to: number; calls: number; time: number }[], other: (e: { from: number; to: number }) => number) => {
+      const merged = new Map<number, { calls: number; time: number }>();
+      for (const e of edges) {
+        const o = other(e);
+        if (mine.has(o)) continue;
+        const x = merged.get(o) ?? merged.set(o, { calls: 0, time: 0 }).get(o)!;
+        x.calls += e.calls;
+        x.time += e.time;
+      }
+      return [...merged].sort((a, b) => b[1].time - a[1].time).slice(0, 6);
+    };
+    const callers = edgeList(fns.flatMap((f) => callersOf(model, f)), (e) => e.from);
+    const callees = edgeList(fns.flatMap((f) => calleesOf(model, f)), (e) => e.to);
+    const item = (f: number, x: { calls: number; time: number }) => {
+      const id = f >= 0 ? this.trace?.tr.fns[f]?.id : undefined;
+      const name = f < 0 ? t('threadStart') : this.fnName(f);
+      return `<li><span class="dot" style="background:var(--cc-heat-3)"></span>${id ? `<a data-entity="${esc(id)}">${esc(name)}</a>` : `<span>${esc(name)}</span>`}<span class="cnt">${fmtNs(x.time)}</span><span class="args">${pctText(x.time / model.span)} · ×${x.calls.toLocaleString()}</span></li>`;
+    };
+    if (callers.length) html += `<h3>${esc(t('callersByTime'))}</h3><ul class="lst">${callers.map(([f, x]) => item(f, x)).join('')}</ul>`;
+    if (callees.length) html += `<h3>${esc(t('calleesByTime'))}</h3><ul class="lst">${callees.map(([f, x]) => item(f, x)).join('')}</ul>`;
     return html;
   }
 
@@ -2649,6 +3257,7 @@ class App {
       if (this.state.selected || this.selectedEdge) this.select(null);
       else if (this.state.focus) this.setFocus(null);
     } else if (e.key === 'f' || e.key === 'F') this.fit();
+    else if ((e.key === 'p' || e.key === 'P') && this.state.selected) this.togglePins(this.state.selected);
     else if (/^[1-9]$/.test(e.key)) {
       const l = this.levels()[Number(e.key) - 1];
       if (l) this.setLevel(l);
@@ -2668,35 +3277,4 @@ const app = new App();
 if (window.__CODE_GRAPH_DEMO__) {
   const d = window.__CODE_GRAPH_DEMO__;
   setTimeout(() => app.loadDemo(d.graph, d.settings, d.trace), 0);
-}
-
-/** The container cards of a replay: how each process ended, its threads and calls, and its calls over the run. */
-function traceCards(tr: RunTrace, m: TraceModel): ProcCard[] {
-  const BUCKETS = 40;
-  const procOf = new Map<number, number>();
-  tr.procs!.forEach((p, i) => p.threads.forEach((th) => procOf.set(th, i)));
-  const calls = tr.procs!.map(() => 0);
-  const spark = tr.procs!.map(() => new Array<number>(BUCKETS).fill(0));
-  const dur = Math.max(1, m.duration);
-  const s = tr.spans;
-  for (let i = 0; i < s.t.length; i++) {
-    const p = procOf.get(s.th[i]);
-    if (p === undefined) continue;
-    calls[p]++;
-    spark[p][Math.min(BUCKETS - 1, Math.floor((s.t[i] / dur) * BUCKETS))]++;
-  }
-  return tr.procs!.map((p, i) => {
-    const e = p.exit;
-    const crash = e.crash && e.crash !== 'SIGTERM' && e.crash !== 'SIGINT' ? e.crash : undefined;
-    const [state, status]: [ProcCard['state'], string] = crash
-      ? ['bad', `✕ ${crash}`]
-      : e.code
-        ? ['bad', t('exitCode', { n: e.code })]
-        : e.stopped
-          ? ['stop', t('stoppedByYou')]
-          : e.timedOut || e.signal
-            ? ['stop', t('stopped')]
-            : ['ok', t('exitOk')];
-    return { name: p.name, state, status, pid: p.pid, threads: p.threads.length, calls: calls[i], spark: spark[i], colors: p.threads.map((th) => threadColor(th)) };
-  });
 }

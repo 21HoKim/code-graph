@@ -7,6 +7,67 @@
 
 ## Unreleased
 
+### Added
+- Change impact: what a change reaches before anything runs (toolbar **Δ Changes**, `CodeGraph: Change Impact`, `node dist/cli.js impact`)
+  - The code as saved compared with a git version, function by function: uncommitted changes, this branch since it left main, or any branch, tag or commit
+  - Changed: rewritten, new parameters or return type, new, removed; class members; a module's or a C/C++ file's code outside its functions — not comments, layout or docstrings
+  - Reached, with the wires back to the change: cut (an unchanged caller of something removed or re-signed, its wire cut), at risk (above a cut), may behave differently (above changed code); the entry points reached
+  - What if it were removed: from a function's or class's details, nothing changed on disk
+  - Kept up to date on every save while it is on
+- Heat: where a run's time went (toolbar **♨ Heat** after a run)
+  - Every call timed by both runtimes, the tracer's own cost taken out — what it times of itself, and per call what it does not, calibrated on the machine at the end of each run; calls still running when a run is stopped count up to then
+  - Blocks glow by their share of the run without the tracer, at fixed levels (1%, 3%, 10%, 25%, 50%), not relative to the hottest function; containers show the share of the code inside them
+  - Self, total or CPU time; time spent mostly waiting (I/O, locks, queues, sleeping) drawn blue, CPU and waiting along a hot block's top edge (CPU per call in Python, sampled every 5 ms per thread in C/C++ on Linux)
+  - Heat panel: the hottest functions, where each thread's time goes, the hottest files, how it was measured; a block's details: its time, who calls it and what it calls, most time first
+  - Command line: the hottest functions after `trace`, the full profile in the JSON
+- Outside: what a program talks to beyond itself, found in its code (a block **Outside** beside the files)
+  - One block per endpoint (a host and port, a URL, a socket whose address the code does not give, a file); dashed green wires from the functions connecting, sending, requesting or writing, and to the functions listening, accepting, receiving, reading or handling what comes in
+  - Sockets and files followed through variables, members, call and thread arguments and accepted connections, and known by their declared types (`tcp::socket&`, `std::ofstream`, `FILE *`); a read or a write goes to what its handle turns out to be (`std::cout`, `stderr` and string streams left out)
+  - Files read, written or both, their paths followed like addresses
+  - Addresses followed through literals, constants, environment variables, command-line arguments and options, configuration keys, parameters and members; each step linked to the code in an endpoint's details
+  - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
+  - C/C++: POSIX sockets, libcurl, Boost.Asio and Asio (sockets, acceptors, resolvers, endpoints, their `async_` calls, files), Beast (`tcp_stream`, `websocket::stream`, `http::read` / `http::write`); files through `fopen` / `open` and C++ file streams
+  - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn; files through `open`, `pathlib.Path`, and `json` / `pickle` / `yaml` / `csv` on a file
+- Pins: a function block opened like a blueprint node (**P** on a selected function, the **⊞** on its edge, or **⊞ Pins** in its details)
+  - Input pins for `this` / `self` and the parameters, an output pin for the return type, coloured by the family of the type
+  - A row per call: the arguments bound to the callee's parameters (Python keywords by name), what comes back and where it goes (`lookup(dst = pkt.dst) → int → port`, `→ return`)
+  - The wire to each callee leaves from the pin of its row; calls only a run showed listed after the others
+  - Replay: the arguments of the moment's call on the input pins, the value returned on the output pin
+  - Where a call's value goes is read by every extractor with the same rule (a declaration, an assignment, `return`)
+- Run & Trace (C, C++): return values recorded, as Python's already were — on the output pin of a block with pins, on the wires back (⟲) and in a call's details
+  - Each `return e;` of a function rewritten on its own line to record the value on its way out; a local is still moved or elided, a reference stays one
+  - Not recorded: return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), `return {…};`, and in C structs returned by value
+
+### Fixed
+- C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach or an element of one such as `argv[1]`, a function of the file, a library function such as `std::ref` or `std::move`)
+  - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments
+- Wires showed through blocks: a block faded by a run or a selection is see-through, and the wires behind it — many in the compact wiring of large views, which runs wires straight across blocks — showed through; the charges flowing on the wires were drawn over every block
+  - Wires and charges now pass under blocks and container titles, hidden there
+- Live runs: a block clicked during a run lost its light at the next update, a few times a second
+  - It stays selected, with only its activity: the threads in it, the calls along its wires, its call counts; Esc or a click on empty space for everything again
+  - Replay alike: only its calls pulse and show their values
+  - A thread or container chosen in a replay stays lit when the circuit is laid out again (another level, a block opened)
+- Replay: 1× played any run in about 15 s, whatever its length — a 300 s recording went 20 times faster than real time, and even 0.1× was faster than real time
+  - 1× is real time; a run shorter than 10 s starts slowed down (down to 0.0001×) so its replay lasts at least 10 s
+  - Speeds from 0.0001× to 100×
+- Run & Trace (C++): an object passed by value showed as `null` among a call's values; it shows `{…}`
+- Run & Trace (C, C++): two functions defined on one line (`void a() {} void b() {}`) were one function in the run, the calls, values and threads of one shown as the other's
+- Replay: a selected block left wires bright — calls seen only at run time, wires carrying time with Heat on — and open containers barely dimmed
+  - Everything outside the selection is dimmed alike: wires of every kind, containers with their titles
+- Replay: a thread chip did nothing while a block was selected, so choosing a thread seemed to light nothing, at the class level especially
+  - A thread chip (bottom bar or details) lights that thread's path, its wires in the thread's colour, in place of a selected block, wire or followed object; again: every thread
+- Replay: container cards stood still at the end of the run while it played
+  - They follow the playhead: calls so far, threads alive, calls per second around that moment, running until the container's last call; a mark on the activity line; the whole run before the replay starts
+- Swimlanes (replay and live): the time axis scrolled away with the lanes
+  - It stays on top of the lanes in view, like an editor's ruler; dragging it still scrubs
+- Run and replay: blocks glowing on and off read like a heat warning without saying what they measured
+  - One look, one meaning: outline in the thread's colour = a thread is in it now; filled = running its own code; a blink = called just now (one per call, so a busy function keeps blinking); time per function stays with **♨ Heat**
+  - Legend: a section saying so, with a hint on each line
+- Container cards: the same size while a live run's numbers change (a row wrapped onto a second line only for some numbers, so the cards grew and shrank with every update, most often in Korean)
+  - One line per row; a number too long for the card: in full in its tooltip
+  - Calls per second over the last second instead of the last quarter second, on the state row
+  - Numbers row: calls first, then threads
+
 ## 0.6.0
 
 ### Added

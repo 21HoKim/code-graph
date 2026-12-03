@@ -130,6 +130,21 @@ export class TraceModel {
     for (let i = fn.length - 1; i >= 0 && out.length < max; i--) if (fn[i] === f) out.push(i);
     return out.reverse();
   }
+
+  private byFn?: number[][];
+
+  /** The last call of function `f` begun at or before `t` that `ok` accepts (a thread shown), -1 if none. */
+  lastCallOf(f: number, t: number, ok: (span: number) => boolean = () => true): number {
+    const s = this.tr.spans;
+    if (!this.byFn) {
+      const by: number[][] = this.tr.fns.map(() => []);
+      for (let i = 0; i < s.t.length; i++) if (s.fn[i] >= 0) by[s.fn[i]]?.push(i);
+      this.byFn = by;
+    }
+    const list = this.byFn[f] ?? [];
+    for (let k = upper(list.length, (j) => s.t[list[j]] <= t) - 1; k >= 0; k--) if (ok(list[k])) return list[k];
+    return -1;
+  }
 }
 
 /** Index of the first k in [0, n) for which pred(k) is false (pred must be monotone true→false). */

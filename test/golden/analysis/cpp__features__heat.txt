@@ -1,0 +1,25 @@
+# examples/cpp/features/heat: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":14,"classes":2,"entities":8,"files":1,"functions":6,"relations":5,"resolvedCalls":5,"unresolvedCalls":9}
+
+[files] 1
+main.cpp cpp 71
+
+[entities] 8
+class Checker  {"def":{"endLine":29,"file":"main.cpp","line":9},"fields":[{"name":"data_","type":"std::vector<unsigned>"}],"lang":"cpp","name":"Checker","sub":"class"}
+class LogWriter  {"def":{"endLine":57,"file":"main.cpp","line":34},"fields":[{"name":"mu_","type":"std::mutex"},{"name":"ready_","type":"std::condition_variable"},{"name":"done_","type":"bool"},{"name":"result_","type":"unsigned"}],"lang":"cpp","name":"LogWriter","sub":"class"}
+function Checker::checksum  in class Checker  {"def":{"endLine":25,"file":"main.cpp","line":19},"flags":["const"],"lang":"cpp","name":"checksum","params":[],"rets":[24],"returns":"unsigned","sub":"method","uses":[{"lines":[20],"path":["data_"],"self":true}]}
+function Checker::readInput  in class Checker  {"def":{"endLine":16,"file":"main.cpp","line":12},"lang":"cpp","name":"readInput","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[14,15],"path":["data_"],"self":true}]}
+function LogWriter::post  in class LogWriter  {"def":{"endLine":50,"file":"main.cpp","line":43},"lang":"cpp","name":"post","params":[{"name":"result","type":"unsigned"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[46],"path":["result_"],"self":true,"write":true},{"lines":[47],"path":["done_"],"self":true,"write":true},{"lines":[49],"path":["ready_"],"self":true}]}
+function LogWriter::run  in class LogWriter  {"def":{"endLine":41,"file":"main.cpp","line":37},"flags":["threadEntry"],"lang":"cpp","name":"run","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[39],"path":["done_"],"self":true},{"lines":[39],"path":["ready_"],"self":true},{"lines":[40],"path":["result_"],"self":true}]}
+function main  {"def":{"endLine":70,"file":"main.cpp","line":59},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[69],"returns":"int","sub":"function"}
+function normalize  {"def":{"endLine":32,"file":"main.cpp","line":32},"flags":["static"],"lang":"cpp","name":"normalize","params":[{"name":"x","type":"unsigned"}],"rets":[32],"returns":"unsigned","sub":"function"}
+
+[relations] 5
+call  function main  ->  function Checker::checksum  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","into":"sum","line":64}]}
+call  function main  ->  function Checker::readInput  {"conf":"likely","count":1,"sites":[{"file":"main.cpp","line":63}]}
+call  function main  ->  function LogWriter::post  {"conf":"likely","count":1,"sites":[{"args":["sum ^ n"],"file":"main.cpp","line":67}]}
+call  function main  ->  function normalize  {"conf":"exact","count":1,"sites":[{"args":["i"],"file":"main.cpp","into":"n","line":66}]}
+spawn  function main  ->  function LogWriter::run  {"conf":"exact","count":1,"sites":[{"args":["&log"],"file":"main.cpp","line":61}],"via":"std::thread"}

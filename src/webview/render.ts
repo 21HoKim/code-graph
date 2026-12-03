@@ -2,7 +2,8 @@
  * SVG renderer: zones (expanded containers), wires, blocks, data labels.
  * Built as strings and swapped in one go — fast for thousands of elements.
  */
-import type { Overlay } from './overlay';
+import type { HeatMark, HeatOverlay, Overlay } from './overlay';
+import { PIN_ROW, PIN_HEAD, inputText, outputText, rowParts, rowText, typeClass, type BlockPins, type PinGeometry } from './pins';
 import type { PEdge, PNode, Projection } from './projection';
 import { threadColor, type RuntimeOverlay } from './traceview';
 import { applyFit, play, type Fit } from './transition';
@@ -24,6 +25,14 @@ import {
 } from './layout';
 
 const NS = 'http://www.w3.org/2000/svg';
+/** Badge of a changed block: rewritten, new parameters or return type, new, removed (a what-if). */
+const CHANGE_BADGE = { body: 'Δ', signature: 'Δ ( )', added: 'Δ +', removed: 'Δ −' } as const;
+
+/** A share of the run as a badge: 4.2%, 42%, 0.4% under 1% (shown in lists, not on blocks). */
+export function pctText(share: number): string {
+  const p = share * 100;
+  return p >= 9.95 ? `${Math.round(p)}%` : p >= 0.995 ? `${p.toFixed(1)}%` : `${p.toFixed(p >= 0.0995 ? 1 : 2)}%`;
+}
 
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -36,10 +45,53 @@ export interface Highlight {
   /** Blocks that read / write a chosen member (class panel): outlined in their own colours. */
   reads?: Set<string>;
   writes?: Set<string>;
+  /** A thread's path: its wires drawn in this colour (the thread's). */
+  color?: string;
+}
+
+/** A function block drawn with its pins (see pins.ts), and the text of its last line. */
+export interface PinnedBlock {
+  pins: BlockPins;
+  geo: PinGeometry;
+  moreText: string;
+}
+
+/** Replay values on a block's pins: by parameter name (`this` / `self` included), and the value returned. */
+export interface PinValues {
+  args: ReadonlyMap<string, string>;
+  ret?: string;
+  color: string;
 }
 
 export function edgePath(pts: Pt[], style: LayoutStyle): string {
   return style === 'network' ? smoothPath(pts) : roundedPath(pts);
+}
+
+/**
+ * What wires and the charges on them pass under, hidden, as a cable under a box: every block, and the title bar of
+ * every open container. A block dimmed by a run or a selection is see-through, and no wire may show through it or
+ * run across a name.
+ */
+export function coverBoxes(proj: Projection, layout: LayoutResult): Box[] {
+  const out: Box[] = [];
+  for (const n of proj.nodes.values()) {
+    const b = layout.boxes.get(n.id);
+    if (b) out.push(n.container ? { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) } : b);
+  }
+  return out;
+}
+
+/** Room around a picture that wires may use (loops, wires around the edge): the clip below keeps all of it. */
+const MARGIN = 2000;
+
+/**
+ * The clip of the wire layers (even-odd): the picture and its margin, with a hole for every box. Bounded by the
+ * picture on purpose: an outer rectangle millions of units wide loses the holes in Chromium's clipping.
+ */
+export function coverClip(boxes: readonly Box[], width: number, height: number): string {
+  let d = `M${-MARGIN},${-MARGIN}H${Math.ceil(width) + MARGIN}V${Math.ceil(height) + MARGIN}H${-MARGIN}Z`;
+  for (const b of boxes) d += `M${b.x.toFixed(1)},${b.y.toFixed(1)}h${b.w.toFixed(1)}v${b.h.toFixed(1)}h${(-b.w).toFixed(1)}Z`;
+  return d;
 }
 
 export class Renderer {
@@ -54,6 +106,8 @@ export class Renderer {
   private gLabels: SVGGElement;
   private gLive: SVGGElement;
   private gGhosts: SVGGElement;
+  /** The wire layers' clip: a hole for every block. */
+  private cover: SVGPathElement;
   private els = new Map<string, Element[]>();
   /** Set by `transitionFrom`: the next `draw` animates from this picture. */
   private pending?: { boxes: Map<string, Box>; parent: (id: string) => string | null | undefined; world: Fit; maxMove: number };
@@ -68,7 +122,7 @@ export class Renderer {
         <pattern id="cc-grid" width="24" height="24" patternUnits="userSpaceOnUse">
           <circle cx="1" cy="1" r="1" class="grid-dot"/>
         </pattern>
-        ${['call', 'spawn', 'instantiate', 'include', 'import']
+        ${['call', 'spawn', 'instantiate', 'include', 'import', 'net']
           .map(
             (k) => `<marker id="cc-a-${k}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
             <path d="M0,1.2 L9,5 L0,8.8 z" class="mk mk-${k}"/></marker>`,
@@ -76,9 +130,10 @@ export class Renderer {
           .join('')}
         <marker id="cc-a-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
           <path d="M1,1 L11,6 L1,11 z" class="mk mk-inherit"/></marker>
+        <clipPath id="cc-cover" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" d="${coverClip([], 0, 0)}"/></clipPath>
       </defs>
       <g class="world">
-        <g class="grid"></g><g class="zones"></g><g class="edges"></g><g class="breaks"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="live"></g>
+        <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="live"></g>
       </g>`;
     stage.appendChild(this.svg);
     this.world = this.svg.querySelector('.world')!;
@@ -91,6 +146,7 @@ export class Renderer {
     this.gLabels = this.svg.querySelector('.labels')!;
     this.gLive = this.svg.querySelector('.live')!;
     this.gGhosts = this.svg.querySelector('.ghosts')!;
+    this.cover = this.svg.querySelector('#cc-cover path')!;
   }
 
   /**
@@ -125,9 +181,13 @@ export class Renderer {
     overlay?: Overlay,
     extraClass?: (e: PEdge) => string,
     runtime?: RuntimeOverlay,
+    heat?: HeatOverlay,
+    pinned?: ReadonlyMap<string, PinnedBlock>,
   ): void {
     const tr = this.pending;
     this.pending = undefined;
+    this.svg.classList.toggle('impact', !!overlay?.impact);
+    this.svg.classList.toggle('heat', !!heat);
     const oldEls = tr ? new Map(this.els) : undefined;
     for (const g of this.gGhosts.querySelectorAll('.ghost')) g.remove();
     this.current = { proj, layout, style };
@@ -139,8 +199,8 @@ export class Renderer {
     for (const n of ordered) {
       const b = layout.boxes.get(n.id);
       if (!b) continue;
-      if (n.container) zones.push(this.zone(n, b, measure, overlay));
-      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime));
+      if (n.container) zones.push(this.zone(n, b, measure, overlay, heat?.zones.get(n.id)));
+      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime, heat?.blocks.get(n.id), pinned?.get(n.id)));
     }
     const edges: string[] = [];
     const hits: string[] = [];
@@ -154,6 +214,8 @@ export class Renderer {
       const st = overlay?.wires.get(e.id);
       let extra = extraClass?.(e) ?? '';
       if (runtime) extra += rw ? (rw.observed ? ' ran observed' : ' ran') : ' cold';
+      const hw = heat?.wires.get(e.id);
+      if (hw?.level) extra += ` hw hw-${hw.level}`;
       edges.push(
         `<path class="e k-${e.kind} c-${e.conf}${st ? ' ' + st : ''}${extra ? ' ' + extra : ''}" data-id="${e.id}" d="${d}" style="stroke-width:${w.toFixed(2)}" marker-end="url(#cc-a-${e.kind})"/>`,
       );
@@ -167,9 +229,10 @@ export class Renderer {
         );
       }
     }
-    const m = 2000;
+    const m = MARGIN;
     this.gGrid.innerHTML = `<rect x="${-m}" y="${-m}" width="${layout.width + 2 * m}" height="${layout.height + 2 * m}" fill="url(#cc-grid)"/>`;
     this.gZones.innerHTML = zones.join('');
+    this.cover.setAttribute('d', coverClip(coverBoxes(proj, layout), layout.width, layout.height));
     this.gEdges.innerHTML = edges.join('');
     this.gBreaks.innerHTML = breaks.join('');
     this.gHits.innerHTML = hits.join('');
@@ -197,11 +260,11 @@ export class Renderer {
       : 0;
   }
 
-  private zone(n: PNode, b: { x: number; y: number; w: number; h: number }, measure: Measure, overlay?: Overlay): string {
+  private zone(n: PNode, b: { x: number; y: number; w: number; h: number }, measure: Measure, overlay?: Overlay, hz?: HeatMark): string {
     const t = n.t;
     const tw = tagWidth(t.tag, measure);
     const zs = overlay?.zones.get(n.id);
-    const cls = `z k-${t.kind}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}`;
+    const cls = `z k-${t.kind}${t.outside ? ' outside' : ''}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}${hz?.level ? ` zh-${hz.level}${hz.waiting ? ' zwait' : ''}` : ''}`;
     const internalW = n.internal ? 7 * String(n.internal).length + 18 : 0;
     let errW = zs?.errors ? 7 * (2 + String(zs.errors).length) + 8 : 0;
     const room = (w: number) => Math.floor((b.w - tw - 50 - internalW - w) / 7);
@@ -214,6 +277,10 @@ export class Renderer {
         `<text x="${b.x + b.w - 30 - internalW / 2}" y="${b.y + 18}" text-anchor="middle">↻${n.internal}</text></g>`
       : '';
     if (errW) badge += `<text class="ze" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">✕ ${zs!.errors}</text>`;
+    else if (zs?.changed && room(7 * (2 + String(zs.changed).length) + 8) >= 6)
+      badge += `<text class="zc" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">Δ ${zs.changed}</text>`;
+    else if (hz?.level && room(7 * (2 + pctText(hz.share).length) + 8) >= 6)
+      badge += `<text class="zht" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">♨ ${pctText(hz.share)}</text>`;
     return (
       `<g class="${cls}" data-id="${esc(n.id)}">` +
       `<rect class="zb" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10"/>` +
@@ -236,10 +303,13 @@ export class Renderer {
     counts: (n: PNode) => string,
     overlay?: Overlay,
     runtime?: RuntimeOverlay,
+    hb?: HeatMark,
+    pb?: PinnedBlock,
   ): string {
     const t = n.t;
     const lab = labelOf(n, counts);
     const rb = runtime?.blocks.get(n.id);
+    const hot = hb && hb.level > 0 ? hb : undefined;
     const tw = tagWidth(t.tag, measure);
     const flags = t.entity?.flags ?? [];
     const thread = flags.includes('threadEntry');
@@ -254,14 +324,17 @@ export class Renderer {
       flags.includes('abstract') ? 'abstract' : '',
       t.children.length ? 'collapsed' : '',
       t.fragment ? 'fragment' : '',
+      t.outside ? 'outside' : '',
+      t.endpoint ? `endpoint ep-${t.endpoint.conf}` : '',
       // blocks without functions (plain structs, empty headers) neither run nor sit idle
       runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',
+      hot ? `ht ht-${hot.level}${hot.waiting ? ' hwait' : ''}` : '',
     ]
       .filter(Boolean)
       .join(' ');
     const h = b.h;
     const w = b.w;
-    const y1 = lab.sub ? 17.5 : h / 2 + 4.2;
+    const y1 = pb ? PIN_HEAD / 2 + 4.2 : lab.sub ? 17.5 : h / 2 + 4.2;
     const pins =
       dir === 'RIGHT'
         ? `<circle class="pin" cx="0" cy="${h / 2}" r="2.6"/><circle class="pin" cx="${w}" cy="${h / 2}" r="2.6"/>`
@@ -276,6 +349,11 @@ export class Renderer {
     };
     if (st?.state === 'broken') badge(`✕ ${st.errors}`, 'bd-err');
     else if (st?.state === 'affected') badge(`⚠ +${st.dist}`, 'bd-imp');
+    else if (st?.state === 'changed') badge(CHANGE_BADGE[st.change ?? 'body'], 'bd-chg');
+    else if (st?.state === 'cut') badge(`✂ +${st.dist}`, 'bd-err');
+    else if (st?.state === 'risk') badge(`⚠ +${st.dist}`, 'bd-imp');
+    else if (st?.state === 'behavior') badge(`~ +${st.dist}`, 'bd-beh');
+    if (hot) badge(pctText(hot.share), `bd-heat bh-${hot.level}${hot.waiting ? ' hwait' : ''}`);
     if (rb) badge(`×${rb.n > 9999 ? Math.round(rb.n / 1000) + 'k' : rb.n}`, 'bd-run');
     // which threads ran this block: one colour stripe each along the bottom edge
     let strip = '';
@@ -283,12 +361,41 @@ export class Renderer {
       const sw = (w - 12) / rb.threads.length;
       strip = rb.threads.map((th, i) => `<rect class="ts" x="${6 + i * sw}" y="${h - 3.2}" width="${Math.max(1, sw - 1)}" height="2.4" rx="1.2" fill="${threadColor(th)}"/>`).join('');
     }
+    // a hot block's time along its top edge: on the CPU (solid) and waiting (pale)
+    let heatBar = '';
+    if (hot && hot.cpu !== undefined && hot.self > 0) {
+      const bw = w - 12;
+      const c = Math.max(0, Math.min(1, hot.cpu / hot.self));
+      heatBar =
+        `<g class="hbar"><rect class="hb-wait" x="6" y="2.2" width="${bw.toFixed(1)}" height="2.6" rx="1.3"/>` +
+        (c > 0 ? `<rect class="hb-cpu" x="6" y="2.2" width="${Math.max(1.3, bw * c).toFixed(1)}" height="2.6" rx="1.3"/>` : '') +
+        `</g>`;
+    }
     if (thread) badge('⚡ thread', 'bd-thread');
     if (t.children.length) badge(`+${n.t.children.length}`, 'bd-more', 'expand');
     if (n.internal) badge(`↻${n.internal}`, 'bd-int', 'internal');
+    // a function's pins: open (⊟ folds them), or offered when the pointer is on the block (⊞)
+    if (t.kind === 'function' && t.entity && !t.children.length) badge(pb ? '⊟' : '⊞', pb ? 'bd-pins' : 'bd-pins bd-hover', 'pins');
+    if (pb) {
+      return (
+        `<g class="${cls} pinned" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
+        `<rect class="nb" width="${w}" height="${h}" rx="6"/>` +
+        (hot ? `<rect class="hf" width="${w}" height="${h}" rx="6"/>` : '') +
+        `<rect class="na" width="3.5" height="${h}" rx="1.75"/>` +
+        `<rect class="tg" x="10" y="${y1 - 9.8}" width="${tw}" height="13" rx="3"/>` +
+        `<text class="tt" x="${10 + tw / 2}" y="${y1 - 0.4}" text-anchor="middle">${esc(t.tag)}</text>` +
+        `<text class="t1" x="${16 + tw}" y="${y1}">${esc(truncate(lab.title, 34))}</text>` +
+        pinContent(pb, w) +
+        badges +
+        strip +
+        heatBar +
+        `</g>`
+      );
+    }
     return (
       `<g class="${cls}" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
       `<rect class="nb" width="${w}" height="${h}" rx="6"/>` +
+      (hot ? `<rect class="hf" width="${w}" height="${h}" rx="6"/>` : '') +
       `<rect class="na" width="3.5" height="${h}" rx="1.75"/>` +
       pins +
       `<rect class="tg" x="10" y="${y1 - 9.8}" width="${tw}" height="13" rx="3"/>` +
@@ -297,12 +404,15 @@ export class Renderer {
       (lab.sub ? `<text class="t2" x="10" y="${h - 9}">${esc(lab.sub)}</text>` : '') +
       badges +
       strip +
+      heatBar +
       `</g>`
     );
   }
 
   highlight(h: Highlight | null): void {
     this.svg.classList.toggle('has-sel', !!h);
+    this.svg.classList.toggle('solo', !!h?.color);
+    if (h?.color) this.svg.style.setProperty('--solo', h.color);
     for (const el of this.svg.querySelectorAll('.hl, .sel')) el.classList.remove('hl', 'sel', 'hl-r', 'hl-w');
     this.gLabels.innerHTML = '';
     if (!h) return;
@@ -362,6 +472,21 @@ export class Renderer {
     }
   }
 
+  /**
+   * A call into this block just now: it blinks once in the calling thread's colour. A block called again while it
+   * still blinks keeps blinking, so a busy function blinks steadily and a rarely called one once per call.
+   */
+  blink(id: string, color: string): void {
+    for (const el of this.els.get(id) ?? []) {
+      if (!el.classList.contains('n') || el.classList.contains('blink')) continue;
+      (el as SVGElement).style.setProperty('--blink', color);
+      el.classList.add('blink');
+      el.addEventListener('animationend', () => el.classList.remove('blink'), { once: true });
+      // no animation to end it (reduced motion, hidden view): the next blink may come after a moment
+      setTimeout(() => el.classList.remove('blink'), 600);
+    }
+  }
+
   /** Replay: values riding into blocks (arguments in, return values out). */
   liveLabels(items: { node: string; text: string; color: string; age: number; up?: boolean }[], measure: Measure): void {
     if (!this.current) return;
@@ -388,6 +513,25 @@ export class Renderer {
     this.gLive.innerHTML = out.join('');
   }
 
+  /** Replay: the values on the pins of blocks with pins (blocks not in `values` are cleared); a new value flashes. */
+  pinValues(values: ReadonlyMap<string, PinValues>): void {
+    for (const g of this.gNodes.querySelectorAll<SVGGElement>('.n.pinned')) {
+      const v = values.get(g.getAttribute('data-id') ?? '');
+      for (const ts of g.querySelectorAll<SVGTSpanElement>('tspan.pv')) {
+        const raw = !v ? '' : ts.classList.contains('pv-ret') ? (v.ret ?? '') : (v.args.get(ts.getAttribute('data-pin') ?? '') ?? '');
+        const text = raw ? ` = ${clipLabel(raw, Number(ts.getAttribute('data-max') ?? 12))}` : '';
+        if (ts.textContent === text) continue;
+        ts.textContent = text;
+        ts.style.setProperty('--pv', v?.color ?? '');
+        ts.classList.remove('pv-new');
+        if (text) {
+          void ts.getBoundingClientRect(); // restart the flash
+          ts.classList.add('pv-new');
+        }
+      }
+    }
+  }
+
   pulseNode(id: string | null): void {
     for (const el of this.svg.querySelectorAll('.cursor')) el.classList.remove('cursor');
     if (id) for (const el of this.els.get(id) ?? []) el.classList.add('cursor');
@@ -396,6 +540,57 @@ export class Renderer {
   elementsOf(id: string): Element[] {
     return this.els.get(id) ?? [];
   }
+}
+
+/**
+ * Inside a block with pins: calls come in at the title and feed the input pins below it; the output pin gives the
+ * return value back; each call row ends in the pin its wire leaves from (later calls to the same block joined to it).
+ * Values of a replay go into the empty `pv` spans (`Renderer.pinValues`).
+ */
+function pinContent(pb: PinnedBlock, w: number): string {
+  const { pins, geo } = pb;
+  const base = (cy: number) => (cy + 3.6).toFixed(1);
+  let out = `<circle class="pin pin-entry" cx="0" cy="${geo.entryY}" r="3"/>`;
+  if (geo.inY.length) out += `<path class="pbus" d="M0,${geo.entryY} V${geo.inY[geo.inY.length - 1]}"/>`;
+  pins.inputs.forEach((inp, i) => {
+    const cy = geo.inY[i];
+    const room = i === 0 ? geo.firstInChars : geo.rowChars;
+    const label = truncate(inputText(inp), room);
+    const max = room - label.length - 3;
+    out +=
+      `<circle class="pin pi ty-${typeClass(inp.type)}" cx="0" cy="${cy}" r="3.2"/>` +
+      `<text class="pl${inp.self ? ' pself' : ''}" x="10" y="${base(cy)}">${esc(label)}` +
+      (max >= 4 ? `<tspan class="pv" data-pin="${esc(inp.name ?? '')}" data-max="${max}"></tspan>` : '') +
+      `</text>`;
+  });
+  if (pins.output !== undefined && geo.outY !== undefined) {
+    const cy = geo.outY;
+    out +=
+      `<path class="po ty-${typeClass(pins.output)}" d="M${w - 3.8},${cy} L${w},${cy - 3.8} L${w + 3.8},${cy} L${w},${cy + 3.8} Z"/>` +
+      `<text class="pl pout" x="${w - 10}" y="${base(cy)}" text-anchor="end">${esc(outputText(pins.output))}<tspan class="pv pv-ret" data-max="14"></tspan></text>`;
+  }
+  if (geo.divY !== undefined) out += `<line class="pdiv" x1="8" x2="${w - 8}" y1="${geo.divY}" y2="${geo.divY}"/>`;
+  let prev: { edge: string; y: number } | undefined;
+  pins.rows.forEach((r, i) => {
+    const cy = geo.rowY[i];
+    const tip = `${rowText(r)}${r.qname ? `\n${r.qname}` : ''}${r.site ? `\n${r.site.file}:${r.site.line}` : ''}`;
+    const parts = rowParts(r, geo.rowChars)
+      .map((p) => (p.cls ? `<tspan class="${p.cls}">${esc(p.text)}</tspan>` : esc(p.text)))
+      .join('');
+    const same = prev?.edge === r.edge;
+    out +=
+      `<g class="prow k-${r.kind}" data-wire="${esc(r.edge)}"><title>${esc(tip)}</title>` +
+      `<rect class="prh" x="5" y="${cy - PIN_ROW / 2}" width="${w - 10}" height="${PIN_ROW}" rx="3"/>` +
+      `<text class="pr" x="10" y="${base(cy)}">${parts}</text>` +
+      (same ? `<line class="pjoin" x1="${w}" x2="${w}" y1="${prev!.y}" y2="${cy}"/>` : '') +
+      `<circle class="pin pc${same ? ' dup' : ''}" cx="${w}" cy="${cy}" r="${same ? 2.2 : 3}"/></g>`;
+    prev = { edge: r.edge, y: cy };
+  });
+  if (geo.moreY !== undefined) {
+    out += `<text class="pmore" x="10" y="${base(geo.moreY)}">${esc(pb.moreText)}</text>`;
+    if (pins.hidden.length) out += `<circle class="pin pc" cx="${w}" cy="${geo.moreY}" r="3"/>`;
+  }
+  return out;
 }
 
 /** Where along a cut wire the break is drawn (and where its current dies). */

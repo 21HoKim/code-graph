@@ -12,6 +12,8 @@ import type { FileFacts } from './model';
 export interface ParseJob {
   abs: string;
   rel: string;
+  /** The file's text when it is not the one on disk (an older version from git). */
+  text?: string;
 }
 
 export type Progress = (done: number, total: number) => void;
@@ -141,7 +143,7 @@ export class ParsePool {
 
 export function parseOne(parsers: Parsers, job: ParseJob): FileFacts {
   try {
-    const text = fs.readFileSync(job.abs, 'utf8');
+    const text = job.text ?? fs.readFileSync(job.abs, 'utf8');
     return extractFile(parsers, job.rel, text);
   } catch (e) {
     return {

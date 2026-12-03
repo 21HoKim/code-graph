@@ -16,5 +16,5 @@ function worker  {"def":{"endLine":24,"file":"main.c","line":20},"flags":["stati
 
 [relations] 3
 call  function worker  ->  function add  {"conf":"exact","count":1,"sites":[{"args":["c","1","\"worker\""],"file":"main.c","line":22}]}
-instantiate  function main  ->  class counter  {"conf":"exact","count":1,"sites":[{"args":["PTHREAD_MUTEX_INITIALIZER","0"],"file":"main.c","line":27}]}
+instantiate  function main  ->  class counter  {"conf":"exact","count":1,"sites":[{"args":["PTHREAD_MUTEX_INITIALIZER","0"],"file":"main.c","into":"c","line":27}]}
 spawn  function main  ->  function worker  {"conf":"exact","count":2,"sites":[{"file":"main.c","line":29},{"file":"main.c","line":30}],"via":"pthread_create"}

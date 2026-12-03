@@ -31,8 +31,8 @@ call  function main  ->  function telemetry::Sensor::read  {"conf":"likely","cou
 call  function main  ->  function telemetry::flush  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":14}]}
 call  function main  ->  function telemetry::logReading  {"conf":"exact","count":1,"sites":[{"args":["\"temperature\"","telemetry::movingAverage(window)"],"file":"src/main.cpp","line":12}]}
 call  function main  ->  function telemetry::movingAverage  {"conf":"exact","count":1,"sites":[{"args":["window"],"file":"src/main.cpp","line":12}]}
-call  function telemetry::Sensor::calibrate  ->  function telemetry::clampRange  {"conf":"exact","count":1,"sites":[{"args":["raw * gain_ + ofset_","0.0","100.0"],"file":"src/sensor.cpp","line":17}]}
-call  function telemetry::Sensor::read  ->  function telemetry::Sensor::calibrate  {"conf":"exact","count":1,"sites":[{"args":["sample()"],"file":"src/sensor.cpp","line":13}]}
+call  function telemetry::Sensor::calibrate  ->  function telemetry::clampRange  {"conf":"exact","count":1,"sites":[{"args":["raw * gain_ + ofset_","0.0","100.0"],"file":"src/sensor.cpp","into":"return","line":17}]}
+call  function telemetry::Sensor::read  ->  function telemetry::Sensor::calibrate  {"conf":"exact","count":1,"sites":[{"args":["sample()"],"file":"src/sensor.cpp","into":"return","line":13}]}
 call  function telemetry::Sensor::read  ->  function telemetry::Sensor::sample  {"conf":"exact","count":1,"sites":[{"file":"src/sensor.cpp","line":13}]}
 include  file src/filters.cpp  ->  file include/telemetry/filters.h  {"conf":"exact","count":1,"sites":[{"file":"src/filters.cpp","line":1}]}
 include  file src/logger.cpp  ->  file include/telemetry/logger.h  {"conf":"exact","count":1,"sites":[{"file":"src/logger.cpp","line":1}]}
@@ -41,4 +41,4 @@ include  file src/main.cpp  ->  file include/telemetry/logger.h  {"conf":"exact"
 include  file src/main.cpp  ->  file include/telemetry/sensor.h  {"conf":"exact","count":1,"sites":[{"file":"src/main.cpp","line":5}]}
 include  file src/sensor.cpp  ->  file include/telemetry/filters.h  {"conf":"exact","count":1,"sites":[{"file":"src/sensor.cpp","line":5}]}
 include  file src/sensor.cpp  ->  file include/telemetry/sensor.h  {"conf":"exact","count":1,"sites":[{"file":"src/sensor.cpp","line":1}]}
-instantiate  function main  ->  class telemetry::Sensor  {"conf":"exact","count":1,"sites":[{"args":["1.5"],"file":"src/main.cpp","line":8}]}
+instantiate  function main  ->  class telemetry::Sensor  {"conf":"exact","count":1,"sites":[{"args":["1.5"],"file":"src/main.cpp","into":"sensor","line":8}]}

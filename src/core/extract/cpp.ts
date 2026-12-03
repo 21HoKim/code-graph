@@ -14,20 +14,107 @@ import {
   clip,
   elemCppType,
   endLineOf,
+  intoOf,
   lineOf,
   named,
   normCppType,
   ownReturns,
+  sameNode,
   stripTemplateArgs,
+  type IntoRules,
   type ReturnRules,
 } from './common';
 import { CppNames, type LibKind } from './cppnames';
 
 /** A function's own returns: lambdas, local functions and local classes inside it return for themselves. */
-const CPP_RETURNS: ReturnRules = {
+export const CPP_RETURNS: ReturnRules = {
   returns: new Set(['return_statement', 'co_return_statement', 'co_yield_statement']),
   stops: new Set(['lambda_expression', 'function_definition', 'class_specifier', 'struct_specifier', 'union_specifier']),
 };
+
+/** Library names whose call is a value, never a type (see `valueFn`). */
+const VALUE_KINDS: LibKind[] = ['value', 'make', 'bind', 'task'];
+
+/**
+ * Names of the functions a file declares or defines outside classes and function bodies (`f` for `ns::f`): a
+ * written name that is one of them is a value, not a type (see `ctorArgs`).
+ */
+function ownFunctions(root: Node): Set<string> {
+  const out = new Set<string>();
+  const visit = (n: Node, depth: number): void => {
+    if (depth > 12) return;
+    for (const c of named(n)) {
+      switch (c.type) {
+        case 'function_definition':
+        case 'declaration':
+          for (const d of c.childrenForFieldName('declarator')) {
+            const name = findFnDeclarator(d)?.childForFieldName('declarator');
+            const last = name ? qualifiedParts(name).at(-1) : undefined;
+            if (last) out.add(last);
+          }
+          break;
+        case 'namespace_definition':
+        case 'declaration_list':
+        case 'linkage_specification':
+        case 'template_declaration':
+        case 'preproc_if':
+        case 'preproc_ifdef':
+        case 'preproc_else':
+        case 'preproc_elif':
+          visit(c, depth + 1);
+          break;
+      }
+    }
+  };
+  visit(root, 0);
+  return out;
+}
+
+/** Calls handing their one argument on unchanged: `static_cast<int>(g())`, `std::move(g())`. */
+const PASS_ON = new Set(['static_cast', 'const_cast', 'reinterpret_cast', 'dynamic_cast', 'std::move', 'std::forward']);
+
+/** Where a call's value is stored (see `intoOf`): `int n = g();`, `cfg.port = g();`, `T x(g());`, `return g();`. */
+const CPP_INTO: IntoRules = {
+  through: (p, c) => {
+    switch (p.type) {
+      case 'parenthesized_expression':
+      case 'co_await_expression':
+        return true;
+      case 'cast_expression':
+        return sameNode(p.childForFieldName('value'), c);
+      case 'argument_list':
+      case 'initializer_list': {
+        if (named(p).filter((x) => x.type !== 'comment').length !== 1) return false;
+        const up = p.parent;
+        // `T x(g())`, `T x{g()}`: the one value x is made from
+        if (up?.type === 'init_declarator') return sameNode(up.childForFieldName('value'), p);
+        return up?.type === 'call_expression' && p.type === 'argument_list' && passesOn(up);
+      }
+      case 'call_expression':
+        return sameNode(p.childForFieldName('arguments'), c) && passesOn(p);
+      default:
+        return false;
+    }
+  },
+  returns: new Set(['return_statement', 'co_return_statement']),
+  target: (p, c) => {
+    if (p.type === 'init_declarator' && sameNode(p.childForFieldName('value'), c)) return declTarget(p.childForFieldName('declarator'));
+    if (p.type === 'assignment_expression' && sameNode(p.childForFieldName('right'), c)) return p.childForFieldName('left');
+    return undefined;
+  },
+};
+
+/** A call handing its one argument on unchanged (`static_cast<int>(x)`, `std::move(x)`). */
+function passesOn(call: Node): boolean {
+  const fn = call.childForFieldName('function');
+  return !!fn && PASS_ON.has(qualifiedParts(fn).join('::')) && named(call.childForFieldName('arguments')).filter((x) => x.type !== 'comment').length === 1;
+}
+
+/** `{ into }` for a call whose value is stored or returned, nothing otherwise. */
+function into(call: Node): Pick<RawCall, 'into'> {
+  const v = intoOf(call, CPP_INTO);
+  return v ? { into: v } : {};
+}
 
 interface Scope {
   names: string[];
@@ -81,7 +168,7 @@ const MAX_DEPTH = 600;
 
 /** `cxx`: the file is C++ (C has no namespaces, so no `std::thread` is assumed from a bare `thread`). */
 export function extractCpp(root: Node, cxx = true): CppFacts {
-  const x = new CppExtractor(cxx);
+  const x = new CppExtractor(cxx, ownFunctions(root));
   x.decls(named(root), { names: [], kinds: [] });
   return { entities: x.entities, calls: x.calls, includes: x.includes, usingNamespaces: x.usingNs, typedefs: x.typedefs, accesses: x.access.list };
 }
@@ -163,6 +250,16 @@ function declName(d: Node | null): string | undefined {
     }
   }
   return undefined;
+}
+
+/** The variable a declarator declares, as the code names it: `p` for `*p`, `[a, b]` for a structured binding. */
+function declTarget(d: Node | null): Node | null {
+  let cur = d;
+  for (let guard = 0; cur && guard < 10; guard++) {
+    if (cur.type === 'identifier' || cur.type === 'field_identifier' || cur.type === 'qualified_identifier' || cur.type === 'structured_binding_declarator') return cur;
+    cur = innerDeclarator(cur);
+  }
+  return null;
 }
 
 function parseParams(list: Node | null): Param[] {
@@ -253,7 +350,11 @@ class CppExtractor {
   /** `using` declarations, namespace and type aliases in reach: what a written name stands for. */
   private names: CppNames;
 
-  constructor(cxx: boolean) {
+  /** `fns`: names of the functions the file declares outside classes and function bodies (see `ownFunctions`). */
+  constructor(
+    cxx: boolean,
+    private fns: ReadonlySet<string> = new Set(),
+  ) {
     this.names = new CppNames(cxx);
   }
 
@@ -675,6 +776,7 @@ class CppExtractor {
             qualifier: parts.length > 1 ? parts.slice(0, -1) : undefined,
             line: lineOf(n),
             args: argTexts(n.childForFieldName('arguments')),
+            ...into(n),
             instantiate: true,
           });
         }
@@ -803,10 +905,13 @@ class CppExtractor {
         f.locals.set(name, t);
         f.rawLocals.set(name, rawType);
       }
-      // `T x(a, b)` / `T x{a, b}`, or `T x(a)` that the grammar reads as a function declaration (a and b are names)
+      // `T x(a, b)` / `T x{a, b}`, or `T x(a, f(b))` that the grammar reads as a function declaration
       let init: Node[] | undefined;
       if (value && (value.type === 'argument_list' || value.type === 'initializer_list')) init = argNodes(value);
-      else if (!value && declNode?.type === 'function_declarator') init = this.ctorArgs(declNode, f, !!spawn);
+      else if (!value && declNode?.type === 'function_declarator') {
+        init = this.ctorArgs(declNode, f, !!spawn);
+        if (init) for (const item of init) this.itemCall(item, f, lineOf(n));
+      }
       if (spawn && init) {
         this.spawnFromArgs(init, f, lineOf(n), spawn, depth);
         continue;
@@ -820,6 +925,7 @@ class CppExtractor {
           qualifier: parts.length > 1 ? parts.slice(0, -1) : undefined,
           line: lineOf(n),
           args: value ? argTexts(value) : init.map((a) => clip(a.text, 32)),
+          ...(name ? { into: name } : {}),
           instantiate: true,
         });
       }
@@ -828,23 +934,83 @@ class CppExtractor {
   }
 
   /**
-   * `std::thread t(worker);` or `Router r(cfg);` inside a function: C++ reads it as a variable built from `worker`
-   * or `cfg`, tree-sitter as a declaration of a function `t` with a parameter of type `worker`. The parameters are
-   * the constructor's arguments when each is a bare name with no declarator, and either the type starts a thread
-   * (a local function returning a thread object would be odd) or every name is a variable in reach.
+   * `std::thread t(worker, std::ref(items));` or `Router r(cfg, make_port(port));` inside a function. C++ makes it a
+   * variable built from those arguments; tree-sitter, which cannot look names up, reads a declaration of a function
+   * `t` whose parameters have the types `worker` and `std::ref` (taking an `items`). C++'s rule is that it declares a
+   * function only if every item can be a parameter declaration; the same rule here, with the names the extractor
+   * can look up:
+   *
+   * - every item reads as an expression: a name (`worker`, `ns::worker`) or a call of one (`ref(items)`,
+   *   `std::make_shared<Cfg>(x)`); a named parameter (`int n`), `const`, `*` or `&` make it a real declaration;
+   * - and the type starts a thread (a local function returning a thread object would be odd), or one item at least
+   *   is a value: a variable in reach, a function of this file, a library function whose call is a value
+   *   (`std::ref`, through `using` and aliases), or a call with such an argument.
+   *
+   * Returns the items as the constructor's arguments (a name, or the whole call), undefined for a real declaration.
    */
   private ctorArgs(fd: Node, f: FnCtx, thread: boolean): Node[] | undefined {
-    const params = named(fd.childForFieldName('parameters')).filter((p) => p.type !== 'comment');
-    if (!params.length) return undefined;
-    const out: Node[] = [];
-    for (const p of params) {
-      const t = p.type === 'parameter_declaration' && !p.childForFieldName('declarator') ? p.childForFieldName('type') : null;
-      if (!t || (t.type !== 'type_identifier' && t.type !== 'qualified_identifier')) return undefined;
-      if (named(p).length !== 1) return undefined; // `const T` and the like is a real parameter
-      out.push(t);
+    const items = named(fd.childForFieldName('parameters')).filter((p) => p.type !== 'comment');
+    if (!items.length) return undefined;
+    let value = false;
+    for (const p of items) {
+      const v = this.valueItem(p, f);
+      if (v === undefined) return undefined;
+      value ||= v;
     }
-    if (thread) return out;
-    return out.every((t) => t.type === 'type_identifier' && (f.names?.has(t.text) || f.locals.has(t.text))) ? out : undefined;
+    if (!thread && !value) return undefined;
+    return items.map((p) => (p.childForFieldName('declarator') ? p : p.childForFieldName('type')!));
+  }
+
+  /**
+   * An item of `T t(…)` read as an expression (see `ctorArgs`): undefined when it can only be a parameter
+   * declaration, otherwise whether it can only be a value.
+   */
+  private valueItem(p: Node, f: FnCtx, depth = 0): boolean | undefined {
+    if (p.type !== 'parameter_declaration' || depth > 4) return undefined;
+    const type = p.childForFieldName('type');
+    const decl = p.childForFieldName('declarator');
+    if (!type || named(p).length !== (decl ? 2 : 1)) return undefined; // `const T`, `T x`
+    if (type.type !== 'type_identifier' && type.type !== 'qualified_identifier' && type.type !== 'template_type') return undefined;
+    const parts = qualifiedParts(type);
+    const last = parts[parts.length - 1];
+    if (!decl) return (parts.length === 1 && (!!f.names?.has(last) || f.locals.has(last))) || this.fns.has(last);
+    // `argv[1]`: an element of a variable in reach, read by the grammar as an unnamed array of that type
+    if (decl.type === 'abstract_array_declarator') return parts.length === 1 && (!!f.names?.has(last) || f.locals.has(last)) ? true : undefined;
+    // a call of a name with its arguments: `ref(items)`, `std::make_shared<Cfg>(x)`
+    if (decl.type !== 'abstract_function_declarator' || decl.childForFieldName('declarator')) return undefined;
+    let value = this.fns.has(last) || this.valueFn(parts);
+    for (const a of named(decl.childForFieldName('parameters')).filter((x) => x.type !== 'comment')) {
+      const v = this.valueItem(a, f, depth + 1);
+      if (v === undefined) return undefined;
+      value ||= v;
+    }
+    return value;
+  }
+
+  /** A library function whose call is a value (`std::ref`, `std::move`, `std::make_shared` …, see `CPP_LIBRARY`). */
+  private valueFn(parts: string[]): boolean {
+    const hit = this.names.library(parts) ?? this.names.assumed(parts, VALUE_KINDS);
+    return !!hit && VALUE_KINDS.includes(hit.entry.kind);
+  }
+
+  /** A call written as an item of `T t(…)` (see `ctorArgs`): `make_port(port)` calls make_port, `ref(x)` nothing here. */
+  private itemCall(item: Node, f: FnCtx, line: number, depth = 0): void {
+    const decl = item.type === 'parameter_declaration' ? item.childForFieldName('declarator') : null;
+    const type = item.childForFieldName('type');
+    if (decl?.type !== 'abstract_function_declarator' || !type || depth > 4) return;
+    const inner = named(decl.childForFieldName('parameters')).filter((x) => x.type !== 'comment');
+    for (const a of inner) this.itemCall(a, f, line, depth + 1);
+    const parts = this.names.expand(qualifiedParts(type));
+    if (this.valueFn(parts)) return;
+    const name = parts[parts.length - 1];
+    const args = inner.map((a) => clip(a.text, 32));
+    const usingNames = parts.length === 1 ? this.names.scoped(parts) : undefined;
+    const call: RawCall =
+      parts.length === 1
+        ? { caller: f.key, form: 'plain', name, line, args }
+        : { caller: f.key, form: 'qualified', name, qualifier: parts.slice(0, -1), line, args };
+    if (usingNames) call.usingNames = usingNames;
+    this.calls.push(call);
   }
 
   private inferExprType(v: Node): string | undefined {
@@ -907,6 +1073,7 @@ class CppExtractor {
                 qualifier: tp.length > 1 ? tp.slice(0, -1) : undefined,
                 line,
                 args: argT,
+                ...into(n),
                 instantiate: true,
               });
             }
@@ -915,8 +1082,8 @@ class CppExtractor {
             const name = p[p.length - 1];
             const call: RawCall =
               p.length === 1
-                ? { caller: f.key, form: 'plain', name, line, args: argT }
-                : { caller: f.key, form: 'qualified', name, qualifier: p.slice(0, -1), line, args: argT };
+                ? { caller: f.key, form: 'plain', name, line, args: argT, ...into(n) }
+                : { caller: f.key, form: 'qualified', name, qualifier: p.slice(0, -1), line, args: argT, ...into(n) };
             const usingNames = this.names.scoped(p);
             if (usingNames) call.usingNames = usingNames;
             this.calls.push(call);
@@ -970,7 +1137,7 @@ class CppExtractor {
             this.spawnRef(first, f, line, how, depth, args.slice(1));
             skipArgs = true;
           } else if (name) {
-            this.calls.push({ caller: f.key, form: 'member', name, qualifier, receiverType, line, args: argT });
+            this.calls.push({ caller: f.key, form: 'member', name, qualifier, receiverType, line, args: argT, ...into(n) });
           }
           if (recv) this.body(recv, f, depth + 1);
           break;

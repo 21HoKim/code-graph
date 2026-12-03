@@ -1,0 +1,30 @@
+# examples/python/features/pins: analysis
+# Written by test/golden.test.ts. After an intended change: UPDATE_GOLDEN=1 npm test
+
+[stats]
+{"callSites":12,"classes":2,"entities":10,"files":1,"functions":7,"relations":8,"resolvedCalls":9,"unresolvedCalls":3}
+
+[files] 1
+main.py python 51
+
+[entities] 10
+class main.Cart  in namespace main  {"def":{"endLine":34,"file":"main.py","line":20},"fields":[{"name":"owner","type":"str"},{"name":"items"}],"lang":"python","name":"Cart","sub":"class"}
+class main.Item  in namespace main  {"def":{"endLine":9,"file":"main.py","line":6},"fields":[{"name":"name","type":"str"},{"name":"qty","type":"int"},{"name":"price","type":"float"}],"flags":["@dataclass"],"lang":"python","name":"Item","sub":"class"}
+function main.Cart.__init__  in class main.Cart  {"def":{"endLine":23,"file":"main.py","line":21},"lang":"python","name":"__init__","params":[{"name":"owner","type":"str"}],"rets":[],"sub":"ctor","uses":[{"lines":[22],"path":["owner"],"self":true,"write":true},{"lines":[23],"path":["items"],"self":true,"write":true}]}
+function main.Cart.add  in class main.Cart  {"def":{"endLine":26,"file":"main.py","line":25},"lang":"python","name":"add","params":[{"name":"name","type":"str"},{"name":"qty","type":"int"},{"name":"price","type":"float"}],"rets":[],"returns":"None","sub":"method","uses":[{"lines":[26],"path":["items"],"self":true}]}
+function main.Cart.total  in class main.Cart  {"def":{"endLine":34,"file":"main.py","line":28},"lang":"python","name":"total","params":[{"name":"discount","type":"float"}],"rets":[34],"returns":"float","sub":"method","uses":[{"lines":[30],"path":["items"],"self":true}]}
+function main.line_total  in namespace main  {"def":{"endLine":17,"file":"main.py","line":16},"lang":"python","name":"line_total","params":[{"name":"item","type":"Item"},{"name":"discount","type":"float"}],"rets":[17],"returns":"float","sub":"function","uses":[{"lines":[17],"path":["qty"],"type":"Item"},{"lines":[17],"path":["price"],"type":"Item"}]}
+function main.main  in namespace main  {"def":{"endLine":46,"file":"main.py","line":41},"lang":"python","name":"main","params":[],"rets":[],"returns":"None","sub":"function"}
+function main.valid  in namespace main  {"def":{"endLine":13,"file":"main.py","line":12},"lang":"python","name":"valid","params":[{"name":"item","type":"Item"}],"rets":[13],"returns":"bool","sub":"function","uses":[{"lines":[13],"path":["qty"],"type":"Item"},{"lines":[13],"path":["name"],"type":"Item"}]}
+function main.with_tax  in namespace main  {"def":{"endLine":38,"file":"main.py","line":37},"lang":"python","name":"with_tax","params":[{"name":"amount","type":"float"}],"rets":[38],"returns":"float","sub":"function"}
+namespace main  {"def":{"endLine":51,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
+
+[relations] 8
+call  function main.Cart.total  ->  function main.line_total  {"conf":"exact","count":1,"sites":[{"args":["item","discount=discount"],"file":"main.py","into":"total","line":33}]}
+call  function main.Cart.total  ->  function main.valid  {"conf":"exact","count":1,"sites":[{"args":["item"],"file":"main.py","into":"ok","line":31}]}
+call  function main.main  ->  function main.Cart.add  {"conf":"likely","count":2,"sites":[{"args":["\"tea\"","3","2.5"],"file":"main.py","line":43},{"args":["\"cake\"","qty=1","price=4.0"],"file":"main.py","line":44}]}
+call  function main.main  ->  function main.Cart.total  {"conf":"likely","count":1,"sites":[{"args":["discount=0.1"],"file":"main.py","into":"t","line":45}]}
+call  function main.main  ->  function main.with_tax  {"conf":"exact","count":1,"sites":[{"args":["t"],"file":"main.py","line":46}]}
+call  namespace main  ->  function main.main  {"conf":"exact","count":1,"sites":[{"file":"main.py","line":50}]}
+instantiate  function main.Cart.add  ->  class main.Item  {"conf":"exact","count":1,"sites":[{"args":["name","qty","price"],"file":"main.py","line":26}]}
+instantiate  function main.main  ->  class main.Cart  {"conf":"exact","count":1,"sites":[{"args":["\"ana\""],"file":"main.py","into":"cart","line":42}]}

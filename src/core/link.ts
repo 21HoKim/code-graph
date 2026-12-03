@@ -14,6 +14,7 @@ import type {
   CodeGraph,
   Confidence,
   Diagnostic,
+  Endpoint,
   Entity,
   FileFacts,
   FileInfo,
@@ -25,6 +26,7 @@ import type {
   RelationKind,
 } from './model';
 import { COMMON_METHOD_NAMES } from './extract/common';
+import { findOutside } from './outside';
 
 export interface LinkOptions {
   root: string;
@@ -203,6 +205,7 @@ class Linker {
     this.memberUses();
     this.markEntries();
     this.incomplete();
+    const outside = this.outside();
 
     const entities = [...this.entities.values()];
     const relations = [...this.relations.values()];
@@ -228,7 +231,21 @@ class Linker {
       },
       diagnostics: this.diags.length ? this.diags : undefined,
       warnings: this.warnings.length ? this.warnings.slice(0, 200) : undefined,
+      outside,
     };
+  }
+
+  /** What the code talks to outside the program, wired to the functions doing it (see outside.ts). */
+  private outside(): Endpoint[] | undefined {
+    const r = findOutside({
+      facts: this.all,
+      entities: this.entities,
+      entityOf: (f, key) => (key ? this.rawToEntity.get(this.rawKey(f, key)) : f.lang === 'python' ? this.pyModuleOfFile.get(f.path) : undefined),
+      calls: [...this.relations.values()],
+    });
+    if (!r) return undefined;
+    for (const rel of r.relations) this.relations.set(`net\u0001${rel.from}\u0001${rel.to}`, rel);
+    return r.endpoints;
   }
 
   /** Program entry points: C/C++ main(), Python modules with a __main__ guard (or __main__.py). */
@@ -1263,7 +1280,9 @@ class Linker {
           fl.add('threadEntry');
           t.to.flags = [...fl];
         }
-        this.addRelation(kind, caller.id, t.to.id, conf, { file: f.path, line: c.line, args: c.args }, c.spawn);
+        const site: CallSite = { file: f.path, line: c.line, args: c.args };
+        if (c.into && kind !== 'spawn') site.into = c.into;
+        this.addRelation(kind, caller.id, t.to.id, conf, site, c.spawn);
       }
     }
   }

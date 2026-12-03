@@ -16,6 +16,7 @@
   "cfg.maxFiles": "분석할 최대 소스 파일 수.",
   "cfg.includePaths": "`#include` 해석에 쓸 추가 include 디렉터리(워크스페이스 기준). `compile_commands.json`은 자동으로 읽습니다.",
   "cfg.workers": "파서 워커 스레드 수. `0`이면 자동(CPU 코어 − 1, 최대 4).",
+  "cmd.changeImpact": "변경 영향",
   "cmd.verify": "검증 (컴파일 검사)",
   "cmd.runTrace": "실행 & 추적",
   "cmd.loadTrace": "추적 파일 불러오기…",

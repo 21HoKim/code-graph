@@ -27,8 +27,8 @@ namespace report  {"def":{"endLine":8,"file":"report.py","line":1},"lang":"pytho
 
 [relations] 11
 call  function app.main  ->  function exporters.Exporter.write  {"conf":"likely","count":1,"sites":[{"args":["rows"],"file":"app.py","line":9}]}
-call  function app.main  ->  function metrics.collect  {"conf":"exact","count":1,"sites":[{"file":"app.py","line":7}]}
-call  function app.main  ->  function metrics.summarize  {"conf":"exact","count":1,"sites":[{"args":["rows"],"file":"app.py","line":8}]}
+call  function app.main  ->  function metrics.collect  {"conf":"exact","count":1,"sites":[{"file":"app.py","into":"rows","line":7}]}
+call  function app.main  ->  function metrics.summarize  {"conf":"exact","count":1,"sites":[{"args":["rows"],"file":"app.py","into":"stats","line":8}]}
 call  function app.main  ->  function report.render  {"conf":"exact","count":1,"sites":[{"args":["stats"],"file":"app.py","line":10}]}
 call  function metrics.collect  ->  function metrics.raw_samples  {"conf":"exact","count":1,"sites":[{"file":"metrics.py","line":6}]}
 call  namespace app  ->  function app.main  {"conf":"exact","count":1,"sites":[{"file":"app.py","line":14}]}

@@ -16,6 +16,17 @@
  *   {"k":"exc", t, th, type, msg, frames:[[fid,line]…], uncaught}   uncaught exception with its traceback
  *   {"k":"stack", th, fids:[…]}         shadow stack of every thread at a crash (C/C++)
  *   {"k":"agg", calls:[[fid,n]…], edges?:[[from,to,th,n]…]}       complete counts (also past the event cap)
+ *   {"k":"prof", fns:[[fid,calls,self,total,outer,outerInner,max,maxInner,cpu,written,min]…],
+ *    edges:[[from,to,calls,total,inner,written]…], threads:[[th,cpu,tracer]…], cpu, every, cal?:[in,all,inW?,allW?]}
+ *                                        time per function over the whole run (ns, what the tracer timed of
+ *                                        itself taken out): self (callees excluded), total and number of its
+ *                                        outermost calls, its longest and shortest call, CPU time (where `cpu`:
+ *                                        sampled every `every` ns, 0: per call); per caller → callee the calls
+ *                                        and their time; `inner`: traced calls made inside; `written`: calls
+ *                                        whose events were written; per thread its CPU time and the time the
+ *                                        tracer timed of itself. `cal`: what one traced call costs beyond
+ *                                        that, inside the callee and in all (ns; then for written calls) —
+ *                                        taken out here, per call
  *   {"k":"end", t, exit?, events, dropped}
  *
  * Value kinds: i int · d float · b bool · s string · n null/None · c container (size) · o object/pointer (identity).
@@ -89,6 +100,26 @@ export interface TraceObject {
   last: number;
 }
 
+/**
+ * Time per function over the whole run, as the runtime measured it (also past the event cap): what the heat view
+ * shows. Times in ns, with the tracer's cost taken out — what it timed of itself, and per call what it could not
+ * (calibrated by the runtime). In a trace of several processes every row ends with its process (index into
+ * RunTrace.procs).
+ */
+export interface TraceProfile {
+  /** [fn, calls, self (callees excluded), total (outermost calls), longest call, CPU time (-1: not measured), proc?] */
+  fns: number[][];
+  /** [caller fn (-1: a thread's first call), callee fn, calls, time in them, proc?] */
+  edges: number[][];
+  /** [thread, CPU time, what tracing cost the thread (its own time and the calibrated cost of its calls)] */
+  threads: [number, number, number][];
+  /** CPU time was sampled (every `every` ns) somewhere: the rest of a function's self time it spent waiting */
+  cpu: boolean;
+  every?: number;
+  /** ns per traced call taken out: [inside the callee, in all] (one process; absent: not calibrated) */
+  cal?: [number, number];
+}
+
 /** Calls as spans (start … end), in start order; parallel arrays keep the message small. */
 export interface Spans {
   t: number[];
@@ -133,6 +164,8 @@ export interface RunTrace {
   clock?: { mono?: number; wall?: number };
   /** Set when the trace combines several processes (threads are numbered across all of them). */
   procs?: TraceProcess[];
+  /** Time per function, when the runtime measured it. */
+  prof?: TraceProfile;
 }
 
 export interface ParseTraceOptions {
@@ -225,6 +258,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   let calls: [number, number][] = [];
   let edges: [number, number, number, number][] | undefined;
   let end: Record<string, unknown> | undefined;
+  let profRaw: Record<string, unknown> | undefined;
   let crash: string | undefined;
   let header: Record<string, unknown> = {};
   const locator = new EntityLocator(g);
@@ -276,6 +310,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       case 'agg':
         if (Array.isArray(l.calls)) calls = l.calls as [number, number][];
         if (Array.isArray(l.edges)) edges = l.edges as [number, number, number, number][];
+        break;
+      case 'prof':
+        profRaw = l;
         break;
       case 'crash':
         crash = String(l.sig ?? 'crash');
@@ -430,6 +467,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
 
   inferParents(threads, spans, fns, g);
   nameThreads(threads, fns);
+  const threadCalls = new Map<number, number>();
+  for (const [, , th, n] of finalEdges) threadCalls.set(th, (threadCalls.get(th) ?? 0) + n);
+  const prof = profRaw ? readProfile(profRaw, F, threadCalls) : undefined;
 
   const trace: RunTrace = {
     schema: 1,
@@ -456,9 +496,73 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     pid: typeof header.pid === 'number' ? header.pid : undefined,
     exe: typeof header.exe === 'string' && header.exe ? header.exe : undefined,
     clock: typeof header.mono === 'number' || typeof header.wall === 'number' ? { mono: num(header.mono), wall: num(header.wall) } : undefined,
+    prof,
   };
   trace.objects = collectObjects(trace, objectLabeler(trace, g));
   return trace;
+}
+
+/**
+ * The runtime's "prof" record, its ids mapped to the trace's tables, with what tracing cost taken out of every
+ * call: beyond what the tracer timed of itself, a traced call costs `in` ns inside the callee and `all` − `in` in
+ * its caller (calibrated by the runtime; Python tells calls whose events were written from the others), so a
+ * function loses `in` per call and `all` − `in` per call it made, and a total loses `in` and then `all` per traced
+ * call inside it. CPU time loses as much as self time, and never exceeds it.
+ */
+function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, threadCalls: Map<number, number>): TraceProfile | undefined {
+  const rows = (v: unknown, min: number): number[][] =>
+    Array.isArray(v)
+      ? v.filter((r): r is unknown[] => Array.isArray(r) && r.length >= min).map((r) => r.map(Number)).filter((r) => r.every(Number.isFinite))
+      : [];
+  // fns: [fid, calls, self, total, outer, outerIn, max, maxIn, cpu, written?, min?] · edges: [from, to, calls, total, inner, written?]
+  const fnRows = rows(l.fns, 9);
+  const edgeRows = rows(l.edges, 5);
+  if (!fnRows.length) return undefined;
+  const raw = Array.isArray(l.cal) ? l.cal.map(Number) : [];
+  const cal = raw.length >= 2 && raw.every((x) => Number.isFinite(x) && x >= 0) ? raw : undefined;
+  // a call is never shorter than what tracing adds inside it: a shorter call than the calibration's means the
+  // machine ran slower while calibrating (a busy core, a lower clock), by at least that much
+  const shortest = Math.min(...fnRows.map((r) => (r.length > 10 && r[10] >= 0 ? r[10] : Infinity)));
+  const slower = cal && shortest < cal[0] ? Math.max(0.5, shortest / cal[0]) : 1;
+  const [inN, allN, inW = inN, allW = allN] = (cal ?? [0, 0]).map((x) => x * slower);
+  const outN = Math.max(0, allN - inN);
+  const outW = Math.max(0, allW - inW);
+  const inOf = (calls: number, written: number) => (calls - written) * inN + written * inW;
+  const outOf = (calls: number, written: number) => (calls - written) * outN + written * outW;
+  // the calls inside a call are not told apart: they were written as often as the run's calls were
+  let calls = 0;
+  let written = 0;
+  for (const r of fnRows) {
+    calls += r[1];
+    written += r[9] ?? 0;
+  }
+  const allInside = allN + (allW - allN) * (calls ? written / calls : 0);
+  const made = new Map<number, number>();
+  for (const r of edgeRows) made.set(r[0], (made.get(r[0]) ?? 0) + outOf(r[2], r[5] ?? 0));
+  const sampled = l.cpu === true;
+  const fns: number[][] = [];
+  for (const [fid, n, self, total, outer, outerIn, max, maxIn, cpu, w = 0] of fnRows) {
+    const f = F(fid);
+    if (f < 0) continue;
+    const s = Math.max(0, self - inOf(n, w) - (made.get(fid) ?? 0));
+    const each = n ? inOf(n, w) / n : inN;
+    fns.push([
+      f,
+      n,
+      s,
+      Math.max(0, total - outer * each - outerIn * allInside),
+      Math.max(0, max - each - maxIn * allInside),
+      sampled ? Math.min(s, Math.max(0, cpu - (self - s))) : -1,
+    ]);
+  }
+  const edges: number[][] = [];
+  for (const [a, b, n, time, inner, w = 0] of edgeRows) {
+    const to = F(b);
+    if (to < 0) continue;
+    edges.push([a < 0 ? -1 : F(a), to, n, Math.max(0, time - inOf(n, w) - inner * allInside)]);
+  }
+  const threads = rows(l.threads, 2).map(([th, cpu, tracer = 0]) => [th, cpu, tracer + (threadCalls.get(th) ?? 0) * allInside] as [number, number, number]);
+  return { fns, edges, threads, cpu: sampled, every: typeof l.every === 'number' ? l.every : undefined, cal: cal ? [inN, allN] : undefined };
 }
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
@@ -618,6 +722,15 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
     output: o.output ?? parts.map((p) => p.trace.output).join(''),
     clock: useMono ? { mono: base } : useWall ? { wall: base } : undefined,
     procs,
+    prof: parts.some((p) => p.trace.prof)
+      ? {
+          fns: parts.flatMap((p, pi) => (p.trace.prof?.fns ?? []).map(([f, ...rest]) => [F(pi, f), ...rest.slice(0, 5), pi])),
+          edges: parts.flatMap((p, pi) => (p.trace.prof?.edges ?? []).map(([a, b, ...rest]) => [F(pi, a), F(pi, b), ...rest.slice(0, 2), pi])),
+          threads: parts.flatMap((p, pi) => (p.trace.prof?.threads ?? []).map(([th, c, cost]) => [TH(pi, th), c, cost] as [number, number, number])),
+          cpu: parts.some((p) => p.trace.prof?.cpu),
+          every: parts.find((p) => p.trace.prof?.every)?.trace.prof?.every,
+        }
+      : undefined,
   };
   trace.objects = collectObjects(trace, objectLabeler(trace, g));
   return trace;
@@ -677,6 +790,15 @@ export function processTrace(tr: RunTrace, name: string, g: CodeGraph): RunTrace
     events: spans.t.length * 2,
     objects: [],
     procs: undefined,
+    prof: tr.prof
+      ? {
+          ...tr.prof,
+          fns: tr.prof.fns.filter((r) => r[6] === pi).map((r) => r.slice(0, 6)),
+          edges: tr.prof.edges.filter((r) => r[4] === pi).map((r) => r.slice(0, 4)),
+          threads: tr.prof.threads.filter(([th]) => mine.has(th)),
+          cpu: tr.prof.fns.some((r) => r[6] === pi && r[5] >= 0),
+        }
+      : undefined,
   };
   out.objects = collectObjects(out, objectLabeler(out, g));
   return out;

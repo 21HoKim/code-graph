@@ -178,6 +178,52 @@ test.describe('replay timeline', () => {
     await expect(time).not.toHaveText(before);
   });
 
+  test('1× is real time; a run shorter than ten seconds starts slowed down', async ({ page }) => {
+    const app = () => page.evaluate(() => {
+      const a = (window as unknown as { codeGraph: { replay: { t: number }; trace: { duration: number } } }).codeGraph;
+      return { t: a.replay.t, duration: a.trace.duration, wall: performance.now() };
+    });
+    const speed = page.locator('.tl-head select[data-a=speed]');
+    const first = await app();
+    expect(first.duration / 1e6 / Number(await speed.inputValue()), 'the replay lasts ten seconds or more').toBeGreaterThanOrEqual(10_000);
+    // 0.1×: a tenth of a millisecond of the run per millisecond, however long the run is
+    await speed.selectOption('0.1');
+    await page.click('.tl-head [data-a=play]');
+    const a = await app();
+    await page.waitForTimeout(1000);
+    const b = await app();
+    await page.click('.tl-head [data-a=play]');
+    const rate = (b.t - a.t) / 1e6 / (b.wall - a.wall);
+    expect(rate, 'ms of the run per ms of replay').toBeGreaterThan(0.06);
+    expect(rate).toBeLessThan(0.13);
+  });
+
+  test('the time axis stays on top while the lanes scroll', async ({ page }) => {
+    const body = page.locator('.timeline .tl-body');
+    await body.evaluate((b) => ((b as HTMLElement).style.maxHeight = '60px'));
+    await page.waitForTimeout(100);
+    const axisPixels = async () =>
+      body.evaluate((b) => {
+        const c = b.querySelector('.tl-over') as HTMLCanvasElement;
+        const dpr = c.width / c.getBoundingClientRect().width;
+        const top = Math.round(b.scrollTop * dpr);
+        const d = c.getContext('2d')!.getImageData(0, top, c.width, Math.round(12 * dpr)).data;
+        let ink = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i]) ink++;
+        return ink;
+      });
+    const before = await axisPixels();
+    await body.evaluate((b) => (b.scrollTop = 40));
+    await page.waitForTimeout(100);
+    expect(await body.evaluate((b) => b.scrollTop), 'the lanes scrolled').toBeGreaterThan(0);
+    expect(await axisPixels(), 'the axis is drawn where the lanes in view begin').toBeGreaterThan(before * 0.8);
+  });
+
+  test('the legend says what a run’s blocks show', async ({ page }) => {
+    await expect(page.locator('.legend')).toContainText('a thread is in it now');
+    await expect(page.locator('.legend')).toContainText('blink: called just now');
+  });
+
   test('the speed list is readable', async ({ page }) => {
     const colors = await page.locator('.tl-head select option').evaluateAll((opts) =>
       opts.map((o) => {
@@ -188,4 +234,321 @@ test.describe('replay timeline', () => {
     expect(colors.length).toBeGreaterThan(3);
     for (const [fg, bg] of colors) expect(fg, 'option text and background differ').not.toBe(bg);
   });
+});
+
+test.describe('wires pass under blocks', () => {
+  /** The compact wiring of large views runs wires straight across blocks: a wire segment through a block's middle. */
+  async function crossing(page: Page) {
+    await page.evaluate(() => ((window as unknown as { CODE_GRAPH_ROUTING: string }).CODE_GRAPH_ROUTING = 'fast'));
+    const fn = page.locator('[data-level="function"]');
+    if (await fn.evaluate((b) => b.classList.contains('on'))) await relayout(page, () => page.click('[data-level="class"]'));
+    await relayout(page, () => fn.click());
+    return page.evaluate(() => {
+      type B = { x: number; y: number; w: number; h: number };
+      const app = (window as unknown as {
+        codeGraph: { layout: { boxes: Map<string, B>; routes: Map<string, { x: number; y: number }[]> }; proj: { nodes: Map<string, { container: boolean }>; edges: { id: string; src: string; dst: string }[] } };
+      }).codeGraph;
+      const { boxes, routes } = app.layout;
+      for (const e of app.proj.edges) {
+        const pts = routes.get(e.id) ?? [];
+        for (let i = 1; i < pts.length; i++) {
+          const [a, b] = [pts[i - 1], pts[i]];
+          for (const [id, bx] of boxes) {
+            if (app.proj.nodes.get(id)?.container || id === e.src || id === e.dst) continue;
+            const through =
+              a.x === b.x
+                ? a.x > bx.x + 12 && a.x < bx.x + bx.w - 12 && Math.min(a.y, b.y) < bx.y && Math.max(a.y, b.y) > bx.y + bx.h
+                : a.y === b.y && a.y > bx.y + 8 && a.y < bx.y + bx.h - 8 && Math.min(a.x, b.x) < bx.x && Math.max(a.x, b.x) > bx.x + bx.w;
+            if (through) return { edge: e.id, from: e.src, block: id, x: a.x === b.x ? a.x : bx.x + bx.w / 2, y: a.x === b.x ? bx.y + bx.h / 2 : a.y };
+          }
+        }
+      }
+      return null;
+    });
+  }
+
+  test('a wire across a block does not show through it, even dimmed', async ({ page }) => {
+    const c = await crossing(page);
+    expect(c, 'the compact wiring has a wire across a block').not.toBeNull();
+    // the wire's caller selected: the wire lit, the block it crosses dimmed (see-through)
+    await page.evaluate((id) => (window as unknown as { codeGraph: { select(id: string): void } }).codeGraph.select(id), c!.from);
+    await expect(page.locator(`svg .n[data-id="${c!.block}"]`)).not.toHaveClass(/\bhl\b/);
+    await page.evaluate((s) => (window as unknown as { codeGraph: { vp: { fit(...a: unknown[]): void } } }).codeGraph.vp.fit(s.x - 60, s.y - 40, 120, 80, 0, 3, false), c!);
+    await page.evaluate(() => document.querySelectorAll('canvas').forEach((x) => (x.style.visibility = 'hidden')));
+    await page.waitForTimeout(200);
+    const at = await page.evaluate((s) => {
+      const m = (document.querySelector('svg .world') as SVGGraphicsElement).getScreenCTM()!;
+      return { x: Math.round(m.a * s.x + m.e) - 3, y: Math.round(m.d * s.y + m.f) - 3 };
+    }, c!);
+    const shot = () => page.screenshot({ clip: { ...at, width: 7, height: 7 } });
+    const covered = await shot();
+    await page.evaluate(() => document.querySelector('svg .edges')!.removeAttribute('clip-path'));
+    expect(Buffer.compare(covered, await shot()), 'without the cover the wire would show').not.toBe(0);
+    await page.evaluate((id) => {
+      document.querySelector('svg .edges')!.setAttribute('clip-path', 'url(#cc-cover)');
+      document.querySelectorAll<SVGElement>(`svg .e[data-id="${id}"]`).forEach((e) => (e.style.display = 'none'));
+    }, c!.edge);
+    expect(Buffer.compare(covered, await shot()), 'covered: as if the wire were not there').toBe(0);
+  });
+
+  test('no charge is drawn over a block', async ({ page }) => {
+    await crossing(page);
+    await page.waitForTimeout(400);
+    const r = await page.evaluate(() => {
+      type B = { x: number; y: number; w: number; h: number };
+      const app = (window as unknown as { codeGraph: { layout: { boxes: Map<string, B> }; proj: { nodes: Map<string, { container: boolean }> } } }).codeGraph;
+      const canvas = [...document.querySelectorAll('canvas')].find((c) => c.width > 300)!;
+      const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+      const m = (document.querySelector('svg .world') as SVGGraphicsElement).getScreenCTM()!;
+      const cr = canvas.getBoundingClientRect();
+      const sx = canvas.width / cr.width;
+      let drawn = 0;
+      let over = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i]) drawn++;
+      for (const [id, b] of app.layout.boxes) {
+        if (app.proj.nodes.get(id)?.container) continue;
+        const x0 = Math.ceil((m.a * b.x + m.e - cr.left) * sx) + 2;
+        const y0 = Math.ceil((m.d * b.y + m.f - cr.top) * sx) + 2;
+        const x1 = Math.floor((m.a * (b.x + b.w) + m.e - cr.left) * sx) - 2;
+        const y1 = Math.floor((m.d * (b.y + b.h) + m.f - cr.top) * sx) - 2;
+        for (let y = Math.max(0, y0); y < Math.min(canvas.height, y1); y++)
+          for (let x = Math.max(0, x0); x < Math.min(canvas.width, x1); x++) if (data[(y * canvas.width + x) * 4 + 3]) over++;
+      }
+      return { drawn, over };
+    });
+    expect(r.drawn, 'charges are flowing').toBeGreaterThan(0);
+    expect(r.over, 'pixels of charges inside blocks').toBe(0);
+  });
+});
+
+test.describe('a selected block during a run', () => {
+  /** Two functions joined by a call wire, and a call elsewhere in the circuit: their entities and blocks. */
+  async function twoCalls(page: Page) {
+    const fn = page.locator('[data-level="function"]');
+    if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+    return page.evaluate(() => {
+      type N = { t: { entity?: { id: string } } };
+      type E = { kind: string; src: string; dst: string };
+      const app = (window as unknown as { codeGraph: { proj: { nodes: Map<string, N>; edges: E[] } } }).codeGraph;
+      const p = app.proj;
+      const ent = (id: string) => p.nodes.get(id)?.t.entity?.id;
+      const calls = p.edges.filter((e) => e.kind === 'call' && e.src !== e.dst && ent(e.src) && ent(e.dst));
+      const mine = calls[0];
+      const other = calls.find((e) => ![mine.src, mine.dst].includes(e.src) && ![mine.src, mine.dst].includes(e.dst))!;
+      return {
+        mine: { a: ent(mine.src)!, b: ent(mine.dst)!, from: mine.src, to: mine.dst },
+        other: { a: ent(other.src)!, b: ent(other.dst)!, from: other.src, to: other.dst },
+      };
+    });
+  }
+
+  const update = (i: number, c: Awaited<ReturnType<typeof twoCalls>>) => ({
+    elapsedMs: 250 * i,
+    threads: [
+      { id: 1, name: 'main' },
+      { id: 2, name: 'worker' },
+    ],
+    stacks: [
+      { th: 1, fns: [c.mine.a, c.mine.b] },
+      { th: 2, fns: [c.other.a, c.other.b] },
+    ],
+    edges: [
+      [c.mine.a, c.mine.b, 3],
+      [c.other.a, c.other.b, 5],
+    ],
+    hot: [
+      [c.other.b, 5],
+      [c.mine.a, 3],
+    ],
+    calls: 8 * i,
+  });
+  const post = (page: Page, u: unknown) => page.evaluate((m) => window.postMessage({ type: 'live', update: m }, '*'), u);
+
+  test('live: a clicked block stays selected through the updates, with only its activity', async ({ page }) => {
+    const c = await twoCalls(page);
+    await relayout(page, () => post(page, update(1, c)));
+    await page.locator(`svg .n[data-id="${c.mine.from}"]`).click();
+    for (let i = 2; i <= 5; i++) {
+      await post(page, update(i, c));
+      await page.waitForTimeout(120);
+    }
+    await expect(page.locator('svg.has-sel'), 'still a selection after the updates').toHaveCount(1);
+    await expect(page.locator(`svg .n[data-id="${c.mine.from}"]`)).toHaveClass(/\bsel\b/);
+    await expect(page.locator(`svg .n[data-id="${c.mine.to}"]`), 'its callee lit').toHaveClass(/\bhl\b/);
+    await expect(page.locator(`svg .n[data-id="${c.other.to}"]`), 'the rest dimmed').not.toHaveClass(/\bhl\b/);
+    await expect(page.locator(`svg .n[data-id="${c.other.to}"]`), 'no thread shown outside the selection').not.toHaveClass(/\blive\b/);
+    await expect(page.locator(`svg .n[data-id="${c.mine.to}"]`), 'the thread in it shown').toHaveClass(/\blive\b/);
+    // nothing selected: every thread again
+    await page.keyboard.press('Escape');
+    await post(page, update(6, c));
+    await expect(page.locator('svg.has-sel')).toHaveCount(0);
+    await expect(page.locator(`svg .n[data-id="${c.other.to}"]`)).toHaveClass(/\blive\b/);
+  });
+
+  test('replay: everything outside a selected block is dimmed, wires of the run and heat included', async ({ page }) => {
+    const c = await twoCalls(page);
+    await page.click('[data-role=heat]');
+    await page.click('.details [data-metric=total]'); // wires carry time: drawn bright
+    await page.locator(`svg .n[data-id="${c.mine.from}"]`).click();
+    await page.click('.tl-head [data-a=play]');
+    await page.waitForTimeout(300);
+    await page.click('.tl-head [data-a=play]');
+    const bright = await page.evaluate(() =>
+      [...document.querySelectorAll('svg.cc-svg .e:not(.hl)')].filter((e) => Number(getComputedStyle(e).opacity) > 0.3).length,
+    );
+    expect(bright, 'wires outside the selection left bright').toBe(0);
+    await expect(page.locator('svg .z:not(.hl)').first()).toHaveCSS('opacity', '0.45');
+  });
+
+  test('replay: a thread chip lights that thread’s path in its colour, in place of a selected block', async ({ page }) => {
+    const c = await twoCalls(page);
+    await page.locator(`svg .n[data-id="${c.mine.from}"]`).click();
+    await page.locator('.tl-head .chip.th').first().click();
+    await page.waitForTimeout(150);
+    await expect(page.locator(`svg .n[data-id="${c.mine.from}"]`), 'the block gives way to the thread').not.toHaveClass(/\bsel\b/);
+    await expect(page.locator('svg.cc-svg.has-sel.solo'), 'the thread’s path lit').toHaveCount(1);
+    await expect(page.locator('svg .e.hl').first()).toHaveCSS('stroke', /rgb/);
+    // and still after the circuit is laid out again, at another level
+    await relayout(page, () => page.click('[data-level="class"]'));
+    await expect(page.locator('svg.cc-svg.has-sel.solo'), 'the chosen thread lit on the new picture').toHaveCount(1);
+    expect(await page.locator('svg .n.hl').count(), 'its blocks at the class level').toBeGreaterThan(0);
+    // the chip again: every thread
+    await page.locator('.tl-head .chip.th').first().click();
+    await expect(page.locator('svg.has-sel')).toHaveCount(0);
+  });
+});
+
+test.describe('live run of several containers', () => {
+  /** A live update of two containers: calls so far, calls in the last quarter second, threads running now. */
+  const update = (i: number, calls: number, recent: number, threads: number, pid?: number) => ({
+    elapsedMs: 250 * i,
+    threads: ['service-a', 'service-b'].flatMap((proc, k) =>
+      Array.from({ length: k ? 1 : threads }, (_, n) => ({ id: k * 100 + n + 1, name: `worker-${n}`, proc })),
+    ),
+    stacks: [],
+    edges: [],
+    hot: [],
+    calls: 2 * calls,
+    procs: [
+      { name: 'service-a', pid, calls, recent, threads },
+      { name: 'service-b', pid: 7, calls, recent: i % 2 ? recent : 0, threads: 1 },
+    ],
+  });
+
+  test('container cards keep their size while the numbers change', async ({ page }) => {
+    // bursts and pauses: counts from one digit to eight, threads coming and going, the pid known late
+    const steps = [
+      update(1, 3, 3, 1),
+      update(2, 9_870, 9_867, 2),
+      update(3, 9_870, 0, 30, 4242),
+      update(4, 1_234_567, 1_224_697, 3, 4242),
+      update(5, 98_765_432, 97_530_865, 12, 4242),
+      update(6, 98_765_432, 0, 1, 4242),
+    ];
+    const sizes: number[][] = [];
+    for (const u of steps) {
+      await page.evaluate((m) => window.postMessage({ type: 'live', update: m }, '*'), u);
+      await page.waitForFunction((n) => document.querySelectorAll('.procbar .pb-card').length === n, 2);
+      sizes.push(await page.locator('.procbar .pb-card').evaluateAll((cards) => cards.map((c) => Math.round(c.getBoundingClientRect().height))));
+    }
+    for (const s of sizes) expect(s, `card heights over the updates: ${JSON.stringify(sizes)}`).toEqual(sizes[0]);
+    // the call count is the number kept in view; the rest of the row is in its tooltip
+    await expect(page.locator('.procbar .pb-card').first().locator('.pb-nums')).toHaveAttribute('title', /98,765,432/);
+  });
+});
+
+test('heat: where the run’s time went, on the circuit and in a panel', async ({ page }) => {
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await page.click('[data-role=heat]');
+  await expect(page.locator('[data-role=heat]')).toHaveClass(/\bon\b/);
+  await expect(page.locator('svg.heat')).toHaveCount(1);
+  await expect(page.locator('svg .n.ht'), 'blocks glow by their share of the run').not.toHaveCount(0);
+  await expect(page.locator('.details')).toContainText('Where the time went');
+  await expect(page.locator('.details .hrow').first()).toContainText('%');
+  await expect(page.locator('.legend')).toContainText('share of the run');
+  // the queue the sending threads wait in is not burning the CPU: drawn as waiting
+  await expect(block(page, 'pop')).toHaveClass(/\bhwait\b/);
+  // total time: wires carry the time of the calls they stand for
+  await page.click('.details [data-metric=total]');
+  await expect(page.locator('svg .e.hw'), 'wires carry time').not.toHaveCount(0);
+  // a block's details: its time, and who made it spend it
+  await block(page, 'pop').click();
+  await expect(page.locator('.details')).toContainText('Called by, most time first');
+  // the button brings the panel back, then turns heat off
+  await page.click('[data-role=heat]');
+  await expect(page.locator('.details')).toContainText('Where the time went');
+  await page.click('[data-role=heat]');
+  await expect(page.locator('svg .n.ht')).toHaveCount(0);
+  await expect(page.locator('[data-role=heat]')).not.toHaveClass(/\bon\b/);
+});
+
+test('outside: what the program talks to, where each address comes from, wires that can be hidden', async ({ page }) => {
+  await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.outside)));
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await expect(page.locator('svg .z.outside'), 'the Outside container').toHaveCount(1);
+  await expect(page.locator('svg .n.endpoint'), 'one block per endpoint: three servers and a file').toHaveCount(4);
+  await expect(page.locator('svg .e.k-net'), 'wires to the outside').not.toHaveCount(0);
+  await expect(page.locator('.legend')).toContainText('talks outside');
+  await block(page, '10.0.0.7:9000').click();
+  await expect(page.locator('.details')).toContainText('it connects here');
+  await expect(page.locator('.details')).toContainText('--peer (default 10.0.0.7)');
+  // a file: what the program does with it, and where its path comes from
+  await block(page, 'items.json').click();
+  await expect(page.locator('.details')).toContainText('it writes this file');
+  await expect(page.locator('.details')).toContainText('path = "items.json"');
+  await page.keyboard.press('Escape');
+  // Wires ▾ → talks outside: off
+  await page.click('.toolbar .btn:has-text("Wires")');
+  await relayout(page, () => page.locator('.pop.wires label', { hasText: 'talks outside' }).locator('input').click());
+  await expect(page.locator('svg .e.k-net')).toHaveCount(0);
+});
+
+test('pins: parameters in, the return value out, a row per call with its wire, values of a replay', async ({ page }) => {
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await block(page, 'route').click();
+  await relayout(page, () => page.keyboard.press('p'));
+  const pinned = page.locator('svg .n.pinned');
+  await expect(pinned).toHaveCount(1);
+  await expect(pinned.locator('.pl')).toHaveText(['this: Router*', 'pkt: const Packet&', '→ bool']);
+  await expect(pinned.locator('.pr').first()).toHaveText('lookup(dst = pkt.dst) → int → port');
+  // the wire of a call leaves from the pin at the end of its row (in the circuit's own coordinates: pins are not
+  // drawn when the view is zoomed far out)
+  const gap = await page.evaluate(() => {
+    const row = document.querySelector('svg .n.pinned .prow')!;
+    const pin = row.querySelector<SVGCircleElement>('.pc')!;
+    const at = (row.closest('.n') as SVGGElement).transform.baseVal.consolidate()!.matrix;
+    const wire = document.querySelector<SVGPathElement>(`svg path.e[data-id="${CSS.escape(row.getAttribute('data-wire')!)}"]`)!;
+    const p0 = wire.getPointAtLength(0);
+    return Math.hypot(p0.x - (at.e + pin.cx.baseVal.value), p0.y - (at.f + pin.cy.baseVal.value));
+  });
+  expect(gap, 'distance from the row pin to the start of its wire').toBeLessThan(2);
+  // a replay puts the values of the moment on the pins
+  await page.keyboard.press('Escape');
+  const lanes = (await page.locator('.tl-over').boundingBox())!;
+  await page.mouse.click(lanes.x + lanes.width * 0.5, lanes.y + lanes.height - 6);
+  await expect(pinned.locator('.pv[data-pin="pkt"]')).toHaveText(/^ = @/);
+  // the details of the block fold them again
+  await block(page, 'route').click();
+  await expect(page.locator('.details [data-act=pins-toggle]')).toHaveText('⊟ Fold pins');
+  await relayout(page, () => page.click('.details [data-act=pins-toggle]'));
+  await expect(page.locator('svg .n.pinned')).toHaveCount(0);
+});
+
+test('change impact: what if a function were removed, and back', async ({ page }) => {
+  const fn = page.locator('[data-level="function"]');
+  if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
+  await block(page, 'route').click();
+  await page.click('.details [data-act=whatif]');
+  await expect(page.locator('svg .n.st-changed'), 'the block itself').toHaveCount(1);
+  await expect(page.locator('svg .n.st-cut'), 'its callers').not.toHaveCount(0);
+  await expect(page.locator('[data-role=changes]')).toBeVisible();
+  await expect(page.locator('.details')).toContainText('net::Router::route');
+  await expect(page.locator('.legend')).toContainText(/changed/);
+  await page.click('.details [data-act=hide]');
+  await expect(page.locator('svg .n.st-changed')).toHaveCount(0);
+  await expect(page.locator('svg.impact')).toHaveCount(0);
+  await expect(page.locator('[data-role=changes]'), 'no host on the demo page: nothing to compare with').toBeHidden();
 });

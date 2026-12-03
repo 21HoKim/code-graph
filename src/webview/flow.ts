@@ -38,6 +38,7 @@ export interface FlowPalette {
   include: string;
   ret: string;
   broken: string;
+  net: string;
 }
 
 /** Optional live events (dynamic tracing): bright pulses fired on demand. */
@@ -49,7 +50,7 @@ interface Burst {
   dur: number;
 }
 
-const SPEED: Partial<Record<RelationKind, number>> = { call: 75, instantiate: 60, spawn: 120 };
+const SPEED: Partial<Record<RelationKind, number>> = { call: 75, instantiate: 60, spawn: 120, net: 60 };
 const SPACING = 60;
 /** ambient (not highlighted) wires carry sparser, dimmer charges */
 const AMBIENT = 2.4;
@@ -98,6 +99,8 @@ export class FlowLayer {
   private sprites = new Map<string, HTMLCanvasElement>();
   private bursts: Burst[] = [];
   private dpr = 1;
+  /** Blocks, x y w h each: charges pass under them, hidden like their wires (see render.ts coverBoxes). */
+  private covers = new Float32Array(0);
   maxParticles = 2500;
   speed = 1;
 
@@ -122,6 +125,13 @@ export class FlowLayer {
   setPaths(paths: FlowPath[]): void {
     this.paths = paths;
     this.byId = new Map(paths.map((p) => [p.id, p]));
+    this.kick();
+  }
+
+  setCovers(boxes: readonly { x: number; y: number; w: number; h: number }[]): void {
+    const c = new Float32Array(boxes.length * 4);
+    boxes.forEach((b, i) => c.set([b.x, b.y, b.w, b.h], i * 4));
+    this.covers = c;
     this.kick();
   }
 
@@ -266,10 +276,31 @@ export class FlowLayer {
         }
       }
     }
+    this.cover(ctx, vx0, vy0, vx1, vy1);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     this.raf = requestAnimationFrame(this.frame);
   };
+
+  /** Erases what was drawn over the blocks in view: the charges go under them. */
+  private cover(ctx: CanvasRenderingContext2D, vx0: number, vy0: number, vx1: number, vy1: number): void {
+    const c = this.covers;
+    if (!c.length) return;
+    const d = this.dpr;
+    const k = this.k;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    for (let i = 0; i < c.length; i += 4) {
+      const x = c[i];
+      const y = c[i + 1];
+      const w = c[i + 2];
+      const h = c[i + 3];
+      if (x > vx1 || y > vy1 || x + w < vx0 || y + h < vy0) continue;
+      ctx.rect((x * k + this.tx) * d, (y * k + this.ty) * d, w * k * d, h * k * d);
+    }
+    ctx.fill();
+  }
 
   /** Current runs up to the break, then sparks and dies. */
   private drawCut(ctx: CanvasRenderingContext2D, p: FlowPath, t: number, size: number, half: number, hot: boolean): void {

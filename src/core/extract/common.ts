@@ -31,6 +31,43 @@ export function argTexts(argList: Node | null | undefined, max = 6): string[] | 
 }
 
 /**
+ * How a language stores the value of a call, for {@link intoOf}: each extractor gives its own node types, so the
+ * rule is the same in every language.
+ */
+export interface IntoRules {
+  /** The value goes on unchanged through `parent` (parentheses, `await`, a cast, a one-value initialiser). */
+  through(parent: Node, child: Node): boolean;
+  /** Statements handing the value straight back to the caller. */
+  returns: ReadonlySet<string>;
+  /** What `parent` stores `child` in, when `child` is the value it stores (a declaration, an assignment). */
+  target(parent: Node, child: Node): Node | null | undefined;
+}
+
+/**
+ * Where the value of a call goes in its function: the variable or member it is stored in (`n` in `int n = g();`,
+ * `self.port` in `self.port = g()`), or `return` when it is handed straight back. Undefined when it is used inside
+ * an expression, passed to another call or dropped.
+ */
+export function intoOf(call: Node, rules: IntoRules): string | undefined {
+  let n = call;
+  for (let i = 0; i < 8; i++) {
+    const p = n.parent;
+    if (!p || !rules.through(p, n)) break;
+    n = p;
+  }
+  const p = n.parent;
+  if (!p) return undefined;
+  if (rules.returns.has(p.type)) return 'return';
+  const t = rules.target(p, n);
+  return t ? clip(t.text, 32) : undefined;
+}
+
+/** The same syntax node (tree-sitter hands out a new object for every visit). */
+export function sameNode(a: Node | null | undefined, b: Node | null | undefined): boolean {
+  return !!a && !!b && a.id === b.id;
+}
+
+/**
  * Node types that end a function's own body for {@link ownReturns}: what is written inside them belongs to another
  * function (a lambda, a nested or local function, a local class's methods).
  */
@@ -48,11 +85,18 @@ export interface ReturnRules {
  */
 export function ownReturns(body: Node | null | undefined, rules: ReturnRules): number[] {
   const out: number[] = [];
+  for (const r of ownReturnNodes(body, rules)) if (out[out.length - 1] !== lineOf(r)) out.push(lineOf(r));
+  return out;
+}
+
+/** The function's own return statements (see `ownReturns`), as syntax nodes in the order they are written. */
+export function ownReturnNodes(body: Node | null | undefined, rules: ReturnRules): Node[] {
+  const out: Node[] = [];
   const walk = (n: Node, depth: number): void => {
     if (depth > 400) return;
     for (const c of named(n)) {
       if (rules.stops.has(c.type)) continue;
-      if (rules.returns.has(c.type) && out[out.length - 1] !== lineOf(c)) out.push(lineOf(c));
+      if (rules.returns.has(c.type)) out.push(c);
       walk(c, depth + 1);
     }
   };

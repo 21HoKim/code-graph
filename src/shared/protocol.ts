@@ -1,4 +1,5 @@
 /** Messages between the extension host and the webview. */
+import type { ChangeSet } from '../core/impact';
 import type { CodeGraph, Diagnostic, VerifyInfo } from '../core/model';
 import type { LiveUpdate } from '../core/live';
 import type { Peek } from '../core/peek';
@@ -66,6 +67,8 @@ export type HostMessage =
   | { type: 'code'; req: number; items: (CodeSnip[] | null)[] }
   /** The colour theme changed: previews shown so far have the old colours. */
   | { type: 'peekReset' }
+  /** What changed against a git version (null: change impact turned off); `error`: why there is none. */
+  | { type: 'changes'; changes: ChangeSet | null; error?: string }
   | { type: 'error'; message: string };
 
 export type WebviewMessage =
@@ -86,4 +89,6 @@ export type WebviewMessage =
   /** Stop the run in progress and show what it recorded. */
   | { type: 'stopRun' }
   /** The replay was played, paused, moved or sped up here: the other views of the run follow. */
-  | { type: 'replay'; t: number; playing: boolean; speed: number };
+  | { type: 'replay'; t: number; playing: boolean; speed: number }
+  /** Change impact: compare with a git version (`pick`: let the user choose it), or stop (`off`). */
+  | { type: 'changes'; pick?: boolean; off?: boolean };

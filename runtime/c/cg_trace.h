@@ -8,9 +8,15 @@
  *   C++   ::cgt::scope cgt_s_(17, this); ::cgt::arg("n", n, 0);
  *   C     __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(17, 0), cgt_arg_i("n", (long long)(n)), 17u);
  *
+ * and makes every `return e;` record the value first, on the same lines:
+ *
+ *   C++   CGT_RETURN(0, (e));          CGT_RETURN_NAME(0, x);  (for `return x;`)
+ *   C     do { int cgt_r_ = (e); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);
+ *
  * cgt_enter/cgt_leave write per-thread call events; cgt_arg_* attach a short
- * summary of each argument. Pointers and references are recorded with their
- * address so one object can be followed across calls and threads.
+ * summary of each argument, cgt_ret_* of the value returned. Pointers and
+ * references are recorded with their address so one object can be followed
+ * across calls and threads.
  */
 #ifndef CODE_GRAPH_TRACE_H
 #define CODE_GRAPH_TRACE_H
@@ -29,6 +35,16 @@ void cgt_arg_b(const char *name, int v);
 void cgt_arg_s(const char *name, const char *v);
 void cgt_arg_p(const char *name, const void *p);
 void cgt_arg_c(const char *name, const void *p, unsigned long long size);
+void cgt_arg_o(const char *name);
+int cgt_rets(void);
+void cgt_ret_i(long long v);
+void cgt_ret_u(unsigned long long v);
+void cgt_ret_d(double v);
+void cgt_ret_b(int v);
+void cgt_ret_s(const char *v);
+void cgt_ret_p(const void *p);
+void cgt_ret_c(const void *p, unsigned long long size);
+void cgt_ret_o(void);
 void cgt_note_exception(const char *what);
 
 static __inline__ void cgt_cleanup_(unsigned *fid) { cgt_leave(*fid); }
@@ -37,7 +53,7 @@ static __inline__ void cgt_cleanup_(unsigned *fid) { cgt_leave(*fid); }
 } /* extern "C" */
 
 #if __cplusplus < 201103L && !defined(_MSVC_LANG)
-/* C++98/03: calls are traced, argument values are not */
+/* C++98/03: calls are traced, argument and return values are not */
 namespace cgt {
 struct scope {
   unsigned f;
@@ -46,6 +62,8 @@ struct scope {
 };
 template <class T> inline void arg(const char *, const T &, int) {}
 } /* namespace cgt */
+#define CGT_RETURN(ref, e) return e
+#define CGT_RETURN_NAME(ref, x) return x
 #else
 #include <type_traits>
 
@@ -62,28 +80,56 @@ struct scope {
 template <int N> struct rank : rank<N - 1> {};
 template <> struct rank<0> {};
 
-/* class types, best match first: string-like, smart pointer, container, any object */
-template <class T>
-inline auto cls(const char *n, const T &v, int, rank<4>) -> decltype((void)v.c_str(), void()) {
-  cgt_arg_s(n, v.c_str());
-}
-template <class T>
-inline auto cls(const char *n, const T &v, int, rank<3>) -> decltype((void)(v.get() == nullptr), void()) {
-  cgt_arg_p(n, (const void *)v.get());
-}
-template <class T>
-inline auto cls(const char *n, const T &v, int, rank<2>) -> decltype((void)v.size(), (void)v.begin(), void()) {
-  cgt_arg_c(n, (const void *)&v, (unsigned long long)v.size());
-}
-/* by reference: the address is the object's identity; by value it is just a copy */
-template <class T> inline void cls(const char *n, const T &v, int byRef, rank<1>) { cgt_arg_p(n, byRef ? (const void *)&v : (const void *)0); }
+/* where a summary goes: an argument, by name, or the value the call returns */
+struct as_arg {
+  const char *n;
+  void i(long long v) const { cgt_arg_i(n, v); }
+  void u(unsigned long long v) const { cgt_arg_u(n, v); }
+  void d(double v) const { cgt_arg_d(n, v); }
+  void b(int v) const { cgt_arg_b(n, v); }
+  void s(const char *v) const { cgt_arg_s(n, v); }
+  void p(const void *v) const { cgt_arg_p(n, v); }
+  void c(const void *v, unsigned long long size) const { cgt_arg_c(n, v, size); }
+  void obj() const { cgt_arg_o(n); }
+};
+struct as_ret {
+  void i(long long v) const { cgt_ret_i(v); }
+  void u(unsigned long long v) const { cgt_ret_u(v); }
+  void d(double v) const { cgt_ret_d(v); }
+  void b(int v) const { cgt_ret_b(v); }
+  void s(const char *v) const { cgt_ret_s(v); }
+  void p(const void *v) const { cgt_ret_p(v); }
+  void c(const void *v, unsigned long long size) const { cgt_ret_c(v, size); }
+  void obj() const { cgt_ret_o(); }
+};
 
-inline void ptr(const char *n, const char *s) { cgt_arg_s(n, s); }
-inline void ptr(const char *n, char *s) { cgt_arg_s(n, s); }
-template <class P> inline typename std::enable_if<!std::is_function<P>::value>::type ptr(const char *n, P *p) {
-  cgt_arg_p(n, (const void *)p);
+/* class types, best match first: string-like, smart pointer, container, any object */
+template <class S, class T>
+inline auto cls(const S &o, const T &v, int, rank<4>) -> decltype((void)v.c_str(), void()) {
+  o.s(v.c_str());
 }
-template <class P> inline typename std::enable_if<std::is_function<P>::value>::type ptr(const char *, P *) {}
+template <class S, class T>
+inline auto cls(const S &o, const T &v, int, rank<3>) -> decltype((void)(v.get() == nullptr), void()) {
+  o.p((const void *)v.get());
+}
+template <class S, class T>
+inline auto cls(const S &o, const T &v, int, rank<2>) -> decltype((void)v.size(), (void)v.begin(), void()) {
+  o.c((const void *)&v, (unsigned long long)v.size());
+}
+/* by reference: the address is the object's identity; by value it is just a copy, with nothing more to say */
+template <class S, class T> inline void cls(const S &o, const T &v, int byRef, rank<1>) {
+  if (byRef)
+    o.p((const void *)&v);
+  else
+    o.obj();
+}
+
+template <class S> inline void ptr(const S &o, const char *s) { o.s(s); }
+template <class S> inline void ptr(const S &o, char *s) { o.s(s); }
+template <class S, class P> inline typename std::enable_if<!std::is_function<P>::value>::type ptr(const S &o, P *p) {
+  o.p((const void *)p);
+}
+template <class S, class P> inline typename std::enable_if<std::is_function<P>::value>::type ptr(const S &, P *) {}
 
 template <class T> struct cat {
   static const int value = std::is_same<T, bool>::value ? 1
@@ -96,20 +142,44 @@ template <class T> struct cat {
 };
 template <int C> struct tag {};
 
-template <class T> inline void put(const char *n, const T &v, int, tag<1>) { cgt_arg_b(n, v ? 1 : 0); }
-template <class T> inline void put(const char *n, const T &v, int, tag<2>) { cgt_arg_i(n, (long long)v); }
-template <class T> inline void put(const char *n, const T &v, int, tag<3>) { cgt_arg_u(n, (unsigned long long)v); }
-template <class T> inline void put(const char *n, const T &v, int, tag<4>) { cgt_arg_d(n, (double)v); }
-template <class T> inline void put(const char *n, const T &v, int, tag<5>) { cgt_arg_i(n, (long long)v); }
-template <class T> inline void put(const char *n, const T &v, int, tag<6>) { ptr(n, v); }
-template <class T> inline void put(const char *n, const T &v, int byRef, tag<7>) { cls(n, v, byRef, rank<4>()); }
-template <class T> inline void put(const char *, const T &, int, tag<0>) {}
+template <class S, class T> inline void put(const S &o, const T &v, int, tag<1>) { o.b(v ? 1 : 0); }
+template <class S, class T> inline void put(const S &o, const T &v, int, tag<2>) { o.i((long long)v); }
+template <class S, class T> inline void put(const S &o, const T &v, int, tag<3>) { o.u((unsigned long long)v); }
+template <class S, class T> inline void put(const S &o, const T &v, int, tag<4>) { o.d((double)v); }
+template <class S, class T> inline void put(const S &o, const T &v, int, tag<5>) { o.i((long long)v); }
+template <class S, class T> inline void put(const S &o, const T &v, int, tag<6>) { ptr(o, v); }
+template <class S, class T> inline void put(const S &o, const T &v, int byRef, tag<7>) { cls(o, v, byRef, rank<4>()); }
+template <class S, class T> inline void put(const S &, const T &, int, tag<0>) {}
 
 template <class T> inline void arg(const char *n, const T &v, int byRef) {
-  if (cgt_values()) put(n, v, byRef, tag<cat<T>::value>());
+  if (cgt_values()) put(as_arg{n}, v, byRef, tag<cat<T>::value>());
+}
+
+/* the value a call returns (byRef: the function returns a reference, so the address is the object's identity) */
+template <class T> inline void ret(const T &v, int byRef) {
+  if (cgt_rets()) put(as_ret{}, v, byRef, tag<cat<T>::value>());
+}
+/* an array returned decays to a pointer to its first element (`return "text";`) */
+template <class T, decltype(sizeof(0)) N> inline void ret(const T (&v)[N], int) {
+  if (cgt_rets()) ptr(as_ret{}, (const T *)v);
 }
 
 } /* namespace cgt */
+
+/* `return e;` in a traced function, written CGT_RETURN(0, (e)): the value recorded, then returned as before (a
+   reference stays one) */
+#define CGT_RETURN(ref, e)                                                                                     \
+  do {                                                                                                         \
+    auto &&cgt_r_ = e;                                                                                         \
+    ::cgt::ret(cgt_r_, ref);                                                                                   \
+    return static_cast<decltype(cgt_r_) &&>(cgt_r_);                                                           \
+  } while (0)
+/* `return x;` of a name: x read once more, so that returning it still moves or elides as written */
+#define CGT_RETURN_NAME(ref, x)                                                                                \
+  do {                                                                                                         \
+    ::cgt::ret(x, ref);                                                                                        \
+    return x;                                                                                                  \
+  } while (0)
 #endif /* C++11 */
 #endif /* __cplusplus */
 

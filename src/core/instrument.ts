@@ -8,6 +8,12 @@
  *   C++   ::cgt::scope cgt_s_(7u, this); ::cgt::arg("cfg", cfg, 1);
  *   C     __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(7u, 0), cgt_arg_i("n", (long long)(n)), 7u);
  *
+ * and rewrites the function's own `return e;` so the value is recorded before it
+ * is returned, on the same lines (see `returnEdits`):
+ *
+ *   C++   CGT_RETURN(0, (e));   CGT_RETURN_NAME(0, x);
+ *   C     do { int cgt_r_ = (e); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);
+ *
  * The runtime (runtime/c/cg_trace.{h,c}) turns those into per-thread call
  * events. Every inserted id (fid) is recorded with the static entity it belongs
  * to, so the trace needs no symbol lookup. Files are read and written as latin1:
@@ -20,8 +26,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { Node } from 'web-tree-sitter';
 import type { Parsers } from './extract';
-import { named } from './extract/common';
-import { findFnDeclarator } from './extract/cpp';
+import { named, ownReturnNodes } from './extract/common';
+import { CPP_RETURNS, findFnDeclarator, qualifiedParts } from './extract/cpp';
 import type { CodeGraph, Entity } from './model';
 import type { TraceFn } from './trace';
 
@@ -52,8 +58,15 @@ interface ParamProbe {
 }
 
 export function instrumentSources(o: InstrumentInput): InstrumentResult {
-  const defs = new Map<string, Entity>();
-  for (const e of o.graph.entities) if (e.kind === 'function' && e.def) defs.set(`${e.def.file}:${e.def.line}`, e);
+  // definitions by file and line: several when one line defines several functions (`void a() {} void b() {}`)
+  const defs = new Map<string, Entity[]>();
+  for (const e of o.graph.entities) {
+    if (e.kind !== 'function' || !e.def) continue;
+    const k = `${e.def.file}:${e.def.line}`;
+    const list = defs.get(k);
+    if (list) list.push(e);
+    else defs.set(k, [e]);
+  }
   const cHeaders = headersIncludedByC(o.graph);
   const fns: TraceFn[] = [];
   const skipped: InstrumentResult['skipped'] = [];
@@ -71,7 +84,7 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
     const cStyle = f.lang === 'c' || (isHeader && cHeaders.has(f.rel));
     const parser = f.lang === 'c' ? o.parsers.c : o.parsers.cpp;
     const tree = parser.parse(text);
-    const edits: { at: number; text: string }[] = [];
+    const edits: Edit[] = [];
     if (tree) {
       for (const fd of tree.rootNode.descendantsOfType('function_definition')) {
         if (!fd || insideFunction(fd)) continue;
@@ -96,7 +109,10 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
         }
         const decl = findFnDeclarator(fd.childForFieldName('declarator'));
         if (!decl) continue;
-        const ent = defs.get(`${f.rel}:${line}`);
+        const here = defs.get(`${f.rel}:${line}`) ?? [];
+        const nameNode = decl.childForFieldName('declarator');
+        const written = nameNode ? qualifiedParts(nameNode).at(-1) : undefined;
+        const ent = here.length > 1 ? (here.find((e) => e.name === written) ?? here[0]) : here[0];
         const fid = fns.length;
         fns.push({ id: ent?.id ?? '', name: ent?.qname ?? decl.childForFieldName('declarator')?.text ?? '?', file: f.rel, line });
         const params = paramsOf(decl.childForFieldName('parameters'));
@@ -109,18 +125,107 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
           probe = ` ::cgt::scope cgt_s_(${fid}u, ${self});` + params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('');
         }
         edits.push({ at: body.startIndex + 1, text: probe });
+        edits.push(...returnEdits(text, fd, decl, body, cStyle));
       }
       tree.delete();
     }
     if (edits.length) instrumented++;
     edits.sort((a, b) => b.at - a.at);
     let out = text;
-    for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.at);
+    for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.end ?? e.at);
     const dest = path.join(o.outDir, ...f.rel.split('/'));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, out, 'latin1');
   }
   return { fns, files: o.files.length, instrumented, skipped };
+}
+
+/** Text inserted at `at`, or put in place of `at`…`end`. */
+interface Edit {
+  at: number;
+  end?: number;
+  text: string;
+}
+
+/**
+ * The function's own `return e;` statements rewritten so that the value is recorded before it is returned, keeping
+ * their lines (`e` is kept as written, newlines included):
+ *
+ * - C++: `CGT_RETURN(ref, (e));` (cg_trace.h) binds the value, records it and returns it as it was, a reference
+ *   staying one; `return x;` of a name becomes `CGT_RETURN_NAME(ref, x);`, which reads x once more and returns it as
+ *   written, so a local is still moved or elided
+ * - C: `do { T cgt_r_ = (e); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);` with the declared type
+ *
+ * Left as they are: functions that return nothing, constructors and destructors, return types the code does not
+ * write (`auto`, `decltype(auto)`, a template parameter: the value might be void), `return {…};`, and in C values
+ * that cannot be summarised (structs by value, unknown typedefs).
+ */
+function returnEdits(text: string, fd: Node, decl: Node, body: Node, cStyle: boolean): Edit[] {
+  const ret = returnOf(fd, decl, cStyle);
+  if (!ret) return [];
+  const out: Edit[] = [];
+  for (const r of ownReturnNodes(body, CPP_RETURNS)) {
+    if (r.type !== 'return_statement') continue;
+    const kw = r.child(0);
+    const semi = r.child(r.childCount - 1);
+    const value = named(r).filter((c) => c.type !== 'comment');
+    if (kw?.type !== 'return' || semi?.type !== ';' || value.length !== 1 || value[0].type === 'initializer_list') continue;
+    const e = text.slice(kw.endIndex, semi.startIndex);
+    if (/^\s*#/m.test(e)) continue; // a preprocessor line inside: left as written
+    const ref = ret.ref ? 1 : 0;
+    let rewritten: string;
+    if (ret.c) rewritten = `do { ${ret.c.type} cgt_r_ = (${e}); ${ret.c.put('cgt_r_')}; return cgt_r_; } while (0);`;
+    else if (value[0].type === 'identifier') rewritten = `CGT_RETURN_NAME(${ref},${e});`;
+    else rewritten = `CGT_RETURN(${ref}, (${e}));`;
+    out.push({ at: r.startIndex, end: r.endIndex, text: rewritten });
+  }
+  return out;
+}
+
+/**
+ * What a function returns, as `returnEdits` needs it: whether it is a reference, and in C the declared type with
+ * the probe summarising it. Undefined when its returns are left alone.
+ */
+function returnOf(fd: Node, decl: Node, cStyle: boolean): { ref: boolean; c?: { type: string; put: (v: string) => string } } | undefined {
+  // the declarators between the type and the function's own: `*` and `&` of the return type
+  let ptr = 0;
+  let ref = false;
+  for (let d = fd.childForFieldName('declarator'); d && d.id !== decl.id; ) {
+    if (d.type === 'pointer_declarator') ptr++;
+    else if (d.type === 'reference_declarator') ref = true;
+    else return undefined; // a function returning a function pointer and the like
+    d = d.childForFieldName('declarator') ?? named(d).find((c) => c.type.endsWith('declarator')) ?? null;
+  }
+  const type = fd.childForFieldName('type');
+  const name = decl.childForFieldName('declarator');
+  if (!type) return name?.type === 'operator_cast' && !cStyle ? { ref: false } : undefined; // `operator int()`; constructors, destructors
+  const trailing = named(decl).find((c) => c.type === 'trailing_return_type');
+  const written = (trailing ?? type).text.replace(/^->\s*/, '').trim();
+  if (ptr === 0 && !ref && /^(const\s+|volatile\s+)*void$/.test(written)) return undefined;
+  if (/\b(auto|decltype|typename)\b|::type\b|\b(result_of|invoke_result)\b/.test(written)) return undefined;
+  if (templateParams(fd).has(written.replace(/\b(const|volatile)\b|[&*\s]/g, ''))) return undefined;
+  if (!cStyle) return { ref };
+  if (ref) return undefined;
+  const kind = cKind(type, ptr, false);
+  if (!kind) return undefined;
+  const quals = named(fd)
+    .filter((c) => c.type === 'type_qualifier')
+    .map((c) => c.text)
+    .join(' ');
+  return { ref: false, c: { type: `${quals ? quals + ' ' : ''}${type.text}${ptr ? ' ' + '*'.repeat(ptr) : ''}`, put: (v) => cPut('ret', kind, v) } };
+}
+
+/** Names of the template parameters in reach of a definition (`T` in `template <class T> T f(T x)`). */
+function templateParams(n: Node): Set<string> {
+  const out = new Set<string>();
+  for (let p = n.parent; p; p = p.parent) {
+    if (p.type !== 'template_declaration') continue;
+    for (const prm of named(p.childForFieldName('parameters'))) {
+      const id = named(prm).find((c) => c.type === 'type_identifier' || c.type === 'identifier');
+      if (id) out.add(id.text);
+    }
+  }
+  return out;
 }
 
 function insideFunction(n: Node): boolean {
@@ -184,23 +289,47 @@ function paramsOf(list: Node | null): ParamProbe[] {
 
 /** Summarise a C parameter from its declared type (no templates in C). */
 function cArg(name: string, type: Node | null, ptr: number, arr: boolean): string | undefined {
+  const kind = cKind(type, ptr, arr);
+  return kind && cPut('arg', kind, name);
+}
+
+/** How a C value of a declared type is summarised: text, pointer, number, true / false; undefined: it is not. */
+type CKind = 's' | 'p' | 'd' | 'b' | 'u' | 'i';
+
+function cKind(type: Node | null, ptr: number, arr: boolean): CKind | undefined {
   const t = type?.text.trim() ?? '';
-  const q = JSON.stringify(name);
-  if (ptr === 1 && !arr && /\bchar\b/.test(t)) return `cgt_arg_s(${q}, (const char *)(${name}))`;
-  if (ptr > 0 || arr) return `cgt_arg_p(${q}, (const void *)(${name}))`;
+  if (ptr === 1 && !arr && /\bchar\b/.test(t)) return 's';
+  if (ptr > 0 || arr) return 'p';
   if (!type) return undefined;
   if (type.type === 'primitive_type' || type.type === 'sized_type_specifier') {
     if (/\bvoid\b/.test(t)) return undefined;
-    if (/\b(float|double)\b/.test(t)) return `cgt_arg_d(${q}, (double)(${name}))`;
-    if (/\b(bool|_Bool)\b/.test(t)) return `cgt_arg_b(${q}, (${name}) ? 1 : 0)`;
-    if (/\bunsigned\b/.test(t) || UNSIGNED_TYPEDEF.test(t)) return `cgt_arg_u(${q}, (unsigned long long)(${name}))`;
-    return `cgt_arg_i(${q}, (long long)(${name}))`;
+    if (/\b(float|double)\b/.test(t)) return 'd';
+    if (/\b(bool|_Bool)\b/.test(t)) return 'b';
+    if (/\bunsigned\b/.test(t) || UNSIGNED_TYPEDEF.test(t)) return 'u';
+    return 'i';
   }
-  if (type.type === 'type_identifier' && INT_TYPEDEF.test(t)) {
-    return UNSIGNED_TYPEDEF.test(t) ? `cgt_arg_u(${q}, (unsigned long long)(${name}))` : `cgt_arg_i(${q}, (long long)(${name}))`;
-  }
-  if (type.type === 'enum_specifier') return `cgt_arg_i(${q}, (long long)(${name}))`;
+  if (type.type === 'type_identifier' && INT_TYPEDEF.test(t)) return UNSIGNED_TYPEDEF.test(t) ? 'u' : 'i';
+  if (type.type === 'enum_specifier') return 'i';
   return undefined; // structs by value, unknown typedefs
+}
+
+/** The probe call for a C value `v`: an argument named `v` (`cgt_arg_i("n", …)`) or the value returned (`cgt_ret_i(…)`). */
+function cPut(to: 'arg' | 'ret', kind: CKind, v: string): string {
+  const head = to === 'arg' ? `cgt_arg_${kind}(${JSON.stringify(v)}, ` : `cgt_ret_${kind}(`;
+  switch (kind) {
+    case 's':
+      return `${head}(const char *)(${v}))`;
+    case 'p':
+      return `${head}(const void *)(${v}))`;
+    case 'd':
+      return `${head}(double)(${v}))`;
+    case 'b':
+      return `${head}(${v}) ? 1 : 0)`;
+    case 'u':
+      return `${head}(unsigned long long)(${v}))`;
+    case 'i':
+      return `${head}(long long)(${v}))`;
+  }
 }
 
 /** Headers reachable through #include from any C translation unit. */

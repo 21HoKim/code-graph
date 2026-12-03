@@ -6,6 +6,7 @@
  */
 import type { LiveUpdate } from '../core/live';
 import { threadColor } from './traceview';
+import { AXIS_H, axisColors, drawAxis } from './axis';
 import { timelineWheel } from './wheel';
 
 const NAME_W = 104;
@@ -69,6 +70,8 @@ export class LiveLanes {
     this.body.append(this.canvas);
     this.el.append(this.body, this.nowBtn, this.tip);
     new ResizeObserver(() => this.draw()).observe(this.body);
+    // the axis stays on top of the lanes in view
+    this.body.addEventListener('scroll', () => this.draw(), { passive: true });
     this.bind();
   }
 
@@ -147,18 +150,9 @@ export class LiveLanes {
     const muted = css.getPropertyValue('--cc-muted').trim() || '#8b98a9';
     const [t0, t1] = this.window();
     const x = (t: number) => NAME_W + ((t - t0) / (t1 - t0)) * (W - NAME_W - 8);
-    // time axis: a tick every 5 s (every second when zoomed in)
     c.font = '10px var(--vscode-font-family, sans-serif)';
-    c.fillStyle = muted;
-    const step = t1 - t0 > 20_000 ? 5000 : t1 - t0 > 4000 ? 1000 : 250;
-    for (let tt = Math.ceil(t0 / step) * step; tt <= t1; tt += step) {
-      if (tt < 0) continue;
-      const px = x(tt);
-      c.fillRect(px, 10, 1, 4);
-      c.fillText(`${(tt / 1000).toFixed(step < 1000 ? 2 : 0)} s`, px + 2, 9);
-    }
     lanes.forEach((th, lane) => {
-      const y = 14 + lane * LANE;
+      const y = AXIS_H + lane * LANE;
       const dim = this.solo !== null && this.solo !== th.id;
       c.globalAlpha = dim ? 0.3 : 1;
       c.fillStyle = threadColor(th.id);
@@ -183,6 +177,12 @@ export class LiveLanes {
       }
       c.globalAlpha = 1;
     });
+    // time axis at the top of the lanes in view: a tick every 5 s (every second when zoomed in)
+    const step = t1 - t0 > 20_000 ? 5000 : t1 - t0 > 4000 ? 1000 : 250;
+    const ticks = [];
+    for (let tt = Math.ceil(t0 / step) * step; tt <= t1; tt += step) if (tt >= 0) ticks.push({ x: x(tt), label: `${(tt / 1000).toFixed(step < 1000 ? 2 : 0)} s` });
+    const col = axisColors(this.el);
+    drawAxis(c, this.body.scrollTop, W, ticks, col.bg, muted || col.ink, col.line);
   }
 
   private at(e: MouseEvent): { x: number; y: number; w: number } {
@@ -201,7 +201,7 @@ export class LiveLanes {
       const p = this.at(e);
       if (p.x < NAME_W) {
         // a thread's name: follow that thread (again: all)
-        const th = this.lanes()[Math.floor((p.y - 14) / LANE)];
+        const th = p.y - this.body.scrollTop < AXIS_H ? undefined : this.lanes()[Math.floor((p.y - AXIS_H) / LANE)];
         if (!th) return;
         this.solo = this.solo === th.id ? null : th.id;
         this.host.soloThread(this.solo);
@@ -222,8 +222,8 @@ export class LiveLanes {
         return;
       }
       const p = this.at(e);
-      const th = this.lanes()[Math.floor((p.y - 14) / LANE)];
-      const d = Math.floor((p.y - 14 - Math.floor((p.y - 14) / LANE) * LANE - 2) / ROW);
+      const th = p.y - this.body.scrollTop < AXIS_H ? undefined : this.lanes()[Math.floor((p.y - AXIS_H) / LANE)];
+      const d = Math.floor((p.y - AXIS_H - Math.floor((p.y - AXIS_H) / LANE) * LANE - 2) / ROW);
       const tt = this.tAt(p.x, p.w);
       let s: Sample | undefined;
       for (let i = this.samples.length - 1; i >= 0; i--) if (this.samples[i].t <= tt) {

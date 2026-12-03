@@ -221,6 +221,10 @@ describe('C/C++ instrumentation', () => {
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);
     assert.doesNotMatch(lines[3], /cgt/, 'constexpr is left alone');
     assert.match(lines[6], /cgt_s_\(\d+u, nullptr\); ::cgt::arg\("n", n, 0\);$/);
+    // each own `return e;` records its value first, on the same line
+    assert.match(lines[2], /CGT_RETURN\(0, \( o\.v \+ \*p \+ \(int\)d\)\);/);
+    assert.match(lines[7], /^  CGT_RETURN_NAME\(0, n\);$/, 'a name: returned as written, so it can still be moved');
+    assert.match(lines[3], /return 3;/, 'constexpr: left alone');
     assert.equal(r.fns.length, 4);
     assert.ok(r.skipped.some((s) => s.why === 'constexpr'));
     assert.ok(r.fns.every((f) => f.id), 'every probe maps to an entity');
@@ -364,6 +368,142 @@ describe('Run & Trace (calls in a return)', { skip: !native }, () => {
       assert.equal(name(tr.spans.parent[gi]), 'f');
     });
   }
+});
+
+describe('Run & Trace (return values, every language)', () => {
+  // `return e;` records the value before returning it, as Python's tracer does; what cannot be summarised, or
+  // whose type the code does not write (`auto`, a template parameter), returns without a value
+  const rets = (tr: NonNullable<RunResult['trace']>) => {
+    const out = new Map<string, unknown>();
+    tr.spans.fn.forEach((f, i) => {
+      const name = tr.fns[f]?.name ?? '?';
+      if (!out.has(name)) out.set(name, tr.rets[i] ? tr.rets[i].slice(0, 2) : null);
+    });
+    return out;
+  };
+
+  it('C', { skip: !native }, async () => {
+    const dir = tmp('rets-c');
+    fs.writeFileSync(
+      path.join(dir, 'main.c'),
+      [
+        '#include <stdbool.h>',
+        '#include <stdint.h>',
+        '#include <stdio.h>',
+        'struct point { int x, y; };',
+        'enum color { RED, GREEN };',
+        'static int add(int a, int b) { return a + b; }',
+        'static double half(double v) { return v / 2; }',
+        'static bool positive(int v) { return v > 0; }',
+        'static const char *label(void) { return "label"; }',
+        'static struct point *first(struct point *ps) { return &ps[0]; }',
+        'static struct point make(int x) { struct point p = {x, x}; return p; }',
+        'static enum color pick(int g) { return g ? GREEN : RED; }',
+        'static uint32_t mask(uint32_t v) { return v & 0xffu; }',
+        'static void nothing(int early) { if (early) return; }',
+        'static int multi(int v) {',
+        '  return v',
+        '         + 1 /* a comment */',
+        '         + 2;',
+        '}',
+        'int main(void) {',
+        '  struct point ps[1] = {{1, 2}};',
+        '  int t = add(1, 2) + (int)half(3.0) + positive(2) + (label()[0] == 1) + first(ps)->x + make(1).x + pick(1) + (int)mask(0x1ff) + multi(1);',
+        '  nothing(1);',
+        '  printf("%d\\n", t);',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.notes.join('\n'));
+    const v = rets(tr);
+    assert.deepEqual(v.get('add'), ['i', '3']);
+    assert.deepEqual(v.get('half'), ['d', '1.5']);
+    assert.deepEqual(v.get('positive'), ['b', 'true']);
+    assert.deepEqual(v.get('label'), ['s', 'label']);
+    assert.equal((v.get('first') as string[])[0], 'o', 'a pointer: its address');
+    assert.deepEqual(v.get('pick'), ['i', '1']);
+    assert.deepEqual(v.get('mask'), ['i', '255']);
+    assert.deepEqual(v.get('multi'), ['i', '4'], 'a return over several lines');
+    assert.deepEqual(v.get('main'), ['i', '0']);
+    assert.equal(v.get('make'), null, 'a struct by value: nothing to summarise');
+    assert.equal(v.get('nothing'), null);
+  });
+
+  it('C++', { skip: !native }, async () => {
+    const dir = tmp('rets-cpp');
+    fs.writeFileSync(
+      path.join(dir, 'main.cpp'),
+      [
+        '#include <cstdio>',
+        '#include <memory>',
+        '#include <string>',
+        '#include <vector>',
+        'struct Point { int x, y; };',
+        'struct Only { std::unique_ptr<int> p; };',
+        'struct Counter {',
+        '  int n = 0;',
+        '  Counter &bump() { n++; return *this; }',
+        '  int &slot() { return n; }',
+        '};',
+        'int add(int a, int b) { return a + b; }',
+        'int same(int v) { return v; }',
+        'std::unique_ptr<int> boxed(int v) { auto p = std::make_unique<int>(v); return p; }',
+        'Only only() { Only o; o.p = std::make_unique<int>(1); return o; }',
+        'std::string greet(const std::string &who) { return "hi " + who; }',
+        'const char *label() { return "label"; }',
+        'std::vector<int> list() { std::vector<int> v{1, 2, 3}; return v; }',
+        'int at(Point p) { return p.x; }',
+        'template <class T> T ident(T v) { return v; }',
+        'auto deduced() { return 7; }',
+        'auto trailing() -> double { return 2.5; }',
+        'Point braced() { return {1, 2}; }',
+        'void nothing(bool early) { if (early) return; }',
+        'int viaLambda(int v) {',
+        '  auto f = [](int x) { return x + 1; };',
+        '  return f(v);',
+        '}',
+        'int main() {',
+        '  Counter c;',
+        '  int t = add(1, 2) + same(3) + *boxed(4) + *only().p + (int)greet("a").size() + (int)(label()[0] == 1) +',
+        '          (int)list().size() + at(Point{1, 2}) + ident(1) + deduced() + (int)trailing() + braced().x + viaLambda(1) + c.bump().bump().n + c.slot();',
+        '  nothing(true);',
+        '  std::printf("%d\\n", t);',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.notes.join('\n'));
+    const v = rets(tr);
+    assert.deepEqual(v.get('add'), ['i', '3']);
+    assert.deepEqual(v.get('same'), ['i', '3'], 'a name');
+    assert.equal((v.get('boxed') as string[])[0], 'o', 'a move-only local returned by name: still moved, its pointer recorded');
+    assert.deepEqual(v.get('only'), ['o', '{…}'], 'an object by value');
+    assert.deepEqual(v.get('greet'), ['s', 'hi a']);
+    assert.deepEqual(v.get('label'), ['s', 'label'], 'an array decays to its first element');
+    assert.deepEqual(v.get('list'), ['c', 'size 3']);
+    assert.deepEqual(v.get('trailing'), ['d', '2.5']);
+    assert.deepEqual(v.get('viaLambda'), ['i', '2'], "the lambda's return is the lambda's");
+    assert.equal((v.get('Counter::bump') as string[])[0], 'o', 'a reference: the object it refers to');
+    assert.deepEqual(v.get('Counter::slot'), ['i', '2']);
+    for (const f of ['ident', 'deduced', 'braced', 'nothing']) assert.equal(v.get(f), null, `${f}: no value recorded`);
+    // an object passed by value is a copy: no address, nothing more to say (not `null`)
+    const at = tr.spans.fn.findIndex((f) => tr.fns[f]?.name === 'at');
+    assert.deepEqual(tr.args[at]?.[0]?.slice(0, 3), ['p', 'o', '{…}']);
+  });
+
+  it('Python', { skip: !py }, async () => {
+    const dir = tmp('rets-py');
+    fs.writeFileSync(path.join(dir, 'main.py'), ['def add(a, b):', '    return a + b', '', 'def nothing():', '    return', '', 'if __name__ == "__main__":', '    add(1, 2)', '    nothing()'].join('\n'));
+    const { r } = await trace(dir);
+    const v = rets(r.trace!);
+    assert.deepEqual(v.get('add'), ['i', '3']);
+    assert.deepEqual(v.get('nothing'), ['n', 'None']);
+  });
 });
 
 describe('Run & Trace (build system)', { skip: !native }, () => {
