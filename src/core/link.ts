@@ -159,6 +159,8 @@ class Linker {
   // Python indices
   private pyModuleOfFile = new Map<string, Entity>();
   private pyModuleByQname = new Map<string, Entity[]>();
+  /** Modules by each dotted ending of their name (`b.c` and `c` for `a.b.c`), built when first needed. */
+  private pyModuleBySuffix?: Map<string, Entity[]>;
   private pyImports = new Map<string, Map<string, PyBinding>>();
   private pyWildcards = new Map<string, string[]>();
   private pyClassesByName = new Map<string, Entity[]>();
@@ -910,6 +912,7 @@ class Linker {
       });
       this.pyModuleOfFile.set(f.path, mod);
       push(this.pyModuleByQname, qname, mod);
+      this.pyModuleBySuffix = undefined;
       for (const r of f.entities) {
         const parent = r.parentKey ? this.rawToEntity.get(this.rawKey(f, r.parentKey)) : mod;
         const e = this.add({
@@ -954,11 +957,25 @@ class Linker {
     if (!q) return undefined;
     const exact = this.pyModuleByQname.get(q);
     if (exact?.length) return exact.length === 1 ? exact[0] : this.nearestModule(exact, from);
-    const suffix = '.' + q;
-    const cands: Entity[] = [];
-    for (const [mq, ms] of this.pyModuleByQname) if (mq.endsWith(suffix)) cands.push(...ms);
-    if (cands.length) return this.nearestModule(cands, from);
+    // a module named by the end of its name (a package root the workspace does not start at)
+    const cands = this.modulesEndingWith(q);
+    if (cands?.length) return this.nearestModule(cands, from);
     return undefined;
+  }
+
+  /** Modules whose dotted name ends with `.q`, in the order they were found: one lookup instead of a scan per import. */
+  private modulesEndingWith(q: string): Entity[] | undefined {
+    if (!this.pyModuleBySuffix) {
+      this.pyModuleBySuffix = new Map();
+      for (const [mq, ms] of this.pyModuleByQname) {
+        for (let i = mq.indexOf('.'); i >= 0; i = mq.indexOf('.', i + 1)) {
+          const list = this.pyModuleBySuffix.get(mq.slice(i + 1));
+          if (list) list.push(...ms);
+          else this.pyModuleBySuffix.set(mq.slice(i + 1), [...ms]);
+        }
+      }
+    }
+    return this.pyModuleBySuffix.get(q);
   }
 
   private nearestModule(cands: Entity[], from: string): Entity {
