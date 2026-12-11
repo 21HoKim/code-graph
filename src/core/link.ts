@@ -154,11 +154,15 @@ class Linker {
   private classRaw = new Map<string, { raw: RawEntity; facts: FileFacts }>();
   private includesOf = new Map<string, Set<string>>();
   private usingCache = new Map<string, string[]>();
+  /** Whether any file has a `using namespace` directive (see `usingOf`). */
+  private headersUsing?: boolean;
   private namespaces = new Set<string>();
 
   // Python indices
   private pyModuleOfFile = new Map<string, Entity>();
   private pyModuleByQname = new Map<string, Entity[]>();
+  /** Modules by each dotted ending of their name (`b.c` and `c` for `a.b.c`), built when first needed. */
+  private pyModuleBySuffix?: Map<string, Entity[]>;
   private pyImports = new Map<string, Map<string, PyBinding>>();
   private pyWildcards = new Map<string, string[]>();
   private pyClassesByName = new Map<string, Entity[]>();
@@ -663,14 +667,25 @@ class Linker {
     let out = this.usingCache.get(f.path);
     if (out) return out;
     out = [...f.usingNamespaces];
-    const seen = new Set([f.path]);
-    const todo = [...(this.includesOf.get(f.path) ?? [])];
-    while (todo.length) {
-      const p = todo.shift()!;
-      if (seen.has(p)) continue;
-      seen.add(p);
-      for (const u of this.factsByPath.get(p)?.usingNamespaces ?? []) if (!out.includes(u)) out.push(u);
-      todo.push(...(this.includesOf.get(p) ?? []));
+    // no header has one (any C workspace): nothing to gather from the files it includes
+    this.headersUsing ??= [...this.factsByPath.values()].some((x) => x.usingNamespaces.length > 0);
+    if (this.headersUsing) {
+      // breadth first, each file once
+      const seen = new Set([f.path]);
+      const todo: string[] = [];
+      const visit = (list: Iterable<string> | undefined) => {
+        for (const p of list ?? []) {
+          if (seen.has(p)) continue;
+          seen.add(p);
+          todo.push(p);
+        }
+      };
+      visit(this.includesOf.get(f.path));
+      for (let i = 0; i < todo.length; i++) {
+        const p = todo[i];
+        for (const u of this.factsByPath.get(p)?.usingNamespaces ?? []) if (!out.includes(u)) out.push(u);
+        visit(this.includesOf.get(p));
+      }
     }
     this.usingCache.set(f.path, out);
     return out;
@@ -911,6 +926,7 @@ class Linker {
       });
       this.pyModuleOfFile.set(f.path, mod);
       push(this.pyModuleByQname, qname, mod);
+      this.pyModuleBySuffix = undefined;
       for (const r of f.entities) {
         const parent = r.parentKey ? this.rawToEntity.get(this.rawKey(f, r.parentKey)) : mod;
         const e = this.add({
@@ -955,11 +971,25 @@ class Linker {
     if (!q) return undefined;
     const exact = this.pyModuleByQname.get(q);
     if (exact?.length) return exact.length === 1 ? exact[0] : this.nearestModule(exact, from);
-    const suffix = '.' + q;
-    const cands: Entity[] = [];
-    for (const [mq, ms] of this.pyModuleByQname) if (mq.endsWith(suffix)) cands.push(...ms);
-    if (cands.length) return this.nearestModule(cands, from);
+    // a module named by the end of its name (a package root the workspace does not start at)
+    const cands = this.modulesEndingWith(q);
+    if (cands?.length) return this.nearestModule(cands, from);
     return undefined;
+  }
+
+  /** Modules whose dotted name ends with `.q`, in the order they were found: one lookup instead of a scan per import. */
+  private modulesEndingWith(q: string): Entity[] | undefined {
+    if (!this.pyModuleBySuffix) {
+      this.pyModuleBySuffix = new Map();
+      for (const [mq, ms] of this.pyModuleByQname) {
+        for (let i = mq.indexOf('.'); i >= 0; i = mq.indexOf('.', i + 1)) {
+          const list = this.pyModuleBySuffix.get(mq.slice(i + 1));
+          if (list) list.push(...ms);
+          else this.pyModuleBySuffix.set(mq.slice(i + 1), [...ms]);
+        }
+      }
+    }
+    return this.pyModuleBySuffix.get(q);
   }
 
   private nearestModule(cands: Entity[], from: string): Entity {
