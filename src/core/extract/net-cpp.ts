@@ -12,7 +12,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
 import type { HandleType } from '../outside';
-import { clip, lineOf, named } from './common';
+import { clip, lineOf, lookup, named } from './common';
 
 interface SocketApi {
   role: BoundaryRole;
@@ -183,7 +183,7 @@ const CONFIG_GETTER = /^(get|get[A-Z]\w*|value|lookup|read|opt|option|setting|pa
 
 /** Address constants of the socket API: every address of the machine (`*`), or its loopback. */
 const WELL_KNOWN: Record<string, string> = { INADDR_ANY: '*', in6addr_any: '*', INADDR_LOOPBACK: '127.0.0.1', in6addr_loopback: '::1' };
-const wellKnown = (name: string): string | undefined => (Object.hasOwn(WELL_KNOWN, name) ? WELL_KNOWN[name] : undefined);
+const wellKnown = (name: string): string | undefined => lookup(WELL_KNOWN, name);
 
 const FN_NODES = new Set(['function_definition']);
 
@@ -269,7 +269,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     }
     const name = calleeName(n);
     if (!name) return;
-    const open = FILE_OPEN[name];
+    const open = lookup(FILE_OPEN, name);
     if (open?.arity.includes(args.length)) {
       const b: RawBoundary = { caller: s.key, line, api: name, role: 'open', path: resolve(args[open.path], s, line, 0) };
       const how = open.mode !== undefined ? stringValue(unwrap(args[open.mode])) : undefined;
@@ -280,14 +280,14 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       boundaries.push(b);
       return;
     }
-    const io = HANDLE_IO[name];
+    const io = lookup(HANDLE_IO, name);
     if (io) {
       const at = io.variadic !== undefined ? (args.length > io.variadic + 1 ? io.variadic : undefined) : io.on[args.length];
       const on = at !== undefined && args[at] ? sockRef(args[at], s) : undefined;
       if (on) boundaries.push({ caller: s.key, line, api: name, role: io.role, on });
       return;
     }
-    const addr = ADDR_API[name];
+    const addr = lookup(ADDR_API, name);
     if (addr) {
       const p = partsOf(s);
       if (addr.host !== undefined && args[addr.host]) p.host.push(resolve(args[addr.host], s, line, 0));
@@ -299,7 +299,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       return;
     }
     // the socket API is C's: `std::bind(f, this, _1)` binds a function, not a socket
-    const api = /^std::/.test(f?.text ?? '') ? undefined : SOCKET_API[name];
+    const api = /^std::/.test(f?.text ?? '') ? undefined : lookup(SOCKET_API, name);
     if (!api || !api.arity.includes(args.length)) return;
     const b: RawBoundary = { caller: s.key, line, api: name, role: api.role };
     if (api.sock !== undefined) b.on = sockRef(args[api.sock], s);
@@ -338,7 +338,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       p.port.push(resolve(args[at + 1], s, line, 0));
       return;
     }
-    const m = HANDLE_METHOD[name];
+    const m = lookup(HANDLE_METHOD, name);
     const on = m && base ? sockRef(base, s) : undefined;
     if (!m || !on) return;
     const local = type !== undefined ? cppHandleType(type) : undefined;

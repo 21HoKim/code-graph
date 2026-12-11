@@ -67,6 +67,9 @@
   - One line per row; a number too long for the card: in full in its tooltip
   - Calls per second over the last second instead of the last quarter second, on the state row
   - Numbers row: calls first, then threads
+- A C, C++ or Python file whose functions or methods are named like built-in object properties (`constructor`, `toString`, `valueOf`) failed to analyze, or could be read as a library call
+  - Cause: the tables of library calls were looked up by the name written in the code, built-in properties included
+  - Now only the tables' own rows count, in every extractor
 
 ## 0.6.0
 

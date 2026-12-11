@@ -12,7 +12,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
 import type { HandleType } from '../outside';
-import { clip, lineOf, named } from './common';
+import { clip, lineOf, lookup, named } from './common';
 
 interface Api {
   role: BoundaryRole;
@@ -220,7 +220,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
         if (e.env || e.argv !== undefined || e.option || e.config || e.value !== undefined) passes.push({ caller: s.key, line, arg: i, expr: e });
       });
     const full = dotted(f);
-    const api = full && !(full === 'open' && ownOpen) ? FN_API[full] : undefined;
+    const api = full && !(full === 'open' && ownOpen) ? lookup(FN_API, full) : undefined;
     if (api) {
       push(n, s, full!, api, line);
       if (full === 'shutil.copyfileobj' && positional(n)[1]) push(n, s, full, { role: 'write', on: 1 }, line);
@@ -236,7 +236,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (f?.type !== 'attribute') return;
     const name = f.childForFieldName('attribute')?.text ?? '';
     if (Object.hasOwn(PATH_METHODS, name) && pathOpen(n, f, name, s, line)) return;
-    const m = METHOD_API[name];
+    const m = lookup(METHOD_API, name);
     const on = f.childForFieldName('object');
     if (!m || !on) return;
     const ref = sockRef(on, s);
