@@ -410,7 +410,7 @@ class App {
 
     this.vp = new Viewport(this.stage, {
       onChange: () => {
-        this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
+        this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k, true);
         this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k);
       },
       onTap: (target, ev) => this.onTap(target, ev),

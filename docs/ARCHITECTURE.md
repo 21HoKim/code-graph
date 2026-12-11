@@ -56,7 +56,7 @@
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
 | `procbar.ts` | container cards (live and replay), shown containers |
-| `render.ts` | SVG zones, blocks, wires, labels and live glows |
+| `render.ts` | SVG zones, blocks, wires, labels and live glows; during a pan or zoom the drawn picture moved as a whole, drawn again when it pauses |
 | `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
 | `transition.ts` | open / close / level change without a jump: blocks sliding and resizing from their old boxes (FLIP) |
 | `flow.ts` | canvas layer: moving charges, replay pulses |
