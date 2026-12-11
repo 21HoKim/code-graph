@@ -77,6 +77,7 @@
 - A C, C++ or Python file whose functions or methods are named like built-in object properties (`constructor`, `toString`, `valueOf`) failed to analyze, or could be read as a library call
   - Cause: the tables of library calls were looked up by the name written in the code, built-in properties included
   - Now only the tables' own rows count, in every extractor
+  - The same for class members: a C++ call on a receiver named like one (`toString.run()` in a method) stopped the whole analysis
 
 ## 0.6.0
 
