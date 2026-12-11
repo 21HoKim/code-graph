@@ -154,6 +154,8 @@ class Linker {
   private classRaw = new Map<string, { raw: RawEntity; facts: FileFacts }>();
   private includesOf = new Map<string, Set<string>>();
   private usingCache = new Map<string, string[]>();
+  /** Whether any file has a `using namespace` directive (see `usingOf`). */
+  private headersUsing?: boolean;
   private namespaces = new Set<string>();
 
   // Python indices
@@ -665,14 +667,25 @@ class Linker {
     let out = this.usingCache.get(f.path);
     if (out) return out;
     out = [...f.usingNamespaces];
-    const seen = new Set([f.path]);
-    const todo = [...(this.includesOf.get(f.path) ?? [])];
-    while (todo.length) {
-      const p = todo.shift()!;
-      if (seen.has(p)) continue;
-      seen.add(p);
-      for (const u of this.factsByPath.get(p)?.usingNamespaces ?? []) if (!out.includes(u)) out.push(u);
-      todo.push(...(this.includesOf.get(p) ?? []));
+    // no header has one (any C workspace): nothing to gather from the files it includes
+    this.headersUsing ??= [...this.factsByPath.values()].some((x) => x.usingNamespaces.length > 0);
+    if (this.headersUsing) {
+      // breadth first, each file once
+      const seen = new Set([f.path]);
+      const todo: string[] = [];
+      const visit = (list: Iterable<string> | undefined) => {
+        for (const p of list ?? []) {
+          if (seen.has(p)) continue;
+          seen.add(p);
+          todo.push(p);
+        }
+      };
+      visit(this.includesOf.get(f.path));
+      for (let i = 0; i < todo.length; i++) {
+        const p = todo[i];
+        for (const u of this.factsByPath.get(p)?.usingNamespaces ?? []) if (!out.includes(u)) out.push(u);
+        visit(this.includesOf.get(p));
+      }
     }
     this.usingCache.set(f.path, out);
     return out;
