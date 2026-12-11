@@ -247,7 +247,7 @@ export class FlowLayer {
     for (const p of visible) {
       const hot = !this.focus || this.focus.has(p.id);
       if (p.state === 'cut') {
-        this.drawCut(ctx, p, t, size, half, hot);
+        this.drawCut(ctx, p, t, size, half, hot, budget);
         continue;
       }
       const color = (this.palette as unknown as Record<string, string>)[p.kind] ?? this.palette.call;
@@ -320,18 +320,22 @@ export class FlowLayer {
     ctx.fill();
   }
 
-  /** Current runs up to the break, then sparks and dies. */
-  private drawCut(ctx: CanvasRenderingContext2D, p: FlowPath, t: number, size: number, half: number, hot: boolean): void {
+  /**
+   * Current runs up to the break, then sparks and dies. Under the same particle budget as the other wires
+   * (`budget` ≥ 1 spreads the charges out): a view with thousands of cut wires would otherwise draw them all.
+   */
+  private drawCut(ctx: CanvasRenderingContext2D, p: FlowPath, t: number, size: number, half: number, hot: boolean, budget: number): void {
     const end = p.len * BREAK_AT;
     const spr = this.sprite(this.palette.broken, size);
     ctx.globalAlpha = hot ? 1 : 0.45;
-    const spacing = SPACING * 1.4;
+    const spacing = SPACING * 1.4 * budget;
     const off = (t * 55 + p.phase * spacing) % spacing;
     for (let s = off; s < end; s += spacing) {
       ctx.globalAlpha = (hot ? 1 : 0.45) * Math.min(1, (end - s) / 30 + 0.15);
       this.draw(ctx, p, s, spr, half);
     }
-    // sparks at the break
+    // sparks at the break: on one wire in `budget`, picked by the wire's phase so the same ones keep sparking
+    if (p.phase * budget > 1) return;
     const spark = this.sprite('#ffffff', Math.round(size * 0.7));
     for (let i = 0; i < 3; i++) {
       const j = Math.sin(t * 23 + i * 2.1 + p.phase * 9);
