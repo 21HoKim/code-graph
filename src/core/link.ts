@@ -25,7 +25,7 @@ import type {
   Relation,
   RelationKind,
 } from './model';
-import { COMMON_METHOD_NAMES } from './extract/common';
+import { COMMON_METHOD_NAMES, lookup } from './extract/common';
 import { findOutside } from './outside';
 
 export interface LinkOptions {
@@ -757,7 +757,8 @@ class Linker {
     if (!cls) return undefined;
     let t: string | undefined;
     this.walkClasses(cls, (c) => {
-      const v = this.fieldsOf.get(c.id)?.[field];
+      const fields = this.fieldsOf.get(c.id);
+      const v = fields && lookup(fields, field);
       if (v) {
         t = v;
         return true;
@@ -1039,7 +1040,7 @@ class Linker {
     const bases = new Map<string, string[]>();
     for (const r of this.relations.values()) if (r.kind === 'inherit') push(bases, r.from, r.to);
     const hasField = (cls: string, name: string, depth = 0): boolean =>
-      !!this.fieldsOf.get(cls)?.[name] || (depth < 6 && (bases.get(cls) ?? []).some((b) => hasField(b, name, depth + 1)));
+      !!lookup(this.fieldsOf.get(cls) ?? {}, name) || (depth < 6 && (bases.get(cls) ?? []).some((b) => hasField(b, name, depth + 1)));
     for (const f of [...this.cc, ...this.py]) {
       for (const a of f.accesses ?? []) {
         const e = this.rawToEntity.get(this.rawKey(f, a.fn));
@@ -1292,6 +1293,6 @@ class Linker {
 function memberList(fields: Record<string, string>): Param[] | undefined {
   const out = Object.entries(fields)
     .filter(([k]) => !k.endsWith('[]') && !k.includes('#'))
-    .map(([name, type]) => ({ name, type: fields[name + '[]'] ? `${type}<${fields[name + '[]']}>` : type }));
+    .map(([name, type]) => ({ name, type: lookup(fields, name + '[]') ? `${type}<${lookup(fields, name + '[]')}>` : type }));
   return out.length ? out : undefined;
 }

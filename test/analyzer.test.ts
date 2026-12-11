@@ -724,4 +724,30 @@ describe('robustness & incremental updates', () => {
     assert.ok(rel(g2, 'call', 'cc:m', 'cc:k'));
     pool.dispose();
   });
+
+  it('names that are also built-in object properties: members and receivers called constructor, toString, valueOf', async () => {
+    // fields are kept in plain records: a receiver named like a built-in property must not be read as a field's type
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
+    fs.writeFileSync(
+      path.join(dir, 'names.cpp'),
+      [
+        'struct Part { void run() {} };',
+        'class Box {',
+        ' public:',
+        '  void f() { toString.run(); valueOf.run(); constructor.run(); }',
+        '  void g() { part.run(); }',
+        ' private:',
+        '  Part part;',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'names.py'),
+      ['class Box:', '    def f(self):', '        return self.toString.run(), self.valueOf.run(), self.constructor.run()', ''].join('\n'),
+    );
+    const g = await analyze(dir);
+    assert.ok(rel(g, 'call', 'cc:Box::g', 'cc:Part::run'), 'a typed member still resolves');
+    assert.ok(g.entities.some((e) => e.qname === 'Box::f'));
+  });
 });
