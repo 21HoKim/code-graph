@@ -94,6 +94,9 @@ export function coverClip(boxes: readonly Box[], width: number, height: number):
   return d;
 }
 
+/** How long a pan or zoom pauses before the circuit is drawn again at its new place (ms). */
+const SETTLE_MS = 140;
+
 export class Renderer {
   readonly svg: SVGSVGElement;
   private world: SVGGElement;
@@ -165,7 +168,31 @@ export class Renderer {
   /** How long the transition started by the last `draw` runs (0: none). */
   transitionMs = 0;
 
-  setTransform(x: number, y: number, k: number): void {
+  /**
+   * Where the world is on screen. `moving`: a pan or zoom in progress — the picture already drawn is moved and
+   * scaled as a whole by the compositor, and drawn again at the new place only once the movement pauses. Changing
+   * the SVG's own transform redraws every block and wire, too slow for every frame of a large view.
+   */
+  setTransform(x: number, y: number, k: number, moving = false): void {
+    if (!moving) {
+      this.commitTransform(x, y, k);
+      return;
+    }
+    const d = this.drawn;
+    const r = k / d.k;
+    this.svg.style.transform = `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => this.commitTransform(x, y, k), SETTLE_MS);
+  }
+
+  /** The transform the SVG is drawn with (see `setTransform`). */
+  private drawn = { x: 0, y: 0, k: 1 };
+  private settleTimer = 0;
+
+  private commitTransform(x: number, y: number, k: number): void {
+    clearTimeout(this.settleTimer);
+    this.drawn = { x, y, k };
+    this.svg.style.transform = '';
     this.world.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
     this.svg.classList.toggle('far', k < 0.5);
     this.svg.classList.toggle('veryfar', k < 0.24);
