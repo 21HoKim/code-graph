@@ -562,3 +562,45 @@ describe('outside: on the circuit', () => {
     }
   });
 });
+
+describe('outside: names that are also built-in object properties', () => {
+  // the library tables are looked up by the names the code writes: a function called `constructor` or `toString`
+  // must not be read as one of their rows
+  it('C: functions named constructor, toString, valueOf are parsed and linked like any other', async () => {
+    const g = await analyze({
+      'names.c': [
+        'static int constructor(int n) { return n + 1; }',
+        'static int toString(int n) { return n * 2; }',
+        'static int valueOf(int n) { return n - 1; }',
+        'int main(void) { return constructor(1) + toString(2) + valueOf(3); }',
+        '',
+      ].join('\n'),
+    });
+    assert.deepEqual(g.warnings ?? [], []);
+    const names = new Set(g.entities.map((e) => e.name));
+    for (const n of ['constructor', 'toString', 'valueOf', 'main']) assert.ok(names.has(n), n);
+  });
+
+  it('Python: functions and methods named constructor, toString, valueOf are parsed and linked like any other', async () => {
+    const g = await analyze({
+      'names.py': [
+        'def constructor(n):',
+        '    return n + 1',
+        '',
+        'class Box:',
+        '    def toString(self):',
+        '        return "box"',
+        '    def valueOf(self):',
+        '        return 1',
+        '',
+        'def main():',
+        '    b = Box()',
+        '    return constructor(1), b.toString(), b.valueOf()',
+        '',
+      ].join('\n'),
+    });
+    assert.deepEqual(g.warnings ?? [], []);
+    const names = new Set(g.entities.map((e) => e.name));
+    for (const n of ['constructor', 'toString', 'valueOf', 'main']) assert.ok(names.has(n), n);
+  });
+});

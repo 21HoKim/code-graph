@@ -3,6 +3,14 @@ import type { RawAccess } from '../model';
 import { libraryPattern } from './cppnames';
 
 /** Collapse whitespace and truncate for display ("data on the wire"). */
+/**
+ * A row of a table of library names, by a name written in the code. Only the table's own rows: a function or a
+ * method the code names `constructor` or `toString` is not one of the object's built-in properties.
+ */
+export function lookup<T>(table: Readonly<Record<string, T>>, name: string): T | undefined {
+  return Object.hasOwn(table, name) ? table[name] : undefined;
+}
+
 export function clip(s: string, max = 40): string {
   const t = s.replace(/\s+/g, ' ').trim();
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
