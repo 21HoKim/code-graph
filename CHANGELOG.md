@@ -44,6 +44,8 @@
   - Moving charges drawn more sparsely while a view full of wires makes them slow, so panning and clicks stay smooth; charges off screen not drawn; small views look the same
   - Panning and zooming smooth on large views: the picture already drawn is moved and scaled while the movement lasts, and drawn again sharp once it pauses (a moment of blur while zooming); about 8 → 40 frames a second panning and 3 → 50 zooming a view of 600 blocks and 3,000 wires
   - Hovering a container lights its header instead of its outline, which redrew everything inside it on every move
+  - Cut wires' sparks under the same particle budget as the other charges: a view with thousands of them (a workspace with many problems) took seconds a frame
+  - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
 
 ### Fixed
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach or an element of one such as `argv[1]`, a function of the file, a library function such as `std::ref` or `std::move`)
