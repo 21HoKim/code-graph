@@ -52,6 +52,10 @@ interface Burst {
 
 const SPEED: Partial<Record<RelationKind, number>> = { call: 75, instantiate: 60, spawn: 120, net: 60 };
 const SPACING = 60;
+/** Time a frame's charges may take (ms): past it the layer draws fewer, so panning and clicks stay smooth. */
+const FRAME_BUDGET_MS = 6;
+/** The fewest charges kept under load, as a share of `maxParticles`. */
+const MIN_LOAD_SCALE = 0.1;
 /** ambient (not highlighted) wires carry sparser, dimmer charges */
 const AMBIENT = 2.4;
 
@@ -103,6 +107,8 @@ export class FlowLayer {
   private covers = new Float32Array(0);
   maxParticles = 2500;
   speed = 1;
+  /** Share of `maxParticles` drawn now: lowered while frames take too long, raised again when they are quick. */
+  private loadScale = 1;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -235,7 +241,8 @@ export class FlowLayer {
         total += p.len / SPACING;
       }
     }
-    const budget = Math.max(1, total / this.maxParticles);
+    const budget = Math.max(1, total / (this.maxParticles * this.loadScale));
+    const started = performance.now();
 
     for (const p of visible) {
       const hot = !this.focus || this.focus.has(p.id);
@@ -279,8 +286,19 @@ export class FlowLayer {
     this.cover(ctx, vx0, vy0, vx1, vy1);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+    this.adapt(performance.now() - started);
     this.raf = requestAnimationFrame(this.frame);
   };
+
+  /**
+   * Many wires in view (a large workspace at a coarse level) mean thousands of charges a frame: when drawing them
+   * takes longer than its share of a frame, fewer are drawn, and more again once it is cheap. A small view never
+   * reaches the limit and looks the same.
+   */
+  private adapt(ms: number): void {
+    if (ms > FRAME_BUDGET_MS) this.loadScale = Math.max(MIN_LOAD_SCALE, this.loadScale * Math.max(0.5, FRAME_BUDGET_MS / ms));
+    else if (ms < FRAME_BUDGET_MS / 2 && this.loadScale < 1) this.loadScale = Math.min(1, this.loadScale * 1.05);
+  }
 
   /** Erases what was drawn over the blocks in view: the charges go under them. */
   private cover(ctx: CanvasRenderingContext2D, vx0: number, vy0: number, vx1: number, vy1: number): void {
@@ -338,7 +356,11 @@ export class FlowLayer {
     const x = p.pts[lo * 2] + (p.pts[hi * 2] - p.pts[lo * 2]) * u;
     const y = p.pts[lo * 2 + 1] + (p.pts[hi * 2 + 1] - p.pts[lo * 2 + 1]) * u;
     const d = this.dpr;
-    ctx.drawImage(spr, (x * this.k + this.tx) * d - half, (y * this.k + this.ty) * d - half);
+    const sx = (x * this.k + this.tx) * d - half;
+    const sy = (y * this.k + this.ty) * d - half;
+    // a wire in view can run far outside it: only the charges on screen are drawn
+    if (sx > this.canvas.width || sy > this.canvas.height || sx < -2 * half || sy < -2 * half) return;
+    ctx.drawImage(spr, sx, sy);
   }
 }
 

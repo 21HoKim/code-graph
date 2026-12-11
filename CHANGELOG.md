@@ -38,6 +38,11 @@
   - Each `return e;` of a function rewritten on its own line to record the value on its way out; a local is still moved or elided, a reference stays one
   - Not recorded: return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), `return {…};`, and in C structs returned by value
 
+### Changed
+- Large workspaces
+  - Linking much faster: finding what the program talks to (Outside) no longer scans the whole workspace for each call, file and class; about 10× on a workspace of a few thousand files, results unchanged
+  - Moving charges drawn more sparsely while a view full of wires makes them slow, so panning and clicks stay smooth; charges off screen not drawn; small views look the same
+
 ### Fixed
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach or an element of one such as `argv[1]`, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments

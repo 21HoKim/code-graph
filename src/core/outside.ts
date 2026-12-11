@@ -91,11 +91,31 @@ class OutsideFinder {
   private wires = new Map<string, Relation>();
   /** sites that made endpoints of their own address, and those endpoints */
   private made = new Map<Site, Set<string>>();
+  // indexes built once, so that a large workspace costs a lookup per question instead of a scan
+  /** entity id → the entities directly inside it */
+  private children = new Map<string, Entity[]>();
+  /** file path → its facts */
+  private factsByPath = new Map<string, FileFacts>();
+  /** function id → the calls it makes */
+  private callsFrom = new Map<string, Relation[]>();
+  /** function id → its first site making an address (`role: 'address'`) */
+  private addressSite = new Map<string, Site>();
+  /** entities by name, for handlers named by the code */
+  private byName = new Map<string, Entity[]>();
+  /** what may pass a handle on, worked out once: see `passes` */
+  private passCands?: { adopts: { from: string; to: string }[]; args: { cands: string[]; to: string }[] };
 
   constructor(
     private i: OutsideInput,
     private sites: Site[],
   ) {
+    for (const e of i.entities.values()) {
+      if (e.parent) push(this.children, e.parent, e);
+      push(this.byName, e.name, e);
+    }
+    for (const f of i.facts) if (!this.factsByPath.has(f.path)) this.factsByPath.set(f.path, f);
+    for (const r of i.calls) if (r.kind === 'call') push(this.callsFrom, r.from, r);
+    for (const s of sites) if (s.b.role === 'address' && !this.addressSite.has(s.fn.id)) this.addressSite.set(s.fn.id, s);
     for (const f of i.facts) for (const c of f.constants ?? []) (this.constants.get(c.name) ?? this.constants.set(c.name, []).get(c.name)!).push({ c, f });
     for (const f of i.facts) for (const p of f.passes ?? []) this.argOrigins.set(`${f.path}|${p.line}|${p.arg}`, { p, f });
     // what types say: parameters and members that are sockets or files (`tcp::socket&`, `std::ofstream log_`)
@@ -237,7 +257,7 @@ class OutsideFinder {
   private constructors(cls: string): Entity[] {
     const c = this.i.entities.get(cls);
     if (c?.kind !== 'class') return [];
-    return [...this.i.entities.values()].filter((e) => e.parent === cls && e.kind === 'function' && (e.sub === 'ctor' || e.name === '__init__' || e.name === c.name));
+    return (this.children.get(cls) ?? []).filter((e) => e.kind === 'function' && (e.sub === 'ctor' || e.name === '__init__' || e.name === c.name));
   }
 
   private classOf(e: Entity | undefined): Entity | undefined {
@@ -276,14 +296,29 @@ class OutsideFinder {
    * same socket, with the same endpoints; a member taking a parameter (`fd_(fd)`, `self.sock = sock`) is it too.
    */
   private passes(): { from: string; to: string }[] {
-    const out: { from: string; to: string }[] = [];
+    const pc = (this.passCands ??= this.passCandidates());
+    const out = [...pc.adopts];
+    const known = new Set([...this.sockets, ...this.files.keys(), ...this.sockEnds.keys()]);
+    for (const { cands, to } of pc.args) {
+      const from = cands.find((k) => known.has(k));
+      if (from) out.push({ from, to });
+    }
+    return out;
+  }
+
+  /**
+   * What `passes` reads, apart from which handles are known so far: the adoptions, and for each call argument the
+   * keys it may name in its caller. Worked out once, as the handles known grow between rounds.
+   */
+  private passCandidates(): { adopts: { from: string; to: string }[]; args: { cands: string[]; to: string }[] } {
+    const adopts: { from: string; to: string }[] = [];
     for (const s of this.sites) {
       if (s.b.role !== 'adopt' || !s.b.on || !s.b.into) continue;
       const from = this.key(s.b.on, s);
       const to = this.key(s.b.into, s);
-      if (from && to) out.push({ from, to });
+      if (from && to) adopts.push({ from, to });
     }
-    const known = new Set([...this.sockets, ...this.files.keys(), ...this.sockEnds.keys()]);
+    const args: { cands: string[]; to: string }[] = [];
     for (const list of this.callers.values()) {
       for (const r of list) {
         const caller = this.i.entities.get(r.from);
@@ -293,24 +328,27 @@ class OutsideFinder {
         if (!f) continue;
         for (const site of r.sites ?? []) {
           // a thread started on a function: its arguments are the last ones (`std::thread(&S::handle, this, c)`)
-          const args = r.kind === 'spawn' ? (site.args ?? []).slice(-(callee.params?.length ?? 0) || Infinity) : (site.args ?? []);
-          args.forEach((a, i) => {
-            const from = this.argKey(a.trim(), caller, f, known);
-            if (from) out.push({ from, to: `P|${callee.id}|${i}` });
+          const list = r.kind === 'spawn' ? (site.args ?? []).slice(-(callee.params?.length ?? 0) || Infinity) : (site.args ?? []);
+          list.forEach((a, i) => {
+            const cands = this.argKeys(a.trim(), caller, f);
+            if (cands.length) args.push({ cands, to: `P|${callee.id}|${i}` });
           });
         }
       }
     }
-    return out;
+    return { adopts, args };
   }
 
-  /** A call argument naming a socket of the caller: a parameter, a local, a member, a file or module variable. */
-  private argKey(a: string, fn: Entity, f: FileFacts, known: Set<string>): string | undefined {
+  /**
+   * The keys a call argument may name in its caller, first match wins: a parameter, a local, a member, a file or
+   * module variable.
+   */
+  private argKeys(a: string, fn: Entity, f: FileFacts): string[] {
     // casts and address-of around it: `(void *)(intptr_t)c`, `&conn`, `std::move(s)`; a connection accepted right
     // there (`std::thread(session, acceptor.accept())`) goes where the listening socket does
     a = a.replace(/^(\([^()]*\)\s*)+/, '').replace(/^[&*]\s*/, '').replace(/^std::move\((.*)\)$/, '$1').replace(/^([A-Za-z_]\w*)\.accept\(\)$/, '$1').trim();
     const m = /^(?:(this->|self\.)?([A-Za-z_]\w*))$/.exec(a);
-    if (!m) return undefined;
+    if (!m) return [];
     const name = m[2];
     const cands: string[] = [];
     if (m[1]) {
@@ -324,7 +362,7 @@ class OutsideFinder {
       if (cls) cands.push(`M|${cls.id}|${name}`);
       cands.push(`G|${f.path}|${name}`);
     }
-    return cands.find((k) => known.has(k));
+    return cands;
   }
 
   private flowSockets(): void {
@@ -366,18 +404,18 @@ class OutsideFinder {
   private handlers(s: Site): Entity[] {
     const name = s.b.handler!.split('.').pop()!;
     const out: Entity[] = [];
-    for (const e of this.i.entities.values()) {
-      if (e.name !== name || (e.lang === 'python') !== (s.f.lang === 'python')) continue;
+    for (const e of this.byName.get(name) ?? []) {
+      if ((e.lang === 'python') !== (s.f.lang === 'python')) continue;
       if (e.kind === 'function') out.push(e);
       else if (e.kind === 'class')
-        for (const m of this.i.entities.values()) if (m.parent === e.id && m.kind === 'function' && /^(handle|do_[A-Z]+|setup|finish)$/.test(m.name)) out.push(m);
+        for (const m of this.children.get(e.id) ?? []) if (m.kind === 'function' && /^(handle|do_[A-Z]+|setup|finish)$/.test(m.name)) out.push(m);
     }
     return out.slice(0, 12);
   }
 
   private factsOf(e: Entity): FileFacts | undefined {
     const file = e.def?.file ?? e.decl?.file;
-    return file ? this.i.facts.find((f) => f.path === file) : undefined;
+    return file ? this.factsByPath.get(file) : undefined;
   }
 
   // -------------------------------------------------------------------------
@@ -389,9 +427,8 @@ class OutsideFinder {
    * (`sockaddr_in a = endpoint(ip_, port_)`), its parameters taken from that call.
    */
   private helperAddress(s: Site): { site: Site; args?: string[]; file?: string; line?: number } | undefined {
-    for (const r of this.i.calls) {
-      if (r.kind !== 'call' || r.from !== s.fn.id) continue;
-      const helper = this.sites.find((x) => x.b.role === 'address' && x.fn.id === r.to);
+    for (const r of this.callsFrom.get(s.fn.id) ?? []) {
+      const helper = this.addressSite.get(r.to);
       if (!helper) continue;
       const call = (r.sites ?? []).find((x) => x.line <= s.b.line) ?? r.sites?.[0];
       return { site: helper, args: call?.args, file: call?.file, line: call?.line };
@@ -412,7 +449,7 @@ class OutsideFinder {
         for (const r of this.callers.get(id) ?? []) {
           if (seen.has(r.from)) continue;
           seen.add(r.from);
-          const site = this.sites.find((x) => x.b.role === 'address' && x.fn.id === r.from);
+          const site = this.addressSite.get(r.from);
           if (site) return { site };
           next.push(r.from);
         }
@@ -638,4 +675,10 @@ function parseUrl(u: string): { proto?: NetProto; host: string; port: string } |
   const proto = schemeProto(u);
   const def = proto === 'https' || proto === 'wss' ? '443' : proto === 'http' || proto === 'ws' ? '80' : '';
   return { proto, host: m[2], port: m[3] ?? def };
+}
+
+function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
+  const list = m.get(k);
+  if (list) list.push(v);
+  else m.set(k, [v]);
 }
