@@ -52,6 +52,8 @@ export type HostMessage =
   | { type: 'progress'; done: number; total: number }
   | { type: 'cursor'; file: string; line: number }
   | { type: 'focusFile'; file: string }
+  /** Show a folder or file of the workspace (a folder picked to analyze that already is). */
+  | { type: 'revealPath'; path: string }
   | { type: 'diagnostics'; set: DiagSet; diagnostics: Diagnostic[]; info?: VerifyInfo }
   | { type: 'task'; task: 'verify' | 'build' | 'run'; state: 'start' | 'progress' | 'done' | 'error'; message?: string; done?: number; total?: number }
   /** `scope`: a view of one process (container) of a trace of several. */
@@ -79,6 +81,8 @@ export type WebviewMessage =
   /** Code for the details panel: the statement at a line (a call), or the `return`s of a function. */
   | { type: 'code'; req: number; items: CodeAsk[] }
   | { type: 'reanalyze' }
+  /** A workspace analyzed in part: analyze this folder or file next (a block with nothing read was double-clicked). */
+  | { type: 'analyzePath'; path: string }
   | { type: 'exportGraph' }
   | { type: 'verify' }
   | { type: 'runTrace'; compose?: boolean }

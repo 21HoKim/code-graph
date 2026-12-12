@@ -4,7 +4,21 @@ import { before, describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analyze';
 import type { CodeGraph, RelationKind } from '../src/core/model';
 import { ParsePool } from '../src/core/pool';
-import { ALL_KINDS, availableLevels, buildTree, hasSymbolsMode, pairSources, pickLevel, project, type ProjectOptions, type ViewKind } from '../src/webview/projection';
+import {
+  ALL_KINDS,
+  ancestorsOf,
+  availableLevels,
+  buildTree,
+  foldToFit,
+  hasSymbolsMode,
+  leavesAtLevel,
+  overLimit,
+  pairSources,
+  pickLevel,
+  project,
+  type ProjectOptions,
+  type ViewKind,
+} from '../src/webview/projection';
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -179,5 +193,76 @@ describe('projection', () => {
   it('picks a readable starting level', () => {
     const lvl = pickLevel(buildTree(g, 'files'));
     assert.ok(['namespace', 'class', 'function', 'file'].includes(lvl));
+  });
+
+  it('a finer level with as many blocks still shows more: it is picked', async () => {
+    // classes of one method each: as many blocks at Function level as at Class level, the classes opened around them
+    const broken = await sample('python/features/problems');
+    const t = buildTree(broken, 'files');
+    assert.equal(leavesAtLevel(t, 'class'), leavesAtLevel(t, 'function'));
+    assert.equal(pickLevel(t, 40), 'function');
+  });
+});
+
+describe('view limit', () => {
+  it('counts wires as well as blocks', () => {
+    const p = project(buildTree(g, 'files'), g, opts('function'));
+    assert.ok(!overLimit(p, { blocks: p.nodes.size, wires: p.edges.length }));
+    assert.ok(overLimit(p, { blocks: p.nodes.size - 1, wires: 1e6 }));
+    assert.ok(overLimit(p, { blocks: 1e6, wires: p.edges.length - 1 }));
+  });
+
+  it('folds from the inside out until the picture fits: the outline stays', () => {
+    const t = buildTree(g, 'files');
+    const o = opts('function');
+    const before = project(t, g, o).nodes.size;
+    const limit = { blocks: Math.round(before / 2), wires: 1e6 };
+    const { proj, folded } = foldToFit(t, g, o, undefined, limit);
+    assert.ok(folded.length > 0);
+    assert.ok(!overLimit(proj, limit));
+    for (const id of folded) assert.ok(o.collapse.has(id) && !o.expand.has(id), id);
+    // the top folders are still open: what got folded is inside them
+    for (const r of proj.roots) if (t.nodes.get(r)!.kind === 'dir') assert.equal(proj.nodes.get(r)?.container, true, r);
+  });
+
+  it('keeps what was just opened, and folds the rest before what is inside it', () => {
+    const t = buildTree(g, 'files');
+    const keep = 'd:src';
+    const o = opts('function', { expand: new Set([keep]) });
+    const { proj, folded } = foldToFit(t, g, o, keep, { blocks: 12, wires: 1e6 });
+    assert.ok(!folded.includes(keep));
+    assert.equal(proj.nodes.get(keep)?.container, true);
+    const inside = (id: string) => ancestorsOf(t, id).includes(keep);
+    const first = folded.findIndex(inside);
+    assert.ok(first > 0, 'something apart from it was folded first');
+    assert.ok(folded.slice(first).every(inside), 'once inside it, only inside it: nothing apart was left open');
+  });
+
+  it('a picture still too big once all else is folded stays over the limit (the view keeps the one on screen)', () => {
+    const t = buildTree(g, 'files');
+    const keep = 'd:src';
+    const { proj, folded } = foldToFit(t, g, opts('function', { expand: new Set([keep]) }), keep, { blocks: 2, wires: 1e6 });
+    assert.ok(overLimit(proj, { blocks: 2, wires: 1e6 }));
+    assert.ok(folded.length > 0 && !folded.includes(keep));
+  });
+
+  it('a picture under the limit is left as it is', () => {
+    const t = buildTree(g, 'files');
+    const o = opts('function');
+    const { folded } = foldToFit(t, g, o);
+    assert.deepEqual(folded, []);
+    assert.equal(o.collapse.size, 0);
+  });
+
+  it('wires over the limit fold the blocks they come from, in every language', () => {
+    for (const graph of [g, py, c]) {
+      const t = buildTree(graph, 'files');
+      const o = opts('function');
+      const all = project(t, graph, o).edges.length;
+      const limit = { blocks: 1e6, wires: Math.max(1, Math.floor(all / 2)) };
+      const { proj, folded } = foldToFit(t, graph, o, undefined, limit);
+      assert.ok(folded.length > 0);
+      assert.ok(proj.edges.length <= limit.wires, `${proj.edges.length} wires of ${all}`);
+    }
   });
 });

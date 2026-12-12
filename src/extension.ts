@@ -24,7 +24,21 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   ctx.subscriptions.push(
     vscode.commands.registerCommand('codeGraph.open', () => CircuitPanel.show(ctx, svc)),
-    vscode.commands.registerCommand('codeGraph.showFile', (uri?: vscode.Uri) => CircuitPanel.show(ctx, svc, activeRel(uri))),
+    vscode.commands.registerCommand('codeGraph.showFile', async (uri?: vscode.Uri) => {
+      const rel = activeRel(uri);
+      const p = CircuitPanel.show(ctx, svc);
+      if (rel) await p.showFile(rel);
+    }),
+    // a workspace with more source files than codeGraph.maxFiles is analyzed a folder at a time (core/partial.ts)
+    vscode.commands.registerCommand('codeGraph.analyzeFolder', async (uri?: vscode.Uri) => {
+      // the explorer gives the folder; from the command palette, the folder of the file being edited
+      const editing = vscode.window.activeTextEditor?.document.uri;
+      const target = uri ?? (editing && editing.scheme === 'file' ? vscode.Uri.joinPath(editing, '..') : undefined);
+      const rel = target?.scheme === 'file' ? svc.rel(target) : undefined;
+      if (rel === undefined) return;
+      const p = CircuitPanel.show(ctx, svc);
+      await p.analyzePath(rel, true);
+    }),
     vscode.commands.registerCommand('codeGraph.reanalyze', async () => {
       const p = CircuitPanel.show(ctx, svc);
       await p.refresh('update', true);

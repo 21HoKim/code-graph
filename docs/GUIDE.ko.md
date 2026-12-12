@@ -77,6 +77,23 @@
 | --- | --- |
 | ![C++ 라우터 클래스 단계: 폴더·파일·네임스페이스 영역](images/circuit-cpp.png) | ![Python 파이프라인 네트워크 배치](images/network-python.png) |
 
+## 큰 워크스페이스
+
+- **소스 파일이 `codeGraph.maxFiles`보다 많은 워크스페이스**(기본 3,000개, 리눅스 커널·LLVM 규모): 폴더 구조 전체 표시, 고른 폴더만 분석
+  - 처음 화면: 맨 위 폴더 블록(`파일 5,231 · 분석 안 함`), 파싱 생략, 시작 방법 안내
+  - 폴더 더블클릭, 상세의 **이 폴더 분석** 버튼, 탐색기에서 폴더 우클릭 **회로도에서 이 폴더 분석**: 그 폴더 분석 후 펼쳐서 화면에 맞춤
+  - 그 폴더가 include·import 하는 헤더·모듈: 선언만 읽은 점선 블록(`의존성`), 그 안으로 가는 호출은 전체 분석과 같은 해석, 그 파일이 다시 include·import 하는 것은 읽지 않음
+  - 읽은 것이 있는 폴더 안의 읽지 않은 폴더·파일: 블록 하나로 묶음(**폴더 12개 더**)
+  - 상한 안에 들어가는 동안 여러 폴더 동시 분석: 마지막에 분석한 폴더만 펼치고 나머지는 접음, 새 폴더가 들어가지 않으면 가장 오래된 폴더부터 제외하고 알림에 이름 표시
+  - 파일 수가 상한을 넘는 폴더: 분석 대신 펼쳐서 안쪽 폴더 선택(상세의 **분석** 버튼 비활성)
+  - 아직 분석하지 않은 파일에서 **회로도에서 보기**: 그 파일의 폴더를 먼저 분석, 폴더가 상한을 넘으면 그 파일만
+  - 고른 폴더: 워크스페이스별로 기억
+  - 문제 표시, 변경 영향, 실행 & 추적: 분석한 파일 기준
+- **가벼운 화면 유지**: 한 번에 그리는 블록 3,000개·전선 10,000개 상한
+  - 상한 초과(세밀한 단계, 많이 펼친 블록): 펼친 블록을 안쪽부터, 블록·전선을 많이 품은 순으로 접음, 방금 펼친 블록 밖의 것을 그 안의 것보다 먼저, 방금 펼친 블록 자체는 접지 않음, 접은 수 알림
+  - 방금 펼친 블록 하나만으로 상한 초과: 보던 화면 유지, 알림
+  - 아주 멀리서 볼 때: 점선 전선을 실선으로(그 거리에서 점선 간격은 1픽셀 안팎이라 거의 보이지 않고, 수천 개면 그리기가 느림), 종류는 색으로 구분
+
 ## 컴파일 검사
 
 - **실제 툴체인**
@@ -282,6 +299,7 @@
 | --- | --- |
 | `CodeGraph: 회로도 열기` | 워크스페이스 분석 후 회로도 열기(컴파일 검사 포함) |
 | `CodeGraph: 회로도에서 보기` | 현재 파일로 이동(탐색기·에디터 우클릭 메뉴, 상태 표시줄) |
+| `CodeGraph: 회로도에서 이 폴더 분석` | `codeGraph.maxFiles`를 넘는 워크스페이스에서 다음에 분석할 폴더 지정(탐색기에서 폴더 우클릭, 명령 팔레트에서는 현재 파일의 폴더) |
 | `CodeGraph: 검증 (컴파일 검사)` | 즉시 재검사(툴바 **✓ 검증** 버튼) |
 | `CodeGraph: 변경 영향` | git 버전 대비 바뀐 코드와 그것이 닿는 곳(툴바 **Δ 변경 영향** 버튼) |
 | `CodeGraph: 실행 & 추적` | 빌드, 실행, 재생(툴바 **▶ 실행** 버튼) |
@@ -311,12 +329,14 @@ node dist/cli.js trace path/to/project -o run.json -- --program --args
 node dist/cli.js trace path/to/project --target node-b -o run.json   # makefile이 만드는 프로그램 중 하나
 node dist/cli.js trace path/to/project --compose [파일…] [--profile P] [--service S] -o run.json
 node dist/cli.js impact path/to/project --base main --merge-base -o impact.json   # 브랜치의 변경 영향
+node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json   # --max-files를 넘는 워크스페이스의 폴더 하나
 # src/main.cpp · main(): exit 0 · 6 threads · 1657 calls · 15 shared objects · 1008 ms traced
 # hot (self time, share of the run): net::PacketQueue::pop 390%, mostly waiting · …
 ```
 
 - `trace`: 확장과 같은 `<프로젝트>/.codegraph.json` 사용, 명령줄 옵션 우선, 요약 뒤에 가장 뜨거운 함수, 전체 프로파일은 JSON의 `prof`
 - `impact`: git 작업 트리에서 `--base`(기본 HEAD) 대비 변경과 닿는 곳 요약, `--merge-base`는 그 브랜치에서 갈라진 지점과 비교, `-o`는 JSON
+- `--only 경로`(여러 번 가능): 그 폴더·파일과 그것이 include·import 하는 헤더·모듈만 분석, 나머지 파일은 경로만(JSON의 `partial`), `--only` 없이 `--max-files`(기본 5,000개)를 넘으면 경로만 쓰고 안내 출력
 
 ## 제한 사항
 
@@ -331,6 +351,7 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
 - **식별자 = 주소**: Python·C 할당기가 해제된 객체의 주소를 재사용하면 긴 경로에서 두 객체 혼동 가능
 - **추적 비용**: 워크스페이스 Python 호출마다 약 1µs, C/C++는 그보다 적은 비용, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록
 - **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
+- **큰 워크스페이스**: `codeGraph.maxFiles`를 넘는 폴더는 한 번에 분석하지 않음(안쪽 폴더 선택), 의존성이 다시 include·import 하는 것은 읽지 않아 그 안에서 일어나는 호출은 미추적, `codeGraph.maxFiles`를 수만 개로 올리면 리눅스 커널·LLVM 규모에서 전체 분석이 메모리 부족에 이를 수 있음, 명령줄의 `trace`·`impact`는 처음 찾은 소스 파일 5,000개까지(넘으면 경고)
 - **외부 통신**: 코드만 보고 찾은 결과(실행으로 확인하는 기능은 아직 없음), 소켓 라이브러리(Qt, POCO, ZeroMQ) 미인식, 임시 객체의 생성자 인자(`Server(port).run()`) 미추적, 함수 사이에 값으로 넘기는 Asio 엔드포인트(쓰는 곳에서 리졸브하지 않는 경우)와 여러 조각으로 만든 경로(`root + "/index.html"`)는 실행할 때 정해지는 것으로 표시
 
 - 기여: 언제든 환영, [CONTRIBUTING.md](../CONTRIBUTING.md) 참고

@@ -37,9 +37,21 @@
 - Run & Trace (C, C++): return values recorded, as Python's already were — on the output pin of a block with pins, on the wires back (⟲) and in a call's details
   - Each `return e;` of a function rewritten on its own line to record the value on its way out; a local is still moved or elided, a reference stays one
   - Not recorded: return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), `return {…};`, and in C structs returned by value
+- Large workspaces analyzed a folder at a time: more source files than `codeGraph.maxFiles` (3,000 by default; the Linux kernel, LLVM) and the whole tree is still shown
+  - At first every folder as a block (`5,231 files · not analyzed`), nothing parsed
+  - Double-click a folder, **Analyze this folder** in its details, or **Analyze Folder in Circuit View** in the explorer: that folder analyzed, opened and framed
+  - Headers and modules it includes or imports read for what they declare (dashed blocks, `dependency`), calls into them resolved as in a whole analysis
+  - Several folders together while they fit under the limit, the oldest left out first (named in a notice); the folders picked remembered per workspace
+  - In a folder holding something read, its folders and files with nothing read in one block (**12 more folders**)
+  - A folder over the limit opened instead, to pick one inside it; **Show in Circuit View** on a file not analyzed yet: its folder analyzed first
+  - Same for C, C++ and Python: includes and imports resolved by the same linker
+  - Command line: `--only PATH` (repeatable); over `--max-files` without it, the paths only and a hint
 
 ### Changed
 - Large workspaces
+  - A picture over 3,000 blocks or 10,000 wires: open blocks folded from the inside out until it fits, the busiest first, the block just opened kept, with a notice; one still too big not drawn, the picture on screen kept — wires counted as well as blocks (before: only more than 6,000 blocks refused)
+  - Zoomed far out, wires drawn without their dashes (about a pixel there): a view of 10,000 wires redrawn in about 1 s instead of 6–18 s (measured without a GPU)
+  - The note on a large view's fast layout and simplified wiring only when it has wires (not over the folders of a workspace not analyzed yet)
   - Linking much faster: finding what the program talks to (Outside) no longer scans the whole workspace for each call, file and class; about 10× on a workspace of a few thousand files, results unchanged
   - Moving charges drawn more sparsely while a view full of wires makes them slow, so panning and clicks stay smooth; charges off screen not drawn; small views look the same
   - Panning and zooming smooth on large views: the picture already drawn is moved and scaled while the movement lasts, and drawn again sharp once it pauses (a moment of blur while zooming); about 8 → 40 frames a second panning and 3 → 50 zooming a view of 600 blocks and 3,000 wires
@@ -48,6 +60,9 @@
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
 
 ### Fixed
+- Workspaces over `codeGraph.maxFiles`: an arbitrary part of their files analyzed without a word, the rest missing from the view and every call into it unresolved
+  - Now the whole tree shown and the folders picked analyzed (see Added); a whole analysis of the Linux kernel ran out of memory and LLVM's graph was too big to send to the view, which picking folders avoids
+  - Command line `trace` and `impact`: more than 5,000 source files analyzed in part without a word; now a warning
 - C++: a thread started as `std::thread t(worker, std::ref(items));` (or any `T t(…)` with a call such as `std::ref(x)` or `make(x)` among its arguments) had no ⚡ wire. The grammar reads such a line as the declaration of a function; it is now read as C++ reads it, a variable built from those arguments, whenever one of them cannot be a parameter declaration (a call, a variable in reach or an element of one such as `argv[1]`, a function of the file, a library function such as `std::ref` or `std::move`)
   - Objects built that way (`Router r(cfg, make_port(port));`) are wires too, and the calls among their arguments
 - Wires showed through blocks: a block faded by a run or a selection is see-through, and the wires behind it — many in the compact wiring of large views, which runs wires straight across blocks — showed through; the charges flowing on the wires were drawn over every block

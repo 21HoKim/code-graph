@@ -50,5 +50,7 @@
   "Another branch, tag or commit…": "다른 브랜치·태그·커밋…",
   "CodeGraph: compare with which version?": "CodeGraph: 어느 버전과 비교할까요?",
   "Branch or tag (or press Escape to type a commit)": "브랜치 또는 태그(커밋을 직접 입력하려면 Esc)",
-  "Commit, branch or tag to compare with": "비교할 커밋·브랜치·태그"
+  "Commit, branch or tag to compare with": "비교할 커밋·브랜치·태그",
+  "CodeGraph: no C, C++ or Python source files in {0}": "CodeGraph: {0}에 C, C++, Python 소스 파일이 없어요",
+  "CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.": "CodeGraph: {0}에는 소스 파일이 {1}개 있어서 codeGraph.maxFiles({2}개)를 넘어요. 안쪽 폴더를 골라 주세요."
 }

@@ -77,6 +77,23 @@
 | --- | --- |
 | ![Class level of a C++ router: zones for folders, files and namespaces](images/circuit-cpp.png) | ![Python pipeline in network layout](images/network-python.png) |
 
+## Large workspaces
+
+- **More source files than `codeGraph.maxFiles`** (3,000 by default; the Linux kernel, LLVM): every folder shown, the folders picked analyzed
+  - At first: the top folders as blocks (`5,231 files · not analyzed`), nothing parsed, a notice on how to start
+  - Double-click a folder, **Analyze this folder** in its details, or **Analyze Folder in Circuit View** on a folder in the explorer: that folder analyzed, then opened and framed
+  - Headers and modules it includes or imports: read for what they declare (dashed blocks, `dependency`), calls into them resolved as in a whole analysis; what they include or import in turn not read
+  - In a folder holding something read: its folders and files with nothing read gathered in one block (**12 more folders**)
+  - Several folders together while they fit under the limit: the one analyzed last open, the others folded; the oldest left out when a new one does not fit, named in a notice
+  - A folder with more files than the limit: opened instead, to pick a folder inside it (its **Analyze** button disabled)
+  - **Show in Circuit View** on a file not analyzed yet: its folder analyzed first, or the file alone when the folder is over the limit
+  - The folders picked: remembered per workspace
+  - Problems, change impact and Run & Trace: on the files analyzed
+- **A picture kept light**: at most 3,000 blocks and 10,000 wires drawn at once
+  - Over that (a fine level, many blocks open): open blocks folded from the inside out, the ones holding the most blocks and wires first; those apart from the block just opened before those inside it, never that block itself; a notice with how many
+  - The block just opened too big by itself: the picture on screen kept, with a notice
+  - Zoomed far out: wires without their dashes (about a pixel there, slow to draw by the thousand), their colour telling their kind
+
 ## Compile check
 
 - **Your real toolchain**
@@ -282,6 +299,7 @@
 | --- | --- |
 | `CodeGraph: Open Circuit View` | workspace analyzed, view opened (compile check included) |
 | `CodeGraph: Show in Circuit View` | focus on the current file (explorer / editor context menu, status bar) |
+| `CodeGraph: Analyze Folder in Circuit View` | a workspace over `codeGraph.maxFiles`: the folder analyzed next (explorer context menu on a folder; from the palette, the folder of the current file) |
 | `CodeGraph: Verify (compile check)` | check again now (toolbar **✓ Verify**) |
 | `CodeGraph: Change Impact` | what changed against a git version, and what it reaches (toolbar **Δ Changes**) |
 | `CodeGraph: Run & Trace` | build, run and replay (toolbar **▶ Run**) |
@@ -311,12 +329,14 @@ node dist/cli.js trace path/to/project -o run.json -- --program --args
 node dist/cli.js trace path/to/project --target node-b -o run.json   # one of the makefile's programs
 node dist/cli.js trace path/to/project --compose [FILE…] [--profile P] [--service S] -o run.json
 node dist/cli.js impact path/to/project --base main --merge-base -o impact.json   # change impact of a branch
+node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json   # one folder of a workspace over --max-files
 # src/main.cpp · main(): exit 0 · 6 threads · 1657 calls · 15 shared objects · 1008 ms traced
 # hot (self time, share of the run): net::PacketQueue::pop 390%, mostly waiting · …
 ```
 
 - `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence; the hottest functions after the summary, the full profile in the JSON (`prof`)
 - `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
+- `--only PATH` (repeatable): those folders or files analyzed with the headers and modules they include or import, every other file by its path (`partial` in the JSON); over `--max-files` (5,000 by default) without `--only`: the paths only, and a hint
 
 ## Limitations
 
@@ -331,6 +351,7 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
 - **Identities = addresses**: an address reused by Python or the C allocator after a free may mix two lifetimes in a long trail
 - **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts and times only
 - **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
+- **Large workspaces**: a folder over `codeGraph.maxFiles` not analyzed at once (a folder inside it picked instead); what a dependency includes or imports in turn not read, so calls made inside it not followed; `codeGraph.maxFiles` raised to tens of thousands: a whole analysis that can run out of memory on code the size of the Linux kernel or LLVM; `trace` and `impact` on the command line: the first 5,000 source files, with a warning beyond
 - **Outside**: from the code only, not yet confirmed by a run; socket libraries (Qt, POCO, ZeroMQ) not recognised yet; a temporary object's constructor arguments (`Server(port).run()`) not followed; an Asio endpoint passed as a value between functions (rather than resolved where it is used) shown as decided at run time; a path built from parts (`root + "/index.html"`) shown as decided at run time
 
 - Contributions: welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md)

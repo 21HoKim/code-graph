@@ -18,8 +18,10 @@ import type {
   Entity,
   FileFacts,
   FileInfo,
+  FileReading,
   Loc,
   Param,
+  PartialInfo,
   RawCall,
   RawEntity,
   Relation,
@@ -34,6 +36,12 @@ export interface LinkOptions {
   includePaths?: string[];
   /** Max call sites stored per relation. */
   maxSites?: number;
+  /**
+   * Only part of the workspace analyzed (core/partial.ts): how each file outside it was read (a `skipped` file's facts
+   * are its path alone). Checks that need every file, such as "declared but never defined in the workspace", are
+   * left out, and so are the problems of files outside the part.
+   */
+  partial?: { files: ReadonlyMap<string, FileReading>; info: PartialInfo };
 }
 
 const PY_BUILTINS = new Set(
@@ -125,6 +133,14 @@ export function link(all: FileFacts[], opts: LinkOptions): CodeGraph {
   return new Linker(all, opts).run();
 }
 
+/**
+ * The workspace files each file includes (C/C++) or imports (Python), resolved by the same rules as `link`, without
+ * the rest of the linking: what partial analysis reads next to the folders it analyzes.
+ */
+export function fileDependencies(all: FileFacts[], opts: LinkOptions): Map<string, string[]> {
+  return new Linker(all, opts).dependencies();
+}
+
 class Linker {
   private t0 = Date.now();
   private entities = new Map<string, Entity>();
@@ -177,27 +193,7 @@ class Linker {
   }
 
   run(): CodeGraph {
-    let parseMs = 0;
-    for (const f of this.all) {
-      parseMs += f.parseMs;
-      this.files.push({ id: 'f:' + f.path, path: f.path, lang: f.lang, lines: f.lines });
-      this.filePaths.add(f.path);
-      this.factsByPath.set(f.path, f);
-      if (f.error) this.warnings.push(`${f.path}: ${f.error.split('\n')[0]}`);
-      for (const se of f.syntaxErrors ?? []) {
-        // tree-sitter positions are approximate, so these stay at file level; the compiler/python check is authoritative
-        this.diags.push({
-          file: f.path,
-          line: se.line,
-          endLine: se.endLine,
-          severity: f.lang === 'python' ? 'error' : 'warning',
-          source: 'syntax',
-          message: `${se.message} (lines ${se.line}–${se.endLine})`,
-          target: 'f:' + f.path,
-        });
-      }
-      (f.lang === 'python' ? this.py : this.cc).push(f);
-    }
+    const parseMs = this.register();
     this.ccEntities();
     this.ccIncludes();
     this.ccTypedefs();
@@ -208,8 +204,12 @@ class Linker {
     this.calls();
     this.memberUses();
     this.markEntries();
-    this.incomplete();
+    // with part of the workspace analyzed, what is never defined may well be defined in a file not read
+    if (!this.opts.partial) this.incomplete();
     const outside = this.outside();
+    const partial = this.opts.partial;
+    // problems are reported for the files analyzed, not for those read only for what they declare
+    const diags = partial ? this.diags.filter((d) => !partial.files.has(d.file)) : this.diags;
 
     const entities = [...this.entities.values()];
     const relations = [...this.relations.values()];
@@ -233,10 +233,50 @@ class Linker {
         parseMs,
         linkMs: Date.now() - this.t0,
       },
-      diagnostics: this.diags.length ? this.diags : undefined,
+      diagnostics: diags.length ? diags : undefined,
       warnings: this.warnings.length ? this.warnings.slice(0, 200) : undefined,
       outside,
+      ...(partial ? { partial: partial.info } : {}),
     };
+  }
+
+  /** Includes and imports only (see `fileDependencies`). */
+  dependencies(): Map<string, string[]> {
+    this.register();
+    this.ccIncludes();
+    this.pyEntities();
+    this.pyImportTables();
+    const out = new Map<string, string[]>();
+    for (const r of this.relations.values()) if (r.kind === 'include' || r.kind === 'import') push(out, r.from.slice(2), r.to.slice(2));
+    return out;
+  }
+
+  /** Registers every file (its parse problems become diagnostics); returns their total parse time. */
+  private register(): number {
+    let parseMs = 0;
+    const reading = this.opts.partial?.files;
+    for (const f of this.all) {
+      parseMs += f.parseMs;
+      const read = reading?.get(f.path);
+      this.files.push({ id: 'f:' + f.path, path: f.path, lang: f.lang, lines: f.lines, ...(read ? { partial: read } : {}) });
+      this.filePaths.add(f.path);
+      this.factsByPath.set(f.path, f);
+      if (f.error) this.warnings.push(`${f.path}: ${f.error.split('\n')[0]}`);
+      for (const se of f.syntaxErrors ?? []) {
+        // tree-sitter positions are approximate, so these stay at file level; the compiler/python check is authoritative
+        this.diags.push({
+          file: f.path,
+          line: se.line,
+          endLine: se.endLine,
+          severity: f.lang === 'python' ? 'error' : 'warning',
+          source: 'syntax',
+          message: `${se.message} (lines ${se.line}–${se.endLine})`,
+          target: 'f:' + f.path,
+        });
+      }
+      (f.lang === 'python' ? this.py : this.cc).push(f);
+    }
+    return parseMs;
   }
 
   /** What the code talks to outside the program, wired to the functions doing it (see outside.ts). */

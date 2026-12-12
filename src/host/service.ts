@@ -2,13 +2,13 @@
  * Workspace analysis service: file discovery through VS Code, parsing on
  * worker threads, per-file cache, debounced incremental updates.
  */
-import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, type FileEntry } from '../core/analyze';
+import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, statAll, type FileRef } from '../core/analyze';
 import { readChanges } from '../core/changes';
 import type { ChangeSet } from '../core/impact';
 import type { CodeGraph, Diagnostic } from '../core/model';
+import { addPath, isUnder } from '../core/partial';
 import { ParsePool, defaultWorkerCount } from '../core/pool';
 import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/buildinfo';
 import { detectToolchain, loadCompileCommands, verifyWorkspace, type Toolchain } from '../core/verify';
@@ -16,6 +16,8 @@ import type { RunTrace } from '../core/trace';
 import type { VerifyInfo } from '../shared/protocol';
 
 const SOURCE_GLOB = '**/*.{c,h,cc,cpp,cxx,c++,hpp,hh,hxx,h++,ipp,inl,py,pyi}';
+/** Workspace state: the folders analyzed while the workspace has more source files than `codeGraph.maxFiles`. */
+const PATHS_KEY = 'codeGraph.analyzedPaths';
 
 export interface AnalysisEvents {
   onProgress(done: number, total: number): void;
@@ -28,7 +30,13 @@ export class AnalysisService implements vscode.Disposable {
   private relOf = new Map<string, string>();
   private running?: Promise<CodeGraph>;
   private rerun = false;
-  private entries: FileEntry[] = [];
+  /** Every source file found in the workspace, and those analyzed (all of them unless it has more than the limit). */
+  private listed: FileRef[] = [];
+  private entries: FileRef[] = [];
+  /** Folders and files analyzed in a workspace over the limit, the one added last at the end (core/partial.ts). */
+  private paths: string[];
+  /** A file to show at the next analysis: in a workspace over the limit, analyzed with its folder if not yet. */
+  private wanted?: string;
   private unitDiags = new Map<string, Diagnostic[]>();
   private toolchain?: { key: string; tc: Toolchain };
   graph?: CodeGraph;
@@ -38,7 +46,8 @@ export class AnalysisService implements vscode.Disposable {
   lastTrace?: { trace: RunTrace; notes: string[] };
   readonly log: vscode.OutputChannel;
 
-  constructor(ctx: vscode.ExtensionContext) {
+  constructor(private ctx: vscode.ExtensionContext) {
+    this.paths = ctx.workspaceState.get<string[]>(PATHS_KEY, []);
     this.log = vscode.window.createOutputChannel('CodeGraph');
     const cfg = vscode.workspace.getConfiguration('codeGraph');
     const dist = vscode.Uri.joinPath(ctx.extensionUri, 'dist');
@@ -86,19 +95,52 @@ export class AnalysisService implements vscode.Disposable {
     return this.session?.includePaths ?? [];
   }
 
+  /** Source files found under a workspace path in the last analysis. */
+  filesUnder(rel: string): number {
+    let n = 0;
+    for (const f of this.listed) if (isUnder(f.rel, rel)) n++;
+    return n;
+  }
+
+  /** How many source files are analyzed at once (`codeGraph.maxFiles`); a workspace with more is analyzed in part. */
+  get maxFiles(): number {
+    return Math.max(1, vscode.workspace.getConfiguration('codeGraph').get<number>('maxFiles', 3000));
+  }
+
+  /** Whether the last analysis covered only part of the workspace (more source files than `codeGraph.maxFiles`). */
+  get partial(): boolean {
+    return !!this.graph?.partial;
+  }
+
+  /**
+   * Analyze `rel` (a folder or file) from the next analysis on, in a workspace with more source files than the limit;
+   * the folders analyzed before stay as long as they fit with it, the oldest go first.
+   */
+  addAnalyzedPath(rel: string): void {
+    this.setPaths(addPath(this.paths, rel));
+  }
+
+  /** Have `rel` analyzed at the next analysis of a workspace over the limit (with its folder when that fits). */
+  wantFile(rel: string): void {
+    this.wanted = rel;
+  }
+
+  private setPaths(paths: string[]): void {
+    if (paths.length === this.paths.length && paths.every((p, i) => p === this.paths[i])) return;
+    this.paths = paths;
+    void this.ctx.workspaceState.update(PATHS_KEY, paths);
+  }
+
   /** Source files of the last analysis with their language. */
   sourceFiles(): { abs: string; rel: string; lang: 'c' | 'cpp' | 'python' }[] {
     const out: { abs: string; rel: string; lang: 'c' | 'cpp' | 'python' }[] = [];
+    const cpp = new Set(this.graph?.files.filter((f) => f.lang === 'cpp').map((f) => f.path));
     for (const e of this.entries) {
       if (/\.py$/i.test(e.rel)) out.push({ abs: e.abs, rel: e.rel, lang: 'python' });
       else if (/\.c$/i.test(e.rel)) out.push({ abs: e.abs, rel: e.rel, lang: 'c' });
-      else if (!/\.pyi$/i.test(e.rel)) out.push({ abs: e.abs, rel: e.rel, lang: /\.h$/i.test(e.rel) && !this.cppHeader(e.rel) ? 'c' : 'cpp' });
+      else if (!/\.pyi$/i.test(e.rel)) out.push({ abs: e.abs, rel: e.rel, lang: /\.h$/i.test(e.rel) && !cpp.has(e.rel) ? 'c' : 'cpp' });
     }
     return out;
-  }
-
-  private cppHeader(rel: string): boolean {
-    return this.graph?.files.find((f) => f.path === rel)?.lang === 'cpp';
   }
 
   private buildInfo?: Promise<{ targets: BuildTarget[]; from?: BuildTarget['from']; error?: string }>;
@@ -309,39 +351,54 @@ export class AnalysisService implements vscode.Disposable {
     const folders = vscode.workspace.workspaceFolders ?? [];
     const root = folders[0]?.uri.fsPath ?? process.cwd();
     const cfg = vscode.workspace.getConfiguration('codeGraph');
-    const max = cfg.get<number>('maxFiles', 3000);
+    const max = this.maxFiles;
     const exclude = cfg.get<string[]>('exclude', DEFAULT_EXCLUDE_DIRS.map((d) => `**/${d}/**`));
-    const uris = await vscode.workspace.findFiles(SOURCE_GLOB, exclude.length ? `{${exclude.join(',')}}` : null, max);
-    const entries: FileEntry[] = [];
+    // every source file, so that a workspace over the limit can be shown whole (most of it by path) and analyzed in part
+    const uris = await vscode.workspace.findFiles(SOURCE_GLOB, exclude.length ? `{${exclude.join(',')}}` : null, LIST_LIMIT);
+    const listed: FileRef[] = [];
     this.absOf.clear();
     this.relOf.clear();
-    await Promise.all(
-      uris
-        .filter((u) => u.scheme === 'file')
-        .map(async (u) => {
-          const rel = this.computeRel(u);
-          if (!rel) return;
-          try {
-            const st = await fs.promises.stat(u.fsPath);
-            entries.push({ abs: u.fsPath, rel, mtimeMs: st.mtimeMs, size: st.size });
-            this.absOf.set(rel, u.fsPath);
-            this.relOf.set(u.fsPath, rel);
-          } catch {
-            /* vanished */
-          }
-        }),
-    );
-    entries.sort((a, b) => a.rel.localeCompare(b.rel));
-    this.entries = entries;
+    for (const u of uris) {
+      const rel = u.scheme === 'file' ? this.computeRel(u) : undefined;
+      if (!rel) continue;
+      listed.push({ abs: u.fsPath, rel });
+      this.absOf.set(rel, u.fsPath);
+      this.relOf.set(u.fsPath, rel);
+    }
+    listed.sort((a, b) => a.rel.localeCompare(b.rel));
+    this.listed = listed;
     if (!this.session || this.session.root !== root) {
       const extra = cfg.get<string[]>('cpp.includePaths', []);
       this.session = new AnalysisSession(root, this.pool);
       if (extra.length) this.session.includePaths = [...new Set([...this.session.includePaths, ...extra])];
     }
-    const g = await this.session.analyze(entries, (d, t) => events?.onProgress(d, t));
+    const progress = (d: number, t: number) => events?.onProgress(d, t);
+    let g: CodeGraph;
+    const want = this.wanted;
+    this.wanted = undefined;
+    if (listed.length > max) {
+      if (want !== undefined && !this.paths.some((p) => isUnder(want, p)) && listed.some((f) => f.rel === want)) {
+        const dir = want.includes('/') ? want.slice(0, want.lastIndexOf('/')) : '';
+        this.addAnalyzedPath(dir && this.filesUnder(dir) <= max ? dir : want);
+      }
+      g = await this.session.analyzePartial(listed, this.paths, max, progress);
+      const part = g.partial!;
+      // what no longer fits, or is gone, is forgotten
+      this.setPaths(part.paths);
+      const notRead = new Set(g.files.filter((f) => f.partial).map((f) => f.path));
+      this.entries = listed.filter((f) => !notRead.has(f.rel));
+      this.log.appendLine(
+        `${part.total} source files, more than codeGraph.maxFiles (${max}): analyzed ${part.analyzed} under ${part.paths.join(', ') || '(nothing yet)'} ` +
+          `and ${part.dependencies} they include or import${part.dropped?.length ? `; left out: ${part.dropped.join(', ')}` : ''}`,
+      );
+    } else {
+      const entries = await statAll(listed);
+      this.entries = entries;
+      g = await this.session.analyze(entries, progress);
+    }
     const s = g.stats;
     this.log.appendLine(
-      `[${new Date().toLocaleTimeString()}] ${s.files} files${uris.length >= max ? ' (maxFiles reached)' : ''}, ${s.functions} functions, ` +
+      `[${new Date().toLocaleTimeString()}] ${s.files} files${uris.length >= LIST_LIMIT ? ' (listing stopped at its limit)' : ''}, ${s.functions} functions, ` +
         `${s.relations} relations, ${s.resolvedCalls}/${s.callSites} calls resolved — parse ${s.parseMs} ms cpu, link ${s.linkMs} ms, total ${Date.now() - t0} ms`,
     );
     for (const w of g.warnings ?? []) this.log.appendLine('  warn: ' + w);

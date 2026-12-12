@@ -8,10 +8,15 @@
  *   project()    decides which tree nodes are expanded (containers) or collapsed
  *                (blocks), lifts every relation to the nearest visible ancestors and
  *                aggregates parallel wires.
+ *   foldToFit()  folds open containers until the picture is small enough to draw (VIEW_LIMIT).
+ *
+ * A workspace analyzed in part (CodeGraph.partial): every node knows whether it holds anything analyzed
+ * (`TNode.partial`); those that do not open only when asked, and in each folder the folders and files with nothing
+ * read are gathered in one block (`TNode.rest`).
  *
  * Pure functions, no DOM: unit-tested in Node.
  */
-import type { CodeGraph, Confidence, Endpoint, Entity, FileInfo, Loc, Relation, RelationKind } from '../core/model';
+import type { CodeGraph, Confidence, Endpoint, Entity, FileInfo, FileReading, Loc, Relation, RelationKind } from '../core/model';
 
 export type ViewKind = 'dir' | 'file' | 'namespace' | 'class' | 'function';
 export type GroupMode = 'files' | 'symbols';
@@ -38,6 +43,10 @@ export interface TNode {
   /** Outside: the container (`OUTSIDE`) or one of its endpoints. */
   outside?: boolean;
   endpoint?: Endpoint;
+  /** A workspace analyzed in part: nothing in this node was analyzed — files read for what they declare, or not read. */
+  partial?: FileReading;
+  /** The block gathering a folder's folders and files with nothing read (`partial` is 'skipped'). */
+  rest?: boolean;
   /** Number of function nodes in this subtree (self included). */
   fnCount: number;
   depth: number;
@@ -104,6 +113,10 @@ export interface TreeOptions {
 
 export function buildTree(g: CodeGraph, mode: GroupMode, opts: TreeOptions = {}): ViewTree {
   const t = mode === 'files' ? buildFilesTree(g, opts.pairSources ?? true) : buildSymbolsTree(g);
+  if (g.partial) {
+    markPartial(t, g);
+    if (mode === 'files') gatherRest(t);
+  }
   addOutside(t, g);
   compact(t, 'dir', '/');
   compact(t, 'namespace', '::');
@@ -124,6 +137,44 @@ function addOutside(t: ViewTree, g: CodeGraph): void {
     addNode(t, { id: ep.id, kind: 'namespace', label: ep.label, tag: ep.role === 'file' ? 'file' : (ep.proto ?? 'net'), parent: OUTSIDE, children: [], fnCount: 0, depth: 0, outside: true, endpoint: ep });
     t.entityNode.set(ep.id, ep.id);
   }
+}
+
+/** What each node holds of a workspace analyzed in part: something analyzed (no mark), or only files read for what
+ *  they declare ('dependency'), or nothing read ('skipped'). */
+function markPartial(t: ViewTree, g: CodeGraph): void {
+  const readOf = new Map(g.files.map((f) => [f.path, f.partial]));
+  const RANK = { skipped: 0, dependency: 1, analyzed: 2 } as const;
+  const own = (n: TNode): keyof typeof RANK | undefined => {
+    const r = n.file ? n.file.partial : n.loc ? readOf.get(n.loc.file) : null;
+    return r === null ? undefined : (r ?? 'analyzed');
+  };
+  const visit = (id: string): number => {
+    const n = t.nodes.get(id)!;
+    const o = own(n);
+    let best = o ? RANK[o] : -1;
+    for (const c of n.children) best = Math.max(best, visit(c));
+    if (best === RANK.skipped) n.partial = 'skipped';
+    else if (best === RANK.dependency) n.partial = 'dependency';
+    return best < 0 ? RANK.analyzed : best;
+  };
+  for (const r of t.roots) visit(r);
+}
+
+/**
+ * In each folder that holds something read, its folders and files with nothing read go into one block (opened
+ * on request, as any of them): the picture shows the part analyzed and what it uses, not every folder of the tree.
+ */
+function gatherRest(t: ViewTree): void {
+  const gather = (parent: TNode | null, list: string[]): string[] => {
+    const rest = new Set(list.filter((id) => t.nodes.get(id)!.partial === 'skipped'));
+    if (rest.size < 2 || rest.size === list.length) return list;
+    const id = 'rest:' + (parent ? parent.id.slice(2) : '');
+    t.nodes.set(id, { id, kind: 'dir', label: '', tag: 'dir', parent: parent?.id ?? null, children: [...rest], fnCount: 0, depth: 0, partial: 'skipped', rest: true });
+    for (const c of rest) t.nodes.get(c)!.parent = id;
+    return [...list.filter((c) => !rest.has(c)), id];
+  };
+  for (const n of [...t.nodes.values()]) if (n.kind === 'dir' && !n.rest && n.partial !== 'skipped') n.children = gather(n, n.children);
+  t.roots = gather(null, t.roots);
 }
 
 function isFileLevelNamespace(e: Entity): boolean {
@@ -147,11 +198,21 @@ function dirOf(path: string): string {
  * Callers see the header; the source is how it works inside.
  */
 export function pairSources(g: CodeGraph): Map<string, string> {
-  const headers = new Set(g.files.filter((f) => HEADER_EXT.test(f.path)).map((f) => f.path));
+  // candidates by name and by what the source defines, scored in the order of the files (ties: the first one);
+  // in a workspace analyzed in part, among the files analyzed (the others stay where they are)
+  const order = new Map<string, number>();
+  const byStem = new Map<string, string[]>();
+  g.files.forEach((f, i) => {
+    if (!HEADER_EXT.test(f.path) || f.partial) return;
+    order.set(f.path, i);
+    const list = byStem.get(stem(f.path));
+    if (list) list.push(f.path);
+    else byStem.set(stem(f.path), [f.path]);
+  });
   const links = new Map<string, Map<string, number>>(); // source -> header -> definitions declared there
   for (const e of g.entities) {
     if (!e.decl || !e.def || e.decl.file === e.def.file) continue;
-    if (!headers.has(e.decl.file) || !SOURCE_EXT.test(e.def.file)) continue;
+    if (!order.has(e.decl.file) || !SOURCE_EXT.test(e.def.file)) continue;
     const m = links.get(e.def.file) ?? new Map<string, number>();
     m.set(e.decl.file, (m.get(e.decl.file) ?? 0) + 1);
     links.set(e.def.file, m);
@@ -165,12 +226,14 @@ export function pairSources(g: CodeGraph): Map<string, string> {
   }
   const out = new Map<string, string>();
   for (const f of g.files) {
-    if (!SOURCE_EXT.test(f.path)) continue;
+    if (!SOURCE_EXT.test(f.path) || f.partial) continue;
+    const defs = links.get(f.path);
+    const cands = new Set([...(byStem.get(stem(f.path)) ?? []), ...(defs?.keys() ?? [])]);
     let best: string | undefined;
     let score = 0;
-    for (const h of headers) {
+    for (const h of [...cands].sort((a, b) => order.get(a)! - order.get(b)!)) {
       const sameStem = stem(h) === stem(f.path);
-      const n = links.get(f.path)?.get(h) ?? 0;
+      const n = defs?.get(h) ?? 0;
       const near = dirOf(h) === dirOf(f.path) || includes.get(f.path)?.has(h);
       if (!n && !(sameStem && near)) continue;
       const sc = n * 10 + (sameStem ? 5 : 0) + (near ? 1 : 0);
@@ -289,6 +352,7 @@ function buildFilesTree(g: CodeGraph, pair: boolean): ViewTree {
 function buildSymbolsTree(g: CodeGraph): ViewTree {
   const t = newTree('symbols');
   const ents = new Map(g.entities.map((e) => [e.id, e]));
+  const fileOf = new Map(g.files.map((f) => [f.path, f]));
   const depthOf = (e: Entity) => {
     let d = 0;
     for (let p = e.parent ? ents.get(e.parent) : undefined; p && d < 64; p = p.parent ? ents.get(p.parent) : undefined) d++;
@@ -305,7 +369,7 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
       if (!t.nodes.has(did)) addNode(t, { id: did, kind: 'dir', label: parts[i], tag: 'dir', parent, children: [], fnCount: 0, depth: 0 });
       parent = did;
     }
-    const f = g.files.find((x) => x.path === path);
+    const f = fileOf.get(path);
     addNode(t, {
       id,
       kind: 'file',
@@ -332,7 +396,7 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
       node.kind = e.sub === 'package' ? 'dir' : 'file';
       node.tag = e.sub === 'package' ? 'pkg' : 'py';
       if (e.sub === 'module' && e.def) {
-        node.file = g.files.find((f) => f.path === e.def!.file);
+        node.file = fileOf.get(e.def.file);
         t.fileNode.set('f:' + e.def.file, id);
       }
     } else if (e.lang === 'c' && !(e.parent && ents.get(e.parent)?.kind === 'class')) {
@@ -489,6 +553,8 @@ export function isExpanded(tree: ViewTree, n: TNode, o: Pick<ProjectOptions, 'le
   if (!n.children.length) return false;
   if (o.collapse.has(n.id)) return false;
   if (o.expand.has(n.id)) return true;
+  // a workspace analyzed in part: what holds nothing analyzed opens only when asked (it may be most of the tree)
+  if (n.partial) return false;
   const r = RANK[n.kind];
   const L = RANK[effectiveLevel(tree, o.level)];
   if (r < L) return true;
@@ -642,28 +708,152 @@ export function project(tree: ViewTree, g: CodeGraph, o: ProjectOptions): Projec
   return { nodes, roots, edges, leaves, repOf };
 }
 
-/** Count visible blocks at each level (used to pick a readable starting level). */
-export function leavesAtLevel(tree: ViewTree, level: ViewKind): number {
-  let n = 0;
+/**
+ * What one picture can hold before drawing it stalls the view. Measured on large open-source C and Python trees: a
+ * File level of 2,300 blocks and 8,600 wires drew in about a second and panned smoothly, while 3,000 blocks with
+ * 16,000 wires, or 1,900 with 24,000, froze the view for several seconds. Blocks count containers too.
+ */
+export const VIEW_LIMIT = { blocks: 3000, wires: 10000 };
+
+export function overLimit(p: Projection, limit = VIEW_LIMIT): boolean {
+  return p.nodes.size > limit.blocks || p.edges.length > limit.wires;
+}
+
+/**
+ * Projects, then folds open containers until the picture fits under `limit`, from the inside out so that the outline
+ * stays (a big folder shows its subfolders, folded, rather than one block): each round folds open containers holding
+ * no open container, those whose folding takes away the most first, as many as should bring the picture under the
+ * limit. First those apart from `keep` (what was just opened), then those inside it; never `keep` nor what contains
+ * it. Folding adds to `o.collapse` and takes out of `o.expand`; returns what it folded, in order.
+ */
+export function foldToFit(tree: ViewTree, g: CodeGraph, o: ProjectOptions, keep?: string, limit = VIEW_LIMIT): { proj: Projection; folded: string[] } {
+  let proj = project(tree, g, o);
+  const folded: string[] = [];
+  const chain = new Set(keep ? [keep, ...ancestorsOf(tree, keep)] : []);
+  const inKeep = (id: string) => !!keep && ancestorsOf(tree, id).includes(keep);
+  for (let round = 0; round < 32 && overLimit(proj, limit); round++) {
+    const open = innermostOpen(proj).filter((id) => !chain.has(id));
+    const apart = open.filter((id) => !inKeep(id));
+    const pick = apart.length ? apart : open;
+    if (!pick.length) break;
+    const over = { blocks: proj.nodes.size - limit.blocks, wires: proj.edges.length - limit.wires };
+    const gain = foldGains(proj, new Set(pick));
+    // what counts is what is over the limit, blocks and wires each against its own limit
+    const score = (id: string) => {
+      const x = gain.get(id)!;
+      return (over.blocks > 0 ? x.blocks / limit.blocks : 0) + (over.wires > 0 ? x.wires / limit.wires : 0);
+    };
+    pick.sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1));
+    let blocks = 0;
+    let wires = 0;
+    for (const id of pick) {
+      if (blocks >= over.blocks && wires >= over.wires) break;
+      o.expand.delete(id);
+      o.collapse.add(id);
+      folded.push(id);
+      blocks += gain.get(id)!.blocks;
+      wires += gain.get(id)!.wires;
+    }
+    proj = project(tree, g, o);
+  }
+  return { proj, folded };
+}
+
+/** Open containers that hold no open container (all they show inside are blocks). */
+function innermostOpen(p: Projection): string[] {
+  const out: string[] = [];
+  for (const n of p.nodes.values()) if (n.container && !n.children.some((c) => p.nodes.get(c)?.container)) out.push(n.id);
+  return out;
+}
+
+/**
+ * What folding each of `ids` (open containers holding no open container) would take away from the picture: the blocks
+ * inside it, and the wires inside it or merging into one with another of the same kind and far end. Wires: at least
+ * that many (folding several of them at once merges more).
+ */
+function foldGains(p: Projection, ids: ReadonlySet<string>): Map<string, { blocks: number; wires: number }> {
+  const gain = new Map<string, { blocks: number; wires: number }>();
+  const ends = new Map<string, Set<string>>();
+  for (const id of ids) {
+    gain.set(id, { blocks: p.nodes.get(id)!.children.length, wires: 0 });
+    ends.set(id, new Set());
+  }
+  const holder = (id: string) => {
+    const parent = p.nodes.get(id)?.parent;
+    return parent && ids.has(parent) ? parent : undefined;
+  };
+  const merge = (c: string, key: string) => {
+    const seen = ends.get(c)!;
+    if (seen.has(key)) gain.get(c)!.wires++;
+    else seen.add(key);
+  };
+  for (const e of p.edges) {
+    const a = holder(e.src);
+    const b = holder(e.dst);
+    if (a && a === b) {
+      gain.get(a)!.wires++;
+      continue;
+    }
+    if (a) merge(a, '>' + e.dst + '\u0000' + e.kind);
+    if (b) merge(b, '<' + e.src + '\u0000' + e.kind);
+  }
+  return gain;
+}
+
+/** What a level shows with nothing opened or closed by hand: its blocks, and its blocks and open containers. */
+function shownAtLevel(tree: ViewTree, level: ViewKind): { leaves: number; all: number } {
+  let leaves = 0;
+  let all = 0;
   const empty = new Set<string>();
   const o = { level, expand: empty, collapse: empty };
   const walk = (id: string) => {
     const t = tree.nodes.get(id)!;
+    all++;
     if (isExpanded(tree, t, o)) t.children.forEach(walk);
-    else n++;
+    else leaves++;
   };
   tree.roots.forEach(walk);
-  return n;
+  return { leaves, all };
 }
 
+/** Count visible blocks at each level (used to pick a readable starting level). */
+export function leavesAtLevel(tree: ViewTree, level: ViewKind): number {
+  return shownAtLevel(tree, level).leaves;
+}
+
+/**
+ * The finest level showing at most `maxBlocks` blocks. A level showing the very same picture as a coarser one is not
+ * finer (a workspace analyzed in part, before anything is analyzed, shows its folders at every level).
+ */
 export function pickLevel(tree: ViewTree, maxBlocks = 40): ViewKind {
   const order: ViewKind[] = levelCache.get(tree) ?? ['dir', 'file', 'namespace', 'class', 'function'];
   let best: ViewKind = order[0];
+  let shown = -1;
   for (const l of order) {
-    if (leavesAtLevel(tree, l) <= maxBlocks) best = l;
-    else break;
+    const s = shownAtLevel(tree, l);
+    if (s.leaves > maxBlocks) break;
+    // a finer level opens more, so the same number of nodes is the same picture
+    if (s.all !== shown) [best, shown] = [l, s.all];
   }
   return best;
+}
+
+/** The workspace path a folder or file node stands for (a folder merged with its only subfolder: the deeper one). */
+export function pathOfNode(n: TNode): string | undefined {
+  if (n.kind === 'file' && n.file) return n.file.path;
+  if (n.kind === 'dir' && n.id.startsWith('d:')) return n.id.slice(2);
+  return undefined;
+}
+
+/** The node that stands for a workspace path: its folder or file, or the folder it was merged into. */
+export function nodeOfPath(tree: ViewTree, p: string): string | undefined {
+  if (tree.nodes.has('d:' + p)) return 'd:' + p;
+  const file = tree.fileNode.get('f:' + p);
+  if (file) return file;
+  const prefix = 'd:' + p + '/';
+  let best: TNode | undefined;
+  for (const n of tree.nodes.values()) if (n.kind === 'dir' && n.id.startsWith(prefix) && (!best || n.depth < best.depth)) best = n;
+  return best?.id;
 }
 
 export function ancestorsOf(tree: ViewTree, id: string): string[] {

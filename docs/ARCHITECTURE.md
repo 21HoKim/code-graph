@@ -11,7 +11,7 @@
 | file | role |
 | --- | --- |
 | `extension.ts` | commands, activity bar panel (welcome buttons from `package.json`), file watcher, cursor follow, status bar |
-| `host/service.ts` | file discovery, analysis and compile check runs, latest results |
+| `host/service.ts` | file discovery, analysis and compile check runs, latest results; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
 | `host/panel.ts` | webview panel: content security policy, messages, verify on open and on save |
 | `host/run.ts` | Run & Trace: entry point choice, check, build, run, trace sent to the view |
 
@@ -23,7 +23,8 @@
 | `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses |
 | `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler |
 | `outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
-| `analyze.ts` | file walk, `compile_commands.json`, cache by modification time |
+| `analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
+| `partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
 | `verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
 | `changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
@@ -49,7 +50,7 @@
 
 | file | role |
 | --- | --- |
-| `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires |
+| `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires; open containers folded to keep a picture under the view limit |
 | `layout.ts` | ELK layered layout in a web worker |
 | `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |
 | `traceview.ts` | trace → what ran in the current view, time queries, data trails |
@@ -160,6 +161,20 @@
   - Several classes still sharing the name: the writing file first, then a file it includes, then a file including it
 - Spawns via containers (`workers_.emplace_back(&Router::txLoop, this)`): confirmed against the field's declared type (`std::vector<std::thread>`), dropped when the field is known not to hold threads
 
+**Partial analysis** (a workspace with more source files than the limit)
+
+- Trigger: more source files than `codeGraph.maxFiles` (CLI: `--max-files`, or `--only`)
+- Every source file listed (paths only, no `stat`): the whole tree drawn, nothing parsed yet
+- `partial.ts` `planPartial`: the folders picked, newest first, while they fit under the limit together; a folder over it by itself, or once the newer ones fill it, dropped (named in `partial.dropped`)
+- `analyze.ts` `analyzePartial`
+  - The planned files parsed; `link.ts` `fileDependencies`: what they include or import, among all listed paths
+  - Those dependencies parsed too, the most used first, up to the limit; what they include or import not followed
+  - Linked with every other file as path-only facts: a file node for each, `FileInfo.partial` = `dependency` / `skipped`
+  - Problems: only those of the files analyzed; no "declared but never defined" check (the definition may be in a file not read)
+- Host: the folders analyzed in the workspace state; `analyzePath` from the view or the explorer command, refused over the limit
+- View (`main.ts`): the folder analyzed last revealed (its ancestors open, the other parts folded, a level re-picked unless one was chosen); double-click or **Analyze** on a `skipped` block → `analyzePath`
+- Same for every language: include resolution for C/C++, import resolution for Python, through the same linker
+
 ## 3. Projection (abstraction levels)
 
 - Containment tree built in the webview
@@ -182,6 +197,14 @@
   - Parallel relations of the same kind between two blocks → one wire with `count`, best confidence, the underlying relations (details panel)
   - `#include` / `import` wires: between blocks only, not containers
 - *Focus*: k-hop neighbourhood of a node plus ancestors; *hide guesses*: confidence filter before lifting
+- View limit (`VIEW_LIMIT`: 3,000 blocks, 10,000 wires; measured, a bigger picture stalls the view for seconds)
+  - `foldToFit`: open containers holding no open container folded, the most blocks and wire ends first, as many per round as the excess needs; those apart from the block just opened first, never it or its ancestors
+  - Still over: the picture on screen kept (`main.ts`)
+- Workspace analyzed in part (`CodeGraph.partial`)
+  - Each node marked by what it holds: something analyzed (no mark), only dependencies (`dependency`), nothing read (`skipped`)
+  - A marked node: a block at every level, opened only on request (`isExpanded`)
+  - In a folder holding something read: its folders and files with nothing read under one node (`rest:<folder>`)
+  - Headers and sources paired among the analyzed files only
 
 ## 4. Layout and rendering
 

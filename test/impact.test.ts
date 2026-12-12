@@ -187,6 +187,30 @@ describe('change impact', () => {
     assert.equal(reach(imp, graph)['b.g'], 'behavior 1');
   });
 
+  it('part of a workspace analyzed: the files known by their path alone are not compared', async () => {
+    const dir = repo({
+      'app/run.py': 'from lib.util import helper\n\ndef run():\n    return helper()\n',
+      'lib/__init__.py': '',
+      'lib/util.py': 'def helper():\n    return 1\n',
+      'other/c.py': 'def c():\n    return 0\n',
+      'other/d.py': 'def d():\n    return 0\n',
+    });
+    write(dir, {
+      'app/run.py': 'from lib.util import helper\n\ndef run():\n    return helper() + 1\n',
+      'lib/util.py': 'def helper(n=1):\n    return n\n',
+      'other/c.py': 'def c(x):\n    return x\n',
+      'other/d.py': null,
+    });
+    const pool = new ParsePool(WASM, undefined, 0);
+    const session = new AnalysisSession(dir, pool);
+    const graph = await session.analyzePartial(walk(dir).files, ['app'], 10);
+    const cs = await readChanges({ root: dir, session, pool, graph });
+    pool.dispose();
+    // the analyzed file and the one it imports (read for it) are compared; nothing of other/ was read
+    assert.deepEqual(cs.files.map((f) => f.path).sort(), ['app/run.py', 'lib/util.py']);
+    assert.deepEqual(kinds(cs), { 'run.run': 'body', 'lib.util.helper': 'signature' });
+  });
+
   it('what if a block were removed: its users cut, a class with its methods', async () => {
     const dir = repo({
       'q.hpp': '#pragma once\nstruct Queue { void push(int v); int pop(); };\n',
