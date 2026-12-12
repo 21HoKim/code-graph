@@ -8,6 +8,7 @@ import { AnalysisSession, walk } from '../src/core/analyze';
 import type { CodeGraph } from '../src/core/model';
 import { addPath, dependenciesOf, isUnder, normalizePath, planPartial } from '../src/core/partial';
 import { ParsePool } from '../src/core/pool';
+import { ALL_KINDS, buildTree, nodeOfPath, pathOfNode, project, type ViewKind, type ViewTree } from '../src/webview/projection';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -175,5 +176,79 @@ describe('partial analysis: C, C++ and Python', () => {
     // under the limit: analyzed in full, as before
     execFileSync(process.execPath, [cli, dir, '-o', out, '--quiet']);
     assert.equal((JSON.parse(fs.readFileSync(out, 'utf8')) as CodeGraph).partial, undefined);
+  });
+});
+
+describe('partial analysis: the view', () => {
+  const files = {
+    'app/main.c': ['#include "../lib/util.h"', 'int main(void) { return util_add(1, 2); }'],
+    'lib/util.h': ['int util_add(int a, int b);'],
+    'lib/util.c': ['#include "util.h"', 'int util_add(int a, int b) { return a + b; }'],
+    'other/x.c': ['static int unused(void) { return 0; }'],
+    'pkg/__init__.py': [''],
+    'pkg/app/__init__.py': [''],
+    'pkg/app/main.py': ['from pkg.core.engine import Engine', '', 'def main():', '    Engine().run()'],
+    'pkg/core/__init__.py': [''],
+    'pkg/core/engine.py': ['class Engine:', '    def run(self):', '        pass'],
+    'pkg/core/unused.py': ['def nothing():', '    pass'],
+    'pkg/core/more.py': ['def more():', '    pass'],
+  };
+  const at = (t: ViewTree, g: CodeGraph, level: ViewKind, expand: string[] = []) =>
+    project(t, g, { level, expand: new Set(expand), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
+  const node = (t: ViewTree, p: string) => {
+    const id = nodeOfPath(t, p);
+    assert.ok(id, p);
+    return t.nodes.get(id)!;
+  };
+
+  it('marks what holds nothing analyzed, and gathers in one block what a folder holds with nothing read', async () => {
+    const g = await partial(workspace('cg-partial-view-', files), ['app', 'pkg/app'], 20);
+    const t = buildTree(g, 'files');
+    assert.equal(node(t, 'app').partial, undefined, 'analyzed');
+    assert.equal(node(t, 'pkg').partial, undefined, 'holds something analyzed');
+    assert.equal(node(t, 'lib').partial, 'dependency', 'a header read for what it declares, its source not read');
+    assert.equal(node(t, 'lib/util.h').partial, 'dependency');
+    assert.equal(node(t, 'lib/util.c').partial, 'skipped');
+    assert.equal(node(t, 'lib/util.c').parent, nodeOfPath(t, 'lib'), 'a source not read is not put inside its header');
+    assert.equal(node(t, 'other').partial, 'skipped');
+    const rest = t.nodes.get('rest:pkg/core');
+    assert.ok(rest?.rest && rest.partial === 'skipped');
+    assert.deepEqual(rest.children.map((id) => pathOfNode(t.nodes.get(id)!)).sort(), ['pkg/core/__init__.py', 'pkg/core/more.py', 'pkg/core/unused.py']);
+    assert.equal(node(t, 'pkg/core/engine.py').parent, nodeOfPath(t, 'pkg/core'), 'what was read stays in its folder');
+    assert.ok(!t.nodes.has('rest:'), 'one folder with nothing read is not gathered');
+  });
+
+  it('what holds nothing analyzed stays closed at every level until opened; calls reach the blocks read', async () => {
+    const g = await partial(workspace('cg-partial-view-', files), ['app', 'pkg/app'], 20);
+    const t = buildTree(g, 'files');
+    const lib = nodeOfPath(t, 'lib')!;
+    const p = at(t, g, 'function');
+    assert.equal(p.nodes.get(nodeOfPath(t, 'app')!)?.container, true);
+    assert.equal(p.nodes.get(lib)?.container, false);
+    assert.equal(p.nodes.get(nodeOfPath(t, 'other')!)?.container, false);
+    assert.ok(p.edges.some((e) => e.kind === 'call' && e.dst === lib), 'main() calls util_add, declared in lib');
+    const opened = at(t, g, 'function', [lib]);
+    assert.equal(opened.nodes.get(lib)?.container, true);
+  });
+
+  it('a workspace with nothing analyzed yet shows its folders, at every level', async () => {
+    const g = await partial(workspace('cg-partial-view-', files), [], 20);
+    const t = buildTree(g, 'files');
+    const folders = [...at(t, g, 'dir').nodes.keys()].sort();
+    assert.deepEqual(folders, ['d:app', 'd:lib', 'd:other', 'd:pkg'], 'every folder with nothing read: each its own block, not one');
+    for (const level of ['file', 'function'] as const) assert.deepEqual([...at(t, g, level).nodes.keys()].sort(), folders, level);
+  });
+
+  it('finds the block of a workspace path, a folder merged with its only subfolder too', async () => {
+    const dir = workspace('cg-partial-view-', { 'deep/a/b/x.c': ['int x(void) { return 0; }'], 'deep/a/b/y.c': ['int y(void) { return 0; }'], 'top.c': ['int top(void) { return 0; }'] });
+    const pool = new ParsePool(WASM, WORKER, 0);
+    const g = await new AnalysisSession(dir, pool).analyze(walk(dir).files);
+    pool.dispose();
+    const t = buildTree(g, 'files');
+    assert.equal(nodeOfPath(t, 'deep'), 'd:deep/a/b');
+    assert.equal(nodeOfPath(t, 'deep/a'), 'd:deep/a/b');
+    assert.equal(pathOfNode(t.nodes.get('d:deep/a/b')!), 'deep/a/b');
+    assert.equal(pathOfNode(t.nodes.get(nodeOfPath(t, 'top.c')!)!), 'top.c');
+    assert.equal(nodeOfPath(t, 'nowhere'), undefined);
   });
 });

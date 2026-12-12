@@ -6,7 +6,11 @@
  *   npm run demo && cd test/ui && npm ci && npx playwright install chromium && npx playwright test
  */
 import { expect, test, type Page } from '@playwright/test';
-import { block, openDemo, relayout, SAMPLE, settle } from './demo.mjs';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { block, openDemo, relayout, ROOT, SAMPLE, settle } from './demo.mjs';
 
 let errors: string[] = [];
 
@@ -551,4 +555,87 @@ test('change impact: what if a function were removed, and back', async ({ page }
   await expect(page.locator('svg .n.st-changed')).toHaveCount(0);
   await expect(page.locator('svg.impact')).toHaveCount(0);
   await expect(page.locator('[data-role=changes]'), 'no host on the demo page: nothing to compare with').toBeHidden();
+});
+
+/** The settings the demo page draws with, as the extension sends them (`host`: analysis on request is there). */
+const SETTINGS = { defaultLevel: 'auto', layout: 'circuit', flow: 'all', maxParticles: 2500, showGuesses: true, lang: 'en', host: true };
+const load = (page: Page, graph: unknown) =>
+  relayout(page, () => page.evaluate(([g, s]) => (window as unknown as { codeGraph: { loadDemo(g: unknown, s: unknown): void } }).codeGraph.loadDemo(g, s), [graph, SETTINGS] as const));
+
+test.describe('a workspace with more source files than are analyzed at once', () => {
+  // the examples, analyzed as a workspace over a limit of 20 files: the router's sources, with the headers they include
+  let graph: unknown;
+  test.beforeAll(() => {
+    const out = path.join(os.tmpdir(), `cg-ui-partial-${process.pid}.json`);
+    execFileSync(process.execPath, [path.join(ROOT, 'dist', 'cli.js'), path.join(ROOT, 'examples'), '--max-files', '20', '--only', 'cpp/router/src', '-o', out, '--quiet']);
+    graph = JSON.parse(fs.readFileSync(out, 'utf8'));
+    fs.rmSync(out, { force: true });
+  });
+
+  // what the view asks the extension for
+  const asked = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __posted: { type: string }[] }).__posted.filter((m) => m.type === 'analyzePath'));
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __posted: unknown[]; acquireVsCodeApi: unknown };
+      w.__posted = [];
+      w.acquireVsCodeApi = () => ({ postMessage: (m: unknown) => w.__posted.push(m), getState: () => undefined, setState: () => undefined });
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!(window as unknown as { codeGraph?: unknown }).codeGraph);
+    await settle(page);
+    await load(page, graph);
+  });
+
+  test('shows every folder: the part analyzed open, the headers it includes read, the rest by name', async ({ page }) => {
+    await expect(page.locator('.status')).toContainText('10 of 92 files analyzed');
+    await expect(page.locator('svg .z[data-id="d:cpp/router/src"]')).toHaveCount(1);
+    await expect(page.locator('svg .n.p-dependency[data-id="d:cpp/router/include/net"]')).toHaveCount(1);
+    // the folders with nothing read, together in one block
+    const rest = page.locator('svg .n[data-id="rest:"]');
+    await expect(rest).toHaveClass(/\bp-skipped\b/);
+    await expect(rest).toContainText('3 more folders');
+    expect(await page.locator('svg .e.k-call').count()).toBeGreaterThan(0);
+  });
+
+  test('a double-click analyzes a folder; a folder over the limit opens to pick one inside it', async ({ page }) => {
+    await relayout(page, () => page.locator('svg .n[data-id="rest:"]').dblclick());
+    await page.locator('svg .n[data-id="d:compose/net-pair/src"]').dblclick();
+    await expect.poll(() => asked(page)).toEqual([{ type: 'analyzePath', path: 'compose/net-pair/src' }]);
+    await expect(page.locator('.notice')).toContainText('Analyzing compose/net-pair/src');
+    await page.keyboard.press('Escape');
+    await relayout(page, () => page.locator('svg .n[data-id="d:python"]').dblclick());
+    await expect(page.locator('svg .z[data-id="d:python"]')).toHaveCount(1);
+    await expect(page.locator('.notice')).toContainText('more than are analyzed at once');
+    expect(await asked(page)).toHaveLength(1);
+  });
+
+  test('the details of a folder not analyzed say so, with a button to analyze it', async ({ page }) => {
+    await relayout(page, () => page.locator('svg .n[data-id="rest:"]').dblclick());
+    const details = page.locator('.details');
+    await page.locator('svg .n[data-id="d:python"]').click();
+    await expect(details).toContainText('Not analyzed');
+    await expect(details.locator('[data-act=analyze]'), '25 files, over the limit of 20').toBeDisabled();
+    await page.locator('svg .n[data-id="d:compose/net-pair/src"]').click();
+    await expect(details.locator('[data-act=analyze]')).toHaveText('Analyze this folder (7 files)');
+    await details.locator('[data-act=analyze]').click();
+    await expect.poll(() => asked(page)).toEqual([{ type: 'analyzePath', path: 'compose/net-pair/src' }]);
+  });
+});
+
+test('a picture too big to draw at once: the biggest folder folds, and one that cannot fit is not opened', async ({ page }) => {
+  // a folder of 3,100 files beside two small ones: more blocks at File level than one picture holds
+  const paths = [...Array.from({ length: 3100 }, (_, i) => `big/f${i}.c`), ...Array.from({ length: 20 }, (_, i) => `${i < 10 ? 'one' : 'two'}/f${i}.c`)];
+  const stats = { files: paths.length, entities: 0, functions: 0, classes: 0, relations: 0, callSites: 0, resolvedCalls: 0, unresolvedCalls: 0, parseMs: 0, linkMs: 0 };
+  await load(page, { schema: 1, root: '/w', generatedAt: '', files: paths.map((p) => ({ id: 'f:' + p, path: p, lang: 'c', lines: 1 })), entities: [], relations: [], stats });
+  await relayout(page, () => page.click('[data-level="file"]'));
+  await expect(page.locator('.notice')).toContainText('were folded');
+  await expect(page.locator('svg .n[data-id="d:big"]')).toHaveCount(1);
+  await expect(page.locator('svg .z[data-id="d:one"]')).toHaveCount(1);
+  // opened, it alone would be over the limit: the picture on screen stays
+  await page.locator('svg .n[data-id="d:big"]').dblclick();
+  await expect(page.locator('.notice')).toContainText('too many for one view');
+  await expect(page.locator('svg .n[data-id="d:big"]')).toHaveCount(1);
+  await expect(page.locator('svg .z[data-id="d:big"]')).toHaveCount(0);
 });
