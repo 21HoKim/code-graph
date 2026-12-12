@@ -31,7 +31,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AnalysisSession, LIST_LIMIT, walk } from './core/analyze';
+import { AnalysisSession, LIST_LIMIT, walk, type FileEntry } from './core/analyze';
 import { ParsePool, defaultWorkerCount } from './core/pool';
 import { loadParsers } from './core/extract';
 import { readBuildTargets, targetsFor } from './core/buildinfo';
@@ -134,6 +134,13 @@ async function main(): Promise<void> {
   process.exitCode = exitCode;
 }
 
+/** Source files `trace` and `impact` analyze: the first 5,000 found, said so when there are more. */
+function listForRun(root: string): FileEntry[] {
+  const { files, truncated } = walk(root, { maxFiles: 5000 });
+  if (truncated) console.error(`warn: more than ${files.length} source files: only the first ${files.length} found are analyzed`);
+  return files;
+}
+
 async function traceMain(argv: string[]): Promise<void> {
   let dir: string | undefined;
   let out: string | undefined;
@@ -173,7 +180,7 @@ async function traceMain(argv: string[]): Promise<void> {
   const cc = config.compose ?? {};
   const secs = (v: unknown) => (typeof v === 'number' && v >= 0 ? v : undefined);
   const pool = new ParsePool(path.join(__dirname, 'wasm'), path.join(__dirname, 'parseWorker.js'), defaultWorkerCount());
-  const { files } = walk(root, { maxFiles: 5000 });
+  const files = listForRun(root);
   const session = new AnalysisSession(root, pool);
   const graph = await session.analyze(files);
   const fileList = files
@@ -310,7 +317,7 @@ async function impactMain(argv: string[]): Promise<void> {
   const pool = new ParsePool(path.join(__dirname, 'wasm'), path.join(__dirname, 'parseWorker.js'), defaultWorkerCount());
   try {
     const session = new AnalysisSession(root, pool);
-    const graph = await session.analyze(walk(root, { maxFiles: 5000 }).files);
+    const graph = await session.analyze(listForRun(root));
     const cs = await readChanges({ root, session, pool, graph, base, mergeBase });
     const imp = computeImpact(graph, cs);
     const name = (id: string) => graph.entities.find((e) => e.id === id)?.qname ?? cs.changes.find((c) => c.id === id)?.qname ?? id.replace(/^f:/, '');
