@@ -8,7 +8,7 @@ import { AnalysisSession, walk } from '../src/core/analyze';
 import type { CodeGraph } from '../src/core/model';
 import { addPath, dependenciesOf, isUnder, normalizePath, planPartial } from '../src/core/partial';
 import { ParsePool } from '../src/core/pool';
-import { ALL_KINDS, buildTree, nodeOfPath, pathOfNode, project, type ViewKind, type ViewTree } from '../src/webview/projection';
+import { ALL_KINDS, buildTree, nodeOfPath, pathOfNode, pickLevel, project, type ViewKind, type ViewTree } from '../src/webview/projection';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -237,6 +237,7 @@ describe('partial analysis: the view', () => {
     const folders = [...at(t, g, 'dir').nodes.keys()].sort();
     assert.deepEqual(folders, ['d:app', 'd:lib', 'd:other', 'd:pkg'], 'every folder with nothing read: each its own block, not one');
     for (const level of ['file', 'function'] as const) assert.deepEqual([...at(t, g, level).nodes.keys()].sort(), folders, level);
+    assert.equal(pickLevel(t, 40), 'dir', 'the same picture at every level: the first level, not the finest');
   });
 
   it('finds the block of a workspace path, a folder merged with its only subfolder too', async () => {

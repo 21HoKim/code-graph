@@ -11,6 +11,7 @@ import {
   buildTree,
   foldToFit,
   hasSymbolsMode,
+  leavesAtLevel,
   overLimit,
   pairSources,
   pickLevel,
@@ -192,6 +193,14 @@ describe('projection', () => {
   it('picks a readable starting level', () => {
     const lvl = pickLevel(buildTree(g, 'files'));
     assert.ok(['namespace', 'class', 'function', 'file'].includes(lvl));
+  });
+
+  it('a finer level with as many blocks still shows more: it is picked', async () => {
+    // classes of one method each: as many blocks at Function level as at Class level, the classes opened around them
+    const broken = await sample('python/features/problems');
+    const t = buildTree(broken, 'files');
+    assert.equal(leavesAtLevel(t, 'class'), leavesAtLevel(t, 'function'));
+    assert.equal(pickLevel(t, 40), 'function');
   });
 });
 

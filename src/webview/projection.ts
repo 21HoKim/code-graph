@@ -800,26 +800,40 @@ function foldGains(p: Projection, ids: ReadonlySet<string>): Map<string, { block
   return gain;
 }
 
-/** Count visible blocks at each level (used to pick a readable starting level). */
-export function leavesAtLevel(tree: ViewTree, level: ViewKind): number {
-  let n = 0;
+/** What a level shows with nothing opened or closed by hand: its blocks, and its blocks and open containers. */
+function shownAtLevel(tree: ViewTree, level: ViewKind): { leaves: number; all: number } {
+  let leaves = 0;
+  let all = 0;
   const empty = new Set<string>();
   const o = { level, expand: empty, collapse: empty };
   const walk = (id: string) => {
     const t = tree.nodes.get(id)!;
+    all++;
     if (isExpanded(tree, t, o)) t.children.forEach(walk);
-    else n++;
+    else leaves++;
   };
   tree.roots.forEach(walk);
-  return n;
+  return { leaves, all };
 }
 
+/** Count visible blocks at each level (used to pick a readable starting level). */
+export function leavesAtLevel(tree: ViewTree, level: ViewKind): number {
+  return shownAtLevel(tree, level).leaves;
+}
+
+/**
+ * The finest level showing at most `maxBlocks` blocks. A level showing the very same picture as a coarser one is not
+ * finer (a workspace analyzed in part, before anything is analyzed, shows its folders at every level).
+ */
 export function pickLevel(tree: ViewTree, maxBlocks = 40): ViewKind {
   const order: ViewKind[] = levelCache.get(tree) ?? ['dir', 'file', 'namespace', 'class', 'function'];
   let best: ViewKind = order[0];
+  let shown = -1;
   for (const l of order) {
-    if (leavesAtLevel(tree, l) <= maxBlocks) best = l;
-    else break;
+    const s = shownAtLevel(tree, l);
+    if (s.leaves > maxBlocks) break;
+    // a finer level opens more, so the same number of nodes is the same picture
+    if (s.all !== shown) [best, shown] = [l, s.all];
   }
   return best;
 }
