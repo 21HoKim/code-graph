@@ -291,7 +291,7 @@ export class Renderer {
     const t = n.t;
     const tw = tagWidth(t.tag, measure);
     const zs = overlay?.zones.get(n.id);
-    const cls = `z k-${t.kind}${t.outside ? ' outside' : ''}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}${hz?.level ? ` zh-${hz.level}${hz.waiting ? ' zwait' : ''}` : ''}`;
+    const cls = `z k-${t.kind}${t.outside ? ' outside' : ''}${t.fragment ? ' fragment' : ''}${t.partial ? ' p-' + t.partial : ''}${zs?.self ? ' zs-broken' : ''}${hz?.level ? ` zh-${hz.level}${hz.waiting ? ' zwait' : ''}` : ''}`;
     const internalW = n.internal ? 7 * String(n.internal).length + 18 : 0;
     let errW = zs?.errors ? 7 * (2 + String(zs.errors).length) + 8 : 0;
     const room = (w: number) => Math.floor((b.w - tw - 50 - internalW - w) / 7);
@@ -352,6 +352,8 @@ export class Renderer {
       t.children.length ? 'collapsed' : '',
       t.fragment ? 'fragment' : '',
       t.outside ? 'outside' : '',
+      // a workspace analyzed in part: read only for what it declares, or not read
+      t.partial ? 'p-' + t.partial : '',
       t.endpoint ? `endpoint ep-${t.endpoint.conf}` : '',
       // blocks without functions (plain structs, empty headers) neither run nor sit idle
       runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',

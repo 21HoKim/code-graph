@@ -226,6 +226,13 @@ button, input { font: inherit; color: inherit; }
 .n.thread .nb { stroke: var(--cc-spawn); }
 .n.thread .na { fill: var(--cc-spawn); }
 .n.fragment .nb { stroke-dasharray: 5 4; }
+/* a workspace analyzed in part: blocks with nothing analyzed — read for what they declare, or not read at all */
+.n.p-dependency .nb, .z.p-dependency > .zb { stroke-dasharray: 2 3; }
+.n.p-skipped .nb, .z.p-skipped > .zb { stroke-dasharray: 2 3; fill: transparent; }
+.n.p-skipped .na { fill: var(--cc-muted); opacity: .5; }
+.n.p-skipped .t1, .z.p-skipped > .zt { fill: var(--cc-muted); }
+.n.p-skipped .tg, .z.p-skipped > .tg { fill: color-mix(in srgb, var(--cc-muted) 18%, transparent); }
+.n.p-skipped .tt, .z.p-skipped > .tt { fill: var(--cc-muted); }
 .n.sel .nb { stroke: var(--cc-accent); stroke-width: 2.2; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--cc-accent) 60%, transparent)); }
 .n.hl-r .nb { stroke: var(--cc-call); stroke-width: 2; }
 .n.hl-w .nb { stroke: var(--cc-ret); stroke-width: 2.4; }
@@ -309,6 +316,8 @@ button, input { font: inherit; color: inherit; }
 .far .t1 { font-size: 14px; }
 .far .dl { display: none; }
 .veryfar .t1 { display: none; }
+/* dashes this far out are about a pixel: hardly seen, yet thousands of dashed wires take seconds to draw */
+.veryfar .edges > .e { stroke-dasharray: none; }
 .veryfar .zt { font-size: 20px; }
 
 /* ---------- side panel ---------- */

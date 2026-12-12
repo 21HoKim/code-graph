@@ -7,6 +7,7 @@ import './style.css';
 import { attachDiagnostics, computeHealth, impactPath, type Health } from '../core/health';
 import { computeImpact, impactChain, impactCounts, whatIfRemoved, type ChangeSet, type Impact, type ImpactLevel } from '../core/impact';
 import type { CodeGraph, Confidence, Diagnostic, Endpoint, Entity, Relation, RelationKind } from '../core/model';
+import { isUnder } from '../core/partial';
 import type { CodeAsk, CodeSnip, DiagSet, HostMessage, VerifyInfo, ViewSettings, WebviewMessage } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode, type FlowPalette } from './flow';
 import { setLang, t } from './i18n';
@@ -16,13 +17,17 @@ import {
   CONF_RANK,
   LEVELS,
   OUTSIDE,
+  VIEW_LIMIT,
   ancestorsOf,
   availableLevels,
   buildTree,
   effectiveLevel,
+  foldToFit,
   hasSymbolsMode,
+  nodeOfPath,
+  overLimit,
+  pathOfNode,
   pickLevel,
-  project,
   type GroupMode,
   type PEdge,
   type PNode,
@@ -290,6 +295,10 @@ class App {
   private flow: FlowLayer;
   private vp: Viewport;
   private fileCounts = new Map<string, number>();
+  /** Level and open / closed blocks of the picture on screen (put back when a change would not fit, see refresh). */
+  private drawn?: { level: ViewKind; expand: string[]; collapse: string[] };
+  /** A workspace analyzed in part: the part revealed last (the most recently analyzed path). */
+  private partShown?: string;
   private fitPending = true;
   private selectedEdge: string | null = null;
   /**
@@ -459,6 +468,14 @@ class App {
       case 'focusFile':
         this.focusFile(m.file);
         break;
+      case 'revealPath': {
+        const id = this.tree && nodeOfPath(this.tree, m.path);
+        if (!id) break;
+        if (this.tree!.nodes.get(id)?.children.length) this.state.expand = [...new Set([...this.state.expand, id])];
+        this.state.collapse = this.state.collapse.filter((c) => c !== id);
+        void this.reveal(id);
+        break;
+      }
       case 'diagnostics':
         this.diagSets.set(m.set, { diags: m.diagnostics, info: m.info });
         this.recomputeHealth();
@@ -512,6 +529,7 @@ class App {
     this.state = { ...DEFAULT_STATE, style: this.state.style, flow: this.state.flow };
     this.graph = undefined;
     this.staticGraph = undefined;
+    this.partShown = undefined;
     this.diagSets.clear();
     this.fitPending = true;
     this.clearTraceState();
@@ -527,6 +545,7 @@ class App {
 
   private setGraph(g: CodeGraph, settings: ViewSettings, reason: 'initial' | 'update'): void {
     const first = !this.graph;
+    const prev = this.staticGraph;
     this.staticGraph = g;
     this.graph = this.trace ? augmentGraph(g, this.trace.tr) : g;
     this.typeIndex = undefined;
@@ -560,7 +579,97 @@ class App {
     }
     this.fitPending = this.fitPending || reason === 'initial';
     this.buildToolbar();
-    void this.refresh();
+    if (!this.onPartial(g, prev)) void this.refresh();
+  }
+
+  /**
+   * A workspace analyzed in part (CodeGraph.partial): says what is analyzed, and when a part was just analyzed,
+   * opens it with every other part folded (true: that draws the view).
+   */
+  private onPartial(g: CodeGraph, prev: CodeGraph | undefined): boolean {
+    const part = g.partial;
+    if (!part) {
+      this.partShown = undefined;
+      return false;
+    }
+    const fmt = (n: number) => n.toLocaleString();
+    // how to start, once nothing is analyzed (not again at every re-analysis while it stays so)
+    if (!part.paths.length && (!prev?.partial || prev.partial.paths.length)) this.showNotice(t('partIntro', { n: fmt(part.total), limit: fmt(part.limit) }), 15000);
+    const gone = (part.dropped ?? []).filter((p) => prev?.partial?.paths.includes(p));
+    if (gone.length) this.showNotice(t('partDropped', { limit: fmt(part.limit), paths: gone.join(', ') }), 9000);
+    const newest = part.paths[part.paths.length - 1];
+    if (newest === undefined || newest === this.partShown) return false;
+    this.partShown = newest;
+    void this.revealPart(newest);
+    return true;
+  }
+
+  /** The part of the workspace analyzed last: open, every other part folded, framed in the view. */
+  private async revealPart(p: string): Promise<void> {
+    const tree = this.tree;
+    const id = tree && nodeOfPath(tree, p);
+    if (!tree || !id) return this.refresh();
+    const chain = [id, ...ancestorsOf(tree, id)];
+    const onChain = new Set(chain);
+    const collapse = new Set<string>();
+    for (const q of this.graph?.partial?.paths ?? []) {
+      const other = q === p ? undefined : nodeOfPath(tree, q);
+      // the outermost block of the other part that is not on the way to this one
+      const top = other ? [other, ...ancestorsOf(tree, other)].reverse().find((x) => !onChain.has(x)) : undefined;
+      if (top) collapse.add(top);
+    }
+    // a level the new part reads at (unless one was chosen): its folders, or its files when they are few
+    if (!this.state.levelChosen) this.state.level = pickLevel(tree, this.blockBudget());
+    this.state.expand = chain;
+    this.state.collapse = [...collapse];
+    this.state.focus = null;
+    this.state.selected = id;
+    this.save();
+    await this.refresh(undefined, true, id);
+    // something else asked for meanwhile (a file to focus on): that one wins
+    if (this.state.selected !== id || this.state.focus) return;
+    const b = this.layout?.boxes.get(id);
+    if (b) this.vp.fit(b.x, b.y, b.w, b.h, 40, 1.1, true);
+    this.select(id);
+  }
+
+  /** Source files under a workspace path (`isUnder`). */
+  private filesUnder(p: string): number {
+    let n = 0;
+    for (const f of this.graph?.files ?? []) if (isUnder(f.path, p)) n++;
+    return n;
+  }
+
+  /**
+   * Double-click on a block with nothing read in it (a workspace analyzed in part): analyzed if it fits under the
+   * limit, else said so (false: it opens as any block, to pick a folder inside it; so it does without the extension).
+   */
+  private openPart(n: PNode): boolean {
+    const part = this.graph?.partial;
+    const p = part && n.t.partial === 'skipped' && !n.container ? pathOfNode(n.t) : undefined;
+    if (!part || p === undefined) return false;
+    if (this.settings?.host === false) {
+      // nothing to analyze with (a page outside VS Code): it opens, to show what is in it
+      this.showNotice(t('partNoHost'), 6000);
+      return false;
+    }
+    const files = this.filesUnder(p);
+    if (files > part.limit) {
+      this.showNotice(t('partTooBig', { path: p, n: files.toLocaleString(), limit: part.limit.toLocaleString() }), 8000);
+      return false;
+    }
+    this.analyzePart(p);
+    return true;
+  }
+
+  /** Ask the host to analyze a folder or file next (older parts go when they no longer fit). */
+  private analyzePart(p: string): void {
+    if (this.settings?.host === false) {
+      this.showNotice(t('partNoHost'), 6000);
+      return;
+    }
+    api.postMessage({ type: 'analyzePath', path: p });
+    this.showNotice(t('partAnalyzing', { path: p }), 8000);
   }
 
   private rebuildTree(): void {
@@ -569,6 +678,11 @@ class App {
     this.tree = buildTree(this.graph, this.state.mode, { pairSources: this.settings?.headerWrapsSource !== false });
     const out = this.tree.nodes.get(OUTSIDE);
     if (out) out.label = t('outside');
+    for (const n of this.tree.nodes.values()) {
+      if (!n.rest) continue;
+      const dirs = n.children.filter((c) => this.tree!.nodes.get(c)?.kind === 'dir').length;
+      n.label = t(dirs === n.children.length ? 'restDirs' : dirs ? 'restMixed' : 'restFiles', { n: n.children.length.toLocaleString() });
+    }
     this.fileCounts.clear();
   }
 
@@ -585,6 +699,11 @@ class App {
     const tn = n.t;
     if (tn.endpoint) return `${epRoleText(tn.endpoint)}${tn.endpoint.proto ? ' · ' + tn.endpoint.proto.toUpperCase() : ''}`;
     if (tn.outside) return t('endpointsN', { n: tn.children.length });
+    if (tn.partial && (tn.kind === 'dir' || tn.kind === 'file')) {
+      const what = t(tn.partial === 'skipped' ? 'notAnalyzed' : 'dependency');
+      if (tn.kind === 'file') return tn.partial === 'skipped' ? what : `${t('fns', { n: tn.fnCount })} · ${what}`;
+      return `${t('filesN', { n: this.fileCount(tn).toLocaleString() })} · ${what}`;
+    }
     switch (tn.kind) {
       case 'dir':
         return `${t('filesN', { n: this.fileCount(tn) })} · ${t('fns', { n: tn.fnCount })}`;
@@ -621,23 +740,33 @@ class App {
     return Math.max(16, Math.min(45, (window.innerWidth * window.innerHeight) / 30000));
   }
 
-  async refresh(anchor?: { id: string; sx: number; sy: number }, animate = true): Promise<void> {
+  /** `opened`: the block just opened (or revealed); when the picture is too big, other blocks fold first. */
+  async refresh(anchor?: { id: string; sx: number; sy: number }, animate = true, opened?: string): Promise<void> {
     if (!this.graph || !this.tree) return;
     const gen = ++this.gen;
     const s = this.state;
-    const proj = project(this.tree, this.graph, {
-      level: s.level,
-      expand: new Set(s.expand),
-      collapse: new Set(s.collapse),
-      kinds: new Set(s.kinds),
-      minConf: s.minConf,
-      focus: s.focus,
-    });
-    if (proj.leaves > 6000) {
-      // keep the current picture; a 10k-block SVG would freeze the panel
-      this.showNotice(t('tooMany', { n: proj.leaves }), 8000);
-      if (this.proj) return;
+    const o = { level: s.level, expand: new Set(s.expand), collapse: new Set(s.collapse), kinds: new Set(s.kinds), minConf: s.minConf, focus: s.focus };
+    // a picture over the limit would freeze the panel: fold what else is open, from the inside out
+    const { proj, folded } = foldToFit(this.tree, this.graph, o, opened);
+    const n = (x: number) => x.toLocaleString();
+    const tooBig = overLimit(proj);
+    if (tooBig && this.proj && this.drawn) {
+      // still too big: the picture on screen stays, as it was
+      Object.assign(s, { level: this.drawn.level, expand: [...this.drawn.expand], collapse: [...this.drawn.collapse] });
+      this.save();
+      this.updateToolbarState();
+      this.showNotice(t('tooMany', { n: n(proj.nodes.size), w: n(proj.edges.length) }), 8000);
+      return;
     }
+    if (folded.length) {
+      s.expand = [...o.expand];
+      s.collapse = [...o.collapse];
+      this.save();
+    }
+    // nothing on screen yet: drawn as it is (fast layout), said so; what was folded is said over how it is drawn
+    const said = tooBig || folded.length > 0;
+    if (tooBig) this.showNotice(t('tooMany', { n: n(proj.nodes.size), w: n(proj.edges.length) }), 8000);
+    else if (folded.length) this.showNotice(t('foldedToFit', { n: folded.length, b: n(VIEW_LIMIT.blocks), w: n(VIEW_LIMIT.wires) }), 7000);
     const busyTimer = setTimeout(() => {
       this.busy.innerHTML = `<span class="spin"></span>${esc(t('layingOut', { n: proj.leaves }))}`;
       this.busy.hidden = false;
@@ -658,6 +787,7 @@ class App {
     clearTimeout(busyTimer);
     if (gen !== this.gen) return;
     this.busy.hidden = true;
+    this.drawn = { level: s.level, expand: [...s.expand], collapse: [...s.collapse] };
     // the same picture, rearranged (open / close, level, focus): blocks slide to their new places
     const before = this.proj && this.layout && this.proj.nodes.size && animate ? { x: this.vp.x, y: this.vp.y, k: this.vp.k } : undefined;
     this.proj = proj;
@@ -682,8 +812,9 @@ class App {
     this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
     if (this.selectedEdge && proj.edges.some((e) => e.id === this.selectedEdge)) this.selectEdge(this.selectedEdge);
     else this.select(s.selected && proj.nodes.has(s.selected) ? s.selected : null, !this.details.hidden);
-    if (layout.fast && proj.leaves > 300) this.showNotice(t('fastLayout', { n: proj.leaves, w: proj.edges.length }), 7000);
-    else if (layout.fallback) this.showNotice(t('fallback'), 5000);
+    // the notice about folding (above) stays: it says more than how the picture is drawn
+    if (!said && layout.fast && proj.leaves > 300) this.showNotice(t('fastLayout', { n: proj.leaves, w: proj.edges.length }), 7000);
+    else if (!said && layout.fallback) this.showNotice(t('fallback'), 5000);
     this.updateStatus();
     this.updateToolbarState();
   }
@@ -815,8 +946,10 @@ class App {
     if (!g) return;
     const st = g.stats;
     const pct = st.callSites ? Math.round((100 * st.resolvedCalls) / st.callSites) : 100;
+    const part = g.partial;
+    const files = part ? t('statPartial', { a: part.analyzed.toLocaleString(), n: part.total.toLocaleString() }) : t('statFiles', { n: st.files });
     this.status.innerHTML =
-      `<span>${esc(t('statFiles', { n: st.files }))}</span><span>${esc(t('statFns', { n: st.functions }))}</span>` +
+      `<span>${esc(files)}</span><span>${esc(t('statFns', { n: st.functions }))}</span>` +
       `<span>${esc(t('statLinks', { n: this.proj?.edges.length ?? 0 }))}</span><span>${esc(t('statResolved', { p: pct }))}</span>` +
       `<span>${esc(t('statLayout', { ms: Math.round(this.layout?.ms ?? 0) }))}${this.layout?.fast ? ' · ' + esc(t('compact')) : ''}</span><span class="hint">${esc(t('hint'))}</span>`;
   }
@@ -1205,7 +1338,7 @@ class App {
     this.state.expand = [...expand];
     this.state.collapse = [...collapse];
     this.save();
-    void this.refresh(this.anchorOf(id));
+    void this.refresh(this.anchorOf(id), true, n.container ? undefined : id);
   }
 
   /** What the rows of a block with pins look up: callees, and the constructor an object is made with. */
@@ -1255,7 +1388,7 @@ class App {
     if (this.state.focus && !keepFocus) this.state.focus = null;
     this.state.selected = id;
     this.save();
-    await this.refresh();
+    await this.refresh(undefined, true, id);
     this.select(id);
     const b = this.layout?.boxes.get(id);
     if (b) this.vp.centerOn(b.x + b.w / 2, b.y + b.h / 2, Math.max(this.vp.k, 0.9));
@@ -1371,6 +1504,7 @@ class App {
     const id = el.getAttribute('data-id')!;
     const n = this.proj?.nodes.get(id);
     if (!n) return;
+    if (this.openPart(n)) return;
     if (n.t.children.length) this.toggle(id);
     else if (n.t.loc) this.openLoc(n.t.loc.file, n.t.loc.line);
   }
@@ -1690,6 +1824,9 @@ class App {
     for (const f of flags) html += `<span class="flag">${esc(f === 'decl' ? t('decl') : f)}</span>`;
     if (tn.fragment) html += `<span class="flag">${esc(t('fragmentNote'))}</span>`;
     html += '</div>';
+    const part = this.graph?.partial;
+    const partPath = part && tn.partial ? pathOfNode(tn) : undefined;
+    if (part && tn.partial) html += `<div class="row q">${esc(t(tn.partial === 'skipped' ? 'partSkippedNote' : 'partDepNote'))}</div>`;
     const locs: string[] = [];
     if (e?.def) locs.push(this.locLink(e.def.file, e.def.line));
     if (e?.decl && (e.decl.file !== e.def?.file || e.decl.line !== e.def?.line)) locs.push(this.locLink(e.decl.file, e.decl.line));
@@ -1717,6 +1854,12 @@ class App {
     if (tn.loc) html += `<button class="btn" data-act="open">${esc(t('openSource'))}</button>`;
     html += `<button class="btn" data-act="focus">${esc(t('focus'))}</button>`;
     if (tn.children.length) html += `<button class="btn" data-act="toggle">${esc(n.container ? t('collapse') : t('expand'))}</button>`;
+    if (part && partPath !== undefined && host) {
+      const files = this.filesUnder(partPath);
+      const fits = files <= part.limit;
+      const label = tn.kind === 'file' ? t('analyzeFile') : t('analyzeFolder', { n: files.toLocaleString() });
+      html += `<button class="btn" data-act="analyze"${fits ? '' : ` disabled title="${esc(t('partOverLimit', { limit: part.limit.toLocaleString() }))}"`}>${esc(label)}</button>`;
+    }
     if (e?.kind === 'function' && !tn.children.length) {
       const on = this.pinned.has(n.id);
       html += `<button class="btn" data-act="pins-toggle" title="${esc(t('pinsHint'))}">${esc(on ? t('pinsHide') : t('pinsShow'))}</button>`;
@@ -2035,6 +2178,10 @@ class App {
       d.querySelector<HTMLElement>('[data-act=open]')?.addEventListener('click', () => tn.loc && this.openLoc(tn.loc.file, tn.loc.line));
       d.querySelector<HTMLElement>('[data-act=focus]')?.addEventListener('click', () => this.setFocus({ id: nodeId, hops: 1 }));
       d.querySelector<HTMLElement>('[data-act=toggle]')?.addEventListener('click', () => this.toggle(nodeId));
+      d.querySelector<HTMLElement>('[data-act=analyze]')?.addEventListener('click', () => {
+        const p = pathOfNode(tn);
+        if (p !== undefined) this.analyzePart(p);
+      });
       d.querySelector<HTMLElement>('[data-act=whatif]')?.addEventListener('click', () => tn.entity && this.whatIf(tn.entity.id));
       d.querySelector<HTMLElement>('[data-act=pins-toggle]')?.addEventListener('click', () => this.togglePins(nodeId));
     }
