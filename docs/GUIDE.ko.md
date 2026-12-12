@@ -341,6 +341,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 ## 제한 사항
 
 - **회로도**: 매크로 미전개, 템플릿 미인스턴스화, 가상 함수·콜백은 선언된 대상으로 연결(실제 대상은 추적으로 확인)
+- **새 문법**: 파서가 아직 모르는 문법도 읽음: Python 3.13 타입 매개변수 기본값, C++20 모듈, C++23 명시적 객체 매개변수와 `if consteval`, C23 `_BitInt`·`auto`·`#embed`. 그 밖에 파서보다 새로운 문법은 컴파일 검사 전까지 문법 문제로 보일 수 있음
 - **실행 & 추적**
   - 읽는 빌드: makefile(기본 목표의 `make -n`), CMake, 그 밖은 `run.build` 필요
   - 프로그램 실행: stdin 미연결
@@ -350,7 +351,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - 워크스페이스 밖 빌드 컨텍스트의 이미지: 재빌드 대상 아님
 - **식별자 = 주소**: Python·C 할당기가 해제된 객체의 주소를 재사용하면 긴 경로에서 두 객체 혼동 가능
 - **추적 비용**: 워크스페이스 Python 호출마다 약 1µs, C/C++는 그보다 적은 비용, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록
-- **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
+- **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내, C/C++는 몇 ns, 최적화 없이 빌드한 C++는 조금 더), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
 - **큰 워크스페이스**: `codeGraph.maxFiles`를 넘는 폴더는 한 번에 분석하지 않음(안쪽 폴더 선택), 의존성이 다시 include·import 하는 것은 읽지 않아 그 안에서 일어나는 호출은 미추적, `codeGraph.maxFiles`를 수만 개로 올리면 리눅스 커널·LLVM 규모에서 전체 분석이 메모리 부족에 이를 수 있음, 명령줄의 `trace`·`impact`는 처음 찾은 소스 파일 5,000개까지(넘으면 경고)
 - **외부 통신**: 코드만 보고 찾은 결과(실행으로 확인하는 기능은 아직 없음), 소켓 라이브러리(Qt, POCO, ZeroMQ) 미인식, 임시 객체의 생성자 인자(`Server(port).run()`) 미추적, 함수 사이에 값으로 넘기는 Asio 엔드포인트(쓰는 곳에서 리졸브하지 않는 경우)와 여러 조각으로 만든 경로(`root + "/index.html"`)는 실행할 때 정해지는 것으로 표시
 

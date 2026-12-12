@@ -7,6 +7,7 @@ import { hashText } from './common';
 import { extractCpp } from './cpp';
 import { scanCppBoundaries } from './net-cpp';
 import { scanPyBoundaries } from './net-python';
+import { parseNewer } from './newer-syntax';
 import { extractPython } from './python';
 
 export interface Parsers {
@@ -68,7 +69,8 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
     return base;
   }
   const parser = lang === 'python' ? parsers.python : lang === 'c' ? parsers.c : parsers.cpp;
-  const tree = parser.parse(text);
+  // syntax newer than the grammar is read as the language reads it (see newer-syntax.ts)
+  const tree = parseNewer(parser, lang, text);
   if (!tree) {
     base.error = 'parse failed';
     return base;

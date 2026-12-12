@@ -20,7 +20,7 @@
 | file | role |
 | --- | --- |
 | `pool.ts`, `parseWorker.ts` | file parsing on worker threads |
-| `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses |
+| `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
 | `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler |
 | `outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
@@ -77,6 +77,10 @@
 ## 1. Extraction (per file)
 
 - `extract/*`: walk of a tree-sitter syntax tree, recording **what is written**, no resolution
+- Syntax newer than a grammar (`extract/newer-syntax.ts`): read as the language reads it instead of as errors
+  - Python 3.13 type parameter defaults (PEP 696); C++20 modules (`export`, `module`, `import`), C++23 explicit object parameters and `if consteval`; C23 `_BitInt(N)`, `auto`, `#embed` (C++26 too)
+  - Where the parse fails, an entry for the syntax rewrites it in place into code of the same structure the grammar reads, of the same length (spaces for what is left out: a default, a module declaration, `export`), every line and column kept; the file parsed again, the new tree kept when it has fewer errors
+  - Code a grammar reads is never touched: an entry stops applying once its grammar learns the syntax (each says where the grammar's own support stands); a real error beside it still reported
 - `RawEntity`
   - Namespaces: implicit in `scope`
   - Classes: with bases and field types
@@ -477,13 +481,14 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - C/C++: argument probes (`cgt_arg_*`) counted as probe time; CPU time sampled every 5 ms per thread (`pthread_getcpuclockid`, Linux) and given to the function on top of its shadow stack, skipped while the thread is inside a probe
 - Python: CPU time per call (`time.thread_time_ns`, read right after the wall clock on both sides → matching spans)
 - Calls still open at the end (a stopped server, a blocked thread; C: also a thread ending in one): closed at the end time
-- Calibration, once, after the run's end time is taken
-  - An empty function in a loop, with probes and without: its calls' own time = what probes add inside a callee, the loop's own time less the plain loop's = what they add in all
-  - Python: also with events written (to a scratch list): encoding events cools caches; the calibration's calls do the same work on tables of their own
-  - Best of several rounds; its own probes and CPU time left out of the run
+- Calibration, once, after the run's end time is taken (the same in both runtimes)
+  - A function that takes an argument and returns it, as most do, probed as the program's functions are (argument and return value probes included), in a loop with probes and without: its calls' own time = what tracing adds inside a callee, the loop's own time less the plain loop's = what it adds in all
+  - Twice: the calls' events not written, then written (Python: to a scratch list; C/C++: to the thread's buffer, dropped after), as the program's first calls are: encoding and writing events cools caches and records the values; the calibration's calls do the same work on tables of their own
+  - The two take turns, the first turn only warms up; best of the others; its own probes and CPU time left out of the run
+  - C/C++: the calibration's function is compiled with the runtime (`-O2`), the program's own functions as their build says (`-O0` without a compilation database): at `-O0` the C++ wrappers of the probes (`cgt::scope`, `cgt::arg`, `cgt::ret`) are calls of their own, a few ns per call left in
 
 **Taken out in the viewer** (`readProfile` in `trace.ts`)
-- A function loses `in` per call and `all − in` per call it made; a total loses `in` and then `all` per traced call inside; Python's written calls with their own pair
+- A function loses `in` per call and `all − in` per call it made; a total loses `in` and then `all` per traced call inside; written calls (`written` per function and per caller → callee) with their own pair
 - A call shorter than the calibration's: the machine ran slower while calibrating → the calibration scaled down (to half at most)
 - CPU time loses as much as self time, never more than self time
 - Per thread: its probes' time plus the calibrated cost of its calls → the run's length without the tracer (its longest thread)
@@ -528,7 +533,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 ## 10. Adding a language
 
 1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
-2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports
+2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports; syntax of the language newer than its grammar: an entry in `extract/newer-syntax.ts`, cases in `test/newer-syntax.test.ts`
 3. The language's scoping and import rules in `link.ts` (or reuse of the C++ or Python path)
 4. `extract/net-<lang>.ts`: the language's socket, HTTP, server and file APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), its handle types (`HandleType`), cases in `test/outside.test.ts`
 5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`

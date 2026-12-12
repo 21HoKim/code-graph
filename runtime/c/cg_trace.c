@@ -20,9 +20,10 @@
  * Every call is also timed (the time this tracer spends in its own probes taken out), and every 5 ms
  * each thread's CPU time since the last reading is given to the function it is in (Linux): the "prof"
  * record at the end says, per function, its own and total time, its longest call and its CPU time, and
- * per caller → callee the calls and their time — what the heat view shows. What a probe costs outside the
- * part it can time of itself is measured once at the end (an empty function called in a loop, with and
- * without probes) and written along, for the viewer to take out of every call.
+ * per caller → callee the calls and their time — what the heat view shows. What a traced call costs outside
+ * the part the probes can time of themselves is measured once at the end (a function taking an argument and
+ * returning it, called in a loop with and without probes, its events not written, then written) and written
+ * along, for the viewer to take out of every call.
  *
  * Every thread buffers its own events and appends them to the file under one
  * mutex. A per-thread shadow stack (fids of the active calls) lets a crash be
@@ -102,17 +103,21 @@ static long long g_dropped;
 static uint64_t g_t0;
 static cgt_ts *g_threads[CGT_MAX_THREADS];
 static int g_nthreads;
-static unsigned long long g_calls[CGT_NFN];
+/* per function, and for the calibration's two (CGT_NFN, CGT_NFN + 1: the same work on entries of their own) */
+#define CGT_NALL (CGT_NFN + 2)
+static unsigned long long g_calls[CGT_NALL];
 /* profile per function: own time (callees excluded); total time, number and traced calls inside of its
    outermost calls (a recursion counts once); its longest call and the traced calls inside it; CPU time; its
    shortest call + 1 (0: none yet) */
-static unsigned long long g_self[CGT_NFN], g_tot[CGT_NFN], g_outer[CGT_NFN], g_oin[CGT_NFN];
-static unsigned long long g_tmax[CGT_NFN], g_maxin[CGT_NFN], g_cpu[CGT_NFN], g_tmin[CGT_NFN];
+static unsigned long long g_self[CGT_NALL], g_tot[CGT_NALL], g_outer[CGT_NALL], g_oin[CGT_NALL];
+static unsigned long long g_tmax[CGT_NALL], g_maxin[CGT_NALL], g_cpu[CGT_NALL], g_tmin[CGT_NALL];
 static int g_cpu_sampling;
-/* calibration: own time of its empty function's calls and of the loop calling it (fids CGT_NFN, CGT_NFN + 1);
-   the result, ns per call: what a probe pair adds inside the callee and in all */
+/* calls whose call line was written, per function and per caller → callee: they cost more (cgt_calibrate) */
+static unsigned long long g_written[CGT_NALL];
+/* calibration: own time of its function's calls and of the loop calling it (fids CGT_NFN, CGT_NFN + 1);
+   the result, ns per call: what tracing adds inside the callee and in all, for calls not written, then written */
 static uint64_t g_cal_own[2];
-static double g_cal_in, g_cal_all;
+static double g_cal[4];
 static int g_cal_ok;
 static uint64_t g_ended; /* when the run ended: calibrating afterwards is not part of it (0: now) */
 static char g_exc[256];
@@ -123,6 +128,7 @@ static uint64_t g_ekey[CGT_EDGES];
 static unsigned long long g_ecnt[CGT_EDGES];
 static unsigned long long g_etime[CGT_EDGES];
 static unsigned long long g_ein[CGT_EDGES];
+static unsigned long long g_ewritten[CGT_EDGES];
 static __thread cgt_ts *t_ts;
 static __thread int t_busy;
 /* set by the trampoline before a new thread runs: the id of the thread that started it and the function
@@ -520,10 +526,10 @@ void cgt_enter(unsigned fid, const void *self) {
   uint64_t a = cgt_now();
   t_busy = 1;
   ts->busy = 1;
-  int mine = fid < CGT_NFN; /* not one of the calibration's: counted, written */
-  if (mine) __atomic_add_fetch(&g_calls[fid], 1, __ATOMIC_RELAXED);
+  int mine = fid < CGT_NFN; /* not one of the calibration's (which do the same work, on entries of their own) */
+  __atomic_add_fetch(&g_calls[fid], 1, __ATOMIC_RELAXED);
   int d = ts->depth;
-  int slot = mine ? cgt_edge(d > 0 && d <= CGT_DEPTH ? ts->stack[d - 1] : 0xFFFFFFFFu, fid) : -1;
+  int slot = cgt_edge(d > 0 && d <= CGT_DEPTH ? ts->stack[d - 1] : 0xFFFFFFFFu, fid);
   if (d < CGT_DEPTH) {
     ts->stack[d] = fid;
     ts->kids[d] = 0;
@@ -532,15 +538,19 @@ void cgt_enter(unsigned fid, const void *self) {
     ts->eslot[d] = slot;
   }
   ts->depth++;
-  if (mine) {
+  /* written: the program's calls while events are taken; the calibration's while it times written calls (its
+     events dropped afterwards, never counted) */
+  if (mine || ts->cal == 2) {
     cgt_close(ts);
-    int logged = cgt_take_event();
+    int logged = mine ? cgt_take_event() : 1;
     if (logged) {
       if (self)
         cgt_putf(ts, "[\"c\",%llu,%d,%u,\"%p\",[", (unsigned long long)a, ts->id, fid, self);
       else
         cgt_putf(ts, "[\"c\",%llu,%d,%u,null,[", (unsigned long long)a, ts->id, fid);
       ts->open = 1;
+      __atomic_add_fetch(&g_written[fid], 1, __ATOMIC_RELAXED);
+      if (slot >= 0) __atomic_add_fetch(&g_ewritten[slot], 1, __ATOMIC_RELAXED);
     }
     if (d < CGT_DEPTH) ts->logged[d] = (unsigned char)logged;
   } else if (d < CGT_DEPTH)
@@ -565,7 +575,7 @@ static uint64_t cgt_account(cgt_ts *ts, int d, uint64_t end) {
   uint64_t span = end > ts->t0[d] ? end - ts->t0[d] : 0;
   uint64_t own = span > ts->ov[d] ? span - ts->ov[d] : 0;
   uint64_t in = ts->inner[d];
-  if (fid < CGT_NFN) {
+  if (fid < CGT_NALL) {
     __atomic_add_fetch(&g_self[fid], own > ts->kids[d] ? own - ts->kids[d] : 0, __ATOMIC_RELAXED);
     if (!cgt_on_stack(ts, d, fid)) {
       __atomic_add_fetch(&g_tot[fid], own, __ATOMIC_RELAXED);
@@ -586,8 +596,8 @@ static uint64_t cgt_account(cgt_ts *ts, int d, uint64_t end) {
       __atomic_add_fetch(&g_etime[ts->eslot[d]], own, __ATOMIC_RELAXED);
       __atomic_add_fetch(&g_ein[ts->eslot[d]], in, __ATOMIC_RELAXED);
     }
-  } else if (fid - CGT_NFN < 2)
-    g_cal_own[fid - CGT_NFN] += own;
+    if (fid >= CGT_NFN) g_cal_own[fid - CGT_NFN] += own;
+  }
   return own;
 }
 
@@ -615,10 +625,10 @@ void cgt_leave(unsigned fid) {
   ts->busy = 1;
   if (ts->depth > 0) ts->depth--;
   int d = ts->depth;
-  if (fid < CGT_NFN) {
+  if (fid < CGT_NFN || ts->cal == 2) {
     cgt_close(ts);
     int rv = d < CGT_DEPTH && ts->rv_d[d & 3] == d + 1;
-    if (cgt_take_event()) {
+    if (fid >= CGT_NFN || cgt_take_event()) {
       if (rv)
         cgt_putf(ts, "[\"r\",%llu,%d,%u,%s]\n", (unsigned long long)a, ts->id, fid, ts->rv[d & 3]);
       else
@@ -878,6 +888,7 @@ static void *cgt_live_loop(void *arg) {
       uint64_t k = __atomic_load_n(&g_ekey[i], __ATOMIC_RELAXED);
       if (!k) continue;
       long long caller = (long long)(k >> 32) - 1, callee = (long long)(k & 0xFFFFFFFFu) - 1;
+      if (callee >= CGT_NFN) continue; /* the calibration's */
       fprintf(g_out, "%s[%lld,%lld,%llu]", first ? "" : ",", caller < 0xFFFFFFFFll ? caller : -1, callee, __atomic_load_n(&g_ecnt[i], __ATOMIC_RELAXED));
       first = 0;
     }
@@ -935,17 +946,46 @@ static void *cgt_cpu_loop(void *arg) {
 }
 
 /*
- * Calibration, once at the end: what a probe pair costs beyond the part it times of itself (the call into the
- * runtime, reading the clock). An empty function is called in a loop with probes and without: the probed
- * function's own time is what probes add inside a callee, the loop's own time less the plain loop's is what
- * they add in all. Best of a few rounds; the viewer takes it out of every call.
+ * Calibration, once at the end: what a traced call costs beyond the part the probes time of themselves (calling
+ * them, reading the clock, caches cooled by writing events). A function that takes an argument and returns it, as
+ * most do, probed as the instrumenter probes one, is called in a loop with probes and without: the probed
+ * function's own time is what tracing adds inside a callee, the loop's own time less the plain loop's is what it
+ * adds in all. Twice: the calls' events not written, then written (to the thread's buffer, dropped after), as the
+ * program's first calls are. The two take turns, the first turn only warms up; best of the others. The viewer
+ * takes it out of every call, per call written or not. The Python tracer calibrates the same way.
  */
 #define CGT_CAL_N 20000
-static void __attribute__((noinline)) cgt_cal_plain(void) { __asm__ __volatile__("" ::: "memory"); }
-static void __attribute__((noinline)) cgt_cal_probed(void) {
-  cgt_enter(CGT_NFN, 0);
+static volatile long long cgt_cal_sink;
+static long long __attribute__((noinline)) cgt_cal_plain(long long x) {
   __asm__ __volatile__("" ::: "memory");
+  return x;
+}
+static long long __attribute__((noinline)) cgt_cal_probed(long long x) {
+  cgt_enter(CGT_NFN, 0);
+#ifdef CGT_LANG_CPP
+  /* C++: cgt::arg and cgt::ret ask first whether the call's values are recorded */
+  if (cgt_values()) cgt_arg_i("x", x);
+#else
+  cgt_arg_i("x", x);
+#endif
+  __asm__ __volatile__("" ::: "memory");
+#ifdef CGT_LANG_CPP
+  if (cgt_rets()) cgt_ret_i(x);
+#else
+  cgt_ret_i(x);
+#endif
   cgt_leave(CGT_NFN);
+  return x;
+}
+
+/* CGT_CAL_N calls, probed or not; what written calls leave in the buffer is dropped before it would fill */
+static void cgt_cal_loop(cgt_ts *ts, int probed) {
+  long long sum = 0;
+  for (int i = 0; i < CGT_CAL_N; i++) {
+    sum += probed ? cgt_cal_probed(i) : cgt_cal_plain(i);
+    if ((i & 127) == 127) ts->len = 0;
+  }
+  cgt_cal_sink = sum;
 }
 
 static void cgt_calibrate(void) {
@@ -959,35 +999,54 @@ static void cgt_calibrate(void) {
     keep[1] = ts->ov[d - 1];
     keep[2] = ts->inner[d - 1];
   }
-  uint64_t plain = ~0ull, in = ~0ull, all = ~0ull, tov = ts->tov;
-  ts->cal = 1;
-  for (int r = 0; r < 5; r++) {
-    uint64_t a = cgt_now();
-    for (int i = 0; i < CGT_CAL_N; i++) cgt_cal_plain();
-    uint64_t p = cgt_now() - a;
-    g_cal_own[0] = g_cal_own[1] = 0;
-    cgt_enter(CGT_NFN + 1, 0);
-    for (int i = 0; i < CGT_CAL_N; i++) cgt_cal_probed();
-    cgt_leave(CGT_NFN + 1);
-    if (p < plain) plain = p;
-    if (g_cal_own[0] < in) in = g_cal_own[0];
-    if (g_cal_own[1] < all) all = g_cal_own[1];
-  }
+  /* nor the values returns are about to write (the calibration's calls use the same slots) */
+  int rv_d[4];
+  char rv[4][CGT_RV];
+  memcpy(rv_d, ts->rv_d, sizeof rv_d);
+  memcpy(rv, ts->rv, sizeof rv);
+  /* what the thread has written so far goes out first: the calibration's events are dropped from the buffer */
+  cgt_close(ts);
+  cgt_flush(ts);
+  uint64_t plain = ~0ull, tov = ts->tov;
+  uint64_t best[2][2] = {{~0ull, ~0ull}, {~0ull, ~0ull}}; /* [written][inside the callee, in all] */
+  for (int r = 0; r < 6; r++)
+    for (int w = 0; w < 2; w++) {
+      ts->cal = 1 + w;
+      uint64_t a = cgt_now();
+      cgt_cal_loop(ts, 0);
+      uint64_t p = cgt_now() - a;
+      g_cal_own[0] = g_cal_own[1] = 0;
+      cgt_enter(CGT_NFN + 1, 0);
+      cgt_cal_loop(ts, 1);
+      cgt_leave(CGT_NFN + 1);
+      ts->open = 0;
+      ts->len = 0;
+      if (!r) continue; /* the first turn warms up */
+      if (p < plain) plain = p;
+      if (g_cal_own[0] < best[w][0]) best[w][0] = g_cal_own[0];
+      if (g_cal_own[1] < best[w][1]) best[w][1] = g_cal_own[1];
+    }
   if (d > 0) {
     ts->kids[d - 1] = keep[0];
     ts->ov[d - 1] = keep[1];
     ts->inner[d - 1] = keep[2];
   }
+  memcpy(ts->rv_d, rv_d, sizeof rv_d);
+  memcpy(ts->rv, rv, sizeof rv);
   ts->tov = tov; /* the calibration's probes are not the program's tracing */
   if (ts->cpu_ok) { /* the calibration's CPU time goes to nobody */
     ts->cpu_last = cgt_thread_cpu(ts);
     ts->tov_last = ts->tov;
   }
   ts->cal = 0;
-  if (!all || all == ~0ull) return; /* the probes did not run (another thread is ending the trace) */
-  g_cal_all = all > plain ? (double)(all - plain) / CGT_CAL_N : 0;
-  g_cal_in = (double)in / CGT_CAL_N;
-  if (g_cal_in > g_cal_all) g_cal_in = g_cal_all;
+  for (int w = 0; w < 2; w++)
+    if (!best[w][1] || best[w][1] == ~0ull) return; /* the probes did not run (another thread is ending the trace) */
+  for (int w = 0; w < 2; w++) {
+    double all = best[w][1] > plain ? (double)(best[w][1] - plain) / CGT_CAL_N : 0;
+    double in = (double)best[w][0] / CGT_CAL_N;
+    g_cal[2 * w] = in < all ? in : all;
+    g_cal[2 * w + 1] = all;
+  }
   g_cal_ok = 1;
 }
 
@@ -1023,9 +1082,9 @@ static void cgt_finish_impl(int lock) {
     int one = 1;
     for (unsigned i = 0; i < CGT_NFN; i++) {
       if (!g_calls[i]) continue;
-      /* the same columns as the Python tracer's; it alone tells calls whose events were written apart (0 here) */
-      fprintf(g_out, "%s[%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,0,%lld]", one ? "" : ",", i, g_calls[i], g_self[i], g_tot[i],
-              g_outer[i], g_oin[i], g_tmax[i], g_maxin[i], g_cpu[i], (long long)g_tmin[i] - 1);
+      /* the same columns as the Python tracer's */
+      fprintf(g_out, "%s[%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%lld]", one ? "" : ",", i, g_calls[i], g_self[i], g_tot[i],
+              g_outer[i], g_oin[i], g_tmax[i], g_maxin[i], g_cpu[i], g_written[i], (long long)g_tmin[i] - 1);
       one = 0;
     }
     fputs("],\"edges\":[", g_out);
@@ -1034,7 +1093,8 @@ static void cgt_finish_impl(int lock) {
       uint64_t k = g_ekey[i];
       if (!k) continue;
       long long caller = (long long)(k >> 32) - 1, callee = (long long)(k & 0xFFFFFFFFu) - 1;
-      fprintf(g_out, "%s[%lld,%lld,%llu,%llu,%llu]", one ? "" : ",", caller, callee, g_ecnt[i], g_etime[i], g_ein[i]);
+      if (callee >= CGT_NFN) continue; /* the calibration's */
+      fprintf(g_out, "%s[%lld,%lld,%llu,%llu,%llu,%llu]", one ? "" : ",", caller, callee, g_ecnt[i], g_etime[i], g_ein[i], g_ewritten[i]);
       one = 0;
     }
     fputs("],\"threads\":[", g_out);
@@ -1046,7 +1106,7 @@ static void cgt_finish_impl(int lock) {
       one = 0;
     }
     fprintf(g_out, "],\"cpu\":%s,\"every\":5000000", g_cpu_sampling ? "true" : "false");
-    if (g_cal_ok) fprintf(g_out, ",\"cal\":[%.1f,%.1f]", g_cal_in, g_cal_all);
+    if (g_cal_ok) fprintf(g_out, ",\"cal\":[%.1f,%.1f,%.1f,%.1f]", g_cal[0], g_cal[1], g_cal[2], g_cal[3]);
     fputs("}\n", g_out);
     fputs("{\"k\":\"agg\",\"calls\":[", g_out);
     int first = 1;
