@@ -5,6 +5,7 @@ import { peekLines, type Peek } from '../core/peek';
 import { returnStatements, statementAt } from '../core/snippets';
 import { processTrace } from '../core/trace';
 import { liveForProc, type LiveUpdate } from '../core/live';
+import { normalizePath } from '../core/partial';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
 import { currentTheme } from './theme';
@@ -102,6 +103,8 @@ export class CircuitPanel implements vscode.Disposable {
   private ready = false;
   private queue: HostMessage[] = [];
   private pendingFocus?: string;
+  /** A folder to show once the first graph is there (picked in the explorer while the view opened). */
+  private pendingReveal?: string;
   private saved = new Set<string>();
   /** Change impact on: the git version it compares with (recomputed after every analysis). */
   private changeBase?: { base: string; mergeBase: boolean };
@@ -370,6 +373,50 @@ export class CircuitPanel implements vscode.Disposable {
     else this.pendingFocus = rel;
   }
 
+  /** Focus on a file; in a workspace analyzed in part, the file (with its folder) is analyzed first when it is not. */
+  async showFile(rel: string): Promise<void> {
+    this.service.wantFile(rel);
+    const g = this.service.graph;
+    if (!g?.partial || !g.files.find((f) => f.path === rel)?.partial) {
+      this.focusFile(rel);
+      return;
+    }
+    this.pendingFocus = rel;
+    await this.refresh('update');
+  }
+
+  /**
+   * Analyze a folder or file next, in a workspace analyzed in part (double-clicked in the view, or picked in the
+   * explorer); the view then opens it with the other parts folded. In a workspace analyzed whole it is only shown.
+   * `explorer`: asked from outside the view, so a refusal is said in a message box too.
+   */
+  async analyzePath(path: string, explorer = false): Promise<void> {
+    const rel = normalizePath(path);
+    if (!this.service.graph) {
+      // the view is opening: its first analysis takes the path in
+      this.service.addAnalyzedPath(rel);
+      this.pendingReveal = rel;
+      return;
+    }
+    if (!this.service.partial) {
+      this.post({ type: 'revealPath', path: rel });
+      return;
+    }
+    const files = this.service.filesUnder(rel);
+    const max = this.service.maxFiles;
+    const refuse = (message: string) => {
+      this.post({ type: 'error', message });
+      if (explorer) void vscode.window.showWarningMessage(message);
+    };
+    if (!files) return refuse(vscode.l10n.t('CodeGraph: no C, C++ or Python source files in {0}', rel || '.'));
+    if (files > max) {
+      this.post({ type: 'revealPath', path: rel });
+      return refuse(vscode.l10n.t('CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.', rel || '.', files, max));
+    }
+    this.service.addAnalyzedPath(rel);
+    await this.refresh('update');
+  }
+
   async refresh(reason: 'initial' | 'update', invalidate = false): Promise<void> {
     if (invalidate) this.service.invalidate();
     try {
@@ -389,6 +436,9 @@ export class CircuitPanel implements vscode.Disposable {
         this.post({ type: 'focusFile', file: this.pendingFocus });
         this.pendingFocus = undefined;
       }
+      // analyzed in part, the view opens the newest part itself
+      if (this.pendingReveal !== undefined && !g.partial) this.post({ type: 'revealPath', path: this.pendingReveal });
+      this.pendingReveal = undefined;
       this.afterGraph(reason);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
@@ -484,6 +534,9 @@ export class CircuitPanel implements vscode.Disposable {
       }
       case 'reanalyze':
         await this.refresh('update', true);
+        break;
+      case 'analyzePath':
+        await this.analyzePath(m.path);
         break;
       case 'exportGraph':
         await vscode.commands.executeCommand('codeGraph.exportGraph');

@@ -102,6 +102,12 @@
         "icon": "$(circuit-board)"
       },
       {
+        "command": "codeGraph.analyzeFolder",
+        "title": "%cmd.analyzeFolder%",
+        "category": "CodeGraph",
+        "icon": "$(circuit-board)"
+      },
+      {
         "command": "codeGraph.reanalyze",
         "title": "%cmd.reanalyze%",
         "category": "CodeGraph",
@@ -247,6 +253,11 @@
         {
           "command": "codeGraph.showFile",
           "when": "resourceExtname =~ /^\\.(c|h|cc|cpp|cxx|hpp|hh|hxx|py)$/",
+          "group": "navigation@90"
+        },
+        {
+          "command": "codeGraph.analyzeFolder",
+          "when": "explorerResourceIsFolder",
           "group": "navigation@90"
         }
       ],

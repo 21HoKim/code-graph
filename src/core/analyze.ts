@@ -238,7 +238,7 @@ function fresh(c: CacheEntry | undefined, e: FileEntry): boolean {
 }
 
 /** The files with their modification time and size; files that vanished are left out. */
-async function statAll(files: readonly FileRef[]): Promise<FileEntry[]> {
+export async function statAll(files: readonly FileRef[]): Promise<FileEntry[]> {
   const out = await Promise.all(
     files.map(async (f) => {
       try {
