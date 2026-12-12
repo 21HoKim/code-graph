@@ -341,6 +341,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 ## Limitations
 
 - **Static view**: no macro expansion, no template instantiation; virtual dispatch and callbacks resolved to the declared target (real ones in a trace)
+- **Newer syntax**: read even where the parsers do not know it yet: Python 3.13 type parameter defaults, C++20 modules, C++23 explicit object parameters and `if consteval`, C23 `_BitInt`, `auto` and `#embed`; other syntax newer than the parsers may show as a syntax problem until the compile check runs
 - **Run & Trace**
   - Builds read: makefiles (the default goal's `make -n`), CMake; others through `run.build`
   - Programs run without stdin
@@ -350,7 +351,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Image built from a context outside the workspace: not rebuilt
 - **Identities = addresses**: an address reused by Python or the C allocator after a free may mix two lifetimes in a long trail
 - **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts and times only
-- **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
+- **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call; C/C++: a few ns, a few more for C++ built without optimization); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
 - **Large workspaces**: a folder over `codeGraph.maxFiles` not analyzed at once (a folder inside it picked instead); what a dependency includes or imports in turn not read, so calls made inside it not followed; `codeGraph.maxFiles` raised to tens of thousands: a whole analysis that can run out of memory on code the size of the Linux kernel or LLVM; `trace` and `impact` on the command line: the first 5,000 source files, with a warning beyond
 - **Outside**: from the code only, not yet confirmed by a run; socket libraries (Qt, POCO, ZeroMQ) not recognised yet; a temporary object's constructor arguments (`Server(port).run()`) not followed; an Asio endpoint passed as a value between functions (rather than resolved where it is used) shown as decided at run time; a path built from parts (`root + "/index.html"`) shown as decided at run time
 
