@@ -12,6 +12,7 @@ import * as path from 'path';
 import type { AnalysisSession } from './analyze';
 import type { ChangeSet, ChangedEntity, ChangedFile } from './impact';
 import { SOURCE_EXTENSIONS, type CodeGraph, type Entity, type FileFacts, type Lang } from './model';
+import { isUnder } from './partial';
 import type { ParsePool } from './pool';
 
 export interface ChangesInput {
@@ -46,9 +47,12 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
 
   const pre = o.prefix ?? '';
   const files = (await changedFiles(git, sha)).map((f) => ({ ...f, path: pre + f.path, ...(f.from ? { from: pre + f.from } : {}) }));
-  const inWorkspace = new Set(o.graph.files.map((f) => f.path));
+  // part of the workspace analyzed (core/partial.ts): the files known by their path alone are not compared
+  const inWorkspace = new Set(o.graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path));
+  const part = o.graph.partial;
+  const wasRead = (p: string) => !part || part.paths.some((q) => isUnder(p, q));
   const source = (p: string) => !!SOURCE_EXTENSIONS[path.extname(p).toLowerCase()];
-  const relevant = files.filter((f) => source(f.path) && (f.status === 'deleted' || inWorkspace.has(f.path)));
+  const relevant = files.filter((f) => source(f.path) && (f.status === 'deleted' ? wasRead(f.path) : inWorkspace.has(f.path)));
   const local = (rel: string) => rel.slice(pre.length);
 
   // the base version of every changed file it had, parsed as if it were in the workspace today

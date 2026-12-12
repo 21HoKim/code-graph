@@ -43,6 +43,33 @@ export interface FileInfo {
   lines: number;
   /** Python: names the file's imports bind to workspace classes and modules (`Config`, `AC`, `x`) → entity id. */
   names?: Record<string, string>;
+  /**
+   * Set when the workspace was analyzed in part (`CodeGraph.partial`) and this file is outside the folders analyzed:
+   * how it was read.
+   */
+  partial?: FileReading;
+}
+
+/** `dependency`: parsed because an analyzed file includes or imports it · `skipped`: only its path is known. */
+export type FileReading = 'dependency' | 'skipped';
+
+/**
+ * A workspace with more source files than are analyzed at once: what was analyzed (see core/partial.ts). The folders
+ * in `paths` are analyzed in full, with the files they include or import; every other file is known by its path.
+ */
+export interface PartialInfo {
+  /** Source files in the workspace. */
+  total: number;
+  /** Files analyzed at once (`codeGraph.maxFiles`, CLI `--max-files`). */
+  limit: number;
+  /** Folders (or files) analyzed, workspace-relative, the one added last at the end. */
+  paths: string[];
+  /** Files under `paths`. */
+  analyzed: number;
+  /** Files outside `paths` parsed because analyzed files include or import them. */
+  dependencies: number;
+  /** Paths asked for but left out: the oldest ones, when the newer ones fill the limit, and any with more files than it. */
+  dropped?: string[];
 }
 
 export interface Entity {
@@ -128,6 +155,8 @@ export interface CodeGraph {
   /** Result of a real compile check, when the producer ran one (CLI `--verify`, exported graphs). */
   compile?: { diagnostics: Diagnostic[]; info: VerifyInfo };
   warnings?: string[];
+  /** Set when only part of the workspace was analyzed (more source files than the limit). */
+  partial?: PartialInfo;
 }
 
 export type NetProto = 'tcp' | 'udp' | 'unix' | 'http' | 'https' | 'ws' | 'wss';

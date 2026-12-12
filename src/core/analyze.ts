@@ -5,8 +5,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { languageOf } from './extract';
-import { link } from './link';
-import type { CodeGraph, FileFacts } from './model';
+import { fileDependencies, link, type LinkOptions } from './link';
+import type { CodeGraph, FileFacts, FileReading, PartialInfo } from './model';
+import { dependenciesOf, planPartial } from './partial';
 import type { ParsePool, Progress } from './pool';
 
 export const DEFAULT_EXCLUDE_DIRS = [
@@ -15,16 +16,28 @@ export const DEFAULT_EXCLUDE_DIRS = [
   'site-packages',
 ];
 
-export interface FileEntry {
+/** A source file of the workspace: where it is on disk, and its path in the graph. */
+export interface FileRef {
   abs: string;
   rel: string;
+}
+
+export interface FileEntry extends FileRef {
   mtimeMs: number;
   size: number;
+}
+
+/** What is known of a file that is not analyzed: its path, and its language by the extension. */
+export function pathOnlyFacts(rel: string): FileFacts {
+  return { path: rel, lang: languageOf(rel) ?? 'cpp', lines: 0, hash: '', entities: [], calls: [], includes: [], imports: [], usingNamespaces: [], parseMs: 0 };
 }
 
 export function toPosix(p: string): string {
   return p.split(path.sep).join('/');
 }
+
+/** Most source files a workspace listing goes to (a partial analysis lists every file and analyzes some). */
+export const LIST_LIMIT = 500_000;
 
 /** Recursively list supported source files under `root`. */
 export function walk(root: string, opts: { excludeDirs?: string[]; maxFiles?: number } = {}): { files: FileEntry[]; truncated: boolean } {
@@ -106,6 +119,8 @@ interface CacheEntry {
 /** Keeps per-file facts between runs so that saving one file re-parses one file. */
 export class AnalysisSession {
   private cache = new Map<string, CacheEntry>();
+  /** Set while only part of the workspace is analyzed: the files known by their path, and how each was read. */
+  private partial?: { pathOnly: FileFacts[]; files: Map<string, FileReading>; info: PartialInfo };
   includePaths: string[];
 
   constructor(
@@ -116,20 +131,80 @@ export class AnalysisSession {
     this.includePaths = includePaths ?? includeDirsFromCompileCommands(root);
   }
 
+  /** Analyze every file of `entries`. */
   async analyze(entries: FileEntry[], onProgress?: Progress): Promise<CodeGraph> {
-    const live = new Set(entries.map((e) => e.rel));
-    for (const k of [...this.cache.keys()]) if (!live.has(k)) this.cache.delete(k);
-    const todo = entries.filter((e) => {
-      const c = this.cache.get(e.rel);
-      return !c || c.mtimeMs !== e.mtimeMs || c.size !== e.size;
-    });
-    const parsed = await this.pool.parse(todo, onProgress);
-    parsed.forEach((facts, i) => this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts }));
+    this.partial = undefined;
+    this.keepOnly(new Set(entries.map((e) => e.rel)));
+    await this.parse(entries, onProgress);
     return this.link();
   }
 
+  /**
+   * Analyze part of the workspace (see core/partial.ts): the files of `all` under `paths` (the most recent last), as
+   * many paths as fit under `limit` files, and the files those include or import, up to `limit` more. The other
+   * files are in the graph by their path only. `all` needs no modification times: only the files parsed are stat'ed.
+   */
+  async analyzePartial(all: readonly FileRef[], paths: readonly string[], limit: number, onProgress?: Progress): Promise<CodeGraph> {
+    const plan = planPartial(all, paths, limit);
+    const analyzed = new Set(plan.files.map((f) => f.rel));
+    // one progress bar over both rounds of parsing
+    let before = 0;
+    const progress: Progress = (done, total) => onProgress?.(before + done, before + total);
+    before = await this.parse(await statAll(plan.files), progress);
+    // what the analyzed files include or import, resolved over the whole workspace (the other files by their path)
+    const others = all.filter((f) => !analyzed.has(f.rel));
+    const pathOnly = new Map(others.map((f) => [f.rel, pathOnlyFacts(f.rel)]));
+    const read = plan.files.flatMap((f) => this.cache.get(f.rel)?.facts ?? []);
+    const opts = { root: path.basename(this.root), includePaths: this.includePaths };
+    const wanted = new Set(dependenciesOf(fileDependencies([...read, ...pathOnly.values()], opts), analyzed, limit));
+    await this.parse(await statAll(others.filter((f) => wanted.has(f.rel))), progress);
+    const deps = new Set([...wanted].filter((rel) => this.cache.has(rel)));
+    this.keepOnly(new Set([...analyzed, ...deps]));
+    const files = new Map<string, FileReading>();
+    for (const f of others) {
+      files.set(f.rel, deps.has(f.rel) ? 'dependency' : 'skipped');
+      if (deps.has(f.rel)) pathOnly.delete(f.rel);
+    }
+    this.partial = {
+      pathOnly: [...pathOnly.values()],
+      files,
+      info: {
+        total: all.length,
+        limit,
+        paths: plan.paths,
+        analyzed: analyzed.size,
+        dependencies: deps.size,
+        ...(plan.dropped.length ? { dropped: plan.dropped } : {}),
+      },
+    };
+    return this.link();
+  }
+
+  /** What was analyzed when only part of the workspace is (undefined: all of it). */
+  get partialInfo(): PartialInfo | undefined {
+    return this.partial?.info;
+  }
+
   link(): CodeGraph {
-    return link(this.facts(), { root: path.basename(this.root), includePaths: this.includePaths });
+    return link([...this.facts(), ...(this.partial?.pathOnly ?? [])], this.linkOptions());
+  }
+
+  private linkOptions(): LinkOptions {
+    const p = this.partial;
+    return { root: path.basename(this.root), includePaths: this.includePaths, ...(p ? { partial: { files: p.files, info: p.info } } : {}) };
+  }
+
+  /** Parse the entries whose cached facts are missing or older than the file; returns how many it parsed. */
+  private async parse(entries: FileEntry[], onProgress?: Progress): Promise<number> {
+    const todo = entries.filter((e) => !fresh(this.cache.get(e.rel), e));
+    const parsed = await this.pool.parse(todo, onProgress);
+    parsed.forEach((facts, i) => this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts }));
+    return todo.length;
+  }
+
+  /** Forget the facts of files not in `live`. */
+  private keepOnly(live: ReadonlySet<string>): void {
+    for (const k of [...this.cache.keys()]) if (!live.has(k)) this.cache.delete(k);
   }
 
   /** Facts of every file, as last analyzed. */
@@ -144,7 +219,8 @@ export class AnalysisSession {
   linkWith(replace: ReadonlyMap<string, FileFacts | null>): CodeGraph {
     const facts = [...this.cache.entries()].filter(([rel]) => !replace.has(rel)).map(([, c]) => c.facts);
     for (const f of replace.values()) if (f) facts.push(f);
-    return link(facts, { root: path.basename(this.root), includePaths: this.includePaths });
+    for (const f of this.partial?.pathOnly ?? []) if (!replace.has(f.path)) facts.push(f);
+    return link(facts, this.linkOptions());
   }
 
   invalidate(rel?: string): void {
@@ -155,4 +231,23 @@ export class AnalysisSession {
   get size(): number {
     return this.cache.size;
   }
+}
+
+function fresh(c: CacheEntry | undefined, e: FileEntry): boolean {
+  return !!c && c.mtimeMs === e.mtimeMs && c.size === e.size;
+}
+
+/** The files with their modification time and size; files that vanished are left out. */
+async function statAll(files: readonly FileRef[]): Promise<FileEntry[]> {
+  const out = await Promise.all(
+    files.map(async (f) => {
+      try {
+        const st = await fs.promises.stat(f.abs);
+        return { abs: f.abs, rel: f.rel, mtimeMs: st.mtimeMs, size: st.size };
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  return out.filter((e): e is FileEntry => !!e);
 }

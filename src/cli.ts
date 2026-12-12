@@ -2,10 +2,14 @@
 /**
  * CodeGraph CLI – run the analyzer without VS Code (CI, debugging, tests).
  *
- *   node dist/cli.js <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [-I include/dir] [--quiet]
+ *   node dist/cli.js <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [--only PATH]… [-I include/dir] [--quiet]
  *
  *   --verify   also compile-check with the real toolchain (gcc/clang -fsyntax-only, python compile) and
  *              store the result in graph.compile; exits with code 2 when errors were found (handy in CI)
+ *   --only     analyze only this folder or file (repeatable; the last ones win when they exceed --max-files),
+ *              with the files it includes or imports; the other files are written by their path. A workspace with
+ *              more source files than --max-files (default 5000) is analyzed this way, nothing but paths without
+ *              --only (see src/core/partial.ts)
  *
  *   node dist/cli.js trace <dir> [--entry FILE] [--target NAME] [-o run.json] [--timeout S] [--max-events N] [--no-values] [-- ARGS…]
  *   node dist/cli.js trace <dir> --compose [FILE…] [--profile P]… [--service NAME]… [-o run.json] [--timeout S]
@@ -27,7 +31,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AnalysisSession, walk } from './core/analyze';
+import { AnalysisSession, LIST_LIMIT, walk } from './core/analyze';
 import { ParsePool, defaultWorkerCount } from './core/pool';
 import { loadParsers } from './core/extract';
 import { readBuildTargets, targetsFor } from './core/buildinfo';
@@ -50,16 +54,18 @@ async function main(): Promise<void> {
   let quiet = false;
   let verify = false;
   const includes: string[] = [];
+  const only: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-o' || a === '--out') out = argv[++i];
     else if (a === '--workers') workers = Number(argv[++i]);
     else if (a === '--max-files') maxFiles = Number(argv[++i]);
+    else if (a === '--only') only.push(argv[++i]);
     else if (a === '-I') includes.push(argv[++i]);
     else if (a === '--quiet') quiet = true;
     else if (a === '--verify') verify = true;
     else if (a === '-h' || a === '--help') {
-      console.log('usage: code-graph <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [-I dir] [--quiet]');
+      console.log('usage: code-graph <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [--only PATH]… [-I dir] [--quiet]');
       return;
     } else dir = a;
   }
@@ -68,18 +74,33 @@ async function main(): Promise<void> {
   const wasmDir = path.join(__dirname, 'wasm');
   const pool = new ParsePool(wasmDir, path.join(__dirname, 'parseWorker.js'), workers ?? defaultWorkerCount());
   const t0 = Date.now();
-  const { files, truncated } = walk(root, { maxFiles });
+  const { files: listed, truncated } = walk(root, { maxFiles: LIST_LIMIT });
   const session = new AnalysisSession(root, pool, includes.length ? includes : undefined);
-  const graph = await session.analyze(files, (d, t) => {
+  const progress = (d: number, t: number) => {
     if (!quiet && process.stderr.isTTY) process.stderr.write(`\rparsing ${d}/${t}`);
-  });
+  };
+  const graph = only.length || listed.length > maxFiles ? await session.analyzePartial(listed, only, maxFiles, progress) : await session.analyze(listed, progress);
   pool.dispose();
   if (!quiet && process.stderr.isTTY) process.stderr.write('\n');
   const s = graph.stats;
   const pct = s.callSites ? Math.round((100 * s.resolvedCalls) / s.callSites) : 0;
+  const part = graph.partial;
+  // the files the compile check covers: those analyzed
+  const outside = new Set(graph.files.filter((x) => x.partial).map((x) => x.path));
+  const files = part ? listed.filter((f) => !outside.has(f.rel)) : listed;
   if (!quiet) {
+    if (truncated) console.error(`warn: stopped listing at ${LIST_LIMIT} source files`);
+    if (part && !part.paths.length) {
+      console.error(
+        `${part.total} source files, more than --max-files ${part.limit}: only their paths were written. ` +
+          `Pick what to analyze with --only DIR (repeatable).`,
+      );
+    } else if (part) {
+      console.error(`analyzed ${part.analyzed} of ${part.total} files (${part.paths.join(', ')}) and ${part.dependencies} they include or import`);
+    }
+    if (part?.dropped?.length) console.error(`left out (more than --max-files ${part.limit} with the paths after them, or by themselves): ${part.dropped.join(', ')}`);
     console.error(
-      `${s.files} files${truncated ? ' (truncated)' : ''} · ${s.classes} classes · ${s.functions} functions · ` +
+      `${s.files} files · ${s.classes} classes · ${s.functions} functions · ` +
         `${s.relations} relations · ${s.resolvedCalls}/${s.callSites} call sites resolved (${pct}%) · ` +
         `parse ${s.parseMs}ms (cpu) · link ${s.linkMs}ms · wall ${Date.now() - t0}ms`,
     );
