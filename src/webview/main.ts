@@ -812,8 +812,9 @@ class App {
     this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
     if (this.selectedEdge && proj.edges.some((e) => e.id === this.selectedEdge)) this.selectEdge(this.selectedEdge);
     else this.select(s.selected && proj.nodes.has(s.selected) ? s.selected : null, !this.details.hidden);
-    // the notice about folding (above) stays: it says more than how the picture is drawn
-    if (!said && layout.fast && proj.leaves > 300) this.showNotice(t('fastLayout', { n: proj.leaves, w: proj.edges.length }), 7000);
+    // the notice about folding (above) stays: it says more than how the picture is drawn; with no wires (folders not
+    // analyzed yet) there is no wiring to simplify, nothing to say
+    if (!said && layout.fast && proj.leaves > 300 && proj.edges.length) this.showNotice(t('fastLayout', { n: proj.leaves, w: proj.edges.length }), 7000);
     else if (!said && layout.fallback) this.showNotice(t('fallback'), 5000);
     this.updateStatus();
     this.updateToolbarState();

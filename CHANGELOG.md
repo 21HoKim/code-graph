@@ -51,6 +51,7 @@
 - Large workspaces
   - A picture over 3,000 blocks or 10,000 wires: open blocks folded from the inside out until it fits, the busiest first, the block just opened kept, with a notice; one still too big not drawn, the picture on screen kept — wires counted as well as blocks (before: only more than 6,000 blocks refused)
   - Zoomed far out, wires drawn without their dashes (about a pixel there): a view of 10,000 wires redrawn in about 1 s instead of 6–18 s (measured without a GPU)
+  - The note on a large view's fast layout and simplified wiring only when it has wires (not over the folders of a workspace not analyzed yet)
   - Linking much faster: finding what the program talks to (Outside) no longer scans the whole workspace for each call, file and class; about 10× on a workspace of a few thousand files, results unchanged
   - Moving charges drawn more sparsely while a view full of wires makes them slow, so panning and clicks stay smooth; charges off screen not drawn; small views look the same
   - Panning and zooming smooth on large views: the picture already drawn is moved and scaled while the movement lasts, and drawn again sharp once it pauses (a moment of blur while zooming); about 8 → 40 frames a second panning and 3 → 50 zooming a view of 600 blocks and 3,000 wires
