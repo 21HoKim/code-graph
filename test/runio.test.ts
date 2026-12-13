@@ -4,6 +4,7 @@
  * C++ and Python where a toolchain is there.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,9 +13,9 @@ import { AnalysisSession, walk } from '../src/core/analyze';
 import { loadParsers } from '../src/core/extract';
 import type { CodeGraph, Endpoint } from '../src/core/model';
 import { ParsePool } from '../src/core/pool';
-import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/core/runner';
+import { findEntries, ioCaptureNote, runAndTrace, type RunInput, type RunResult } from '../src/core/runner';
 import { ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runio';
-import { IO_FUNCTIONS, dynamicList, ownIoFunctions } from '../src/core/shims';
+import { IO_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/shims';
 import { mergeTraces, parseTrace, processTrace, type RunTrace } from '../src/core/trace';
 import { detectToolchain } from '../src/core/verify';
 
@@ -214,6 +215,39 @@ describe('what traced programs export', () => {
     assert.deepEqual(ownIoFunctions(g), ['getline']);
     const list = dynamicList(ownIoFunctions(g));
     assert.ok(!/\bgetline;/.test(list) && /\bgetdelim;/.test(list) && /\bsend;/.test(list) && list.startsWith('{ cgt_*; pthread_create; thrd_create;'));
+  });
+
+  it("links the list in where the linker is GNU ld's (Linux) only: Apple's has no --dynamic-list", { skip: !(tc.cc && process.platform !== 'win32') }, () => {
+    const dir = tmp('dynlist');
+    const cg = path.join(dir, 'cg');
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['local'], cg);
+    // a stand-in compiler (a cross compiler's name: the runtime itself is still built by the real gcc) that notes
+    // its arguments and writes what -o names, and a stand-in uname telling the system
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    const log = path.join(dir, 'args.log');
+    const cc = 'x86_64-codegraph-gcc';
+    fs.writeFileSync(path.join(bin, cc), `#!/bin/sh\necho "$*" >> "${log}"\nout=; prev=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done\n[ -n "$out" ] && : > "$out"\nexit 0\n`, { mode: 0o755 });
+    const link = (system: string): string => {
+      fs.writeFileSync(path.join(bin, 'uname'), `#!/bin/sh\necho ${system}\n`, { mode: 0o755 });
+      fs.rmSync(log, { force: true });
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CODE_GRAPH_SHIM_HOME: path.join(dir, `shims-${system}`) };
+      const r = spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', `${cc} -o app main.c`], { cwd: dir, env, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      return fs.readFileSync(log, 'utf8').trim();
+    };
+    assert.match(link('Linux'), /-Wl,--dynamic-list=\S+cgt\.dynlist -ldl/);
+    assert.doesNotMatch(link('Darwin'), /--dynamic-list|-ldl/);
+  });
+});
+
+describe('what a run tells where the files and sockets are not recorded', () => {
+  it('C/C++ on another system than Linux, a static program; nothing when they are recorded or not asked for', () => {
+    assert.match(ioCaptureNote('darwin', false, undefined)!, /Linux only/);
+    assert.match(ioCaptureNote('win32', false, true)!, /Linux only/);
+    assert.match(ioCaptureNote('linux', true, true)!, /static program/);
+    assert.equal(ioCaptureNote('linux', false, true), undefined);
+    assert.equal(ioCaptureNote('darwin', false, false), undefined);
   });
 });
 

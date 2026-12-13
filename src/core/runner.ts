@@ -297,7 +297,21 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
     log += `(no ${b.program})\n`;
     return { fns: inst.fns, diagnostics: [], notes, log };
   }
+  const ioNote = ioCaptureNote(process.platform, false, o.io);
+  if (ioNote) notes.push(ioNote);
   return { exe, fns: inst.fns, diagnostics: [], notes, log, runDir: mirror };
+}
+
+/**
+ * Why a C/C++ run records none of the files and sockets its program uses, for the run's notes: the runtime stands in
+ * for the C library's functions on Linux only (runtime/c/cg_io.c), and not in a static program. Undefined when they
+ * are recorded, or when the run was told not to (codeGraph.run.captureIo).
+ */
+export function ioCaptureNote(platform: NodeJS.Platform, isStatic: boolean, io: boolean | undefined): string | undefined {
+  if (io === false) return undefined;
+  if (platform !== 'linux') return 'the files and sockets it uses are recorded on Linux only (also in Linux containers, with Run & Trace with Docker Compose)';
+  if (isStatic) return 'a static program: the files and sockets it uses are not recorded (no dynamic loader to stand in for the C library)';
+  return undefined;
 }
 
 async function buildNative(o: RunInput): Promise<NativeBuild> {
@@ -478,7 +492,8 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     fs.writeFileSync(list, dynamicList(ownIoFunctions(o.graph)));
     rtFlags.push('-ldl', `-Wl,--dynamic-list=${list}`);
   }
-  if (isStatic && process.platform === 'linux' && o.io !== false) notes.push('a static program: the files and sockets it uses are not recorded (no dynamic loader to stand in for the C library)');
+  const ioNote = ioCaptureNote(process.platform, isStatic, o.io);
+  if (ioNote) notes.push(ioNote);
   const baseFlags = [...rtFlags, ...userLinkFlags];
   let guessed: string[] = [];
   let guesses: LibraryGuess[] = [];

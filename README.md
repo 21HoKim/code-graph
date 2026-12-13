@@ -27,7 +27,8 @@ Very large code bases (the Linux kernel, LLVM) stay light: past 3,000 source fil
 analyzes the ones you double-click, together with the headers and modules they use.
 
 Requirements: `gcc` or `clang` and/or Python 3.8+ for running and checking code, Docker with Compose v2 for
-containers. The circuit view itself needs nothing.
+containers. The circuit view itself needs nothing. A few parts of Run & Trace work on Linux only (or in Linux
+containers): see [Platforms](docs/GUIDE.md#platforms).
 
 ## Examples
 

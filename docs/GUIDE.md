@@ -37,6 +37,7 @@
 - **Requirements**
   - Untrusted workspaces: compile check and Run & Trace off (they run your compiler and your program)
   - Tools: `gcc` or `clang` (Linux, macOS; MinGW on Windows untested), Python 3.8+, Docker with Compose v2 for containers
+  - What works only on some systems: [Platforms](#platforms)
 
 ## The circuit view
 
@@ -370,6 +371,27 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
 - `--only PATH` (repeatable): those folders or files analyzed with the headers and modules they include or import, every other file by its path (`partial` in the JSON); over `--max-files` (5,000 by default) without `--only`: the paths only, and a hint
 
+## Platforms
+
+- **On every system** (Linux, macOS, Windows): the circuit view, compile check, change impact, pins, Outside found in the code, the command line, Run & Trace of Python programs
+- **What depends on the system**, all in Run & Trace:
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| C/C++ programs traced (calls, values, threads, live view, replay, crashes) | ✓ | ✓ | MinGW, untested |
+| C/C++: which thread and function started each thread | ✓ | ✓ | guessed from the code |
+| C/C++: thread names | ✓ | ✓ | `thread-N` |
+| Heat, computing or waiting: C/C++ | ✓ | — (said in the heat panel) | — (said in the heat panel) |
+| Heat, computing or waiting: Python | ✓ | ✓ | ✓ |
+| Outside confirmed by a run: C/C++ files and sockets | ✓ | — (said in the run's notes) | — (said in the run's notes) |
+| Outside confirmed by a run: Python's sockets and files | ✓ | ✓ | ✓ |
+| Outside confirmed by a run: sockets of Python's C extensions | ✓ (with a C compiler) | — | — |
+| The link's library folders found when the program runs | `LD_LIBRARY_PATH` | `DYLD_LIBRARY_PATH` | — |
+| A build CodeGraph does not read (`run.build`) | ✓ | ✓ (not the shared libraries it makes, see [Limitations](#limitations)) | — (needs a POSIX shell) |
+
+- **Docker Compose**: its programs run in Linux containers, so from any system (Docker Desktop on macOS and Windows) they get the Linux column
+- **Elsewhere than Linux**: what is missing is left out, never an error — the heat panel says when CPU time is not measured, a C/C++ run's notes say when its files and sockets are not recorded
+
 ## Limitations
 
 - **Static view**: no macro expansion, no template instantiation; virtual dispatch and callbacks resolved to the declared target (real ones in a trace)
@@ -377,6 +399,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **Run & Trace**
   - Builds read: makefiles (the default goal's `make -n`), CMake; others through `run.build`
   - Programs run without stdin
+  - `run.build` on macOS: a shared library the build makes of the workspace's own code does not link (its probes call the tracer in the program, which Apple's linker refuses by default); programs and static libraries link
   - C/C++ return values not recorded for return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), for `return {…};`, and in C for structs returned by value
 - **Docker Compose**
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)

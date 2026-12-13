@@ -37,6 +37,7 @@
 - **요구 사항**
   - 신뢰하지 않는 워크스페이스: 컴파일 검사·실행 & 추적 비활성(내 컴파일러와 프로그램을 실행하는 기능)
   - 필요한 도구: `gcc` 또는 `clang`(Linux, macOS, Windows MinGW는 미검증), Python 3.8+, 컨테이너용 Docker(Compose v2)
+  - 일부 시스템에서만 되는 기능: [플랫폼별 지원](#플랫폼별-지원)
 
 ## 회로도
 
@@ -370,6 +371,27 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - `impact`: git 작업 트리에서 `--base`(기본 HEAD) 대비 변경과 닿는 곳 요약, `--merge-base`는 그 브랜치에서 갈라진 지점과 비교, `-o`는 JSON
 - `--only 경로`(여러 번 가능): 그 폴더·파일과 그것이 include·import 하는 헤더·모듈만 분석, 나머지 파일은 경로만(JSON의 `partial`), `--only` 없이 `--max-files`(기본 5,000개)를 넘으면 경로만 쓰고 안내 출력
 
+## 플랫폼별 지원
+
+- **모든 시스템**(Linux, macOS, Windows): 회로도, 컴파일 검사, 변경 영향, 핀, 코드에서 찾은 외부 통신, 명령줄, Python 프로그램의 실행 & 추적
+- **시스템에 따라 다른 것**(모두 실행 & 추적):
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| C/C++ 프로그램 추적(호출, 값, 스레드, 실시간 보기, 재생, 충돌) | ✓ | ✓ | MinGW, 미검증 |
+| C/C++: 각 스레드를 시작한 스레드와 함수 | ✓ | ✓ | 코드로 추정 |
+| C/C++: 스레드 이름 | ✓ | ✓ | `thread-N` |
+| 발열의 계산·대기 구분: C/C++ | ✓ | —(발열 패널에 안내) | —(발열 패널에 안내) |
+| 발열의 계산·대기 구분: Python | ✓ | ✓ | ✓ |
+| 외부 통신 실행으로 확인: C/C++ 파일·소켓 | ✓ | —(실행 결과 안내에 표시) | —(실행 결과 안내에 표시) |
+| 외부 통신 실행으로 확인: Python 소켓·파일 | ✓ | ✓ | ✓ |
+| 외부 통신 실행으로 확인: Python C 확장의 소켓 | ✓(C 컴파일러 필요) | — | — |
+| 링크의 라이브러리 폴더를 실행할 때 찾기 | `LD_LIBRARY_PATH` | `DYLD_LIBRARY_PATH` | — |
+| CodeGraph가 읽지 못하는 빌드(`run.build`) | ✓ | ✓(빌드가 만드는 공유 라이브러리 제외, [제한 사항](#제한-사항) 참고) | —(POSIX 셸 필요) |
+
+- **Docker Compose**: 프로그램이 Linux 컨테이너에서 실행되므로 어느 시스템에서든(macOS·Windows는 Docker Desktop) Linux 열의 기능을 모두 사용
+- **Linux가 아닌 곳**: 없는 기능은 오류 없이 빠짐, CPU 시간을 재지 못하면 발열 패널이, C/C++ 프로그램의 파일·소켓을 기록하지 못하면 실행 결과 안내가 알려 줌
+
 ## 제한 사항
 
 - **회로도**: 매크로 미전개, 템플릿 미인스턴스화, 가상 함수·콜백은 선언된 대상으로 연결(실제 대상은 추적으로 확인)
@@ -377,6 +399,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **실행 & 추적**
   - 읽는 빌드: makefile(기본 목표의 `make -n`), CMake, 그 밖은 `run.build` 필요
   - 프로그램 실행: stdin 미연결
+  - macOS의 `run.build`: 빌드가 워크스페이스 코드로 만드는 공유 라이브러리는 링크되지 않음(그 안의 프로브가 프로그램 쪽 추적기를 부르는데 Apple 링커는 기본으로 허용하지 않음), 프로그램과 정적 라이브러리는 링크됨
   - C/C++ 반환 값 미기록: 코드에 적히지 않은 반환 형식(`auto`, `decltype(auto)`, 템플릿 매개변수), `return {…};`, C에서 값으로 돌려주는 구조체
 - **Docker Compose**
   - makefile이 컴파일러를 전체 경로(`/usr/bin/g++`)로 부르면 래퍼 우회(`compose.build`에 `make CXX=g++ …`)

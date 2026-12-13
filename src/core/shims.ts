@@ -122,8 +122,9 @@ if [ $cxx = 1 ]; then
   fi
   objs="$objs $rt/cg_trace_cxx.o"
 fi
-# shared libraries built with probes find the runtime in the program
-dyn=; [ $static = 0 ] && dyn="-Wl,--dynamic-list=$CG/rt/cgt.dynlist -ldl"
+# exported to the libraries the program loads: the runtime (shared libraries built with probes call it) and its
+# socket and file functions (cgt.dynlist). GNU ld's option, and Linux is where the runtime stands in for the C library
+dyn=; [ $static = 0 ] && [ "$(uname -s 2>/dev/null)" = Linux ] && dyn="-Wl,--dynamic-list=$CG/rt/cgt.dynlist -ldl"
 # an -rpath as RPATH, not RUNPATH: libraries found there load theirs from there too (Boost.JSON → Boost.Container)
 [ $rpath = 1 ] && [ "$(uname -s 2>/dev/null)" = Linux ] && dyn="$dyn -Wl,--disable-new-dtags"
 exec "$real" -include "$CG/rt/cg_trace.h" "$@" $objs -pthread $dyn
