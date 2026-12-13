@@ -395,7 +395,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Run with the link's library folders (`-L`, every spelling of `-rpath`) on `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS)
   - Reason: `-rpath` as RUNPATH on most distributions, unused by the loader for libraries a library loads (Boost.JSON → Boost.Container)
   - Same reason: `--disable-new-dtags` added by the compiler shim to program links with an `-rpath`
-- Files and sockets (Linux): `-ldl -Wl,--dynamic-list=cgt.dynlist` on program links (not static ones: a note instead); Python: `libcg_io.so` built once into the extension's cache and preloaded (`LD_PRELOAD`); `codeGraph.run.captureIo` → `CODE_GRAPH_IO`
+- Files and sockets (Linux): `-ldl -Wl,--dynamic-list=cgt.dynlist` on program links (static programs and other systems: a note instead, `ioCaptureNote`); Python: `libcg_io.so` built once into the extension's cache and preloaded (`LD_PRELOAD`); `codeGraph.run.captureIo` → `CODE_GRAPH_IO`
 
 **Project settings** (`config.ts`)
 - `.codegraph.json` at the workspace root (JSON with comments), `run` and `compose` sections
@@ -436,7 +436,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Compiler shim
   - Real compiler found further down `PATH` (shim folders removed → no loop through `ccache` or masquerading wrappers)
   - `-include /codegraph/rt/cg_trace.h` on every compile
-  - Program link: runtime compiled once per container and appended (`-Wl,--dynamic-list` exports `cgt_*`, the thread starts and the socket and file functions)
+  - Program link: runtime compiled once per container and appended (`-Wl,--dynamic-list` exports `cgt_*`, the thread starts and the socket and file functions; GNU ld's option, so on Linux only)
 - Python
   - Shim: scripts under a source root started under the tracer
   - `PYTHONPATH` with `/codegraph/rt/py`, whose `sitecustomize` starts the tracer in every other Python process (full path, gunicorn, multiprocessing children)

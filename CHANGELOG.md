@@ -40,6 +40,7 @@
   - Python: sockets, TLS sockets and files on every system; on Linux with a C compiler at hand, the sockets of C extensions (database drivers, gRPC) too
   - Files of the system and the interpreter left out; addresses and paths left out with `run.captureValues` off
   - Command line: the files and sockets after `trace` (`talked to:`), calls and bytes per function in the JSON (`io`)
+- What works on which system: a table in the guide (Linux, macOS, Windows), linked from the README; a C/C++ run elsewhere than Linux says in its notes that the files and sockets it uses are not recorded
 - Pins: a function block opened like a blueprint node (**P** on a selected function, the **⊞** on its edge, or **⊞ Pins** in its details)
   - Input pins for `this` / `self` and the parameters, an output pin for the return type, coloured by the family of the type
   - A row per call: the arguments bound to the callee's parameters (Python keywords by name), what comes back and where it goes (`lookup(dst = pkt.dst) → int → port`, `→ return`)
@@ -72,6 +73,7 @@
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
 
 ### Fixed
+- A build CodeGraph does not read (`run.build`) on macOS: programs linked with an option only GNU ld knows (`--dynamic-list`), so the link failed
 - Workspaces over `codeGraph.maxFiles`: an arbitrary part of their files analyzed without a word, the rest missing from the view and every call into it unresolved
   - Now the whole tree shown and the folders picked analyzed (see Added); a whole analysis of the Linux kernel ran out of memory and LLVM's graph was too big to send to the view, which picking folders avoids
   - Command line `trace` and `impact`: more than 5,000 source files analyzed in part without a word; now a warning
