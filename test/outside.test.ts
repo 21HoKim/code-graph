@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { AnalysisSession, walk } from '../src/core/analyze';
+import { parseYaml } from '../src/core/composeenv';
 import type { CodeGraph } from '../src/core/model';
 import { ParsePool } from '../src/core/pool';
 import { runLayout } from '../src/webview/layout';
@@ -537,6 +538,263 @@ describe('outside: addresses (every language)', () => {
       'ping.py': ['import socket', '', 'def ping():', '    s = socket.create_connection(("::1", 8080))', '    s.sendall(b"x")'].join('\n'),
     });
     assert.deepEqual(summary(g).ends, ['client tcp [::1]:8080 known', 'client tcp [fe80::1]:8443 known', 'client udp 127.0.0.1:5353 known']);
+  });
+});
+
+describe('outside: libraries (every language)', () => {
+  it('RPC, message queues, databases and other protocols in C, by the same categories as C++ and Python', async () => {
+    const g = await analyze({
+      'clients.c': [
+        '#include <stdlib.h>',
+        '#include <zmq.h>',
+        '#include <mysql/mysql.h>',
+        '#include <libpq-fe.h>',
+        '#include <hiredis/hiredis.h>',
+        '#include <sqlite3.h>',
+        '#include <mosquitto.h>',
+        '#include <libssh/libssh.h>',
+        '#define DB_HOST "db.internal"',
+        'void request(void) { void *ctx = zmq_ctx_new(); void *s = zmq_socket(ctx, ZMQ_REQ); zmq_connect(s, "tcp://queue.internal:5555"); zmq_send(s, "x", 1, 0); }',
+        'void reply(void) { void *ctx = zmq_ctx_new(); void *s = zmq_socket(ctx, ZMQ_REP); zmq_bind(s, "tcp://*:5556"); char b[4]; zmq_recv(s, b, 4, 0); }',
+        'void orders(void) { MYSQL *m = mysql_init(0); mysql_real_connect(m, DB_HOST, "u", "p", "db", 3306, 0, 0); }',
+        'void accounts(void) { PQconnectdb("host=pg.internal port=5433 dbname=app"); }',
+        'void cache(void) { redisConnect("cache.internal", 6379); }',
+        'void local(void) { sqlite3 *db; sqlite3_open("state.db", &db); }',
+        'void telemetry(void) { struct mosquitto *m = mosquitto_new(0, 1, 0); mosquitto_connect(m, "broker.internal", 1883, 60); }',
+        'void shell(void) { ssh_session s = ssh_new(); ssh_options_set(s, SSH_OPTIONS_HOST, "bastion.internal"); int port = 2222; ssh_options_set(s, SSH_OPTIONS_PORT, &port); ssh_connect(s); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g), {
+      ends: [
+        'client mqtt broker.internal:1883 known',
+        'client mysql db.internal:3306 known',
+        'client postgres pg.internal:5433 known',
+        'client redis cache.internal:6379 known',
+        'client ssh bastion.internal:2222 known',
+        'client zmq queue.internal:5555 known',
+        'file rw state.db known',
+        'server zmq *:5556 known',
+      ],
+      wires: [
+        '*:5556 → reply (zmq_bind)',
+        'accounts → pg.internal:5433 (PQconnectdb)',
+        'cache → cache.internal:6379 (redisConnect)',
+        'local → state.db (sqlite3_open)',
+        'orders → db.internal:3306 (mysql_real_connect)',
+        'request → queue.internal:5555 (zmq_connect)',
+        'shell → bastion.internal:2222 (ssh_connect)',
+        'state.db → local (sqlite3_open)',
+        'telemetry → broker.internal:1883 (mosquitto_connect)',
+      ],
+    });
+  });
+
+  it('C++ library classes: what making one does and what its methods do, by type or by a name only it uses', async () => {
+    const g = await analyze({
+      'net.cpp': [
+        '#include <cstdlib>',
+        '#include <filesystem>',
+        '#include <grpcpp/grpcpp.h>',
+        '#include <httplib.h>',
+        '#include <zmq.hpp>',
+        '#include <QTcpServer>',
+        '#include <QTcpSocket>',
+        '#include <QNetworkAccessManager>',
+        '#include <Poco/Net/HTTPClientSession.h>',
+        'namespace fs = std::filesystem;',
+        'class Peer { public: void start(); private: QTcpSocket *sock_; };',
+        'void Peer::start() { sock_->connectToHost("peer.internal", 4100); }',
+        'void rpc() { auto ch = grpc::CreateChannel("rpc.internal:50051", grpc::InsecureChannelCredentials()); }',
+        'void serve() { grpc::ServerBuilder b; b.AddListeningPort("0.0.0.0:50051", grpc::InsecureServerCredentials()); }',
+        'void web() { httplib::Client cli("http://api.internal:8080"); cli.Get("/x"); }',
+        'void site() { httplib::Server svr; svr.listen("0.0.0.0", 8000); }',
+        'void sub() { zmq::context_t c; zmq::socket_t s(c, zmq::socket_type::sub); const char *e = std::getenv("BROKER"); s.connect(e ? e : "tcp://queue.internal:6000"); }',
+        'void admin() { QTcpServer srv; srv.listen(QHostAddress::Any, 9000); }',
+        'void feed() { QNetworkAccessManager nam; nam.get(QNetworkRequest(QUrl("https://feed.internal/v1"))); }',
+        'void legacy() { Poco::Net::HTTPClientSession s("legacy.internal", 8081); }',
+        'void rotate() { fs::rename("out.part", "out.bin"); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).ends, [
+      'client grpc rpc.internal:50051 known',
+      'client http api.internal:8080 known',
+      'client http legacy.internal:8081 known',
+      'client https feed.internal:443 known',
+      'client tcp peer.internal:4100 known',
+      'client zmq queue.internal:6000 likely',
+      'file r out.part known',
+      'file w out.bin known',
+      'server grpc *:50051 known',
+      'server http *:8000 known',
+      'server tcp *:9000 known',
+    ]);
+  });
+
+  it('Python: the same categories, asyncio event loops, objects from a library function, file copies', async () => {
+    const g = await analyze({
+      'clients.py': [
+        'import asyncio, os, shutil, sqlite3, smtplib',
+        'import grpc, redis, psycopg2, pymongo, paramiko, zmq',
+        'import paho.mqtt.client as mqtt',
+        '',
+        'def rpc(): grpc.insecure_channel("rpc.internal:50051")',
+        'def serve():',
+        '    server = grpc.server(None)',
+        '    server.add_insecure_port("[::]:50051")',
+        'def sub():',
+        '    ctx = zmq.Context()',
+        '    s = ctx.socket(zmq.SUB)',
+        '    s.connect(os.environ.get("BROKER") or "tcp://queue.internal:6000")',
+        'def cache(): redis.Redis(host="cache.internal")',
+        'def accounts(): psycopg2.connect("postgresql://app@pg.internal/app")',
+        'def docs(): pymongo.MongoClient("mongodb://docs.internal")',
+        'def local(): sqlite3.connect("state.db")',
+        'def mail(): smtplib.SMTP("mail.internal")',
+        'def shell():',
+        '    c = paramiko.SSHClient()',
+        '    c.connect("bastion.internal", port=2222)',
+        'def telemetry():',
+        '    c = mqtt.Client()',
+        '    c.connect("broker.internal", 1883)',
+        'async def stream():',
+        '    loop = asyncio.get_running_loop()',
+        '    await loop.create_connection(lambda: None, "stream.internal", 7000)',
+        'def rotate(): shutil.move("out.part", "out.bin")',
+        'def dial():',
+        '    h = os.environ.get("PEER")',
+        '    asyncio.open_connection(h if h else "10.0.0.9", 9)',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).ends, [
+      'client grpc rpc.internal:50051 known',
+      'client mongodb docs.internal:27017 known',
+      'client mqtt broker.internal:1883 known',
+      'client postgres pg.internal:5432 known',
+      'client redis cache.internal:6379 known',
+      'client smtp mail.internal:25 known',
+      'client ssh bastion.internal:2222 known',
+      'client tcp 10.0.0.9:9 likely',
+      'client tcp stream.internal:7000 known',
+      'client zmq queue.internal:6000 likely',
+      'file r out.part known',
+      'file rw state.db known',
+      'file w out.bin known',
+      'server grpc *:50051 known',
+    ]);
+  });
+
+  it('a default behind a variable read from the environment (C: `h ? h : "…"`) and a Unix socket’s path', async () => {
+    const g = await analyze({
+      'dial.c': [
+        '#include <arpa/inet.h>',
+        '#include <stdlib.h>',
+        '#include <string.h>',
+        '#include <sys/socket.h>',
+        '#include <sys/un.h>',
+        'void dial(void) {',
+        '  const char *h = getenv("PEER_HOST");',
+        '  int fd = socket(AF_INET, SOCK_STREAM, 0);',
+        '  struct sockaddr_in a = {0};',
+        '  a.sin_port = htons(7000);',
+        '  inet_pton(AF_INET, h ? h : "10.0.0.7", &a.sin_addr);',
+        '  connect(fd, (struct sockaddr *)&a, sizeof a);',
+        '}',
+        'void control(void) {',
+        '  int fd = socket(AF_UNIX, SOCK_STREAM, 0);',
+        '  struct sockaddr_un a = {0};',
+        '  strncpy(a.sun_path, "/run/app.sock", sizeof a.sun_path - 1);',
+        '  connect(fd, (struct sockaddr *)&a, sizeof a);',
+        '}',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).ends, ['client tcp 10.0.0.7:7000 likely', 'client unix /run/app.sock known']);
+  });
+});
+
+describe('outside: under Docker Compose (every language)', () => {
+  it('an address read from the environment: the value the compose services give it, the code’s default otherwise', async () => {
+    const g = await analyze({
+      'compose.yaml': [
+        'x-node: &node',
+        '  image: example/node:local',
+        '  environment:',
+        '    PEER_PORT: "9200"',
+        'services:',
+        '  server:',
+        '    <<: *node',
+        '    env_file: [server.env]',
+        '  client:',
+        '    <<: *node',
+        '    environment:',
+        '      - PEER_HOST=${PEER_HOST:-10.0.0.30}',
+        '      - PEER_PORT=9200',
+        '      - TRACE',
+      ].join('\n'),
+      'server.env': ['# where the server writes', 'LOG_PATH=/var/log/app.log'].join('\n'),
+      'client.c': [
+        '#include <arpa/inet.h>',
+        '#include <stdlib.h>',
+        '#include <sys/socket.h>',
+        'void dial(void) {',
+        '  const char *h = getenv("PEER_HOST");',
+        '  int fd = socket(AF_INET, SOCK_STREAM, 0);',
+        '  struct sockaddr_in a = {0};',
+        '  a.sin_port = htons(atoi(getenv("PEER_PORT")));',
+        '  inet_pton(AF_INET, h ? h : "127.0.0.1", &a.sin_addr);',
+        '  connect(fd, (struct sockaddr *)&a, sizeof a);',
+        '}',
+      ].join('\n'),
+      'server.py': [
+        'import os, socket',
+        'LOG = os.environ.get("LOG_PATH", "app.log")',
+        'def serve():',
+        '    s = socket.create_server(("0.0.0.0", int(os.environ.get("PEER_PORT", "7000"))))',
+        '    with open(LOG, "a") as f: f.write("up")',
+        '    print(os.environ.get("TRACE", "off"))',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).ends, ['client tcp 10.0.0.30:9200 likely', 'file w /var/log/app.log likely', 'server tcp *:9200 likely']);
+    const host = g.outside!.find((e) => e.role === 'client')!.host!;
+    assert.deepEqual(
+      host.steps.filter((x) => x.file === 'compose.yaml').map((x) => `${x.text} @${x.line}`),
+      ['$PEER_HOST = 10.0.0.30 (client) @12'],
+      'where Compose sets it',
+    );
+  });
+});
+
+describe('compose files read without Docker', () => {
+  it('the YAML compose files use: flow collections, comments, block scalars, lists of mappings, anchors', () => {
+    const { value } = parseYaml(
+      [
+        '# a project',
+        'x-base: &base { image: "app:1", environment: { A: "1" } }',
+        'services:',
+        '  web:',
+        '    <<: *base',
+        '    command: ["sh", "-c", "echo # not a comment"]',
+        '    healthcheck:',
+        '      test: |',
+        '        curl -f http://localhost/',
+        '    ports:',
+        '      - target: 80',
+        '        published: 8080 # the host side',
+        "    labels: { note: 'it''s' }",
+      ].join('\n'),
+    );
+    assert.deepEqual(value, {
+      'x-base': { image: 'app:1', environment: { A: '1' } },
+      services: {
+        web: {
+          image: 'app:1',
+          environment: { A: '1' },
+          command: ['sh', '-c', 'echo # not a comment'],
+          healthcheck: { test: null },
+          ports: [{ target: '80', published: '8080' }],
+          labels: { note: "it's" },
+        },
+      },
+    });
   });
 });
 

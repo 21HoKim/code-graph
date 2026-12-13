@@ -28,6 +28,10 @@
   - 확실한 정도: 코드에 적힌 주소, 환경 변수·인자로 바뀔 수 있는 기본값, 실행할 때 정해지는 주소
   - C/C++: POSIX 소켓, libcurl, Boost.Asio·Asio(소켓, 억셉터, 리졸버, 엔드포인트, `async_` 호출, 파일), Beast(`tcp_stream`, `websocket::stream`, `http::read`·`http::write`), `fopen`·`open`과 C++ 파일 스트림으로 다루는 파일
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn, `open`·`pathlib.Path`와 파일에 쓰는 `json`·`pickle`·`yaml`·`csv`로 다루는 파일
+  - 모든 언어에서 같은 범주의 라이브러리 인식, 상대 블록에 프로토콜 표시: RPC(gRPC), 메시지 큐(ZeroMQ, MQTT, AMQP), 데이터베이스(MySQL·MariaDB, PostgreSQL, Redis, MongoDB, SQLite), HTTP(cpp-httplib, cpprestsdk, POCO, Qt, urllib3), 기타 프로토콜(SMTP, FTP, SSH), Qt·POCO 소켓, asyncio 이벤트 루프, 파일 복사·이동
+  - 라이브러리가 쓰는 주소 형식: 스킴별 URL과 기본 포트, `host:port` 대상, 연결 문자열(`host=db port=5432`)
+  - Docker Compose에서: 환경 변수에서 읽는 주소·경로에 compose 서비스가 주는 값 표시(`environment:`, `env_file:`, `.env`), 상세에 서비스별 값과 링크
+  - 환경 변수를 담은 변수 뒤의 기본값(`h ? h : "10.0.0.7"`, `os.environ.get("X") or "…"`), 주소에 복사한 Unix 소켓 경로
 - 핀: 블루프린트 노드처럼 펼치는 함수 블록(선택한 함수에서 **P**, 블록 가장자리의 **⊞**, 상세의 **⊞ 핀 펼치기**)
   - `this` / `self`와 매개변수의 입력 핀, 반환 타입의 출력 핀, 타입 계열별 색
   - 호출마다 한 줄: 피호출 함수의 매개변수에 맞춘 인자(Python 키워드 인자는 이름으로), 돌아오는 값과 그 값이 가는 곳(`lookup(dst = pkt.dst) → int → port`, `→ return`)

@@ -144,7 +144,23 @@
   - C++: Boost.Asio and standalone Asio (sockets, acceptors and the endpoints they are bound to, resolvers, `connect` / `read` / `write` and their `async_` forms, `read_some`, `send_to`, `receive_from`, files), Beast (`tcp_stream`, `websocket::stream`, `http::read` / `http::write`)
   - C/C++ files: `fopen`, `open`, `creat` and the reads and writes on what they return (`fread`, `fgets`, `fprintf`, `fputs`, `read`, `write` …), `std::ifstream` / `std::ofstream` / `std::fstream` (opened by their constructor or `open`, read with `>>` and `getline`, written with `<<`)
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio` streams, `requests`, `httpx`, `aiohttp`, `websockets`, Flask and FastAPI routes, `uvicorn.run`
-  - Python files: `open` (`io`, `codecs`, `gzip`, `bz2`, `lzma` too), `os.open`, `pathlib.Path` (`read_text`, `write_bytes`, `open` …), reads and writes on a file (`read`, `write`, `for line in f`, `print(…, file=f)`, `json` / `pickle` / `yaml` / `csv`)
+  - Python files: `open` (`io`, `codecs`, `gzip`, `bz2`, `lzma` too), `os.open`, `pathlib.Path` (`read_text`, `write_bytes`, `open` …), reads and writes on a file (`read`, `write`, `for line in f`, `print(…, file=f)`, `json` / `pickle` / `yaml` / `csv`), copies and moves (`shutil.copy`, `shutil.move`, `os.rename`)
+  - Libraries, by the same categories in every language (the endpoint shows the protocol: GRPC, ZMQ, MYSQL …)
+
+    | | C / C++ | Python |
+    | --- | --- | --- |
+    | RPC | gRPC (`CreateChannel`, `ServerBuilder::AddListeningPort`) | gRPC (`insecure_channel`, `secure_channel`, `server.add_insecure_port`) |
+    | Message queues | ZeroMQ (`zmq_connect` / `zmq_bind`, cppzmq `socket_t`), MQTT (Mosquitto, Paho), AMQP (rabbitmq-c) | ZeroMQ (`Context().socket`), MQTT (paho), AMQP (pika, aio-pika) |
+    | Databases | MySQL / MariaDB, PostgreSQL (`PQconnectdb`), Redis (hiredis), MongoDB, SQLite (a file) | redis, psycopg2 / psycopg / asyncpg, PyMySQL / MySQLdb / mysql-connector, pymongo / motor, sqlite3 (a file) |
+    | HTTP and WebSocket | libcurl (any URL scheme), cpp-httplib, cpprestsdk, POCO (`HTTPClientSession`), Qt (`QNetworkAccessManager`, `QWebSocket`) | also urllib3, websocket-client |
+    | Sockets of other libraries | POCO (`StreamSocket`, `ServerSocket`), Qt (`QTcpSocket`, `QUdpSocket`, `QLocalSocket`, `QTcpServer`) | `asyncio` event loops (`create_connection`, `create_server`, `create_datagram_endpoint`, `create_unix_connection`) |
+    | Other protocols | SSH (libssh); SMTP and FTP through libcurl URLs | SMTP (`smtplib`), FTP (`ftplib`), SSH (paramiko, asyncssh) |
+    | Files | `std::filesystem::copy`, `copy_file`, `rename` | `shutil`, `os.rename`, `os.replace` |
+
+  - Addresses as these libraries write them: URLs of every scheme above with their default ports (`redis://cache`, `mongodb://db`), a `host:port` target (`grpc.example:50051`), a connection string (`host=db port=5432`)
+- **Under Docker Compose**: an address or a path read from the environment takes the value the workspace's compose services give it (`environment:` as a mapping or a list, `env_file:`, `${VAR:-default}` from the project's `.env`)
+  - Every service's value as a step of the endpoint's details, linked to the compose file; services giving different values: the code's default kept, each value listed
+  - Compose files as `docker compose` reads them, or the ones `.codegraph.json` names (`compose.files`)
 
 ## Run & Trace
 
@@ -353,7 +369,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts and times only
 - **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call; C/C++: a few ns, a few more for C++ built without optimization); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
 - **Large workspaces**: a folder over `codeGraph.maxFiles` not analyzed at once (a folder inside it picked instead); what a dependency includes or imports in turn not read, so calls made inside it not followed; `codeGraph.maxFiles` raised to tens of thousands: a whole analysis that can run out of memory on code the size of the Linux kernel or LLVM; `trace` and `impact` on the command line: the first 5,000 source files, with a warning beyond
-- **Outside**: from the code only, not yet confirmed by a run; socket libraries (Qt, POCO, ZeroMQ) not recognised yet; a temporary object's constructor arguments (`Server(port).run()`) not followed; an Asio endpoint passed as a value between functions (rather than resolved where it is used) shown as decided at run time; a path built from parts (`root + "/index.html"`) shown as decided at run time
+- **Outside**: from the code only, not yet confirmed by a run; a library class's methods known by the declared type of a local (a member only by a method name no other library uses, such as Qt's `connectToHost`); a temporary object's constructor arguments (`Server(port).run()`) not followed; an Asio endpoint passed as a value between functions (rather than resolved where it is used) shown as decided at run time; a path built from parts (`root + "/index.html"`) shown as decided at run time
 
 - Contributions: welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md)
 - License: MIT © 김호 (21HoKim); third-party components in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

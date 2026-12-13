@@ -28,6 +28,10 @@
   - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
   - C/C++: POSIX sockets, libcurl, Boost.Asio and Asio (sockets, acceptors, resolvers, endpoints, their `async_` calls, files), Beast (`tcp_stream`, `websocket::stream`, `http::read` / `http::write`); files through `fopen` / `open` and C++ file streams
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn; files through `open`, `pathlib.Path`, and `json` / `pickle` / `yaml` / `csv` on a file
+  - Libraries in every language by the same categories, the protocol on the endpoint: RPC (gRPC), message queues (ZeroMQ, MQTT, AMQP), databases (MySQL / MariaDB, PostgreSQL, Redis, MongoDB, SQLite), HTTP (cpp-httplib, cpprestsdk, POCO, Qt, urllib3), other protocols (SMTP, FTP, SSH), Qt and POCO sockets, asyncio event loops, file copies and moves
+  - Addresses as libraries write them: URLs of their schemes with default ports, `host:port` targets, connection strings (`host=db port=5432`)
+  - Under Docker Compose: an address or a path read from the environment shown with the value the compose services give it (`environment:`, `env_file:`, `.env`), each service's value linked in the details
+  - A default behind a variable read from the environment (`h ? h : "10.0.0.7"`, `os.environ.get("X") or "…"`), a Unix socket's path copied into its address
 - Pins: a function block opened like a blueprint node (**P** on a selected function, the **⊞** on its edge, or **⊞ Pins** in its details)
   - Input pins for `this` / `self` and the parameters, an output pin for the return type, coloured by the family of the type
   - A row per call: the arguments bound to the callee's parameters (Python keywords by name), what comes back and where it goes (`lookup(dst = pkt.dst) → int → port`, `→ return`)

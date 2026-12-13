@@ -1,13 +1,15 @@
 /**
  * The program's edge in Python: sockets (`socket`, `create_connection`, `.connect`, `.bind`, `.accept`, `.send…`,
- * `.recv…`), HTTP clients (requests, httpx, urllib, http.client, aiohttp, websockets), asyncio streams,
- * socketserver / http.server servers and web routes (Flask, FastAPI), and files (`open`, `pathlib.Path`, the reads
- * and writes through a file, `json.dump(obj, f)` and the like) — with the object each call acts on and its address
+ * `.recv…`), HTTP clients (requests, httpx, urllib, urllib3, http.client, aiohttp, websockets), asyncio streams and
+ * event loops, socketserver / http.server servers and web routes (Flask, FastAPI), RPC (gRPC), message queues
+ * (ZeroMQ, MQTT, AMQP), database clients, other protocols (SMTP, FTP, SSH) and files (`open`, `pathlib.Path`, the
+ * reads and writes through a file, `json.dump(obj, f)` and the like, `shutil.copy`) — with the object each call acts on and its address
  * or path as far as the code tells it: a literal, a module constant, `os.environ`, `sys.argv`, an argparse option,
  * a parameter (followed through its callers by core/outside.ts, which makes endpoints and wires of all this).
  *
  * A separate pass over the syntax tree the extractor already parsed; names go through the module's imports, so
- * `import socket as so` or `from requests import get` are recognised.
+ * `import socket as so` or `from requests import get` are recognised. A library is added as a row of `FN_API`
+ * (functions and classes) or `OBJECT_API` (methods of what a function returns), with no code of its own.
  */
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
@@ -32,6 +34,12 @@ interface Api {
   flags?: number;
   /** a read or a write: the argument holding the file or socket (`json.dump(obj, f)`) */
   on?: number;
+  /** the port the library uses when none is given (`redis.Redis(host="cache")`) */
+  defaultPort?: string;
+  /** keyword arguments holding an address `(host, port)` (`create_datagram_endpoint(remote_addr=…)`) */
+  addrKw?: string[];
+  /** how a file is opened whatever the arguments say (a database file: read and written) */
+  fixedMode?: FileMode;
 }
 
 /** What a Python annotation says of a handle: a socket, or a file object. */
@@ -99,6 +107,70 @@ for (const f of ['json.load', 'pickle.load', 'marshal.load', 'yaml.load', 'yaml.
   FN_API[f] = { role: 'read', on: 0 };
 for (const f of ['json.dump', 'pickle.dump', 'marshal.dump', 'yaml.dump', 'yaml.safe_dump']) FN_API[f] = { role: 'write', on: 1 };
 for (const f of ['csv.writer', 'csv.DictWriter']) FN_API[f] = { role: 'write', on: 0 };
+// HTTP: urllib3, websocket-client
+Object.assign(FN_API, {
+  'urllib3.PoolManager': { role: 'socket', proto: 'http', into: true },
+  'urllib3.ProxyManager': { role: 'socket', proto: 'http', into: true },
+  'urllib3.request': { role: 'request', url: 1 },
+  'urllib3.HTTPConnectionPool': { role: 'connect', proto: 'http', host: 0, port: 1, into: true, defaultPort: '80' },
+  'urllib3.HTTPSConnectionPool': { role: 'connect', proto: 'https', host: 0, port: 1, into: true, defaultPort: '443' },
+  'websocket.create_connection': { role: 'connect', proto: 'ws', url: 0, into: true },
+  'websocket.WebSocketApp': { role: 'connect', proto: 'ws', url: 0, into: true },
+} satisfies Record<string, Api>);
+// RPC: gRPC (a target `host:port`)
+for (const f of ['grpc.insecure_channel', 'grpc.secure_channel', 'grpc.aio.insecure_channel', 'grpc.aio.secure_channel'])
+  FN_API[f] = { role: 'connect', proto: 'grpc', url: 0, into: true };
+// message queues: MQTT (paho), AMQP (pika, aio-pika); ZeroMQ sockets come from a context (`OBJECT_API`)
+Object.assign(FN_API, {
+  'paho.mqtt.client.Client': { role: 'socket', proto: 'mqtt', into: true },
+  'aio_pika.connect': { role: 'connect', proto: 'amqp', url: 0, into: true },
+  'aio_pika.connect_robust': { role: 'connect', proto: 'amqp', url: 0, into: true },
+  'pika.ConnectionParameters': { role: 'connect', proto: 'amqp', host: 0, port: 1, defaultPort: '5672' },
+  'pika.URLParameters': { role: 'connect', proto: 'amqp', url: 0 },
+} satisfies Record<string, Api>);
+// databases: Redis, PostgreSQL, MySQL / MariaDB, MongoDB (a URL, or a host and a port), SQLite (a file)
+for (const f of ['redis.Redis', 'redis.StrictRedis', 'redis.asyncio.Redis', 'redis.asyncio.StrictRedis'])
+  FN_API[f] = { role: 'connect', proto: 'redis', host: 0, port: 1, into: true, defaultPort: '6379' };
+for (const f of ['redis.from_url', 'redis.Redis.from_url', 'redis.asyncio.from_url']) FN_API[f] = { role: 'connect', proto: 'redis', url: 0, into: true };
+for (const f of ['psycopg2.connect', 'psycopg.connect', 'psycopg.AsyncConnection.connect', 'asyncpg.connect', 'asyncpg.create_pool', 'psycopg2.pool.SimpleConnectionPool'])
+  FN_API[f] = { role: 'connect', proto: 'postgres', url: f.includes('pool.Simple') ? 2 : 0, into: true, defaultPort: '5432' };
+for (const f of ['pymysql.connect', 'MySQLdb.connect', 'mysql.connector.connect', 'aiomysql.connect', 'aiomysql.create_pool', 'mariadb.connect'])
+  FN_API[f] = { role: 'connect', proto: 'mysql', host: 0, into: true, defaultPort: '3306' };
+for (const f of ['pymongo.MongoClient', 'motor.motor_asyncio.AsyncIOMotorClient']) FN_API[f] = { role: 'connect', proto: 'mongodb', url: 0, port: 1, into: true, defaultPort: '27017' };
+for (const f of ['sqlite3.connect', 'aiosqlite.connect']) FN_API[f] = { role: 'open', path: 0, into: true, fixedMode: 'rw' };
+// other protocols: SMTP, FTP, SSH (paramiko's client connects with `.connect(host, port)`)
+Object.assign(FN_API, {
+  'smtplib.SMTP': { role: 'connect', proto: 'smtp', host: 0, port: 1, into: true, defaultPort: '25' },
+  'smtplib.SMTP_SSL': { role: 'connect', proto: 'smtp', host: 0, port: 1, into: true, defaultPort: '465' },
+  'ftplib.FTP': { role: 'connect', proto: 'ftp', host: 0, into: true, defaultPort: '21' },
+  'ftplib.FTP_TLS': { role: 'connect', proto: 'ftp', host: 0, into: true, defaultPort: '21' },
+  'paramiko.SSHClient': { role: 'socket', proto: 'ssh', into: true },
+  'asyncssh.connect': { role: 'connect', proto: 'ssh', host: 0, into: true, defaultPort: '22' },
+} satisfies Record<string, Api>);
+
+/** Copying or moving a file: its source read, its target written. */
+const FILE_COPY = new Set(['shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.move', 'os.rename', 'os.replace']);
+
+/** The event loop's connections and servers (`loop.create_connection(factory, host, port)`). */
+const LOOP_API: Record<string, Api> = {
+  create_connection: { role: 'connect', proto: 'tcp', host: 1, port: 2 },
+  create_server: { role: 'listen', proto: 'tcp', handler: 0, host: 1, port: 2 },
+  create_datagram_endpoint: { role: 'connect', proto: 'udp', addrKw: ['remote_addr'] },
+  create_unix_connection: { role: 'connect', proto: 'unix', url: 1 },
+  create_unix_server: { role: 'listen', proto: 'unix', handler: 0, url: 1 },
+  sock_connect: { role: 'connect', addr: 1, on: 0 },
+};
+
+/**
+ * Methods of what a library function returns, by that function: `ctx = zmq.Context(); s = ctx.socket(zmq.REQ)`,
+ * `server = grpc.server(…); server.add_insecure_port("[::]:50051")`, `loop = asyncio.get_running_loop()`.
+ */
+const OBJECT_API: Record<string, Record<string, Api>> = {
+  'grpc.server': { add_insecure_port: { role: 'listen', proto: 'grpc', url: 0 }, add_secure_port: { role: 'listen', proto: 'grpc', url: 0 } },
+  'grpc.aio.server': { add_insecure_port: { role: 'listen', proto: 'grpc', url: 0 }, add_secure_port: { role: 'listen', proto: 'grpc', url: 0 } },
+};
+for (const f of ['zmq.Context', 'zmq.Context.instance', 'zmq.asyncio.Context', 'zmq.asyncio.Context.instance']) OBJECT_API[f] = { socket: { role: 'socket', proto: 'zmq', into: true } };
+for (const f of ['asyncio.get_event_loop', 'asyncio.get_running_loop', 'asyncio.new_event_loop']) OBJECT_API[f] = LOOP_API;
 
 /** `pathlib.Path(p).read_text()`: a file read or written in one call, its path the `Path`'s. */
 const PATH_METHODS: Record<string, FileMode | undefined> = { read_text: 'r', read_bytes: 'r', write_text: 'w', write_bytes: 'w', open: undefined };
@@ -106,7 +178,8 @@ const PATH_TYPES = new Set(['pathlib.Path', 'pathlib.PurePath', 'pathlib.PosixPa
 
 /** Methods, on an object that must turn out to be a socket, connection, session or web app. */
 const METHOD_API: Record<string, Api> = {
-  connect: { role: 'connect', addr: 0 },
+  // `(host, port)`, or a host and a port (paho's and paramiko's `connect(host, port)`), or a URL (ZeroMQ)
+  connect: { role: 'connect', addr: 0, port: 1 },
   connect_ex: { role: 'connect', addr: 0 },
   bind: { role: 'listen', addr: 0 },
   listen: { role: 'listen' },
@@ -226,6 +299,12 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       if (full === 'shutil.copyfileobj' && positional(n)[1]) push(n, s, full, { role: 'write', on: 1 }, line);
       return;
     }
+    if (full && FILE_COPY.has(full)) {
+      const [src, dst] = positional(n);
+      if (src) boundaries.push({ caller: s.key, line, api: full, role: 'open', path: resolve(src, s, line, 0), mode: 'r' });
+      if (dst) boundaries.push({ caller: s.key, line, api: full, role: 'open', path: resolve(dst, s, line, 0), mode: 'w' });
+      return;
+    }
     // `print(…, file=f)`: a write to `f`, if it turns out to be a file
     if (full === 'print' && keywords(n).has('file')) {
       const on = sockRef(keywords(n).get('file')!, s);
@@ -236,12 +315,30 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (f?.type !== 'attribute') return;
     const name = f.childForFieldName('attribute')?.text ?? '';
     if (Object.hasOwn(PATH_METHODS, name) && pathOpen(n, f, name, s, line)) return;
-    const m = lookup(METHOD_API, name);
     const on = f.childForFieldName('object');
+    const made = on ? madeBy(on, s, line) : undefined;
+    const om = made ? lookup(OBJECT_API, made) : undefined;
+    if (om) {
+      const a = lookup(om, name);
+      if (a) push(n, s, name, a, line);
+      return;
+    }
+    const m = lookup(METHOD_API, name);
     if (!m || !on) return;
     const ref = sockRef(on, s);
     if (!ref) return;
     push(n, s, name, m, line, ref);
+  };
+
+  /** The library function an object comes from: `zmq.Context()` for `ctx` after `ctx = zmq.Context()`, or called
+   *  right there (`asyncio.get_running_loop().create_connection(…)`). */
+  const madeBy = (obj: Node, s: Scope, line: number): string | undefined => {
+    if (obj.type === 'identifier') {
+      const def = (defsOf(s).get(obj.text) ?? []).filter((d) => d.line <= line).pop() ?? (s !== moduleScope ? (defsOf(moduleScope).get(obj.text) ?? []).slice(-1)[0] : undefined);
+      obj = def?.value ?? obj;
+      while (obj.type === 'await') obj = named(obj)[0] ?? obj;
+    }
+    return obj.type === 'call' ? dotted(obj.childForFieldName('function')) : undefined;
   };
 
   const push = (n: Node, s: Scope, api: string, a: Api, line: number, on?: SockRef) => {
@@ -254,18 +351,24 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       b.method = true;
     }
     if (api === 'socket.socket') b.proto = /SOCK_DGRAM/.test(n.text) ? 'udp' : /AF_UNIX/.test(n.text) ? 'unix' : 'tcp';
-    const addr = a.addr !== undefined ? (args[a.addr] ?? kw.get('address') ?? kw.get('server_address')) : undefined;
+    const addr = a.addr !== undefined ? (args[a.addr] ?? kw.get('address') ?? kw.get('server_address')) : a.addrKw?.map((k) => kw.get(k)).find(Boolean);
     if (addr) {
       const [h, p] = tupleParts(addr, s, line);
-      if (h) b.host = h;
+      // `sock.connect("tcp://host:5555")` on a ZeroMQ socket: a URL, not a host
+      if (h && !p && /^[\w+.-]+:\/\//.test(h.value ?? h.fallback ?? '')) b.url = h;
+      else if (h) b.host = h;
       if (p) b.port = p;
     }
-    const hostNode = (a.host !== undefined ? args[a.host] : undefined) ?? kw.get('host');
+    const hostNode = (a.host !== undefined ? args[a.host] : undefined) ?? kw.get('host') ?? kw.get('hostname');
     const portNode = (a.port !== undefined ? args[a.port] : undefined) ?? kw.get('port');
+    const urlNode = (a.url !== undefined ? args[a.url] : undefined) ?? kw.get('url') ?? kw.get('dsn') ?? kw.get('target') ?? kw.get('uri');
+    // a library taking a URL or a host first (`MongoClient("mongodb://…")`, `MongoClient("db", 27017)`)
+    const url = urlNode ? resolve(urlNode, s, line, 0) : undefined;
+    if (url && a.port !== undefined && portNode && a.url === a.port - 1) b.host = url;
+    else if (url) b.url = url;
     if (hostNode) b.host = resolve(hostNode, s, line, 0);
     if (portNode) b.port = resolve(portNode, s, line, 0);
-    const urlNode = (a.url !== undefined ? args[a.url] : undefined) ?? kw.get('url');
-    if (urlNode) b.url = resolve(urlNode, s, line, 0);
+    else if (a.defaultPort && b.host) b.port = { text: a.defaultPort, value: a.defaultPort, line };
     if (a.role === 'open') {
       const pathNode = (a.path !== undefined ? args[a.path] : undefined) ?? kw.get('file') ?? kw.get('path') ?? kw.get('filename');
       if (pathNode) b.path = resolve(pathNode, s, line, 0);
@@ -273,7 +376,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       const flagsNode = (a.flags !== undefined ? args[a.flags] : undefined) ?? kw.get('flags');
       const how = modeNode ? stringValue(modeNode) : undefined;
       // `open(p)` reads: the default mode is "r"
-      const mode = how !== undefined ? openMode(how) : flagsNode ? flagsMode(flagsNode.text) : a.flags === undefined && !modeNode ? 'r' : undefined;
+      const mode = a.fixedMode ?? (how !== undefined ? openMode(how) : flagsNode ? flagsMode(flagsNode.text) : a.flags === undefined && !modeNode ? 'r' : undefined);
       if (mode) b.mode = mode;
     }
     if (a.on !== undefined) {
@@ -460,6 +563,18 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       }
       case 'parenthesized_expression':
         return named(a)[0] ? resolve(named(a)[0], s, line, depth, via) : base;
+      case 'boolean_operator':
+      case 'conditional_expression': {
+        // `os.environ.get("X") or "fallback"`, `h if h else "fallback"`: the variable, with that default
+        const [first, second, third] = named(a);
+        const isOr = a.type === 'boolean_operator' && a.childForFieldName('operator')?.text === 'or';
+        if (a.type === 'boolean_operator' && !isOr) return base;
+        const main = isOr ? first : second;
+        const alt = isOr ? second : third;
+        const e = main ? resolve(main, s, line, depth + 1) : undefined;
+        if (e?.env && alt) return { ...base, env: e.env, fallback: e.fallback ?? resolve(alt, s, line, depth + 1).value, via: e.via };
+        return base;
+      }
       case 'identifier': {
         const i = s.params.indexOf(a.text);
         const local = (defsOf(s).get(a.text) ?? []).filter((d) => d.line <= line);
