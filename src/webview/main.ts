@@ -46,6 +46,7 @@ import { ReplayCards } from './replaycards';
 import { RuntimeMap, TraceModel, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
 import type { LiveUpdate } from '../core/live';
 import type { Peek } from '../core/peek';
+import { fmtBytes, opsText } from '../core/runio';
 import type { RunTrace } from '../core/trace';
 import { HEAT_LEVELS, buildHeat, calleesOf, callersOf, heatValue, hotPaths, ranking, waitOf, type FnHeat, type HeatMetric, type HeatModel } from '../core/heat';
 import { MemberIndex } from './members';
@@ -161,7 +162,21 @@ function epRoleText(ep: Endpoint): string {
 }
 
 function epConfText(ep: Endpoint): string {
+  if (ep.run?.only) return t('confRun');
   return t((ep.role === 'file' ? CONF_PATH : CONF_TEXT)[ep.conf]);
+}
+
+/** What a run moved through an endpoint: "↑ sent 1.2 KB · ↓ received 300 B" (written / read for a file). */
+function epBytesText(ep: Endpoint): string {
+  const r = ep.run;
+  if (!r) return '';
+  const file = ep.role === 'file';
+  return [
+    r.bytesOut ? `↑ ${t(file ? 'runWritten' : 'runSent')} ${fmtBytes(r.bytesOut)}` : '',
+    r.bytesIn ? `↓ ${t(file ? 'runRead' : 'runReceived')} ${fmtBytes(r.bytesIn)}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** Thread of every recorded call. */
@@ -897,7 +912,7 @@ class App {
         ? buildOverlay(proj, this.graph, this.health)
         : undefined;
     if (had !== (this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '')) this.buildLegend();
-    this.rtmap = this.trace ? new RuntimeMap(this.trace, proj) : undefined;
+    this.rtmap = this.trace ? new RuntimeMap(this.trace, proj, this.graph) : undefined;
     const rt = this.rtmap?.overlay;
     const rm = this.rtmap;
     this.heatOverlay = s.heat && this.heat && rm ? buildHeatOverlay(proj, this.heat, this.heatMetric(), rm.fnNode, (a, b) => rm.edgeOf(a, b)) : undefined;
@@ -1609,6 +1624,7 @@ class App {
 
   private nameOf(id: string): string {
     if (id.startsWith('f:')) return id.slice(2);
+    if (id.startsWith('net:')) return this.graph?.outside?.find((x) => x.id === id)?.label ?? id;
     return this.entities.get(id)?.qname ?? id;
   }
 
@@ -1618,14 +1634,20 @@ class App {
     if (!ep) {
       if (!tn.outside || !this.graph?.outside) return '';
       let html = `<div class="row q">${esc(t('outsideHint'))}</div><ul class="lst">`;
-      for (const x of this.graph.outside)
-        html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(x.label)}</a><span class="cnt">${esc(epRoleText(x))}</span><span class="args">${esc([x.proto?.toUpperCase(), epConfText(x)].filter(Boolean).join(' · '))}</span></li>`;
+      for (const x of this.graph.outside) {
+        const run = x.run ? `✓ ${epBytesText(x) || `×${x.run.calls}`}` : this.trace ? t('runNotSeen') : '';
+        html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(x.label)}</a><span class="cnt">${esc(epRoleText(x))}</span><span class="args">${esc([x.proto?.toUpperCase(), epConfText(x), run].filter(Boolean).join(' · '))}</span></li>`;
+      }
       return html + '</ul>';
     }
     let html =
       `<div class="row"><span class="flag net">⇄ ${esc(epRoleText(ep))}</span>` +
       (ep.proto ? `<span class="flag">${esc(ep.proto.toUpperCase())}</span>` : '') +
-      `<span class="flag ${ep.conf === 'unknown' ? 'warn' : ''}">${esc(epConfText(ep))}</span></div>`;
+      `<span class="flag ${ep.conf === 'unknown' && !ep.run ? 'warn' : ''}">${esc(epConfText(ep))}</span>` +
+      (ep.run && !ep.run.only ? `<span class="flag good">✓ ${esc(t('runSeen'))}</span>` : '') +
+      `</div>`;
+    html += this.endpointRunSection(ep);
+    if (ep.run?.only) return html;
     html += `<h3>${esc(t(ep.role === 'file' ? 'pathTitle' : 'addrTitle'))}</h3><ul class="lst">`;
     for (const [key, a] of [
       ['addrUrl', ep.url],
@@ -1640,6 +1662,29 @@ class App {
       html += `<li><span class="dot" style="background:var(--cc-net)"></span><b>${esc(t(key))}</b><span class="cnt mono">${esc(a.value ?? '?')}</span><span class="args">${chain}</span></li>`;
     }
     return html + '</ul>';
+  }
+
+  /** What the loaded run did at an endpoint: the addresses (paths) as seen, the calls, the bytes, who it reached. */
+  private endpointRunSection(ep: Endpoint): string {
+    const r = ep.run;
+    if (!r) return this.trace ? `<div class="row q">${esc(t('runNotSeen'))}</div>` : '';
+    let html = `<h3>${esc(t('runSeen'))}</h3><ul class="lst">`;
+    const item = (label: string, value: string, more = '') =>
+      `<li><span class="dot" style="background:var(--cc-net)"></span><b>${esc(label)}</b><span class="cnt mono">${esc(value)}</span><span class="args">${more}</span></li>`;
+    for (const s of r.seen) html += item(t('runAs'), s);
+    html += item(t('runCalls'), String(r.calls), esc(opsText(r.ops)) + (r.errors ? ` · <span class="bad">${esc(t('runFailed', { n: r.errors }))}</span>` : ''));
+    const moved = epBytesText(ep);
+    if (moved) html += item('', moved);
+    if (r.procs?.length) html += item(t('runProcs'), r.procs.join(', '));
+    html += '</ul>';
+    const peers = (r.peers ?? []).map((id) => this.graph?.outside?.find((x) => x.id === id)).filter((x): x is Endpoint => !!x);
+    if (peers.length) {
+      html += `<h3>${esc(t('runPeers'))}</h3><ul class="lst">`;
+      for (const p of peers)
+        html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(p.id)}">${esc(p.label)}</a><span class="cnt">${esc(epRoleText(p))}</span><span class="args">${esc(p.run?.procs?.join(', ') ?? '')}</span></li>`;
+      html += '</ul>';
+    }
+    return html;
   }
 
   private locLink(file: string, line: number): string {
@@ -2246,7 +2291,11 @@ class App {
       this.procThreads = this.procSel.size ? new Set(tr.procs.filter((p) => this.procSel.has(p.name)).flatMap((p) => p.threads)) : null;
       this.timeline?.setLanes(this.procThreads);
     } else if (!this.liveBar) this.dropProcBar();
-    if (this.staticGraph) this.graph = tr ? augmentGraph(this.staticGraph, tr) : this.staticGraph;
+    if (this.staticGraph) {
+      this.graph = tr ? augmentGraph(this.staticGraph, tr) : this.staticGraph;
+      // what the run talked to marks the Outside blocks and may add some of its own: blocks from this graph
+      this.rebuildTree();
+    }
     this.typeIndex = undefined;
     this.memberIndex = undefined;
     this.buildToolbar();
@@ -2907,7 +2956,8 @@ class App {
     if (!m || !this.rtmap) return '';
     const fns = [...this.fnsOfNode(n.id)];
     const inside = n.container || n.t.children.length > 0;
-    if (!fns.length) return inside ? '' : `<h3>◉ ${esc(t('runTitle'))}</h3><div class="row q">○ ${esc(t('notExecuted'))}</div>`;
+    // the outside has no code to run: what the run did there is its own section (endpointRunSection)
+    if (!fns.length) return inside || n.t.outside ? '' : `<h3>◉ ${esc(t('runTitle'))}</h3><div class="row q">○ ${esc(t('notExecuted'))}</div>`;
     const tr = m.tr;
     const s = tr.spans;
     let calls = 0;
@@ -2985,7 +3035,13 @@ class App {
 
   /** What the blocks show during a run and its replay: each look has one meaning, none of them heat. */
   private runLegend(): string {
+    // what the run talked to: the Outside blocks it used, and those only it found
+    const io = this.trace && this.graph?.outside?.some((e) => e.run);
     return (
+      (io
+        ? `<div class="lg-x"><span class="sw-b seen"></span>${esc(t('lgRunSeen'))}</div>` +
+          `<div class="lg-x"><span class="sw-b runonly"></span>${esc(t('lgRunOnly'))}</div>`
+        : '') +
       `<div class="lg-x lg-sub">${esc(t('lgRunHead'))}</div>` +
       `<div class="lg-x" title="${esc(t('lgOnStackHint'))}"><span class="sw-r"></span>${esc(t('lgOnStack'))}</div>` +
       `<div class="lg-x" title="${esc(t('lgOnTopHint'))}"><span class="sw-r top"></span>${esc(t('lgOnTop'))}</div>` +

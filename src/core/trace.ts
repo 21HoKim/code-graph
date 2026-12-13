@@ -27,6 +27,10 @@
  *                                        tracer timed of itself. `cal`: what one traced call costs beyond
  *                                        that, inside the callee and in all (ns; then for written calls) —
  *                                        taken out here, per call
+ *   {"k":"io", eps:[[kind,role,addr,host,local,peer,mode]…], rows:[[fid,th,op,ep,n,bytes,first,last,errors]…], ips, lost}
+ *                                        what the program talked to outside itself: the sockets and files it used
+ *                                        (endpoints) and, per function, thread and operation on each, the calls,
+ *                                        bytes, first and last time and failures (see RunIo; runtime/c/cg_io.c)
  *   {"k":"end", t, exit?, events, dropped}
  *
  * Value kinds: i int · d float · b bool · s string · n null/None · c container (size) · o object/pointer (identity).
@@ -69,6 +73,8 @@ export interface TraceProcess {
   exit: RunTrace['exit'];
   /** Its threads (ids in the merged trace). */
   threads: number[];
+  /** Its machine's own addresses (a container's), from its "io" record. */
+  ips?: string[];
 }
 
 export interface TraceException {
@@ -120,6 +126,43 @@ export interface TraceProfile {
   cal?: [number, number];
 }
 
+/** Something a program talked to outside itself, as the runtime saw it (a socket's other end, a file). */
+export interface IoEndpoint {
+  kind: 'tcp' | 'udp' | 'unix' | 'file';
+  role: 'client' | 'server' | 'file';
+  /**
+   * client: the address it reached ("10.0.0.5:7000", "[::1]:80", a socket path) · server: where it serves ("*:8080",
+   * or for connections it accepted its own address there, "172.18.0.3:8080") · file: the path, workspace-relative
+   * when the file is in the workspace. Empty when values were not recorded.
+   */
+  addr: string;
+  /** client: the name it looked up for that address (getaddrinfo, "db") */
+  host?: string;
+  /** client: its own address (ip) for the connection */
+  local?: string;
+  /** server: the address (ip) of a client it accepted */
+  peer?: string;
+  /** file: how it was opened */
+  mode?: 'r' | 'w' | 'rw';
+  /** Process (index into RunTrace.procs) in a trace of several. */
+  proc?: number;
+}
+
+export type IoOp = 'connect' | 'listen' | 'accept' | 'send' | 'recv' | 'open' | 'read' | 'write';
+
+/** Per function (index into fns, -1: outside traced functions), thread, operation and endpoint (index into eps). */
+export type IoRow = [fn: number, th: number, op: IoOp, ep: number, calls: number, bytes: number, first: number, last: number, errors: number];
+
+/** What the program talked to outside itself (Linux C/C++: every socket and file call; Python: its sockets and opens). */
+export interface RunIo {
+  eps: IoEndpoint[];
+  rows: IoRow[];
+  /** The machine's own addresses (a single process's trace; see TraceProcess.ips for several). */
+  ips?: string[];
+  /** Rows the runtime had no room for. */
+  lost: number;
+}
+
 /** Calls as spans (start … end), in start order; parallel arrays keep the message small. */
 export interface Spans {
   t: number[];
@@ -166,6 +209,8 @@ export interface RunTrace {
   procs?: TraceProcess[];
   /** Time per function, when the runtime measured it. */
   prof?: TraceProfile;
+  /** Sockets and files the program used, when the runtime recorded them. */
+  io?: RunIo;
 }
 
 export interface ParseTraceOptions {
@@ -173,6 +218,8 @@ export interface ParseTraceOptions {
   fns?: TraceFn[];
   /** Python: maps the tracer's root-relative paths to workspace paths (a container's root is elsewhere). */
   mapFile?: (file: string) => string;
+  /** The absolute paths of the files the program used → workspace-relative ones, for files in the workspace. */
+  mapPath?: (abs: string) => string;
   command?: string;
   exit?: RunTrace['exit'];
   output?: string;
@@ -259,6 +306,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   let edges: [number, number, number, number][] | undefined;
   let end: Record<string, unknown> | undefined;
   let profRaw: Record<string, unknown> | undefined;
+  let ioRaw: Record<string, unknown> | undefined;
   let crash: string | undefined;
   let header: Record<string, unknown> = {};
   const locator = new EntityLocator(g);
@@ -313,6 +361,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         break;
       case 'prof':
         profRaw = l;
+        break;
+      case 'io':
+        ioRaw = l;
         break;
       case 'crash':
         crash = String(l.sig ?? 'crash');
@@ -470,6 +521,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   const threadCalls = new Map<number, number>();
   for (const [, , th, n] of finalEdges) threadCalls.set(th, (threadCalls.get(th) ?? 0) + n);
   const prof = profRaw ? readProfile(profRaw, F, threadCalls) : undefined;
+  const io = ioRaw ? readIo(ioRaw, F, opts.mapPath) : undefined;
 
   const trace: RunTrace = {
     schema: 1,
@@ -497,9 +549,48 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     exe: typeof header.exe === 'string' && header.exe ? header.exe : undefined,
     clock: typeof header.mono === 'number' || typeof header.wall === 'number' ? { mono: num(header.mono), wall: num(header.wall) } : undefined,
     prof,
+    io,
   };
   trace.objects = collectObjects(trace, objectLabeler(trace, g));
   return trace;
+}
+
+const IO_KINDS = new Set(['tcp', 'udp', 'unix', 'file']);
+const IO_ROLES = new Set(['client', 'server', 'file']);
+const IO_OPS = new Set(['connect', 'listen', 'accept', 'send', 'recv', 'open', 'read', 'write']);
+
+/** The runtime's "io" record, its function ids mapped to the trace's table and file paths to the workspace's. */
+function readIo(l: Record<string, unknown>, F: (fid: unknown) => number, mapPath?: (abs: string) => string): RunIo | undefined {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const eps: IoEndpoint[] = [];
+  const epMap: number[] = [];
+  for (const e of Array.isArray(l.eps) ? l.eps : []) {
+    if (!Array.isArray(e) || !IO_KINDS.has(e[0]) || !IO_ROLES.has(e[1])) {
+      epMap.push(-1);
+      continue;
+    }
+    const kind = e[0] as IoEndpoint['kind'];
+    const ep: IoEndpoint = { kind, role: e[1] as IoEndpoint['role'], addr: str(e[2]) };
+    if (kind === 'file' && ep.addr && mapPath) ep.addr = mapPath(ep.addr);
+    if (str(e[3])) ep.host = str(e[3]);
+    if (str(e[4])) ep.local = str(e[4]);
+    if (str(e[5])) ep.peer = str(e[5]);
+    if (e[6] === 'r' || e[6] === 'w' || e[6] === 'rw') ep.mode = e[6];
+    epMap.push(eps.length);
+    eps.push(ep);
+  }
+  const rows: IoRow[] = [];
+  for (const r of Array.isArray(l.rows) ? l.rows : []) {
+    if (!Array.isArray(r) || r.length < 9 || !IO_OPS.has(r[2])) continue;
+    const ep = epMap[Number(r[3])] ?? -1;
+    const nums = [r[0], r[1], ...r.slice(4, 9)].map(Number);
+    if (ep < 0 || !nums.every(Number.isFinite)) continue;
+    const fid = Number(r[0]);
+    rows.push([fid >= 0 ? F(fid) : -1, nums[1], r[2] as IoOp, ep, nums[2], nums[3], nums[4], nums[5], nums[6]]);
+  }
+  if (!eps.length) return undefined;
+  const ips = Array.isArray(l.ips) ? l.ips.filter((x): x is string => typeof x === 'string' && !!x) : [];
+  return { eps, rows, ...(ips.length ? { ips } : {}), lost: Number(l.lost ?? 0) || 0 };
 }
 
 /**
@@ -639,7 +730,7 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
         proc: pi,
       });
     }
-    procs.push({ name: p.name, pid: p.trace.pid, exit: p.trace.exit, threads: ids });
+    procs.push({ name: p.name, pid: p.trace.pid, exit: p.trace.exit, threads: ids, ...(p.trace.io?.ips ? { ips: p.trace.io.ips } : {}) });
   });
   const TH = (p: number, th: number) => thMap[p].get(th) ?? th;
   const ident = (p: number, id: string | null | undefined) => (id && id !== '0x0' && id !== '(nil)' && parts.length > 1 ? `${parts[p].name}/${id}` : id);
@@ -731,9 +822,27 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
           every: parts.find((p) => p.trace.prof?.every)?.trace.prof?.every,
         }
       : undefined,
+    io: mergeIo(parts.map((p) => p.trace.io), F, TH, offset),
   };
   trace.objects = collectObjects(trace, objectLabeler(trace, g));
   return trace;
+}
+
+/** The "io" of several processes as one: endpoints marked with their process, rows on the merged tables and clock. */
+function mergeIo(parts: (RunIo | undefined)[], F: (p: number, f: number) => number, TH: (p: number, th: number) => number, offset: number[]): RunIo | undefined {
+  if (!parts.some((x) => x)) return undefined;
+  const eps: IoEndpoint[] = [];
+  const rows: IoRow[] = [];
+  let lost = 0;
+  parts.forEach((io, pi) => {
+    if (!io) return;
+    const base = eps.length;
+    for (const e of io.eps) eps.push({ ...e, proc: pi });
+    for (const [fn, th, op, ep, n, bytes, first, last, errors] of io.rows)
+      rows.push([F(pi, fn), th ? TH(pi, th) : 0, op, base + ep, n, bytes, first + offset[pi], last + offset[pi], errors]);
+    lost += io.lost;
+  });
+  return { eps, rows, lost };
 }
 
 /**
@@ -799,9 +908,25 @@ export function processTrace(tr: RunTrace, name: string, g: CodeGraph): RunTrace
           cpu: tr.prof.fns.some((r) => r[6] === pi && r[5] >= 0),
         }
       : undefined,
+    io: tr.io ? processIo(tr.io, pi, proc.ips) : undefined,
   };
   out.objects = collectObjects(out, objectLabeler(out, g));
   return out;
+}
+
+/** One process's endpoints and rows of a merged "io" (endpoints numbered anew). */
+function processIo(io: RunIo, pi: number, ips: string[] | undefined): RunIo | undefined {
+  const epMap = new Map<number, number>();
+  const eps: IoEndpoint[] = [];
+  io.eps.forEach((e, i) => {
+    if (e.proc !== pi) return;
+    epMap.set(i, eps.length);
+    const { proc: _proc, ...rest } = e;
+    eps.push(rest);
+  });
+  if (!eps.length) return undefined;
+  const rows = io.rows.filter((r) => epMap.has(r[3])).map((r) => [r[0], r[1], r[2], epMap.get(r[3])!, ...r.slice(4)] as IoRow);
+  return { eps, rows, ...(ips ? { ips } : {}), lost: 0 };
 }
 
 /** Threads the OS left unnamed are called after the function they run: rxLoop, txLoop #1, txLoop #2 … */

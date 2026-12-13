@@ -219,6 +219,29 @@ export interface Endpoint {
   /** known: written in the code (a literal, a constant) · likely: a default that the environment or arguments may
    *  change · unknown: decided at run time (an environment variable, a program argument, input) */
   conf: 'known' | 'likely' | 'unknown';
+  /** What a run did there (Run & Trace with a trace loaded; see core/runio.ts). */
+  run?: EndpointRun;
+}
+
+/** What a run saw at an endpoint: the addresses (paths) it used there, its calls and the bytes moved. */
+export interface EndpointRun {
+  /** The trace's endpoints shown here (indices into the trace's io.eps). */
+  eps: number[];
+  /** As the run saw them: "db (172.18.0.3:5432)", "*:8080 ← 172.18.0.5", a path. */
+  seen: string[];
+  calls: number;
+  /** Calls per operation: connect, listen, accept, send, recv, open, read, write. */
+  ops: Record<string, number>;
+  /** Sent or written; received or read. */
+  bytesOut: number;
+  bytesIn: number;
+  errors: number;
+  /** The processes that used it, in a run of several (Compose: the containers). */
+  procs?: string[];
+  /** The code does not tell this endpoint: only the run found it. */
+  only?: boolean;
+  /** Endpoints on the other side of its connections, in another traced process (a client's server, a server's clients). */
+  peers?: string[];
 }
 
 export interface VerifyInfo {

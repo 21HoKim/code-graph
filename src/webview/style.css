@@ -445,6 +445,8 @@ h3 a.bad, h3 .nocase { text-transform: none; letter-spacing: 0; font-size: 12px;
 .legend .sw-b.off { border-color: var(--cc-muted); opacity: 0.5; }
 .legend .sw-b.chg { border-color: var(--cc-changed); background: color-mix(in srgb, var(--cc-changed) 25%, transparent); }
 .legend .sw-b.beh { border-color: var(--cc-behavior); border-style: dotted; }
+.legend .sw-b.seen { border-color: var(--cc-net); border-width: 2px; }
+.legend .sw-b.runonly { border-color: var(--cc-net); border-style: dotted; }
 .tooltip {
   position: absolute;
   pointer-events: none;
@@ -752,6 +754,10 @@ body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
 .n.outside .nb { stroke: color-mix(in srgb, var(--cc-net) 75%, transparent); }
 .n.endpoint.ep-unknown .nb { stroke-dasharray: 4 3; }
 .n.endpoint .t1 { font-family: var(--cc-mono); }
+/* with a run: what it used (seen), what it did not, and what only the run found (ep-run; core/runio.ts) */
+.n.outside.seen .nb { stroke: var(--cc-net); stroke-width: 2; stroke-dasharray: none; }
+.n.outside.unseen { opacity: 0.42; }
+.n.endpoint.ep-run .nb { stroke-dasharray: 2 3; }
 .flag.net { border-color: var(--cc-net); color: var(--cc-net); }
 
 /* pins: a function block opened like a blueprint node (pins.ts) */

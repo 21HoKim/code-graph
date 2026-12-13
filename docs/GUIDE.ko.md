@@ -161,6 +161,16 @@
 - **Docker Compose에서**: 환경 변수에서 읽는 주소·경로는 워크스페이스 compose 서비스가 주는 값으로 표시(`environment:`의 맵·목록 형식, `env_file:`, 프로젝트 `.env`로 채운 `${VAR:-default}`)
   - 서비스마다의 값은 상대 블록 상세의 단계로, compose 파일 링크 포함, 서비스마다 값이 다르면 코드의 기본값 유지와 각 값 나열
   - compose 파일은 `docker compose`가 읽는 것, 또는 `.codegraph.json`의 `compose.files`
+- **실행으로 확인**: 실행 결과가 있으면(**▶ 실행**, Compose 실행, 불러온 추적 파일) 상대마다 프로그램이 실제로 한 일 표시
+  - 실행에서 쓰인 상대: 실선 테두리와 오간 바이트(`5 B`) / 쓰이지 않은 상대: 흐리게 / **실행에서만 보임**(점선 테두리): 코드로는 드러나지 않는 상대(파일에서 읽은 주소, 라이브러리 안에서 맺은 연결 등)
+  - **외부** 블록의 목록: 실행에서 쓰인 상대는 ✓와 바이트, 나머지는 *이번 실행에서는 쓰이지 않음*
+  - 상대 블록 상세의 **실행에서 확인됨**: 실행 중의 실제 주소(연결한 주소와 그 주소를 찾은 이름, 대기한 포트, 연 경로), 함수별 호출(`connect, send ×3, recv ×3`)과 실패, 보내고 받은 바이트(파일은 쓰고 읽은 바이트), 프로세스, **연결의 상대편**
+  - 전선: 실행에서 쓰인 함수 ↔ 상대 쌍에 불이 들어오고 오간 바이트만큼 굵게, 코드로는 드러나지 않는 쌍은 별도의 점선 전선
+  - 연결을 받은 서버(같은 실행의 다른 스레드·프로세스·컨테이너)와 짝짓기: 연결한 주소 기준(서버의 자기 주소, Compose 서비스 이름, 루프백은 같은 컨테이너 안에서만) → 보낸 함수에서 받은 함수로 전선, 컨테이너와 언어가 달라도 연결(Python 클라이언트, C 서버)
+  - C/C++(Linux)에서 기록: C 라이브러리의 모든 소켓·파일 함수, 프로그램이 불러온 라이브러리(libcurl, 데이터베이스 클라이언트, `std::ofstream`)가 부르는 것까지
+  - Python(모든 운영체제)에서 기록: 소켓(`socket`, `ssl`)과 파일(`open`, `os.open`, 이름 바꾸기), Linux에서는 C 컴파일러가 있으면 C 확장(데이터베이스 드라이버, gRPC)의 소켓까지
+  - 제외: 시스템과 인터프리터의 파일(`/proc`, `/dev`, `/usr/lib`, `/etc/ssl`, `/etc/resolv.conf`, 표준 라이브러리, 설치된 패키지)
+  - `run.captureIo`(기본 켬): 끄면 기록 없음, `run.captureValues`를 끄면 주소와 경로는 빼고 기록
 
 ## 실행 & 추적
 
@@ -260,6 +270,10 @@
 - **추적 컨테이너 안의 래퍼**
   - `PATH`의 C/C++ 컴파일러 전부(`gcc`, `g++-12`, `clang++-17`, 크로스 컴파일러, 전체 경로로 준 `CC`/`CXX`, 앞에 붙인 `ccache`)
   - Python 인터프리터, 다른 방식으로 시작한 Python 프로세스(전체 경로, gunicorn, multiprocessing 자식)는 `sitecustomize`로 추적
+- **컨테이너가 주고받는 상대**: 추적 프로세스마다 파일과 소켓을 로컬 실행과 똑같이 기록(**외부 통신**의 *실행으로 확인*)
+  - 컨테이너에서 다른 컨테이너로 가는 연결: 그 연결을 받은 서버와 짝지음(서버 컨테이너의 주소, 서비스 이름) → 언어가 달라도 클라이언트 함수에서 서버 함수로 전선
+  - Python 서비스의 C 확장이 쓰는 소켓: 이미지에 C 컴파일러가 있을 때만(slim Python 이미지에는 없음: Python 자체 소켓만)
+  - 경로는 워크스페이스 기준: 컨테이너 안에서 추적 코드 폴더 아래의 파일은 워크스페이스 경로로 표시
 - **실행 기간**: 실시간 추적, 추적 컨테이너가 모두 끝나거나 **■ 멈추기** 버튼까지
   - `timeoutSeconds` 제한: 처음 추적된 프로그램 기준
   - 이미지 빌드·컨테이너 안 빌드 시간: `startTimeoutSeconds`(600초)
@@ -333,7 +347,7 @@
 - 설정(`codeGraph.*`)
   - 회로도: `defaultLevel`, `layout`, `flow.mode`, `flow.maxParticles`, `showGuessedLinks`, `followCursor`, `exclude`, `maxFiles`, `cpp.includePaths`, `analysis.workers`
   - 컴파일 검사: `verify.mode`(`onOpenAndSave` · `onOpen` · `manual`), `verify.cc`, `verify.cxx`, `verify.python`, `verify.extraFlags`, `verify.useCompileCommands`, `verify.editorDiagnostics`, `verify.timeoutSeconds`
-  - 실행 & 추적: `run.entry`, `run.args`, `run.cwd`, `run.env`, `run.buildFlags`, `run.linkFlags`, `run.useBuildSystem`, `run.target`, `run.timeoutSeconds`, `run.maxEvents`, `run.captureValues`
+  - 실행 & 추적: `run.entry`, `run.args`, `run.cwd`, `run.env`, `run.buildFlags`, `run.linkFlags`, `run.useBuildSystem`, `run.target`, `run.timeoutSeconds`, `run.maxEvents`, `run.captureValues`, `run.captureIo`
   - Docker Compose: `run.compose.file`, `run.compose.services`, `run.compose.startTimeoutSeconds`, `run.compose.docker`
 
 ## 명령줄
@@ -348,9 +362,11 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
 node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json   # --max-files를 넘는 워크스페이스의 폴더 하나
 # src/main.cpp · main(): exit 0 · 6 threads · 1657 calls · 15 shared objects · 1008 ms traced
 # hot (self time, share of the run): net::PacketQueue::pop 390%, mostly waiting · …
+# talked to: client tcp 198.51.100.20:7000 ↑1.2 KB ↓840 B · server tcp *:7000 ↑840 B ↓1.2 KB · file cfg/node.conf (r) ↓96 B · …
 ```
 
 - `trace`: 확장과 같은 `<프로젝트>/.codegraph.json` 사용, 명령줄 옵션 우선, 요약 뒤에 가장 뜨거운 함수, 전체 프로파일은 JSON의 `prof`
+  - 이어서 실행이 쓴 파일과 소켓을 많이 쓴 순으로(`talked to:`), 함수별 호출과 바이트는 JSON의 `io`, `--no-io`는 기록 안 함
 - `impact`: git 작업 트리에서 `--base`(기본 HEAD) 대비 변경과 닿는 곳 요약, `--merge-base`는 그 브랜치에서 갈라진 지점과 비교, `-o`는 JSON
 - `--only 경로`(여러 번 가능): 그 폴더·파일과 그것이 include·import 하는 헤더·모듈만 분석, 나머지 파일은 경로만(JSON의 `partial`), `--only` 없이 `--max-files`(기본 5,000개)를 넘으면 경로만 쓰고 안내 출력
 
@@ -369,7 +385,12 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **추적 비용**: 워크스페이스 Python 호출마다 약 1µs, C/C++는 그보다 적은 비용, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록
 - **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내, C/C++는 몇 ns, 최적화 없이 빌드한 C++는 조금 더), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
 - **큰 워크스페이스**: `codeGraph.maxFiles`를 넘는 폴더는 한 번에 분석하지 않음(안쪽 폴더 선택), 의존성이 다시 include·import 하는 것은 읽지 않아 그 안에서 일어나는 호출은 미추적, `codeGraph.maxFiles`를 수만 개로 올리면 리눅스 커널·LLVM 규모에서 전체 분석이 메모리 부족에 이를 수 있음, 명령줄의 `trace`·`impact`는 처음 찾은 소스 파일 5,000개까지(넘으면 경고)
-- **외부 통신**: 코드만 보고 찾은 결과(실행으로 확인하는 기능은 아직 없음), 라이브러리 클래스의 메서드는 지역 변수의 선언 타입으로 인식(멤버는 Qt의 `connectToHost`처럼 다른 라이브러리가 쓰지 않는 메서드 이름일 때만), 임시 객체의 생성자 인자(`Server(port).run()`) 미추적, 함수 사이에 값으로 넘기는 Asio 엔드포인트(쓰는 곳에서 리졸브하지 않는 경우)와 여러 조각으로 만든 경로(`root + "/index.html"`)는 실행할 때 정해지는 것으로 표시
+- **외부 통신, 실행으로 확인**
+  - C/C++: Linux에서만, 정적 프로그램은 제외(C 라이브러리 함수를 찾을 동적 로더가 없음), io_uring과 직접 부르는 `syscall()`은 안 보임, 한 글자씩 또는 서식으로 읽는 stdio(`fputc`, `getc`, `fscanf`)는 파일은 표시하지만 그 바이트는 세지 않음
+  - Python: 파일의 바이트는 세지 않음(열었는지와 어떻게 열었는지만), C 확장이 직접 여는 파일(sqlite3 데이터베이스)은 안 보임, C 확장의 소켓은 Linux에서 C 컴파일러가 있을 때만
+  - 연결과 서버의 짝짓기는 주소 기준: 주소를 바꾸는 프록시·NAT를 거친 연결은 짝짓지 못함
+  - 프로세스마다 상대 2,048개(C/C++는 함수·스레드·동작·상대 조합 8,192개도)를 넘으면 그 호출은 보관하지 못한 것으로만 집계
+- **외부 통신, 코드 분석**: 라이브러리 클래스의 메서드는 지역 변수의 선언 타입으로 인식(멤버는 Qt의 `connectToHost`처럼 다른 라이브러리가 쓰지 않는 메서드 이름일 때만), 임시 객체의 생성자 인자(`Server(port).run()`) 미추적, 함수 사이에 값으로 넘기는 Asio 엔드포인트(쓰는 곳에서 리졸브하지 않는 경우)와 여러 조각으로 만든 경로(`root + "/index.html"`)는 실행할 때 정해지는 것으로 표시
 
 - 기여: 언제든 환영, [CONTRIBUTING.md](../CONTRIBUTING.md) 참고
 - 라이선스: MIT © 김호 (21HoKim), 서드파티 구성 요소는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

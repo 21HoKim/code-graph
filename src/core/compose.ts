@@ -31,7 +31,7 @@ import type { Parsers } from './extract';
 import { instrumentSources } from './instrument';
 import { mirrorWorkspace } from './mirror';
 import type { CodeGraph, Diagnostic } from './model';
-import { MOUNT, writeCodegraphDir } from './shims';
+import { MOUNT, ownIoFunctions, writeCodegraphDir } from './shims';
 import { mergeTraces, parseTrace, traceDiagnostics, type RunTrace } from './trace';
 import { parseCompilerOutput, run } from './verify';
 
@@ -227,7 +227,7 @@ export function effectiveCommand(s: ComposeService, image?: { Entrypoint?: strin
 /** The override file: traced copy, /codegraph, trace environment, wrapper and traced image builds. */
 export function composeOverride(
   plans: ServicePlan[],
-  o: { mirror: string; codegraph: string; maxEvents: number; values: boolean; dockerfiles?: Map<string, string>; live?: boolean },
+  o: { mirror: string; codegraph: string; maxEvents: number; values: boolean; io?: boolean; dockerfiles?: Map<string, string>; live?: boolean },
 ): { services: Record<string, unknown> } {
   const out: Record<string, unknown> = {};
   for (const p of plans) {
@@ -247,6 +247,7 @@ export function composeOverride(
         CODE_GRAPH_TRACE: `${MOUNT}/trace/${p.name}/{host}-{pid}.jsonl`,
         CODE_GRAPH_MAX_EVENTS: String(o.maxEvents),
         CODE_GRAPH_VALUES: o.values ? '1' : '0',
+        CODE_GRAPH_IO: o.io === false ? '0' : '1',
         ...(o.live ? { CODE_GRAPH_LIVE: '1' } : {}),
         CODE_GRAPH_SERVICE: p.name,
         CODE_GRAPH_PY_ROOTS: [...new Set(p.roots.map((r) => r.target))].join(':'),
@@ -298,6 +299,8 @@ export interface ComposeRunInput {
   startTimeoutMs: number;
   maxEvents: number;
   values: boolean;
+  /** Record the files and sockets the programs use (default on). */
+  io?: boolean;
   signal?: AbortSignal;
   /** Ends the run now (stops the project) and keeps the traces (a Stop button); `signal` cancels. */
   finish?: AbortSignal;
@@ -405,7 +408,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,
   );
-  writeCodegraphDir(cgDir, o.runtimeDir, inst.fns.length, plans.map((p) => p.name));
+  writeCodegraphDir(cgDir, o.runtimeDir, inst.fns.length, plans.map((p) => p.name), MOUNT, ownIoFunctions(o.graph));
 
   // 4. images built from the workspace: rebuilt from the copy, shims in their Dockerfile
   const dockerfiles = new Map<string, string>();
@@ -422,7 +425,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   }
   const override = path.join(workDir, 'compose.codegraph.yaml');
   const writeOverride = () =>
-    fs.writeFileSync(override, JSON.stringify(composeOverride(plans, { mirror, codegraph: cgDir, maxEvents: o.maxEvents, values: o.values, dockerfiles, live: !!o.live }), null, 2));
+    fs.writeFileSync(override, JSON.stringify(composeOverride(plans, { mirror, codegraph: cgDir, maxEvents: o.maxEvents, values: o.values, io: o.io, dockerfiles, live: !!o.live }), null, 2));
   writeOverride();
   const files = [...base, '-f', override];
   const imaged = plans.filter((p) => p.image).map((p) => p.name);
@@ -573,7 +576,9 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
       const text = fs.readFileSync(path.join(dir, f), 'utf8');
       const header = headerOf(text);
       const mapFile = header?.lang === 'python' && typeof header.root === 'string' ? containerPaths(header.root, p.roots) : undefined;
-      const tr = parseTrace(text, o.graph, { fns: inst.fns, command: p.name, started, exit: { code: null, timedOut, stopped: stoppedByYou || undefined }, mapFile });
+      // files the program used: workspace paths where the container sees the workspace
+      const mapPath = containerPaths('/', p.roots);
+      const tr = parseTrace(text, o.graph, { fns: inst.fns, command: p.name, started, exit: { code: null, timedOut, stopped: stoppedByYou || undefined }, mapFile, mapPath });
       if (!tr.spans.t.length) continue; // e.g. a Python helper that never touched workspace code
       loaded.push({ trace: tr, host: /^(.*)-\d+\.jsonl/.exec(f)?.[1] ?? '' });
     }

@@ -32,6 +32,14 @@
   - Addresses as libraries write them: URLs of their schemes with default ports, `host:port` targets, connection strings (`host=db port=5432`)
   - Under Docker Compose: an address or a path read from the environment shown with the value the compose services give it (`environment:`, `env_file:`, `.env`), each service's value linked in the details
   - A default behind a variable read from the environment (`h ? h : "10.0.0.7"`, `os.environ.get("X") or "…"`), a Unix socket's path copied into its address
+- Outside, confirmed by a run: the files and sockets a run used, on the endpoints found in the code (`codeGraph.run.captureIo`, on by default; `--no-io` on the command line)
+  - An endpoint the run used: solid border and the bytes it moved; in its details the address as it ran, each function's calls and failures, the bytes each way, the processes, the other end of its connections. One it did not use: faded. One only the run found (an address read from a file, a connection made inside a library): dotted
+  - Wires the run used lit, as thick as their bytes; pairs the code does not show drawn as wires of their own
+  - A connection paired with the server that took it, across threads, processes and the containers of a Compose run, whatever their languages: a wire from the function that sent to the function that received
+  - C/C++ (Linux): every socket and file function of the C library, also when a library the program loads calls it (C++ file streams, libcurl, database clients)
+  - Python: sockets, TLS sockets and files on every system; on Linux with a C compiler at hand, the sockets of C extensions (database drivers, gRPC) too
+  - Files of the system and the interpreter left out; addresses and paths left out with `run.captureValues` off
+  - Command line: the files and sockets after `trace` (`talked to:`), calls and bytes per function in the JSON (`io`)
 - Pins: a function block opened like a blueprint node (**P** on a selected function, the **⊞** on its edge, or **⊞ Pins** in its details)
   - Input pins for `this` / `self` and the parameters, an output pin for the return type, coloured by the family of the type
   - A row per call: the arguments bound to the callee's parameters (Python keywords by name), what comes back and where it goes (`lookup(dst = pkt.dst) → int → port`, `→ return`)
