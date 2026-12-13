@@ -24,6 +24,8 @@
 import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawPass, Relation, SockRef } from './model';
 import { cppHandleType } from './extract/net-cpp';
 import { pyHandleType } from './extract/net-python';
+import type { ComposeEnv } from './composeenv';
+import { lookup } from './extract/common';
 
 /** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `handleType`. */
 export interface HandleType {
@@ -45,6 +47,8 @@ export interface OutsideInput {
   entityOf(f: FileFacts, key: string): Entity | undefined;
   /** Resolved calls, to follow parameters back to their callers and sockets on to their callees. */
   calls: Relation[];
+  /** What the workspace's compose services set in the environment (core/composeenv.ts). */
+  env?: ComposeEnv;
 }
 
 export interface Outside {
@@ -179,7 +183,7 @@ class OutsideFinder {
       }
       if (!b.host && !b.port && !b.url) continue;
       // `conn.request("GET", "/x")` on a connection: the connection's endpoint, not one of its own
-      if (b.method && !b.host && !b.port && !/:\/\//.test(b.url?.value ?? '')) continue;
+      if (b.method && !b.host && !b.port && !/:\/\//.test(b.url?.value ?? b.url?.fallback ?? '')) continue;
       const sock = b.into ? this.key(b.into, s) : b.on ? this.key(b.on, s) : undefined;
       const mine = new Set<string>();
       for (const ep of this.addressed(s, server ? 'server' : 'client', sock)) {
@@ -496,7 +500,7 @@ class OutsideFinder {
     const at = (kind: AddrStep['kind'], text = x.text): AddrStep => ({ text, kind, file: s.f.path, line: x.line });
     const dflt = (t: string) => `${t}${x.fallback !== undefined ? ` (default ${x.fallback})` : ''}`;
     if (x.value !== undefined) return { value: x.value, steps: [...here, at('literal')] };
-    if (x.env) return { value: x.fallback, steps: [...here, at('env', dflt(`$${x.env}`))] };
+    if (x.env) return this.fromEnv(x.env, x.fallback, [...here, at('env', dflt(`$${x.env}`))]);
     if (x.argv !== undefined) return { steps: [...here, at('argv', `argv[${x.argv}]`)] };
     if (x.option) return { value: x.fallback, steps: [...here, at('argv', dflt(x.option))] };
     if (x.config) return { value: x.fallback, steps: [...here, at('config', dflt(`{${x.config}}`))] };
@@ -551,6 +555,18 @@ class OutsideFinder {
     return { steps: [step] };
   }
 
+  /**
+   * An environment variable: the value the compose services give it when they agree (`$PEER_HOST = 10.0.0.7` in
+   * compose.yaml), else the code's default, with every service's value as a step.
+   */
+  private fromEnv(name: string, fallback: string | undefined, steps: AddrStep[]): AddrInfo {
+    const set = this.i.env?.get(name);
+    if (!set?.length) return { value: fallback, steps };
+    const values = [...new Set(set.map((v) => v.value))];
+    const more = set.map((v): AddrStep => ({ text: `$${name} = ${v.value} (${v.service})`, kind: 'env', file: v.file, line: v.line }));
+    return { value: values.length === 1 ? values[0] : fallback, steps: [...steps, ...more] };
+  }
+
   /** A constant by name: the file's own first, then the one of that name elsewhere. */
   private constant(name: string, file?: string): AddrInfo | undefined {
     const list = this.constants.get(name);
@@ -558,7 +574,8 @@ class OutsideFinder {
     const { c, f } = list.find((x) => x.f.path === file) ?? list[0];
     const step: AddrStep = { text: name + (c.value !== undefined ? ` = ${c.value}` : ''), kind: 'constant', file: f.path, line: c.line };
     if (c.value !== undefined) return { value: c.value, steps: [step] };
-    if (c.expr?.env) return { value: c.expr.fallback, steps: [step, { text: `$${c.expr.env}${c.expr.fallback !== undefined ? ` (default ${c.expr.fallback})` : ''}`, kind: 'env', file: f.path, line: c.line }] };
+    if (c.expr?.env)
+      return this.fromEnv(c.expr.env, c.expr.fallback, [step, { text: `$${c.expr.env}${c.expr.fallback !== undefined ? ` (default ${c.expr.fallback})` : ''}`, kind: 'env', file: f.path, line: c.line }]);
     if (c.expr?.argv !== undefined) return { steps: [step, { text: `argv[${c.expr.argv}]`, kind: 'argv', file: f.path, line: c.line }] };
     if (c.expr?.option) return { value: c.expr.fallback, steps: [step, { text: `${c.expr.option}${c.expr.fallback !== undefined ? ` (default ${c.expr.fallback})` : ''}`, kind: 'argv', file: f.path, line: c.line }] };
     if (c.expr?.config) return { value: c.expr.fallback, steps: [step, { text: `{${c.expr.config}}${c.expr.fallback !== undefined ? ` (default ${c.expr.fallback})` : ''}`, kind: 'config', file: f.path, line: c.line }] };
@@ -611,8 +628,9 @@ class OutsideFinder {
   /** One endpoint per role, protocol and address (or per socket, when nothing tells the address). */
   private endpoint(role: Endpoint['role'], proto: NetProto | undefined, host?: AddrInfo, port?: AddrInfo, url?: AddrInfo, sock?: string): Endpoint {
     const u = url?.value ? parseUrl(url.value) : undefined;
-    if (u && !proto) proto = u.proto;
-    const hostText = u?.host ?? partText(host, true);
+    // the URL's scheme says more than the library's protocol: `https://` on an HTTP client
+    if (u?.proto && (!proto || (proto === 'http' && u.proto === 'https') || (proto === 'ws' && u.proto === 'wss'))) proto = u.proto;
+    const hostText = u ? (/^(?:0\.0\.0\.0|::|\[::\]|\*)?$/.test(u.host) ? '*' : u.host) : partText(host, true);
     const portText = u ? u.port : partText(port, false);
     // an IPv6 address in brackets before its port, as in a URL: `[::1]:7000`
     const hostShown = portText && /^[\da-f.]*:[\da-f:.]*$/i.test(hostText) ? `[${hostText}]` : hostText;
@@ -662,19 +680,56 @@ function literal(a: string): string | undefined {
   return undefined;
 }
 
-function schemeProto(u: string): NetProto | undefined {
-  const m = /^(\w+):\/\//.exec(u);
-  const s = m?.[1].toLowerCase();
-  return s === 'http' || s === 'https' || s === 'ws' || s === 'wss' ? s : undefined;
+/** URL schemes and the protocol each names, with its default port. */
+const SCHEMES: Record<string, { proto: NetProto; port: string }> = {
+  http: { proto: 'http', port: '80' },
+  https: { proto: 'https', port: '443' },
+  ws: { proto: 'ws', port: '80' },
+  wss: { proto: 'wss', port: '443' },
+  grpc: { proto: 'grpc', port: '' },
+  amqp: { proto: 'amqp', port: '5672' },
+  amqps: { proto: 'amqp', port: '5671' },
+  mqtt: { proto: 'mqtt', port: '1883' },
+  mqtts: { proto: 'mqtt', port: '8883' },
+  mysql: { proto: 'mysql', port: '3306' },
+  postgres: { proto: 'postgres', port: '5432' },
+  postgresql: { proto: 'postgres', port: '5432' },
+  redis: { proto: 'redis', port: '6379' },
+  rediss: { proto: 'redis', port: '6379' },
+  mongodb: { proto: 'mongodb', port: '27017' },
+  'mongodb+srv': { proto: 'mongodb', port: '' },
+  smtp: { proto: 'smtp', port: '25' },
+  smtps: { proto: 'smtp', port: '465' },
+  ftp: { proto: 'ftp', port: '21' },
+  ssh: { proto: 'ssh', port: '22' },
+  sftp: { proto: 'ssh', port: '22' },
+};
+
+function scheme(u: string): { proto: NetProto; port: string } | undefined {
+  const m = /^([\w+.-]+):\/\//.exec(u);
+  return m ? lookup(SCHEMES, m[1].toLowerCase()) : undefined;
 }
 
-/** `https://api.example.com:8443/x` → host and port (the scheme's default port when none is written). */
+function schemeProto(u: string): NetProto | undefined {
+  return scheme(u)?.proto;
+}
+
+/**
+ * Where an address string points: a URL (`https://api.example.com:8443/x`, `redis://cache:6379/0`, `tcp://*:5555`;
+ * the scheme's default port when none is written, credentials skipped), a bare `host:port` (`grpc.example:50051`,
+ * `[::1]:7000`), or a database connection string (`host=db port=5432 dbname=app`).
+ */
 function parseUrl(u: string): { proto?: NetProto; host: string; port: string } | undefined {
-  const m = /^(\w+):\/\/(\[[^\]]+\]|[^/:?#]+)(?::(\d+|\{[^}]*\}))?/.exec(u);
-  if (!m) return undefined;
-  const proto = schemeProto(u);
-  const def = proto === 'https' || proto === 'wss' ? '443' : proto === 'http' || proto === 'ws' ? '80' : '';
-  return { proto, host: m[2], port: m[3] ?? def };
+  const m = /^[\w+.-]+:\/\/(?:[^@/?#]*@)?(\[[^\]]+\]|[^/:?#,]+)(?::(\d+|\{[^}]*\}))?/.exec(u);
+  if (m) {
+    const sc = scheme(u);
+    return { proto: sc?.proto, host: m[1], port: m[2] ?? sc?.port ?? '' };
+  }
+  const bare = /^(\[[^\]]+\]|[A-Za-z0-9_.*-]+):(\d+|\{[^}]*\})$/.exec(u.trim());
+  if (bare) return { host: bare[1], port: bare[2] };
+  const host = /(?:^|\s)host\s*=\s*'?([^\s']+)/.exec(u);
+  if (host) return { host: host[1], port: /(?:^|\s)port\s*=\s*'?(\d+)/.exec(u)?.[1] ?? '' };
+  return undefined;
 }
 
 function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {

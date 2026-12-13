@@ -508,6 +508,8 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 **Found per file** (`extract/net-cpp.ts`, `extract/net-python.ts`)
 - A second walk of the syntax tree the extractor parsed, looking only at calls by the APIs' names: the rest of the extraction untouched
 - APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FILE_OPEN`, `HANDLE_IO`, `ASIO_FN`, `HANDLE_METHOD`, `FN_API`, `METHOD_API`)
+  - Libraries by the same categories in every language (RPC, message queues, databases, HTTP, other protocols, file copies): a row each, no code of their own — C/C++ `LIB_FN` (functions) and `LIB_CLASSES` (a class: what constructing one does, what its methods do, whether it is a socket); Python `FN_API` (functions and classes) and `OBJECT_API` (methods of what a library function returns: `zmq.Context().socket`, an asyncio loop)
+  - A library's protocol as `NetProto` (`grpc`, `zmq`, `mysql` …); its address as a host and port, a URL, a `host:port` target or a connection string (`parseUrl` in `outside.ts`, URL schemes and default ports in `SCHEMES`)
   - C/C++ socket calls checked by argument count: a program's own `connect(x)` is not one, nor `std::bind(f, a, b)`
   - Python calls through the file's imports and aliases; methods only on a known socket, session, app or file
   - C++: locals by their declared type (`tcp::socket s(io)`, `tcp::acceptor a(io, tcp::endpoint(tcp::v4(), port))`, `std::ifstream in(path)`), also when the grammar reads the line as a function declaration (`T x(a, f(b))`, `ctorItems`); Asio's distinctive methods (`async_read_some`, `send_to` …) make their object a socket, the generic ones (`connect`, `read`, `open` …) count on an object known to be one
@@ -525,6 +527,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - A connect without an address of its own: the one a function it calls makes, or one a caller up to three calls away resolved (Asio's `resolve` in `main`, the endpoints handed down), or another method of its class
 - A read or a write: to the endpoints its handle is tied to; on a socket tied to none, one decided at run time; nothing otherwise (a standard stream)
 - Addresses: a parameter followed to the calls giving it, a member to the constructor calls setting it; every step kept (`AddrStep`) for the details panel
+  - An environment variable: the value the compose services give it (`composeenv.ts`: the compose files read without Docker, a small YAML reader for what they use; `environment:`, `env_file:`, `.env`), passed by `analyze.ts` as `LinkOptions.composeEnv`; one value for all services replaces the code's default
 - `Endpoint` per role, protocol and address, or per socket when nothing tells the address; a file per path (or per handle); `conf`: `known` (all written), `likely` (a default an environment variable, an argument or a configuration key may change), `unknown`; a file's `access`: read, written or both
 - Wires: `net` relations function → endpoint (connect, send, request, write) and endpoint → function (listen, accept, recv, read, routes, handlers), one per pair, its sites naming the APIs
 - `CodeGraph.outside` → in the view, the container `net:outside` with one child per endpoint (`projection.ts`)

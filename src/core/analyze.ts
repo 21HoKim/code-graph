@@ -4,6 +4,8 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { readComposeEnv } from './composeenv';
+import { composeFilesOf, loadProjectConfig } from './config';
 import { languageOf } from './extract';
 import { fileDependencies, link, type LinkOptions } from './link';
 import type { CodeGraph, FileFacts, FileReading, PartialInfo } from './model';
@@ -191,7 +193,12 @@ export class AnalysisSession {
 
   private linkOptions(): LinkOptions {
     const p = this.partial;
-    return { root: path.basename(this.root), includePaths: this.includePaths, ...(p ? { partial: { files: p.files, info: p.info } } : {}) };
+    return {
+      root: path.basename(this.root),
+      includePaths: this.includePaths,
+      composeEnv: readComposeEnv(this.root, composeFilesOf(loadProjectConfig(this.root).config)),
+      ...(p ? { partial: { files: p.files, info: p.info } } : {}),
+    };
   }
 
   /** Parse the entries whose cached facts are missing or older than the file; returns how many it parsed. */

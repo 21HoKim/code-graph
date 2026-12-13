@@ -159,7 +159,28 @@ export interface CodeGraph {
   partial?: PartialInfo;
 }
 
-export type NetProto = 'tcp' | 'udp' | 'unix' | 'http' | 'https' | 'ws' | 'wss';
+/** Transport (`tcp`, `udp`, `unix`) or the protocol a library speaks over it: HTTP and WebSocket, RPC (`grpc`),
+ *  message queues (`zmq`, `amqp`, `mqtt`), databases (`mysql`, `postgres`, `redis`, `mongodb`) and other application
+ *  protocols (`smtp`, `ftp`, `ssh`). Shown on the endpoint as written, upper-cased. */
+export type NetProto =
+  | 'tcp'
+  | 'udp'
+  | 'unix'
+  | 'http'
+  | 'https'
+  | 'ws'
+  | 'wss'
+  | 'grpc'
+  | 'zmq'
+  | 'amqp'
+  | 'mqtt'
+  | 'mysql'
+  | 'postgres'
+  | 'redis'
+  | 'mongodb'
+  | 'smtp'
+  | 'ftp'
+  | 'ssh';
 
 /** One step in finding an address: a literal, a constant, an environment variable, a program argument… */
 export interface AddrStep {

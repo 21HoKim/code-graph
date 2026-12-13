@@ -37,8 +37,9 @@ import { parseCompilerOutput, run } from './verify';
 
 export { mirrorWorkspace };
 
-export const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
-const OVERRIDE_FILES = ['compose.override.yaml', 'compose.override.yml', 'docker-compose.override.yaml', 'docker-compose.override.yml'];
+import { COMPOSE_FILES, findComposeFiles } from './composeenv';
+
+export { COMPOSE_FILES, findComposeFiles };
 const BUILD_CONTEXT = 'codegraph_trace';
 
 export interface ComposeVolume {
@@ -99,18 +100,6 @@ export interface ServicePlan {
 export interface SourceFile {
   rel: string;
   lang: 'c' | 'cpp' | 'python';
-}
-
-/**
- * The compose files to use: configured ones, else what `docker compose` itself would read
- * (compose.yaml or docker-compose.yml, plus its override file).
- */
-export function findComposeFiles(root: string, configured?: string[]): string[] {
-  if (configured?.length) return configured.map((f) => path.resolve(root, f)).filter((f) => fs.existsSync(f));
-  const main = COMPOSE_FILES.map((f) => path.join(root, f)).find((f) => fs.existsSync(f));
-  if (!main) return [];
-  const over = OVERRIDE_FILES.map((f) => path.join(root, f)).find((f) => fs.existsSync(f));
-  return over ? [main, over] : [main];
 }
 
 /** The workspace's main compose file (for showing the Compose button), if any. */

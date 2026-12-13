@@ -28,6 +28,7 @@ import type {
   RelationKind,
 } from './model';
 import { COMMON_METHOD_NAMES, lookup } from './extract/common';
+import type { ComposeEnv } from './composeenv';
 import { findOutside } from './outside';
 
 export interface LinkOptions {
@@ -42,6 +43,8 @@ export interface LinkOptions {
    * left out, and so are the problems of files outside the part.
    */
   partial?: { files: ReadonlyMap<string, FileReading>; info: PartialInfo };
+  /** The environment the workspace's compose services set (core/composeenv.ts): what `getenv("X")` is under Compose. */
+  composeEnv?: ComposeEnv;
 }
 
 const PY_BUILTINS = new Set(
@@ -286,6 +289,7 @@ class Linker {
       entities: this.entities,
       entityOf: (f, key) => (key ? this.rawToEntity.get(this.rawKey(f, key)) : f.lang === 'python' ? this.pyModuleOfFile.get(f.path) : undefined),
       calls: [...this.relations.values()],
+      env: this.opts.composeEnv,
     });
     if (!r) return undefined;
     for (const rel of r.relations) this.relations.set(`net\u0001${rel.from}\u0001${rel.to}`, rel);

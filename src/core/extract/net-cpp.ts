@@ -1,13 +1,16 @@
 /**
  * The program's edge in C and C++: POSIX socket calls (`socket`, `connect`, `bind`, `listen`, `accept`, `send…`,
  * `recv…`), libcurl requests, Boost.Asio and Beast (sockets, streams, acceptors, resolvers, endpoints, their reads
- * and writes) and files (`fopen`, `open`, `std::ifstream` / `std::ofstream`, the reads and writes through them) —
+ * and writes), the client and server libraries in `LIB_FN` and `LIB_CLASSES` (gRPC, ZeroMQ, MQTT, AMQP, database
+ * clients, libssh, cpp-httplib, cpprestsdk, POCO, Qt) and files (`fopen`, `open`, `std::ifstream` / `std::ofstream`,
+ * the reads and writes through them, `std::filesystem::copy` and `rename`) —
  * with the socket or file each call acts on and its address or path as far as the function tells it: a literal, a
  * `#define` or constant, `getenv`, `argv`, a parameter (followed through its callers by core/outside.ts, which makes
  * endpoints and wires of all this).
  *
  * A separate pass over the syntax tree the extractor already parsed: it only looks at calls by these names, so the
- * rest of the extraction is untouched. Other socket libraries (Qt, POCO, ZeroMQ) are not recognised yet.
+ * rest of the extraction is untouched. A library is added as a row of `LIB_FN` (functions) or `LIB_CLASSES` (classes:
+ * what constructing one and calling its methods do), with no code of its own.
  */
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
@@ -48,7 +51,11 @@ const ADDR_API: Record<string, { host?: number; port?: number }> = {
 };
 
 /** One-argument conversions a host or port goes through without changing what it is (Asio's `make_address` too). */
-const CONVERT = new Set(['atoi', 'atol', 'atoll', 'strtol', 'strtoul', 'htons', 'htonl', 'stoi', 'stol', 'stoul', 'string', 'string_view', 'c_str', 'data', 'to_string']);
+const CONVERT = new Set([
+  ...['atoi', 'atol', 'atoll', 'strtol', 'strtoul', 'htons', 'htonl', 'stoi', 'stol', 'stoul', 'string', 'string_view', 'c_str', 'data', 'to_string'],
+  // the string and URL wrappers of libraries: Qt (`QUrl("…")`, `QNetworkRequest(url)`), cpprestsdk (`U("…")`), POCO
+  ...['QString', 'QStringLiteral', 'QLatin1String', 'QUrl', 'QNetworkRequest', 'QHostAddress', 'U', 'uri', 'to_string_t', 'URI', 'toStdString', 'toUtf8', 'constData'],
+]);
 const ASIO_ADDRESS = new Set(['make_address', 'make_address_v4', 'make_address_v6', 'from_string']);
 
 /** Calls opening a file: where the path is, and the mode (`"rb"`) or the flags (`O_WRONLY | O_CREAT`). */
@@ -139,6 +146,143 @@ const HANDLE_METHOD: Record<string, { role: BoundaryRole; own?: boolean }> = {
   open: { role: 'open' },
 };
 
+/**
+ * A library call at the program's edge, by where its arguments are: the address (`host` and `port`, or a `url`, a
+ * `host:port` target or a connection string), the handle it acts on (`sock`), a file's `path`. `anyHost`: the
+ * library listens on every address of the machine when only a port is given (`ServerSocket(8080)`).
+ */
+interface LibCall {
+  role: BoundaryRole;
+  proto?: NetProto;
+  host?: number;
+  port?: number;
+  url?: number;
+  sock?: number;
+  path?: number;
+  mode?: FileMode;
+  anyHost?: boolean;
+  /** the result is a handle later calls act on (`void *s = zmq_socket(ctx, ZMQ_REQ)`) */
+  into?: boolean;
+  /** argument counts it takes, when another function of that name may differ */
+  arity?: number[];
+  /** a method name only this library uses: recognised on an object whose type the function does not tell (a member) */
+  own?: boolean;
+}
+
+/**
+ * Client and server libraries called as functions, by name as written (`grpc::CreateChannel`, or unqualified after a
+ * `using`). Their address is found like a socket's: a literal, a constant, `getenv`, `argv`, a parameter.
+ */
+const LIB_FN: Record<string, LibCall> = {
+  // RPC
+  'grpc::CreateChannel': { role: 'connect', proto: 'grpc', url: 0 },
+  'grpc::CreateCustomChannel': { role: 'connect', proto: 'grpc', url: 0 },
+  CreateChannel: { role: 'connect', proto: 'grpc', url: 0, arity: [2] },
+  // message queues: ZeroMQ, MQTT (Mosquitto, Paho), AMQP (rabbitmq-c)
+  zmq_socket: { role: 'socket', proto: 'zmq', into: true },
+  zmq_connect: { role: 'connect', proto: 'zmq', sock: 0, url: 1 },
+  zmq_bind: { role: 'listen', proto: 'zmq', sock: 0, url: 1 },
+  zmq_send: { role: 'send', sock: 0 },
+  zmq_recv: { role: 'recv', sock: 0 },
+  zmq_msg_send: { role: 'send', sock: 1 },
+  zmq_msg_recv: { role: 'recv', sock: 1 },
+  mosquitto_connect: { role: 'connect', proto: 'mqtt', host: 1, port: 2 },
+  mosquitto_connect_async: { role: 'connect', proto: 'mqtt', host: 1, port: 2 },
+  MQTTClient_create: { role: 'connect', proto: 'mqtt', url: 1 },
+  MQTTAsync_create: { role: 'connect', proto: 'mqtt', url: 1 },
+  amqp_socket_open: { role: 'connect', proto: 'amqp', host: 1, port: 2 },
+  // databases: MySQL / MariaDB, PostgreSQL, Redis (hiredis), MongoDB, SQLite (a file)
+  mysql_real_connect: { role: 'connect', proto: 'mysql', host: 1, port: 5 },
+  PQconnectdb: { role: 'connect', proto: 'postgres', url: 0 },
+  PQconnectStart: { role: 'connect', proto: 'postgres', url: 0 },
+  PQsetdbLogin: { role: 'connect', proto: 'postgres', host: 0, port: 1 },
+  redisConnect: { role: 'connect', proto: 'redis', host: 0, port: 1 },
+  redisConnectWithTimeout: { role: 'connect', proto: 'redis', host: 0, port: 1 },
+  redisConnectNonBlock: { role: 'connect', proto: 'redis', host: 0, port: 1 },
+  redisAsyncConnect: { role: 'connect', proto: 'redis', host: 0, port: 1 },
+  redisConnectUnix: { role: 'connect', proto: 'redis', url: 0 },
+  mongoc_client_new: { role: 'connect', proto: 'mongodb', url: 0 },
+  sqlite3_open: { role: 'open', path: 0, mode: 'rw' },
+  sqlite3_open_v2: { role: 'open', path: 0, mode: 'rw' },
+  // SSH (libssh): the host and port are options of the session, `ssh_connect` connects (see `SSH_OPTION`)
+  ssh_connect: { role: 'connect', proto: 'ssh' },
+};
+
+/** `ssh_options_set(session, SSH_OPTIONS_HOST, host)`: an address part for the session's `ssh_connect`. */
+const SSH_OPTION: Record<string, 'host' | 'port'> = { SSH_OPTIONS_HOST: 'host', SSH_OPTIONS_PORT: 'port', SSH_OPTIONS_PORT_STR: 'port' };
+
+/** Copying or moving a file: its source read, its target written (`std::filesystem::copy`, C's `rename`). */
+const FILE_COPY = /^(?:(?:std::)?(?:filesystem|fs)::(?:copy|copy_file|rename)|rename)$/;
+
+/**
+ * Library classes: what making one does (`httplib::Client cli("http://host:8080")`) and what its methods do on an
+ * object declared of that type (`builder.AddListeningPort("0.0.0.0:50051", …)`). `ctor` may depend on how many
+ * arguments are given. `handle`: also a socket (its protocol) for reads, writes and sockets passed on.
+ */
+const LIB_CLASSES: { type: RegExp; handle?: NetProto; ctor?: (argc: number) => LibCall | undefined; methods?: Record<string, LibCall> }[] = [
+  // gRPC
+  { type: /\b(?:grpc::)?ServerBuilder\b/, methods: { AddListeningPort: { role: 'listen', proto: 'grpc', url: 0, own: true } } },
+  // ZeroMQ (cppzmq)
+  {
+    type: /\bzmq::socket_t\b/,
+    handle: 'zmq',
+    methods: { connect: { role: 'connect', proto: 'zmq', url: 0 }, bind: { role: 'listen', proto: 'zmq', url: 0 } },
+  },
+  // cpp-httplib
+  { type: /\bhttplib::SSLClient\b/, ctor: (n) => (n >= 2 ? { role: 'connect', proto: 'https', host: 0, port: 1 } : { role: 'connect', proto: 'https', url: 0 }) },
+  { type: /\bhttplib::Client\b/, ctor: (n) => (n >= 2 ? { role: 'connect', proto: 'http', host: 0, port: 1 } : { role: 'connect', proto: 'http', url: 0 }) },
+  {
+    type: /\bhttplib::(?:SSL)?Server\b/,
+    methods: { listen: { role: 'listen', proto: 'http', host: 0, port: 1 }, bind_to_port: { role: 'listen', proto: 'http', host: 0, port: 1 } },
+  },
+  // cpprestsdk
+  { type: /\bhttp_client\b/, ctor: () => ({ role: 'connect', proto: 'http', url: 0 }) },
+  { type: /\bhttp_listener\b/, ctor: () => ({ role: 'listen', proto: 'http', url: 0 }) },
+  { type: /\bwebsocket_(?:callback_)?client\b/, methods: { connect: { role: 'connect', proto: 'ws', url: 0 } } },
+  // POCO
+  { type: /\bHTTPSClientSession\b/, ctor: (n) => (n ? { role: 'connect', proto: 'https', host: 0, port: 1 } : undefined) },
+  { type: /\bHTTPClientSession\b/, ctor: (n) => (n ? { role: 'connect', proto: 'http', host: 0, port: 1 } : undefined) },
+  { type: /\bPoco::Net::(?:StreamSocket|SecureStreamSocket)\b/, handle: 'tcp' },
+  { type: /\bPoco::Net::DatagramSocket\b/, handle: 'udp' },
+  { type: /\bPoco::Net::(?:ServerSocket|SecureServerSocket)\b/, handle: 'tcp', ctor: (n) => (n === 1 ? { role: 'listen', proto: 'tcp', port: 0, anyHost: true } : undefined) },
+  // Qt
+  {
+    type: /\bQ(?:Tcp|Ssl)Socket\b/,
+    handle: 'tcp',
+    methods: {
+      connectToHost: { role: 'connect', proto: 'tcp', host: 0, port: 1, own: true },
+      connectToHostEncrypted: { role: 'connect', proto: 'tcp', host: 0, port: 1, own: true },
+    },
+  },
+  { type: /\bQUdpSocket\b/, handle: 'udp', methods: { writeDatagram: { role: 'send', proto: 'udp', host: 1, port: 2, arity: [3], own: true }, bind: { role: 'listen', proto: 'udp', host: 0, port: 1, arity: [2, 3] } } },
+  { type: /\bQLocalSocket\b/, handle: 'unix', methods: { connectToServer: { role: 'connect', proto: 'unix', url: 0, own: true } } },
+  { type: /\bQTcpServer\b/, methods: { listen: { role: 'listen', proto: 'tcp', host: 0, port: 1 } } },
+  { type: /\bQLocalServer\b/, methods: { listen: { role: 'listen', proto: 'unix', url: 0 } } },
+  {
+    type: /\bQNetworkAccessManager\b/,
+    methods: Object.fromEntries(['get', 'post', 'put', 'head', 'deleteResource', 'sendCustomRequest'].map((m) => [m, { role: 'request', proto: 'http', url: 0 } as LibCall])),
+  },
+  { type: /\bQWebSocket\b/, handle: 'ws', methods: { open: { role: 'connect', proto: 'ws', url: 0 } } },
+];
+
+function libClass(type: string | undefined): (typeof LIB_CLASSES)[number] | undefined {
+  return type ? LIB_CLASSES.find((c) => c.type.test(type)) : undefined;
+}
+
+/** A method of a library class: by the object's type when the function tells it, else by a name only one uses. */
+function libMethod(type: string | undefined, name: string, argc: number): LibCall | undefined {
+  const fits = (m: LibCall | undefined) => (m && (!m.arity || m.arity.includes(argc)) ? m : undefined);
+  if (type !== undefined) {
+    const c = libClass(type);
+    return c?.methods ? fits(lookup(c.methods, name)) : undefined;
+  }
+  for (const c of LIB_CLASSES) {
+    const m = c.methods && fits(lookup(c.methods, name));
+    if (m?.own) return m;
+  }
+  return undefined;
+}
+
 /** Asio and Beast types of sockets, streams and acceptors; resolvers; endpoints (an address and a port). */
 const ASIO_SOCKET =
   /\b(?:(?:tcp|udp|icmp)::(?:socket|acceptor)|basic_(?:stream|datagram|raw|seq_packet)_socket|basic_socket_acceptor|tcp_stream|basic_stream|websocket::stream|ssl::stream|(?:stream|datagram|seq_packet)_protocol::(?:socket|acceptor))\b/;
@@ -155,6 +299,8 @@ export function cppHandleType(type: string): HandleType | undefined {
   const f = FILE_STREAM.exec(type);
   if (f) return { kind: 'file', mode: f[1] === 'i' ? 'r' : f[1] === 'o' ? 'w' : 'rw' };
   if (/\bFILE\s*\*/.test(type) || ASIO_FILE.test(type)) return { kind: 'file' };
+  const lib = libClass(type)?.handle;
+  if (lib) return { kind: 'socket', proto: lib };
   if (ASIO_SOCKET.test(type))
     return { kind: 'socket', proto: /websocket::/.test(type) ? 'ws' : /\budp::|datagram_protocol/.test(type) ? 'udp' : /\blocal::|(?:stream|seq_packet)_protocol/.test(type) ? 'unix' : 'tcp' };
   return undefined;
@@ -182,7 +328,18 @@ function asioFileArgs(args: Node[]): { path: Node; flags: Node } | undefined {
 const CONFIG_GETTER = /^(get|get[A-Z]\w*|value|lookup|read|opt|option|setting|param|at)$/;
 
 /** Address constants of the socket API: every address of the machine (`*`), or its loopback. */
-const WELL_KNOWN: Record<string, string> = { INADDR_ANY: '*', in6addr_any: '*', INADDR_LOOPBACK: '127.0.0.1', in6addr_loopback: '::1' };
+const WELL_KNOWN: Record<string, string> = {
+  INADDR_ANY: '*',
+  in6addr_any: '*',
+  INADDR_LOOPBACK: '127.0.0.1',
+  in6addr_loopback: '::1',
+  // Qt's special addresses
+  'QHostAddress::Any': '*',
+  'QHostAddress::AnyIPv4': '*',
+  'QHostAddress::AnyIPv6': '*',
+  'QHostAddress::LocalHost': '127.0.0.1',
+  'QHostAddress::LocalHostIPv6': '::1',
+};
 const wellKnown = (name: string): string | undefined => lookup(WELL_KNOWN, name);
 
 const FN_NODES = new Set(['function_definition']);
@@ -261,6 +418,28 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       endpointParts(n, s);
       return;
     }
+    const full = f ? f.text.replace(/<[^<>]*>/g, '').replace(/\s+/g, '').replace(/^::/, '') : '';
+    const lib = lookup(LIB_FN, full);
+    if (lib && (!lib.arity || lib.arity.includes(args.length))) {
+      libCall(n, lib, full, args, s, line);
+      return;
+    }
+    if (FILE_COPY.test(full) && full !== 'rename' && args.length >= 2) {
+      boundaries.push({ caller: s.key, line, api: full, role: 'open', path: resolve(args[0], s, line, 0), mode: 'r' });
+      boundaries.push({ caller: s.key, line, api: full, role: 'open', path: resolve(args[1], s, line, 0), mode: 'w' });
+      return;
+    }
+    if (full === 'ssh_options_set' && args.length === 3) {
+      const part = lookup(SSH_OPTION, args[1].text);
+      if (part) partsOf(s)[part].push(resolve(args[2], s, line, 0));
+      return;
+    }
+    // a Unix socket's path copied into its address: `strcpy(addr.sun_path, path)`
+    if (/^(?:strcpy|strncpy|memcpy|strlcpy|snprintf)$/.test(full) && args.length >= 2 && /(?:\.|->)sun_path$/.test(unwrap(args[0]).text)) {
+      const src = full === 'snprintf' ? (args.length === 4 && stringValue(unwrap(args[2])) === '%s' ? args[3] : args[2]) : args[1];
+      if (src) partsOf(s).host.push(resolve(src, s, line, 0));
+      return;
+    }
     const asio = asioCallee(n, args.length);
     if (asio) {
       const on = args[0] ? sockRef(args[0], s) : undefined;
@@ -308,6 +487,30 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     boundaries.push(b);
   };
 
+  /** A call of a library at the program's edge (`LIB_FN`, `LIB_CLASSES`): its address or path from its arguments. */
+  const libCall = (n: Node | null, lib: LibCall, api: string, args: Node[], s: FnScope, line: number, handle?: { on?: SockRef; into?: SockRef }) => {
+    const at = (i?: number) => (i !== undefined && args[i] ? resolve(args[i], s, line, 0) : undefined);
+    const b: RawBoundary = { caller: s.key, line, api, role: lib.role };
+    if (lib.proto) b.proto = lib.proto;
+    if (lib.role === 'open') {
+      b.path = at(lib.path);
+      if (lib.mode) b.mode = lib.mode;
+    } else {
+      const host = at(lib.host);
+      const port = at(lib.port);
+      const url = at(lib.url);
+      if (host) b.host = host;
+      else if (lib.anyHost && port) b.host = { text: '*', value: '*', line };
+      if (port) b.port = port;
+      if (url) b.url = url;
+    }
+    const on = handle?.on ?? (lib.sock !== undefined && args[lib.sock] ? sockRef(args[lib.sock], s) : undefined);
+    if (on) b.on = on;
+    const into = handle?.into ?? (lib.into && n ? resultRef(n, s) : undefined);
+    if (into) b.into = into;
+    boundaries.push(b);
+  };
+
   /** Arguments whose origin the function tells: an address or a path handed on may end in a connect or an open
    *  elsewhere (`Server srv(io, std::atoi(argv[1]))` too: a constructor's arguments). */
   const recordPasses = (args: Node[], s: FnScope, line: number) => {
@@ -336,6 +539,11 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       const p = partsOf(s);
       p.host.push(resolve(args[at], s, line, 0));
       p.port.push(resolve(args[at + 1], s, line, 0));
+      return;
+    }
+    const lm = libMethod(type, name, args.length);
+    if (lm) {
+      libCall(n, lm, name, args, s, line, { on: base ? sockRef(base, s) : undefined });
       return;
     }
     const m = lookup(HANDLE_METHOD, name);
@@ -390,6 +598,8 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       const args = ctorItems(d);
       const line = lineOf(d);
       if (args.length) recordPasses(args, s, lineOf(n));
+      const ctor = name ? libClass(type)?.ctor?.(args.length) : undefined;
+      if (ctor) libCall(null, ctor, clip(type, 30), args, s, line, { into: { local: name! } });
       if (!name || (!h && !address)) continue;
       if (address) {
         if (args.length >= 2) (s.endpoints ??= new Map()).set(name, addressParts(args, s, line));
@@ -631,6 +841,10 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
         if (last === 'loopback' && !items.length) return { ...base, value: /v6/.test(type.text) ? '::1' : '127.0.0.1' };
         return base;
       }
+      case 'qualified_identifier': {
+        const known = wellKnown(a.text.replace(/\s+/g, ''));
+        return known ? { ...base, value: known } : { ...base, name: a.text };
+      }
       case 'type_identifier':
       case 'identifier': {
         const known = wellKnown(a.text);
@@ -668,7 +882,8 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       case 'conditional_expression': {
         // getenv("X") ? getenv("X") : "fallback"
         const cond = a.childForFieldName('condition');
-        const env = cond ? findGetenv(cond) : undefined;
+        // `h ? h : "fallback"` with `const char *h = getenv("X")`: the condition's own origin
+        const env = cond ? (findGetenv(cond) ?? resolve(cond, s, line, depth + 1).env) : undefined;
         if (env) {
           const alt = a.childForFieldName('alternative');
           const fb = alt ? resolve(alt, s, line, depth + 1) : undefined;
@@ -700,6 +915,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
   const used = new Set<FnScope>();
   for (const b of boundaries) {
     if (b.role !== 'connect' && !(b.role === 'listen' && b.api === 'bind') && !/^(?:sendto|send_to|async_send_to)$/.test(b.api)) continue;
+    if (b.host || b.port || b.url) continue; // a library call given its address
     const s = [...scopes.values()].find((x) => x.key === b.caller) ?? (b.caller ? undefined : fileScope);
     const p = s && parts.get(s);
     if (!p) continue;

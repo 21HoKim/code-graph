@@ -144,7 +144,23 @@
   - C++: Boost.Asio·독립 Asio(소켓, 억셉터와 거기 묶인 엔드포인트, 리졸버, `connect`·`read`·`write`와 그 `async_` 형태, `read_some`, `send_to`, `receive_from`, 파일), Beast(`tcp_stream`, `websocket::stream`, `http::read`·`http::write`)
   - C/C++ 파일: `fopen`, `open`, `creat`와 그 결과로 하는 읽기·쓰기(`fread`, `fgets`, `fprintf`, `fputs`, `read`, `write` …), `std::ifstream`·`std::ofstream`·`std::fstream`(생성자나 `open`으로 열기, `>>`·`getline`으로 읽기, `<<`로 쓰기)
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio` 스트림, `requests`, `httpx`, `aiohttp`, `websockets`, Flask·FastAPI 라우트, `uvicorn.run`
-  - Python 파일: `open`(`io`, `codecs`, `gzip`, `bz2`, `lzma` 포함), `os.open`, `pathlib.Path`(`read_text`, `write_bytes`, `open` …), 파일 읽기·쓰기(`read`, `write`, `for line in f`, `print(…, file=f)`, `json`·`pickle`·`yaml`·`csv`)
+  - Python 파일: `open`(`io`, `codecs`, `gzip`, `bz2`, `lzma` 포함), `os.open`, `pathlib.Path`(`read_text`, `write_bytes`, `open` …), 파일 읽기·쓰기(`read`, `write`, `for line in f`, `print(…, file=f)`, `json`·`pickle`·`yaml`·`csv`), 복사·이동(`shutil.copy`, `shutil.move`, `os.rename`)
+  - 라이브러리: 모든 언어에서 같은 범주로 인식(상대 블록에 프로토콜 표시: GRPC, ZMQ, MYSQL …)
+
+    | | C / C++ | Python |
+    | --- | --- | --- |
+    | RPC | gRPC(`CreateChannel`, `ServerBuilder::AddListeningPort`) | gRPC(`insecure_channel`, `secure_channel`, `server.add_insecure_port`) |
+    | 메시지 큐 | ZeroMQ(`zmq_connect`·`zmq_bind`, cppzmq `socket_t`), MQTT(Mosquitto, Paho), AMQP(rabbitmq-c) | ZeroMQ(`Context().socket`), MQTT(paho), AMQP(pika, aio-pika) |
+    | 데이터베이스 | MySQL·MariaDB, PostgreSQL(`PQconnectdb`), Redis(hiredis), MongoDB, SQLite(파일) | redis, psycopg2·psycopg·asyncpg, PyMySQL·MySQLdb·mysql-connector, pymongo·motor, sqlite3(파일) |
+    | HTTP·WebSocket | libcurl(모든 URL 스킴), cpp-httplib, cpprestsdk, POCO(`HTTPClientSession`), Qt(`QNetworkAccessManager`, `QWebSocket`) | urllib3, websocket-client 추가 |
+    | 다른 라이브러리의 소켓 | POCO(`StreamSocket`, `ServerSocket`), Qt(`QTcpSocket`, `QUdpSocket`, `QLocalSocket`, `QTcpServer`) | `asyncio` 이벤트 루프(`create_connection`, `create_server`, `create_datagram_endpoint`, `create_unix_connection`) |
+    | 기타 프로토콜 | SSH(libssh), libcurl URL의 SMTP·FTP | SMTP(`smtplib`), FTP(`ftplib`), SSH(paramiko, asyncssh) |
+    | 파일 | `std::filesystem::copy`, `copy_file`, `rename` | `shutil`, `os.rename`, `os.replace` |
+
+  - 라이브러리가 쓰는 주소 형식: 위 스킴의 URL과 기본 포트(`redis://cache`, `mongodb://db`), `host:port` 대상(`grpc.example:50051`), 연결 문자열(`host=db port=5432`)
+- **Docker Compose에서**: 환경 변수에서 읽는 주소·경로는 워크스페이스 compose 서비스가 주는 값으로 표시(`environment:`의 맵·목록 형식, `env_file:`, 프로젝트 `.env`로 채운 `${VAR:-default}`)
+  - 서비스마다의 값은 상대 블록 상세의 단계로, compose 파일 링크 포함, 서비스마다 값이 다르면 코드의 기본값 유지와 각 값 나열
+  - compose 파일은 `docker compose`가 읽는 것, 또는 `.codegraph.json`의 `compose.files`
 
 ## 실행 & 추적
 
@@ -353,7 +369,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **추적 비용**: 워크스페이스 Python 호출마다 약 1µs, C/C++는 그보다 적은 비용, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록
 - **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내, C/C++는 몇 ns, 최적화 없이 빌드한 C++는 조금 더), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
 - **큰 워크스페이스**: `codeGraph.maxFiles`를 넘는 폴더는 한 번에 분석하지 않음(안쪽 폴더 선택), 의존성이 다시 include·import 하는 것은 읽지 않아 그 안에서 일어나는 호출은 미추적, `codeGraph.maxFiles`를 수만 개로 올리면 리눅스 커널·LLVM 규모에서 전체 분석이 메모리 부족에 이를 수 있음, 명령줄의 `trace`·`impact`는 처음 찾은 소스 파일 5,000개까지(넘으면 경고)
-- **외부 통신**: 코드만 보고 찾은 결과(실행으로 확인하는 기능은 아직 없음), 소켓 라이브러리(Qt, POCO, ZeroMQ) 미인식, 임시 객체의 생성자 인자(`Server(port).run()`) 미추적, 함수 사이에 값으로 넘기는 Asio 엔드포인트(쓰는 곳에서 리졸브하지 않는 경우)와 여러 조각으로 만든 경로(`root + "/index.html"`)는 실행할 때 정해지는 것으로 표시
+- **외부 통신**: 코드만 보고 찾은 결과(실행으로 확인하는 기능은 아직 없음), 라이브러리 클래스의 메서드는 지역 변수의 선언 타입으로 인식(멤버는 Qt의 `connectToHost`처럼 다른 라이브러리가 쓰지 않는 메서드 이름일 때만), 임시 객체의 생성자 인자(`Server(port).run()`) 미추적, 함수 사이에 값으로 넘기는 Asio 엔드포인트(쓰는 곳에서 리졸브하지 않는 경우)와 여러 조각으로 만든 경로(`root + "/index.html"`)는 실행할 때 정해지는 것으로 표시
 
 - 기여: 언제든 환영, [CONTRIBUTING.md](../CONTRIBUTING.md) 참고
 - 라이선스: MIT © 김호 (21HoKim), 서드파티 구성 요소는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)
