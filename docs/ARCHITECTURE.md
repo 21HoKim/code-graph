@@ -38,12 +38,14 @@
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
 | `trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out); process merge |
 | `heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
+| `runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
 | `model.ts` | shared types |
 
 **Runtime** (`runtime/`)
 - `python/cg_tracer.py`: standard library only
 - `python/sitecustomize.py`: tracer start in every Python process of a traced container
 - `c/cg_trace.h` + `c/cg_trace.c`: C99 and pthreads
+- `c/cg_io.c`: the C library's socket and file functions wrapped (Linux), part of `cg_trace.c` or built alone as `libcg_io.so` for Python processes
 - `c/cg_trace_cxx.cpp`: uncaught C++ exceptions
 
 **Webview** (`src/webview/`)
@@ -311,6 +313,8 @@
 {"k":"stack","th":3,"fids":[0,4,9]}                                   // every thread's stack at a crash
 {"k":"agg","calls":[[7,99],…]}                                        // complete counts past the event cap
 {"k":"prof","fns":[[7,99,…]],"edges":[…],"threads":[…],"cpu":true,"cal":[33,66]} // time per function (§ 8)
+{"k":"io","eps":[["tcp","client","198.51.100.20:7000","db","172.18.0.3","",""],…],"rows":[[7,2,"send",0,3,96,…]],"ips":[…],"lost":0}
+                                                                      // files and sockets per function, thread, operation (§ 9)
 ```
 
 - Values: `[kind, repr, identity?, size?]`, kinds `i d b s n c o` (int, float, bool, string, null, container with size, object/pointer)
@@ -323,6 +327,9 @@
 - `threading.Thread.start` / `_bootstrap_inner` wrapped: thread names, parents, the workspace function calling `start()`
 - `threading.excepthook`: uncaught errors in threads
 - Function ids → entities by file + definition line, then qualname, then the enclosing function (generator expressions, lambdas)
+- Files and sockets (`_Io`, § 9): `open` / `io.open`, `os.open`, `os.rename` / `os.replace`, the methods of `socket.socket` and `ssl.SSLSocket`, `getaddrinfo` wrapped, counted per function, thread, operation and endpoint
+  - Wrappers rather than audit hooks: a hook sees a call before it happens, neither its result (bytes, the accepted peer) nor its failure
+  - `libcg_io.so` preloaded (Linux, built where a C compiler is at hand): it counts every socket of the process instead, those of C extensions (database drivers, gRPC) too; the tracer starts it (`cgio_start`) and writes the function running on each thread into its slots as calls begin and end
 
 **C/C++** (`instrument.ts` + `runtime/c`)
 - Sources and headers copied byte-exact (latin1) into the extension's storage
@@ -359,6 +366,12 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - Trampoline: starting thread and the function on top of its shadow stack → the new thread's record
   - Without `CODE_GRAPH_TRACE`: straight pass-through
   - Static programs (no lookup of the real function): runtime built with `-DCGT_NO_INTERPOSE`, inferred parents (see Model)
+- Files and sockets (`cg_io.c`, included by `cg_trace.c`; Linux, § 9)
+  - The C library's socket and file functions (`connect`, `accept`, `send…`, `recv…`, `read`, `write`, `open`, `fopen`, `fwrite`, `fprintf`, `getaddrinfo` …, glibc's `__*_chk` forms) defined weak and exported with the same `--dynamic-list` (`dynamicList()` in `shims.ts`) → calls of the program and of the libraries it loads (libstdc++ streams, libcurl, database clients) pass through them
+  - Each call goes on to the real function (`dlsym(RTLD_NEXT)`) with the same arguments, result and errno; what it did is counted per (function on top of the thread's shadow stack, thread, operation, endpoint) in fixed tables, written once at the end
+  - Descriptors followed from `socket` / `open` / `accept` to their endpoints, `dup` and `close` included
+  - A workspace C function named like one of them (its own `send`): left out of the list (`ownIoFunctions`), so it stays the program's
+  - The same file built alone (`-DCGT_IO_STANDALONE -shared -fPIC`): `libcg_io.so`, sockets only, for Python processes
 
 **Building it like the project does** (`buildinfo.ts`)
 - Makefile: dry run with `make -nBwk` (every command of the default goal, with "Entering directory" lines)
@@ -382,6 +395,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Run with the link's library folders (`-L`, every spelling of `-rpath`) on `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS)
   - Reason: `-rpath` as RUNPATH on most distributions, unused by the loader for libraries a library loads (Boost.JSON → Boost.Container)
   - Same reason: `--disable-new-dtags` added by the compiler shim to program links with an `-rpath`
+- Files and sockets (Linux): `-ldl -Wl,--dynamic-list=cgt.dynlist` on program links (not static ones: a note instead); Python: `libcg_io.so` built once into the extension's cache and preloaded (`LD_PRELOAD`); `codeGraph.run.captureIo` → `CODE_GRAPH_IO`
 
 **Project settings** (`config.ts`)
 - `.codegraph.json` at the workspace root (JSON with comments), `run` and `compose` sections
@@ -413,7 +427,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 | `volumes` | copy at the workspace's mount targets (volumes merged by target), `/codegraph` |
 | `image` / `build` | images built from the workspace: `codegraph-trace/<project>-<service>`, built from the copy with the traced Dockerfile |
 | `entrypoint` / `command` | `/codegraph/bin/cg-run` + the service's own entrypoint and command (from the image when the compose file has none) |
-| `environment` | `CODE_GRAPH_TRACE=/codegraph/trace/<service>/{host}-{pid}.jsonl`, Python roots, event cap, values |
+| `environment` | `CODE_GRAPH_TRACE=/codegraph/trace/<service>/{host}-{pid}.jsonl`, Python roots, event cap, values, files and sockets (`CODE_GRAPH_IO`) |
 
 - `cg-run`: `umask 0` (host able to delete what a root container builds), then `cg-setup`
 - `cg-setup`
@@ -422,11 +436,12 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Compiler shim
   - Real compiler found further down `PATH` (shim folders removed → no loop through `ccache` or masquerading wrappers)
   - `-include /codegraph/rt/cg_trace.h` on every compile
-  - Program link: runtime compiled once per container and appended (`-Wl,--dynamic-list` exports `cgt_*`)
+  - Program link: runtime compiled once per container and appended (`-Wl,--dynamic-list` exports `cgt_*`, the thread starts and the socket and file functions)
 - Python
   - Shim: scripts under a source root started under the tracer
   - `PYTHONPATH` with `/codegraph/rt/py`, whose `sitecustomize` starts the tracer in every other Python process (full path, gunicorn, multiprocessing children)
   - Trace file created only once workspace code runs; own file for a forked child
+  - `libcg_io.so` built by `cg-run` with the container's C compiler, when it has one, and preloaded; without one, the tracer's own wrappers
 - Run
   - `up`; time limit counted from the first trace file
   - Every traced container exited or limit reached → project stopped (runtime exits on `SIGTERM` even as PID 1) and taken down
@@ -449,7 +464,8 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Each trace header: monotonic and wall clock at its time 0 (host clock shared by containers) → spans shifted onto one clock, re-sorted
 - Threads renumbered across processes, named `<service> · <thread>`
 - Object identities prefixed with the process name (same address in two processes ≠ one object)
-- `procs`: each process's threads and exit
+- `procs`: each process's threads and exit (and its own addresses, from the `io` record)
+- `io` records: endpoints tagged with their process, rows' functions, threads and times moved like the calls'; a container's paths under the traced code mapped to the workspace's
 - Stop by `SIGTERM` / `SIGINT` (time limit, `docker stop`): open spans ended, no failure
 - `processTrace`: one process cut back out for a view per container
   - Its threads, spans, values, exceptions, call counts from its edges
@@ -465,7 +481,8 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 
 **Viewer**
 - `augmentGraph`: relations for calls and thread starts only the run revealed (`via: 'runtime'`: a callback, a thread started through a function pointer)
-- `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires
+- `overlayIo` (`runio.ts`, § 9) at the end of `augmentGraph`: Outside endpoints marked with what the run did there, the run's own endpoints and `net` relations added
+- `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires; endpoints and `net` wires with the bytes they moved (`ioWires`)
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
 - Replay cards (`replaycards.ts`): per container its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
 - Swimlane axis (`axis.ts`): drawn last at the lanes' scroll offset, over the lanes, shared by the replay timeline and the live lanes
@@ -533,6 +550,19 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - `CodeGraph.outside` → in the view, the container `net:outside` with one child per endpoint (`projection.ts`)
   - Laid out last (ELK `layerConstraint`); wires coming in from it handed to ELK the other way round, so they run straight across instead of around the circuit, and drawn back in their own direction (`layout.ts`)
 
+**Confirmed by a run** (`runio.ts`, pure: the host, the CLI and the viewer alike)
+- Recorded by the runtimes (§ 7): `cg_io.c` for C/C++, `_Io` for Python, the same `io` record
+  - Endpoint: `kind` (tcp, udp, unix, file), `role` (client, server, file), `addr` (the address reached, where it serves, the path), `host` (the name a client looked up), `local` / `peer` (ips), a file's `mode`
+  - Row: function, thread, operation (`connect`, `listen`, `accept`, `send`, `recv`, `open`, `read`, `write`), endpoint, calls, bytes, first and last time, failures
+- `runEndpoints`: the trace's endpoints gathered as shown (a client per address and name, a server per process and port, a file per path), files of the system and the interpreter left out (`SYSTEM_FILE`)
+- `runLinks`: a client's connection paired with the server that took it — the address it reached among the server process's own (`ips`, its endpoints' addresses), its Compose service or container name, loopback only within one container, a unix socket by path
+- `overlayIo`
+  - Each run endpoint matched to the code's (`matchStatic`): the same role, then the address (`addrFit`) and the functions using it — the same address first; an address the code leaves to run time, or a default the run changed, only when the same function uses it; port 0 (any the system gives) fits every port. The best match gets `Endpoint.run`
+  - Not matched: an endpoint of the run's own (`net:run:N`, `run.only`)
+  - A function ↔ endpoint pair the code does not have, and a client function → server function across a paired connection: a `net` relation `via: 'runtime'`
+- `ioWires`: the pairs the run used, with calls and bytes, for the view (lit, as thick as their bytes); `ioSummary`: the CLI's `talked to:` line
+- Turned off by `CODE_GRAPH_IO=0` (`codeGraph.run.captureIo`, CLI `--no-io`); `CODE_GRAPH_VALUES=0` leaves the addresses and paths out
+
 ## 10. Adding a language
 
 1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
@@ -540,6 +570,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 3. The language's scoping and import rules in `link.ts` (or reuse of the C++ or Python path)
 4. `extract/net-<lang>.ts`: the language's socket, HTTP, server and file APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), its handle types (`HandleType`), cases in `test/outside.test.ts`
 5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
+6. Run & Trace: a tracer writing the trace format of § 7, its files and sockets as the `io` record (same endpoint fields and operations as `cg_io.c` and `_Io`), so a run confirms Outside the same way; cases in `test/runio.test.ts`
 
 - Rules shared by every extractor (same behaviour in every language)
   - A call anywhere in a function body, a `return` included: a call of that function

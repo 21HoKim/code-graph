@@ -10,6 +10,7 @@
  * compile-check errors. Node-only; used by the extension host and the CLI.
  */
 import { spawn, type ChildProcess } from 'child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -18,7 +19,7 @@ import { LiveTail, type LiveUpdate } from './live';
 import type { Parsers } from './extract';
 import { instrumentSources } from './instrument';
 import { mirrorWorkspace } from './mirror';
-import { writeCodegraphDir } from './shims';
+import { dynamicList, ownIoFunctions, writeCodegraphDir } from './shims';
 import type { CodeGraph, Diagnostic, Entity } from './model';
 import { parseTrace, traceDiagnostics, type RunTrace, type TraceFn } from './trace';
 import { diagFlags, parseCompilerOutput, parseLinkerErrors, run, type CompileCommand, type Toolchain } from './verify';
@@ -65,6 +66,10 @@ export interface RunInput {
   timeoutMs: number;
   maxEvents: number;
   values: boolean;
+  /** Record the files and sockets the program uses (default on; codeGraph.run.captureIo). */
+  io?: boolean;
+  /** A folder kept between runs, for what the runtime builds once (libcg_io.so); without it, built in workDir. */
+  cacheDir?: string;
   signal?: AbortSignal;
   /** Ends the program now and keeps its trace (a Stop button); `signal` cancels the run instead. */
   finish?: AbortSignal;
@@ -120,6 +125,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   let args: string[];
   let runDir: string | undefined;
   const env: NodeJS.ProcessEnv = { ...process.env, ...(o.env ?? {}) };
+  env.CODE_GRAPH_IO = o.io === false ? '0' : '1';
 
   if (o.entry.kind === 'python') {
     if (!o.toolchain.python) return fail('build', 'No Python 3 interpreter found (set codeGraph.verify.python).');
@@ -130,6 +136,8 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     else args.push(path.join(o.root, ...o.entry.file.split('/')));
     args.push(...o.args);
     env.PYTHONUNBUFFERED = '1';
+    const io = o.io === false ? undefined : await ioLibrary(o);
+    if (io) env.LD_PRELOAD = [io, ...(env.LD_PRELOAD ? [env.LD_PRELOAD] : [])].join(':');
   } else {
     o.onStage?.('build', 'instrumenting');
     const b = o.customBuild ? await buildCustom(o, o.customBuild) : await buildNative(o);
@@ -180,12 +188,22 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     if (lib) notes.push(`the program cannot load ${lib}: put the folder that has it on LD_LIBRARY_PATH in run.env (.codegraph.json), or in its link flags (-L…)`);
     return fail('run', `the program exited (${r.signal ?? r.code}) without writing a trace`, output);
   }
+  // files the program used in the workspace (or in the traced copy it ran in) by their workspace paths
+  const mapPath = (abs: string): string => {
+    for (const base of [runDir, o.root]) {
+      if (!base) continue;
+      const rel = path.relative(base, abs);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel.split(path.sep).join('/');
+    }
+    return abs;
+  };
   const trace = parseTrace(text, o.graph, {
     fns,
     command,
     started,
     output,
     exit: { code: r.code, signal: r.signal ?? undefined, timedOut: r.timedOut, stopped: r.stopped || undefined },
+    mapPath,
   });
   if (o.entry.kind === 'python' && trace.exit.code === null && r.code !== null) trace.exit.code = r.code;
   const runtimeDiagnostics = traceDiagnostics(trace, o.graph);
@@ -196,6 +214,37 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     notes.push(msg);
     return { ok: false, stage, buildDiagnostics: [], runtimeDiagnostics: [], notes, output: out, command: '' };
   }
+}
+
+/**
+ * libcg_io.so (runtime/c/cg_io.c built alone) for Python runs on Linux: preloaded, it lets the tracer see the sockets
+ * of C extensions too (database drivers, gRPC). Built once per runtime version when there is a cache folder; without
+ * a C compiler the tracer still sees Python's own sockets.
+ */
+async function ioLibrary(o: RunInput): Promise<string | undefined> {
+  const cc = o.toolchain.cc ?? o.toolchain.cxx;
+  if (process.platform !== 'linux' || !cc) return undefined;
+  const src = path.join(o.runtimeDir, 'c', 'cg_io.c');
+  let tag: string;
+  try {
+    tag = crypto.createHash('sha1').update(fs.readFileSync(src)).digest('hex').slice(0, 10);
+  } catch {
+    return undefined;
+  }
+  const dir = o.cacheDir ? path.join(o.cacheDir, `io-${tag}`) : o.workDir;
+  const lib = path.join(dir, 'libcg_io.so');
+  if (fs.existsSync(lib)) return lib;
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${lib}.${process.pid}`;
+  const asC = cc === o.toolchain.cxx && !o.toolchain.cc ? ['-x', 'c'] : [];
+  const r = await run(cc, [...asC, '-O2', '-shared', '-fPIC', '-DCGT_IO_STANDALONE', src, '-o', tmp, '-ldl'], { cwd: dir, timeoutMs: 120_000, signal: o.signal });
+  if (r.code !== 0) {
+    fs.rmSync(tmp, { force: true });
+    o.log?.(`run: libcg_io.so did not build (${r.stderr.trim().split('\n')[0] ?? ''}): the sockets of C extensions are not recorded`);
+    return undefined;
+  }
+  fs.renameSync(tmp, lib);
+  return lib;
 }
 
 // ---------------------------------------------------------------------------
@@ -224,7 +273,7 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
   const native = o.files.filter((f): f is { abs: string; rel: string; lang: 'c' | 'cpp' } => f.lang !== 'python');
   const inst = instrumentSources({ files: native, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
   o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files`);
-  writeCodegraphDir(cg, o.runtimeDir, inst.fns.length, ['local'], cg);
+  writeCodegraphDir(cg, o.runtimeDir, inst.fns.length, ['local'], cg, ownIoFunctions(o.graph));
   o.log?.(`build: ${b.command}   (in a traced copy of the workspace, compilers wrapped)`);
   o.onStage?.('build', b.command);
   const env: NodeJS.ProcessEnv = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(cg, 'shims'), CODE_GRAPH_SERVICE: 'local' };
@@ -421,8 +470,15 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
   if (!linker) return { fns: inst.fns, diagnostics, notes: [...notes, 'no linker'], log };
   const stem = (target?.name ?? path.basename(o.entry.file).replace(/\.[^.]+$/, '')).replace(/[^\w.-]/g, '_') || 'program';
   const exe = path.join(o.workDir, process.platform === 'win32' ? `${stem}.exe` : stem);
-  // -ldl: dlsym for the runtime's pthread_create (part of libc since glibc 2.34, libdl before)
-  const rtFlags = process.platform === 'win32' ? [] : process.platform === 'linux' && !isStatic ? ['-pthread', '-ldl'] : ['-pthread'];
+  // -ldl: dlsym for the runtime's pthread_create (part of libc since glibc 2.34, libdl before); the dynamic list
+  // exports the runtime's socket and file functions, so the libraries the program loads call them too
+  const rtFlags = process.platform === 'win32' ? [] : ['-pthread'];
+  if (process.platform === 'linux' && !isStatic) {
+    const list = path.join(objDir, 'cgt.dynlist');
+    fs.writeFileSync(list, dynamicList(ownIoFunctions(o.graph)));
+    rtFlags.push('-ldl', `-Wl,--dynamic-list=${list}`);
+  }
+  if (isStatic && process.platform === 'linux' && o.io !== false) notes.push('a static program: the files and sockets it uses are not recorded (no dynamic loader to stand in for the C library)');
   const baseFlags = [...rtFlags, ...userLinkFlags];
   let guessed: string[] = [];
   let guesses: LibraryGuess[] = [];

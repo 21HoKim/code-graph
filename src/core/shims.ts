@@ -9,7 +9,7 @@
  *                  (so ccache and friends cannot loop back)
  *   bin/cg-py      Python shim: scripts and modules under a source root run under the tracer
  *   bin/cg-run     entrypoint: wraps the compilers, runs an optional pre-build, then the command
- *   rt/            tracer runtime (C/C++) and tracer (Python)
+ *   rt/            tracer runtime (C/C++) and tracer (Python); cgt.dynlist: what traced programs export
  *   rt/py/         sitecustomize on PYTHONPATH: every other Python process (started by full path,
  *                  gunicorn, multiprocessing children) traces itself once it runs workspace code
  *   trace/<svc>/   one trace per process: <host>-<pid>.jsonl
@@ -19,8 +19,47 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import type { CodeGraph } from './model';
 
 export const MOUNT = '/codegraph';
+
+/**
+ * The C library functions the runtime stands in for on Linux, to see what a program talks to outside itself
+ * (runtime/c/cg_io.c — keep the two in step, a test checks). A traced program exports them, so the libraries it
+ * loads (libcurl, libpq, gRPC …) call them too.
+ */
+export const IO_FUNCTIONS: readonly string[] = [
+  // sockets
+  ...['socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'send', 'sendto', 'sendmsg', 'recv', 'recvfrom', 'recvmsg'],
+  ...['getaddrinfo', 'gethostbyname'],
+  // descriptors: sockets and files alike
+  ...['read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'sendfile', 'sendfile64', 'close', 'dup', 'dup2', 'dup3'],
+  // files
+  ...['open', 'open64', 'openat', 'openat64', 'creat', 'creat64', 'rename', 'renameat'],
+  ...['fopen', 'fopen64', 'freopen', 'freopen64', 'fclose', 'fread', 'fwrite', 'fgets', 'fputs', 'fprintf', 'vfprintf', 'getline', 'getdelim'],
+  // glibc: what its headers turn some of the calls above into (_FORTIFY_SOURCE, large files)
+  ...['__open_2', '__open64_2', '__openat_2', '__openat64_2', '__getdelim', '__fread_chk', '__fgets_chk', '__fprintf_chk', '__vfprintf_chk'],
+  ...['__read_chk', '__pread_chk', '__pread64_chk', '__recv_chk', '__recvfrom_chk'],
+];
+
+/**
+ * What a traced program exports to the libraries it loads (an ld --dynamic-list): the runtime's functions, the thread
+ * starts (their threads start through the runtime's) and IO_FUNCTIONS — but not those in `own`.
+ */
+export function dynamicList(own: Iterable<string> = []): string {
+  const skip = new Set(own);
+  return `{ cgt_*; pthread_create; thrd_create; ${IO_FUNCTIONS.filter((f) => !skip.has(f)).join('; ')}; };\n`;
+}
+
+/**
+ * C functions of the workspace named like one of IO_FUNCTIONS (an old program's own getline): the program's own
+ * definition wins over the runtime's, and must not be exported for the libraries' calls to land in.
+ */
+export function ownIoFunctions(graph: CodeGraph): string[] {
+  const io = new Set(IO_FUNCTIONS);
+  const own = graph.entities.filter((e) => e.kind === 'function' && e.lang === 'c' && e.def && !e.parent && io.has(e.name) && !e.flags?.includes('static'));
+  return [...new Set(own.map((e) => e.name))].sort();
+}
 
 /** Clean PATH (without the shim folders) and find_real NAME — shared by the shims. */
 const FIND_REAL = `shimdirs=":\${CODE_GRAPH_SHIM_DIRS:-/tmp/codegraph-bin:$CG/bin}:"
@@ -178,13 +217,26 @@ exit 0
 `;
 }
 
-/** Entrypoint wrapper: compilers wrapped, optional pre-build, then the service's own command. */
-export function runScript(base = MOUNT): string {
+/**
+ * Entrypoint wrapper: compilers wrapped, optional pre-build, then the service's own command. `ioTag` names the
+ * libcg_io.so build cached in the container, like the runtime's tag (see ccShim).
+ */
+export function runScript(base = MOUNT, ioTag = 'io'): string {
   return `#!/bin/sh
 # CodeGraph Run & Trace — runs the service's own command with its compilers (and Python) wrapped
 CG=${base}
 # what the build creates in the traced copy stays removable from the host (containers often run as root)
 umask 0000
+# Python: libcg_io.so (rt/cg_io.c built alone, with the image's own compiler) preloaded, so the tracer sees the
+# sockets of C extensions too (database drivers, gRPC); without a compiler it sees Python's own sockets
+if [ -n "\${CODE_GRAPH_TRACE:-}" ] && [ -n "\${CODE_GRAPH_PY_ROOTS:-}" ] && [ "\${CODE_GRAPH_IO:-1}" != 0 ] && [ "$(uname -s 2>/dev/null)" = Linux ]; then
+  io=/tmp/codegraph-${ioTag}/libcg_io.so
+  if [ ! -f "$io" ] && cc=$(command -v gcc || command -v cc || command -v clang) && mkdir -p "\${io%/*}" 2>/dev/null; then
+    "$cc" -O2 -shared -fPIC -DCGT_IO_STANDALONE "$CG/rt/cg_io.c" -o "$io.$$" -ldl >/dev/null 2>&1 && mv -f "$io.$$" "$io"
+    rm -f "$io.$$"
+  fi
+  if [ -f "$io" ]; then LD_PRELOAD="$io\${LD_PRELOAD:+:$LD_PRELOAD}"; export LD_PRELOAD; fi
+fi
 home=\${CODE_GRAPH_SHIM_HOME:-/tmp/codegraph-bin}
 CODE_GRAPH_SHIM_DIRS="$home:$CG/bin"; export CODE_GRAPH_SHIM_DIRS
 PATH=\${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
@@ -212,26 +264,28 @@ exec "$@"
 
 /**
  * Writes the CodeGraph folder: runtime sources, the scripts and one trace folder per service.
- * `base` is where it will be seen by the build (/codegraph in containers, the folder itself locally).
+ * `base` is where it will be seen by the build (/codegraph in containers, the folder itself locally);
+ * `own`: the workspace's own functions named like the runtime's (ownIoFunctions), not exported.
  */
-export function writeCodegraphDir(dir: string, runtimeDir: string, nfn: number, services: string[], base = MOUNT): void {
+export function writeCodegraphDir(dir: string, runtimeDir: string, nfn: number, services: string[], base = MOUNT, own: Iterable<string> = []): void {
   const rt = path.join(dir, 'rt');
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(rt, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
-  for (const f of ['cg_trace.h', 'cg_trace.c', 'cg_trace_cxx.cpp']) fs.copyFileSync(path.join(runtimeDir, 'c', f), path.join(rt, f));
+  const native = ['cg_trace.h', 'cg_trace.c', 'cg_io.c', 'cg_trace_cxx.cpp'];
+  for (const f of native) fs.copyFileSync(path.join(runtimeDir, 'c', f), path.join(rt, f));
   fs.copyFileSync(path.join(runtimeDir, 'python', 'cg_tracer.py'), path.join(rt, 'cg_tracer.py'));
   fs.mkdirSync(path.join(rt, 'py'), { recursive: true });
   fs.copyFileSync(path.join(runtimeDir, 'python', 'sitecustomize.py'), path.join(rt, 'py', 'sitecustomize.py'));
-  // pthread_create too: libraries the program loads start their threads through the runtime's
-  fs.writeFileSync(path.join(rt, 'cgt.dynlist'), '{ cgt_*; pthread_create; thrd_create; };\n');
+  fs.writeFileSync(path.join(rt, 'cgt.dynlist'), dynamicList(own));
   const hash = crypto.createHash('sha1');
-  for (const f of ['cg_trace.h', 'cg_trace.c', 'cg_trace_cxx.cpp']) hash.update(fs.readFileSync(path.join(rt, f)));
+  for (const f of native) hash.update(fs.readFileSync(path.join(rt, f)));
+  const ioHash = crypto.createHash('sha1').update(fs.readFileSync(path.join(rt, 'cg_io.c'))).digest('hex').slice(0, 10);
   const scripts: [string, string][] = [
     ['cg-cc', ccShim(nfn, base, `${Math.max(1, nfn)}-${hash.digest('hex').slice(0, 10)}`)],
     ['cg-py', pyShim(base)],
     ['cg-setup', setupScript(base)],
-    ['cg-run', runScript(base)],
+    ['cg-run', runScript(base, `io-${ioHash}`)],
   ];
   for (const [name, text] of scripts) {
     const p = path.join(bin, name);

@@ -1,0 +1,475 @@
+/**
+ * What a run talked to outside itself — the trace's "io" record (trace.ts RunIo, written by runtime/c/cg_io.c and
+ * runtime/python/cg_tracer.py) — made into what the views and the CLI show:
+ *
+ *   runEndpoints(tr)   the run's endpoints worth showing (files of the system and the interpreter left out), one per
+ *                      role and address (a server: per process and port), with their calls and bytes per function
+ *   runLinks(tr, eps)  across the processes of one run (a Compose project): a client's connection paired with the
+ *                      server that took it, so a wire can go from the function that sent to the one that received
+ *   overlayIo(g, tr)   the code's Outside endpoints (core/outside.ts) marked with what the run saw there, endpoints the
+ *                      code does not tell added as the run's own, and `net` relations (via 'runtime') for what ran
+ *                      without one: function ↔ endpoint, and client function → server function across processes
+ *   ioWires(g, tr)     on such a graph: every function ↔ endpoint (and function → function) pair the run used, with
+ *                      its calls and bytes — what the viewer lights and thickens
+ *   ioSummary(tr)      one line for the CLI
+ *
+ * Pure functions, no Node modules: the extension host, the CLI and the viewer use them alike.
+ */
+import type { CodeGraph, Endpoint, EndpointRun, NetProto, Relation } from './model';
+import type { IoEndpoint, IoOp, RunTrace } from './trace';
+
+/** Files of the system and the C library (certificates, locales, name service) and CodeGraph's own: not shown. */
+const SYSTEM_FILE =
+  /^\/(?:proc|sys|dev|codegraph|run\/systemd|var\/run\/nscd|var\/lib\/sss|lib|lib32|lib64|libx32|usr\/lib(?:32|64|x32)?|usr\/local\/lib\/python[\d.]+|usr\/share\/(?:zoneinfo|locale|i18n|ca-certificates|terminfo|mime)|etc\/(?:ssl|pki|ca-certificates|ld\.so\.[^/]+|localtime|timezone|hosts|hostname|resolv\.conf|nsswitch\.conf|gai\.conf|host\.conf|passwd|group|shadow|services|protocols|mime\.types|os-release|lsb-release|machine-id|locale\.[^/]+))(?:\/|$)/;
+
+/** The operations, in the order they are told. */
+const OPS: IoOp[] = ['connect', 'listen', 'accept', 'send', 'recv', 'open', 'read', 'write'];
+const inOrder = <T>(ops: Partial<Record<IoOp, T>>): [IoOp, T][] => OPS.filter((op) => ops[op] !== undefined).map((op) => [op, ops[op]!]);
+
+/** "connect, send ×3, recv ×3": calls per operation, in the order the operations are told. */
+export function opsText(ops: Partial<Record<string, number>>): string {
+  return inOrder(ops as Partial<Record<IoOp, number>>)
+    .map(([op, n]) => `${op}${n > 1 ? ' ×' + n : ''}`)
+    .join(', ');
+}
+
+/** Operations that move something from the program out (to the endpoint), and into it. */
+const OUT_OPS = new Set<IoOp>(['connect', 'send', 'write']);
+const IN_OPS = new Set<IoOp>(['listen', 'accept', 'recv', 'read']);
+
+/** How one function used an endpoint. */
+export interface FnUse {
+  calls: number;
+  /** calls that went out (connect, send, write, an open for writing) and came in (listen, accept, recv, read …) */
+  out: number;
+  in: number;
+  bytesOut: number;
+  bytesIn: number;
+  ops: Partial<Record<IoOp, number>>;
+  threads: number[];
+}
+
+/** One endpoint of the run, as shown: the trace's endpoints with the same role and address gathered. */
+export interface RunEndpoint {
+  key: string;
+  label: string;
+  kind: IoEndpoint['kind'];
+  role: IoEndpoint['role'];
+  /** The trace's endpoints gathered here (indices into tr.io.eps). */
+  eps: number[];
+  /** Address parts for matching: a socket's ip and port, the name a client looked up, a file's or socket's path. */
+  ip?: string;
+  port?: string;
+  host?: string;
+  path?: string;
+  /** Processes that used it (indices into tr.procs; none in a trace of one process). */
+  procs: number[];
+  calls: number;
+  ops: Partial<Record<IoOp, number>>;
+  bytesOut: number;
+  bytesIn: number;
+  errors: number;
+  /** Per function (index into tr.fns, -1: outside traced functions). */
+  fns: Map<number, FnUse>;
+  mode?: 'r' | 'w' | 'rw';
+}
+
+const isLoopback = (ip: string | undefined) => !!ip && (ip.startsWith('127.') || ip === '::1' || ip === 'localhost');
+
+function addrParts(e: IoEndpoint): { ip?: string; port?: string; path?: string } {
+  if (e.kind === 'file' || e.kind === 'unix') return e.addr ? { path: e.addr } : {};
+  const m = /^\[([^\]]*)\]:(\d+)$/.exec(e.addr) ?? /^([^:]*):(\d+)$/.exec(e.addr);
+  return m ? { ip: m[1], port: m[2] } : {};
+}
+
+/** The trace's endpoints gathered per role and address, with what was done there; system files left out. */
+export function runEndpoints(tr: RunTrace): RunEndpoint[] {
+  const io = tr.io;
+  if (!io) return [];
+  const multi = (tr.procs?.length ?? 0) > 1;
+  const out: RunEndpoint[] = [];
+  const byKey = new Map<string, number>();
+  const of = io.eps.map(() => -1);
+  io.eps.forEach((e, i) => {
+    if (e.kind === 'file' && SYSTEM_FILE.test(e.addr)) return;
+    const a = addrParts(e);
+    const proc = e.proc ?? -1;
+    // a client: by the name it looked up (or the address); a server: per process and port; a file: by its path
+    // (a path outside the workspace is the process's own: two containers' /tmp/x are two files)
+    let key: string;
+    if (!e.addr) key = `${e.role}|${e.kind}|?|${proc}`;
+    else if (e.role === 'client') key = `client|${e.kind}|${e.kind === 'unix' ? a.path : `${e.host || a.ip}:${a.port}`}`;
+    else if (e.role === 'server') key = `server|${e.kind}|${proc}|${e.kind === 'unix' ? a.path : a.port}`;
+    else key = `file|${multi && e.addr.startsWith('/') ? proc : ''}|${e.addr}`;
+    let k = byKey.get(key);
+    if (k === undefined) {
+      k = out.length;
+      byKey.set(key, k);
+      out.push({ key, label: '', kind: e.kind, role: e.role, eps: [], ...a, procs: [], calls: 0, ops: {}, bytesOut: 0, bytesIn: 0, errors: 0, fns: new Map() });
+    }
+    const r = out[k];
+    r.eps.push(i);
+    of[i] = k;
+    if (e.host && !r.host) r.host = e.host;
+    if (proc >= 0 && !r.procs.includes(proc)) r.procs.push(proc);
+    if (e.mode) r.mode = !r.mode || r.mode === e.mode ? e.mode : 'rw';
+  });
+  for (const r of out) r.label = labelOf(r, io.eps);
+  for (const [fn, th, op, ep, n, bytes, , , errors] of io.rows) {
+    const k = of[ep];
+    if (k === undefined || k < 0) continue;
+    const r = out[k];
+    const u = r.fns.get(fn) ?? r.fns.set(fn, { calls: 0, out: 0, in: 0, bytesOut: 0, bytesIn: 0, ops: {}, threads: [] }).get(fn)!;
+    // an open counts the way the file was opened: in for reading, out for writing
+    const dir = op === 'open' ? r.mode : OUT_OPS.has(op) ? 'w' : IN_OPS.has(op) ? 'r' : undefined;
+    for (const x of [r, u]) {
+      x.calls += n;
+      x.ops[op] = (x.ops[op] ?? 0) + n;
+      if (op === 'send' || op === 'write') x.bytesOut += bytes;
+      if (op === 'recv' || op === 'read') x.bytesIn += bytes;
+    }
+    r.errors += errors;
+    if (dir === 'w' || dir === 'rw') u.out += n;
+    if (dir === 'r' || dir === 'rw') u.in += n;
+    if (th > 0 && !u.threads.includes(th)) u.threads.push(th);
+  }
+  return out;
+}
+
+function labelOf(r: RunEndpoint, eps: IoEndpoint[]): string {
+  if (r.kind === 'file' || r.kind === 'unix') return r.path ?? '?';
+  if (r.role === 'client') return r.port ? `${r.host || (r.ip?.includes(':') ? `[${r.ip}]` : r.ip)}:${r.port}` : '?';
+  // a server: where it listens ("*:8080"), else the port of the connections it took
+  const listening = r.eps.map((i) => eps[i]).find((e) => !e.peer && e.addr);
+  return listening?.addr ?? (r.port ? `*:${r.port}` : '?');
+}
+
+/** A client's connection paired with the server that took it (indices into the runEndpoints list). */
+export interface RunLink {
+  client: number;
+  server: number;
+}
+
+/** The service a process belongs to, by its name in a Compose run ("api", "api/server#12", "api-2" → "api"). */
+const serviceOf = (name: string | undefined) => (name ?? '').split('/')[0];
+
+/**
+ * Clients paired with the servers that took their connections, across the processes of a run (or inside one): same
+ * kind and port, and the address the client reached is the server's — one of its machine's own addresses, the
+ * address a connection it took came in on, its service's name (Compose's DNS), or loopback in the same container.
+ * Unix sockets: the same path.
+ */
+export function runLinks(tr: RunTrace, eps: RunEndpoint[]): RunLink[] {
+  const io = tr.io;
+  if (!io) return [];
+  const servers = eps.map((r, i) => ({ r, i })).filter((x) => x.r.role === 'server' && (x.r.port || x.r.path));
+  const out: RunLink[] = [];
+  eps.forEach((c, ci) => {
+    if (c.role !== 'client' || (!c.port && !c.path)) return;
+    for (const { r: s, i: si } of servers) {
+      if (s.kind !== c.kind) continue;
+      if (c.kind === 'unix') {
+        if (c.path === s.path) out.push({ client: ci, server: si });
+        continue;
+      }
+      if (c.port !== s.port) continue;
+      if (serves(tr, c, s)) out.push({ client: ci, server: si });
+    }
+  });
+  return out;
+}
+
+function serves(tr: RunTrace, c: RunEndpoint, s: RunEndpoint): boolean {
+  const io = tr.io!;
+  const cp = c.procs.length ? c.procs : [-1];
+  const sp = s.procs.length ? s.procs : [-1];
+  const sameContainer = cp.some((a) => sp.some((b) => a === b || (a >= 0 && b >= 0 && containerOf(tr, a) === containerOf(tr, b))));
+  if (isLoopback(c.ip)) return sameContainer;
+  // the server's own addresses: its machine's, and those connections came in on
+  const own = new Set<string>();
+  for (const p of sp) for (const ip of (p >= 0 ? tr.procs?.[p]?.ips : io.ips) ?? []) own.add(ip);
+  for (const i of s.eps) {
+    const ip = addrParts(io.eps[i]).ip;
+    if (ip && ip !== '*') own.add(ip);
+  }
+  if (c.ip && own.has(c.ip)) return true;
+  // a name the client looked up: the server's service (Compose's DNS), short or qualified
+  const host = c.host?.toLowerCase();
+  if (host && sp.some((p) => p >= 0 && [serviceOf(tr.procs?.[p]?.name), containerOf(tr, p)].some((n) => !!n && (host === n || host.startsWith(n + '.')))))
+    return true;
+  return false;
+}
+
+/** The container a process ran in, by its name ("api/server#12" → "api"; replicas "api-1", "api-2" stay apart). */
+const containerOf = (tr: RunTrace, p: number) => serviceOf(tr.procs?.[p]?.name).toLowerCase();
+
+// ---------------------------------------------------------------------------
+// overlay on the static graph
+// ---------------------------------------------------------------------------
+
+/** How well a static endpoint's address fits what the run saw: the same, not told by the code, or another. */
+type Fit = 'same' | 'open' | 'differs';
+
+/** A static endpoint's transport, from its protocol (an application protocol runs over TCP). */
+function transportOf(p: NetProto | undefined): IoEndpoint['kind'] | undefined {
+  return p === 'udp' || p === 'unix' ? p : p ? 'tcp' : undefined;
+}
+
+function urlParts(u: string | undefined): { host?: string; port?: string } {
+  const m = u ? /^[a-z][\w+.-]*:\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^:/?#]*)(?::(\d+))?/i.exec(u) : null;
+  return m ? { host: m[1].replace(/^\[|\]$/g, ''), port: m[2] } : {};
+}
+
+const trimDot = (p: string) => p.replace(/^\.\//, '');
+
+function pathFits(code: string | undefined, run: string | undefined): Fit {
+  if (!code || !run) return 'open';
+  const a = trimDot(code);
+  const b = trimDot(run);
+  return a === b || b.endsWith('/' + a) || a.endsWith('/' + b) ? 'same' : 'differs';
+}
+
+function addrFit(s: Endpoint, r: RunEndpoint): Fit {
+  if (r.role === 'file') return pathFits(s.path?.value, r.path);
+  const kind = transportOf(s.proto);
+  if (kind && kind !== r.kind) return 'differs';
+  if (r.kind === 'unix') return pathFits(s.path?.value ?? s.host?.value ?? (s.conf === 'known' ? s.label : undefined), r.path);
+  const u = urlParts(s.url?.value);
+  const port = s.port?.value ?? u.port;
+  const host = s.host?.value ?? u.host;
+  const parts: Fit[] = [];
+  // port 0: any port the system gives
+  if (port && port !== '0' && r.port) parts.push(port === r.port ? 'same' : 'differs');
+  if (r.role === 'client' && host && host !== '*' && (r.host || r.ip)) {
+    const h = host.toLowerCase();
+    const same = h === r.host?.toLowerCase() || h === r.ip || ((h === 'localhost' || isLoopback(h)) && isLoopback(r.ip));
+    parts.push(same ? 'same' : 'differs');
+  }
+  return parts.includes('differs') ? 'differs' : parts.includes('same') ? 'same' : 'open';
+}
+
+/** The static endpoint a run endpoint is: the same role and an address that fits, best with the same functions. */
+function matchStatic(r: RunEndpoint, outside: Endpoint[], wired: Map<string, Set<string>>, fnIds: Set<string>): Endpoint | undefined {
+  let best: Endpoint | undefined;
+  let bestScore = 0;
+  for (const s of outside) {
+    if (s.role !== r.role) continue;
+    const fit = addrFit(s, r);
+    const byFn = [...(wired.get(s.id) ?? [])].some((f) => fnIds.has(f));
+    // a known address that is another, or nothing but a role in common: not this one
+    if (fit === 'differs' && (!byFn || s.conf === 'known')) continue;
+    if (fit === 'open' && !byFn) continue;
+    const score = (fit === 'same' ? 4 : fit === 'open' ? 1 : 0) + (byFn ? 3 : 0);
+    if (score > bestScore) {
+      best = s;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** "db (172.18.0.3:5432)", "*:8080 ← 172.18.0.5", a path: what the run saw at one of the trace's endpoints. */
+function seenText(e: IoEndpoint): string {
+  if (!e.addr) return '';
+  if (e.role === 'client') return e.host && !e.addr.startsWith(e.host + ':') ? `${e.host} (${e.addr})` : e.addr;
+  if (e.role === 'server') return e.peer ? `${e.addr} ← ${e.peer}` : e.addr;
+  return e.addr;
+}
+
+const MAX_SEEN = 12;
+
+/**
+ * The graph with what the run did outside itself: the static endpoints it used marked (`run`), the ones only the
+ * run found added (ids 'net:run:N'), and `net` relations via 'runtime' for each function ↔ endpoint the run used
+ * without the code saying so, and for each client function → server function a connection paired (runLinks).
+ * The graph itself is not changed.
+ */
+export function overlayIo(g: CodeGraph, tr: RunTrace): CodeGraph {
+  const io = tr.io;
+  if (!io?.eps.length) return g;
+  const eps = runEndpoints(tr);
+  if (!eps.length) return g;
+  const fnId = fnIdsOf(g, tr);
+  const outside = g.outside ?? [];
+  const wired = new Map<string, Set<string>>();
+  const have = new Set<string>();
+  for (const r of g.relations) {
+    if (r.kind !== 'net') continue;
+    have.add(r.from + '\u0001' + r.to);
+    const [ep, fn] = r.from.startsWith('net:') ? [r.from, r.to] : [r.to, r.from];
+    (wired.get(ep) ?? wired.set(ep, new Set()).get(ep)!).add(fn);
+  }
+
+  // every run endpoint: the static one it is, or one of its own
+  const runs = new Map<string, EndpointRun>();
+  const added: Endpoint[] = [];
+  const shownAs: string[] = [];
+  for (const r of eps) {
+    const ids = new Set([...r.fns.keys()].map(fnId).filter((x): x is string => !!x));
+    const s = matchStatic(r, outside, wired, ids);
+    let id: string;
+    if (s) id = s.id;
+    else {
+      id = `net:run:${added.length}`;
+      added.push({
+        id,
+        label: r.label,
+        role: r.role,
+        ...(r.kind !== 'file' ? { proto: r.kind as NetProto } : {}),
+        ...(r.role === 'file' ? { access: r.mode ?? 'r' } : {}),
+        conf: 'known',
+      });
+    }
+    shownAs.push(id);
+    const run = runs.get(id) ?? runs.set(id, { eps: [], seen: [], calls: 0, ops: {}, bytesOut: 0, bytesIn: 0, errors: 0, ...(s ? {} : { only: true }) }).get(id)!;
+    run.eps.push(...r.eps);
+    for (const i of r.eps) {
+      const text = seenText(io.eps[i]);
+      if (text && !run.seen.includes(text) && run.seen.length < MAX_SEEN) run.seen.push(text);
+    }
+    run.calls += r.calls;
+    run.bytesOut += r.bytesOut;
+    run.bytesIn += r.bytesIn;
+    run.errors += r.errors;
+    for (const [op, n] of inOrder(r.ops)) run.ops[op] = (run.ops[op] ?? 0) + n;
+    const names = r.procs.map((p) => tr.procs?.[p]?.name).filter((x): x is string => !!x);
+    if (names.length) run.procs = [...new Set([...(run.procs ?? []), ...names])];
+  }
+
+  // function ↔ endpoint (and function → function) wires the code does not have, at the function's definition
+  const links = runLinks(tr, eps);
+  const relations: Relation[] = [];
+  const byId = new Map(g.entities.map((e) => [e.id, e]));
+  for (const w of wiresOf(eps, shownAs, fnId, links)) {
+    if (have.has(w.from + '\u0001' + w.to)) continue;
+    const e = byId.get(w.from.startsWith('net:') ? w.to : w.from);
+    const d = e?.def ?? e?.decl;
+    const sites = d ? [{ file: d.file, line: d.line, args: [w.text] }] : undefined;
+    relations.push({ id: `rt:net:${relations.length}`, kind: 'net', from: w.from, to: w.to, conf: 'exact', count: w.n, via: 'runtime', ...(sites ? { sites } : {}) });
+  }
+  // the two ends of a connection between traced processes know of each other
+  for (const { client, server } of links) {
+    const ca = runs.get(shownAs[client])!;
+    const sa = runs.get(shownAs[server])!;
+    if (!ca.peers?.includes(shownAs[server])) (ca.peers ??= []).push(shownAs[server]);
+    if (!sa.peers?.includes(shownAs[client])) (sa.peers ??= []).push(shownAs[client]);
+  }
+
+  const marked = outside.map((e) => (runs.has(e.id) ? { ...e, run: runs.get(e.id) } : e));
+  return {
+    ...g,
+    outside: [...marked, ...added.map((e) => ({ ...e, run: runs.get(e.id) }))],
+    relations: relations.length ? [...g.relations, ...relations] : g.relations,
+  };
+}
+
+/**
+ * The functions on a server's side that a client function reached: what it sent, those that received it; a
+ * connection it only opened, those that took it (accept) — else the nearest there is.
+ */
+function takersOf(u: FnUse, s: RunEndpoint): number[] {
+  const order: IoOp[] = u.ops.send || u.ops.write ? ['recv', 'read', 'accept', 'listen'] : ['accept', 'recv', 'read', 'listen'];
+  for (const op of order) {
+    const fns = [...s.fns].filter(([, x]) => x.ops[op]).map(([f]) => f);
+    if (fns.length) return fns;
+  }
+  return [];
+}
+
+/** A pair the run used: function → endpoint (out), endpoint → function (in) or client → server function. */
+export interface IoWire {
+  from: string;
+  to: string;
+  /** calls, and the bytes that went that way */
+  n: number;
+  bytes: number;
+  threads: number[];
+  /** what was done: "send ×3, recv ×3 · 1.2 KB" */
+  text: string;
+}
+
+function wiresOf(eps: RunEndpoint[], shownAs: string[], fnId: (f: number) => string | undefined, links: RunLink[]): IoWire[] {
+  const m = new Map<string, IoWire>();
+  const put = (from: string, to: string, n: number, bytes: number, threads: number[], text: string) => {
+    const key = from + '\u0001' + to;
+    const w = m.get(key);
+    if (!w) {
+      m.set(key, { from, to, n, bytes, threads: [...threads], text });
+      return;
+    }
+    w.n += n;
+    w.bytes += bytes;
+    for (const th of threads) if (!w.threads.includes(th)) w.threads.push(th);
+  };
+  eps.forEach((r, k) => {
+    const ep = shownAs[k];
+    if (!ep) return;
+    for (const [f, u] of r.fns) {
+      const id = fnId(f);
+      if (!id) continue;
+      const ops = opsText(u.ops);
+      if (u.out) put(id, ep, u.out, u.bytesOut, u.threads, [ops, u.bytesOut ? fmtBytes(u.bytesOut) : ''].filter(Boolean).join(' · '));
+      if (u.in) put(ep, id, u.in, u.bytesIn, u.threads, [ops, u.bytesIn ? fmtBytes(u.bytesIn) : ''].filter(Boolean).join(' · '));
+    }
+  });
+  // across processes: the function that connected or sent → the one that took it
+  for (const { client, server } of links) {
+    const c = eps[client];
+    const s = eps[server];
+    for (const [f, u] of c.fns) {
+      const from = fnId(f);
+      if (!from || !u.out) continue;
+      for (const t of takersOf(u, s)) {
+        const to = fnId(t);
+        if (to && to !== from) put(from, to, u.out, u.bytesOut, u.threads, `${c.kind} ${s.label}${u.bytesOut ? ' · ' + fmtBytes(u.bytesOut) : ''}`);
+      }
+    }
+  }
+  return [...m.values()];
+}
+
+/** The ids of the trace's functions that are functions (or modules) of the graph, for wiring. */
+function fnIdsOf(g: CodeGraph, tr: RunTrace): (f: number) => string | undefined {
+  const kindOf = new Map(g.entities.map((e) => [e.id, e.kind]));
+  return (f: number) => {
+    const id = f >= 0 ? tr.fns[f]?.id : undefined;
+    const k = id ? kindOf.get(id) : undefined;
+    return id && (k === 'function' || k === 'namespace') ? id : undefined;
+  };
+}
+
+/**
+ * On a graph made by overlayIo: every pair the run used — function → endpoint, endpoint → function, client function →
+ * server function — with its calls, bytes and threads, whether the code has the wire or the run added it.
+ */
+export function ioWires(g: CodeGraph, tr: RunTrace): IoWire[] {
+  if (!tr.io?.eps.length) return [];
+  const eps = runEndpoints(tr);
+  const byRun = new Map<number, string>();
+  for (const e of g.outside ?? []) for (const i of e.run?.eps ?? []) byRun.set(i, e.id);
+  return wiresOf(eps, eps.map((r) => byRun.get(r.eps[0]) ?? ''), fnIdsOf(g, tr), runLinks(tr, eps));
+}
+
+export function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+  return `${(n / 1073741824).toFixed(1)} GB`;
+}
+
+/** "client tcp db:5432 ↑1.2 KB ↓3.4 KB · server tcp *:8080 ×5 · file data/out.txt (w) ↑200 B · 1 connection to a traced
+ * server" — the busiest first. */
+export function ioSummary(tr: RunTrace, max = 6): string | undefined {
+  const eps = runEndpoints(tr);
+  if (!eps.length) return undefined;
+  const sorted = [...eps].sort((a, b) => b.bytesOut + b.bytesIn - (a.bytesOut + a.bytesIn) || b.calls - a.calls);
+  const items = sorted.slice(0, max).map((r) => {
+    const what = r.role === 'file' ? `file ${r.label}${r.mode ? ` (${r.mode})` : ''}` : `${r.role} ${r.kind} ${r.label}`;
+    const moved = [r.bytesOut ? `↑${fmtBytes(r.bytesOut)}` : '', r.bytesIn ? `↓${fmtBytes(r.bytesIn)}` : ''].filter(Boolean).join(' ');
+    const procs = r.procs.length && tr.procs ? ` [${r.procs.map((p) => tr.procs![p]?.name).join(', ')}]` : '';
+    return `${what}${procs} ${moved || `×${r.calls}`}${r.errors ? ` (${r.errors} failed)` : ''}`;
+  });
+  const more = eps.length - items.length;
+  const links = runLinks(tr, eps).length;
+  return items.join(' · ') + (more > 0 ? ` · +${more} more` : '') + (links ? ` · ${links} connection${links > 1 ? 's' : ''} to a traced server` : '') + (tr.io?.lost ? ` · ${tr.io.lost} not kept` : '');
+}

@@ -22,8 +22,9 @@ import { instrumentSources } from '../src/core/instrument';
 import { mirrorWorkspace } from '../src/core/mirror';
 import type { CodeGraph } from '../src/core/model';
 import { ParsePool } from '../src/core/pool';
+import { overlayIo, runEndpoints, runLinks } from '../src/core/runio';
 import { writeCodegraphDir } from '../src/core/shims';
-import { mergeTraces, parseTrace, type RunTrace } from '../src/core/trace';
+import { mergeTraces, parseTrace, type IoRow, type RunTrace } from '../src/core/trace';
 import { detectToolchain } from '../src/core/verify';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -324,13 +325,13 @@ describe('Compose: Run & Trace with Docker', { skip: !(dockerUp && process.env.C
       ...extra,
     });
     assert.ok(r.ok, [...r.notes, ...lines.slice(-60)].join('\n'));
-    return { r, tr: r.trace!, lines };
+    return { r, tr: r.trace!, lines, g: g as CodeGraph };
   };
   const ranFns = (tr: RunTrace) => new Set(tr.spans.fn.map((f) => tr.fns[f]?.id ?? ''));
 
   it('traces both nodes of the sample in their containers, on one timeline (workspace mounted, built at start)', async () => {
     const updates: LiveUpdate[] = [];
-    const { tr, lines } = await traceIt(PAIR, [path.join(PAIR, 'compose.yaml')], { live: (u) => updates.push(u) });
+    const { tr, lines, g } = await traceIt(PAIR, [path.join(PAIR, 'compose.yaml')], { live: (u) => updates.push(u) });
     // followed live while it ran: both containers' threads, where they were
     const procs = new Set(updates.flatMap((u) => u.threads.map((t) => t.proc)));
     assert.ok(procs.has('node-a') && procs.has('node-b'), `live updates from both containers (${[...procs].join(', ')}, ${updates.length} updates)`);
@@ -340,6 +341,20 @@ describe('Compose: Run & Trace with Docker', { skip: !(dockerUp && process.env.C
     const ran = ranFns(tr);
     for (const fn of ['Client::run', 'Client::readAcks', 'Server::serve', 'Message::verify']) assert.ok([...ran].some((id) => id.endsWith(fn)), fn);
     assert.ok(tr.threads.length >= 4, 'main and a worker thread in each container');
+    // what they talked to: node-a's connection, taken by node-b's server; the configuration each read, by its
+    // workspace path
+    const eps = runEndpoints(tr);
+    const names = eps.map((e) => `${e.role} ${e.label} [${e.procs.map((p) => tr.procs?.[p]?.name).join(',')}]`).join('; ');
+    assert.ok(eps.some((e) => e.role === 'client' && e.label === '198.51.100.20:7000'), names);
+    assert.ok(eps.some((e) => e.role === 'server' && e.port === '7000'), names);
+    assert.ok(eps.some((e) => e.role === 'file' && e.label === 'cfg/node-a.conf'), names);
+    assert.equal(runLinks(tr, eps).length, 1, names);
+    const o = overlayIo(g, tr);
+    const across = o.relations.filter((x) => x.via === 'runtime' && x.kind === 'net' && !x.from.startsWith('net:') && !x.to.startsWith('net:'));
+    assert.ok(
+      across.some((x) => x.from.endsWith('Link::sendLine') && x.to.endsWith('Link::readLine')),
+      across.map((x) => `${x.from} → ${x.to}`).join('; '),
+    );
   });
 
   it('traces programs compiled while the image is built (multi-stage Dockerfile, nothing mounted)', async () => {
@@ -348,6 +363,128 @@ describe('Compose: Run & Trace with Docker', { skip: !(dockerUp && process.env.C
     assert.equal(tr.procs?.find((p) => p.name === 'node-a')?.exit.code, 0, lines.slice(-30).join('\n'));
     const ran = ranFns(tr);
     for (const fn of ['Client::run', 'Server::serve']) assert.ok([...ran].some((id) => id.endsWith(fn)), fn);
+  });
+
+  it('pairs connections between containers across languages, and sees the sockets of C extensions where it can build libcg_io', async () => {
+    // a C server, and the same Python client in an image with a compiler (gcc) and in one without (python-slim);
+    // the client also connects through the C library by itself, as a C extension (a database driver) would
+    const dir = tmp('io-pair');
+    fs.mkdirSync(path.join(dir, 'out'));
+    fs.writeFileSync(path.join(dir, 'out', '.keep'), '');
+    fs.writeFileSync(
+      path.join(dir, 'server.c'),
+      `#include <arpa/inet.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static void handle(int c) {
+  char buf[64];
+  ssize_t n = recv(c, buf, sizeof buf, 0);
+  if (n > 0) send(c, "ok", 2, 0);
+  FILE *f = fopen("out/served.txt", "a");
+  if (f) {
+    fprintf(f, "%d\\n", (int)n);
+    fclose(f);
+  }
+}
+
+int main(void) {
+  int l = socket(AF_INET, SOCK_STREAM, 0);
+  int one = 1;
+  setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  a.sin_port = htons(7400);
+  bind(l, (struct sockaddr *)&a, sizeof a);
+  listen(l, 8);
+  for (int i = 0; i < 4; i++) {
+    int c = accept(l, NULL, NULL);
+    handle(c);
+    close(c);
+  }
+  return 0;
+}
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'client.py'),
+      `import ctypes
+import socket
+import struct
+import sys
+import time
+
+
+def talk(host, port):
+    for _ in range(300):
+        try:
+            s = socket.create_connection((host, port))
+            break
+        except OSError:
+            time.sleep(0.1)
+    s.sendall(b"hello")
+    s.recv(64)
+    s.close()
+
+
+def c_ext_talk(host, port):
+    libc = ctypes.CDLL(None, use_errno=True)
+    ip = socket.gethostbyname(host)
+    addr = struct.pack("=H", socket.AF_INET) + struct.pack("!H", port) + socket.inet_aton(ip) + bytes(8)
+    fd = libc.socket(socket.AF_INET, socket.SOCK_STREAM, 0)
+    libc.connect(fd, ctypes.create_string_buffer(addr, len(addr)), len(addr))
+    libc.send(fd, b"cext", 4, 0)
+    buf = ctypes.create_string_buffer(64)
+    libc.recv(fd, buf, 64, 0)
+    libc.close(fd)
+
+
+def main():
+    talk("srv", 7400)
+    c_ext_talk("srv", 7400)
+    with open("out/%s.txt" % sys.argv[1], "w") as f:
+        f.write("done")
+
+
+if __name__ == "__main__":
+    main()
+`,
+    );
+    const file = path.join(dir, 'compose.yaml');
+    const mount = { volumes: ['.:/w'], working_dir: '/w' };
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        services: {
+          srv: { image: 'gcc:13', ...mount, command: ['sh', '-c', 'cc -O0 -o /tmp/server server.c && exec /tmp/server'] },
+          cli: { image: 'gcc:13', ...mount, command: ['python3', 'client.py', 'cli'] },
+          slim: { image: 'python:3.12-slim', ...mount, command: ['python', 'client.py', 'slim'] },
+        },
+      }),
+    );
+    const { tr, g } = await traceIt(dir, [file]);
+    assert.deepEqual(tr.procs?.map((p) => p.name).sort(), ['cli', 'slim', 'srv']);
+    const eps = runEndpoints(tr);
+    const names = eps.map((e) => `${e.role} ${e.label} [${e.procs.map((p) => tr.procs?.[p]?.name).join(',')}]`).join('; ');
+    const client = eps.find((e) => e.role === 'client' && e.label === 'srv:7400');
+    assert.deepEqual(client?.procs.map((p) => tr.procs![p].name).sort(), ['cli', 'slim'], names);
+    assert.ok(eps.some((e) => e.role === 'server' && e.port === '7400' && e.procs.length === 1), names);
+    for (const f of ['out/served.txt', 'out/cli.txt', 'out/slim.txt']) assert.ok(eps.some((e) => e.role === 'file' && e.label === f), `${f}: ${names}`);
+    assert.equal(runLinks(tr, eps).length, 1, names);
+    // the connection made through the C library: seen where libcg_io.so was built (gcc image), not without it
+    const procOfRow = (r: IoRow) => tr.procs![tr.io!.eps[r[3]].proc!].name;
+    const cext = tr.io!.rows.filter((r) => tr.fns[r[0]]?.name === 'c_ext_talk');
+    assert.deepEqual([...new Set(cext.map(procOfRow))], ['cli'], cext.map((r) => `${procOfRow(r)} ${r[2]}`).join(', '));
+    assert.ok(cext.some((r) => r[2] === 'send' && r[5] === 4));
+    // across the languages: the Python function that sent → the C function that received
+    const o = overlayIo(g, tr);
+    const across = o.relations.filter((x) => x.via === 'runtime' && x.kind === 'net' && !x.from.startsWith('net:') && !x.to.startsWith('net:'));
+    assert.ok(
+      across.some((x) => x.from === 'py:client.py:talk' && x.to === 'cc:handle@server.c'),
+      across.map((x) => `${x.from} → ${x.to}`).join('; '),
+    );
   });
 
   it('traces a Python service, started by name or by full path; services without workspace code run as they are', async () => {

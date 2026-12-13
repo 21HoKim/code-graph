@@ -161,6 +161,16 @@
 - **Under Docker Compose**: an address or a path read from the environment takes the value the workspace's compose services give it (`environment:` as a mapping or a list, `env_file:`, `${VAR:-default}` from the project's `.env`)
   - Every service's value as a step of the endpoint's details, linked to the compose file; services giving different values: the code's default kept, each value listed
   - Compose files as `docker compose` reads them, or the ones `.codegraph.json` names (`compose.files`)
+- **Confirmed by a run**: once there is a run (**▶ Run**, a Compose run, a loaded trace), what the program did at each endpoint
+  - Used in the run: solid border and the bytes it moved (`5 B`) / not used: faded / **only the run found it** (dotted border): an endpoint the code does not show, such as an address read from a file or a connection made inside a library
+  - The **Outside** block's list: ✓ and the bytes for an endpoint the run used, *Not used in this run* for the others
+  - An endpoint's details, **Seen in the run**: the address as it ran (the address reached and the name looked up for it, the port served on, the path opened), each function's calls (`connect, send ×3, recv ×3`) and failures, the bytes sent and received (written and read for a file), the processes, **Other end of its connections**
+  - Wires: the function ↔ endpoint pairs the run used lit, thicker with the bytes they moved; a pair the code does not show: a dotted wire of its own
+  - A connection paired with the server that took it (another thread, process or container of the run): by the address it reached (the server's own addresses, its Compose service name; loopback only within one container) → a wire from the function that sent to the function that received, across containers and languages (a Python client, a C server)
+  - Recorded in C/C++ on Linux: every socket and file function of the C library, also when a library the program loads calls it (libcurl, a database client, `std::ofstream`)
+  - Recorded in Python on every system: sockets (`socket`, `ssl`) and files (`open`, `os.open`, renames); on Linux also the sockets of C extensions (database drivers, gRPC), when a C compiler is at hand
+  - Left out: files of the system and the interpreter (`/proc`, `/dev`, `/usr/lib`, `/etc/ssl`, `/etc/resolv.conf`, the standard library, installed packages)
+  - `run.captureIo` (on by default): off, nothing recorded; with `run.captureValues` off, the addresses and paths are left out
 
 ## Run & Trace
 
@@ -260,6 +270,10 @@
 - **Wrappers in a traced container**
   - Every C/C++ compiler on `PATH` (`gcc`, `g++-12`, `clang++-17`, cross compilers, `CC`/`CXX` by full path, `ccache` in front)
   - Every Python interpreter; Python processes started some other way (full path, gunicorn, multiprocessing children) traced by a `sitecustomize`
+- **What the containers talk to**: each traced process's files and sockets, as in a local run (**Outside**, *Confirmed by a run*)
+  - A connection from one container to another: paired with the server that took it (the server container's addresses, its service name) → a wire from the client's function to the server's, whatever their languages
+  - Sockets of a Python service's C extensions: when its image has a C compiler (a slim Python image has none: Python's own sockets only)
+  - Paths as the workspace's: a file under the traced code's folder in a container shown by its path in the workspace
 - **Duration**: followed live, until every traced container has ended or **■ Stop**
   - `timeoutSeconds`: counted from the first traced program
   - Image builds and in-container builds: `startTimeoutSeconds` (600 s)
@@ -333,7 +347,7 @@
 - Settings (`codeGraph.*`)
   - View: `defaultLevel`, `layout`, `flow.mode`, `flow.maxParticles`, `showGuessedLinks`, `followCursor`, `exclude`, `maxFiles`, `cpp.includePaths`, `analysis.workers`
   - Compile check: `verify.mode` (`onOpenAndSave` · `onOpen` · `manual`), `verify.cc`, `verify.cxx`, `verify.python`, `verify.extraFlags`, `verify.useCompileCommands`, `verify.editorDiagnostics`, `verify.timeoutSeconds`
-  - Run & Trace: `run.entry`, `run.args`, `run.cwd`, `run.env`, `run.buildFlags`, `run.linkFlags`, `run.useBuildSystem`, `run.target`, `run.timeoutSeconds`, `run.maxEvents`, `run.captureValues`
+  - Run & Trace: `run.entry`, `run.args`, `run.cwd`, `run.env`, `run.buildFlags`, `run.linkFlags`, `run.useBuildSystem`, `run.target`, `run.timeoutSeconds`, `run.maxEvents`, `run.captureValues`, `run.captureIo`
   - Docker Compose: `run.compose.file`, `run.compose.services`, `run.compose.startTimeoutSeconds`, `run.compose.docker`
 
 ## Command line
@@ -348,9 +362,11 @@ node dist/cli.js impact path/to/project --base main --merge-base -o impact.json 
 node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json   # one folder of a workspace over --max-files
 # src/main.cpp · main(): exit 0 · 6 threads · 1657 calls · 15 shared objects · 1008 ms traced
 # hot (self time, share of the run): net::PacketQueue::pop 390%, mostly waiting · …
+# talked to: client tcp 198.51.100.20:7000 ↑1.2 KB ↓840 B · server tcp *:7000 ↑840 B ↓1.2 KB · file cfg/node.conf (r) ↓96 B · …
 ```
 
 - `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence; the hottest functions after the summary, the full profile in the JSON (`prof`)
+  - Then the files and sockets the run used, busiest first (`talked to:`); their calls and bytes per function in the JSON (`io`); `--no-io`: not recorded
 - `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
 - `--only PATH` (repeatable): those folders or files analyzed with the headers and modules they include or import, every other file by its path (`partial` in the JSON); over `--max-files` (5,000 by default) without `--only`: the paths only, and a hint
 
@@ -369,7 +385,12 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts and times only
 - **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call; C/C++: a few ns, a few more for C++ built without optimization); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
 - **Large workspaces**: a folder over `codeGraph.maxFiles` not analyzed at once (a folder inside it picked instead); what a dependency includes or imports in turn not read, so calls made inside it not followed; `codeGraph.maxFiles` raised to tens of thousands: a whole analysis that can run out of memory on code the size of the Linux kernel or LLVM; `trace` and `impact` on the command line: the first 5,000 source files, with a warning beyond
-- **Outside**: from the code only, not yet confirmed by a run; a library class's methods known by the declared type of a local (a member only by a method name no other library uses, such as Qt's `connectToHost`); a temporary object's constructor arguments (`Server(port).run()`) not followed; an Asio endpoint passed as a value between functions (rather than resolved where it is used) shown as decided at run time; a path built from parts (`root + "/index.html"`) shown as decided at run time
+- **Outside, confirmed by a run**
+  - C/C++: Linux only; not in static programs (no dynamic loader to find the C library's functions); io_uring and raw `syscall()` not seen; stdio one character at a time or read by format (`fputc`, `getc`, `fscanf`): the file shown, those bytes not counted
+  - Python: a file's bytes not counted (opened, and how); files a C extension opens itself (sqlite3's database) not seen; sockets of C extensions only on Linux with a C compiler at hand
+  - A connection paired with its server by address: through a proxy or a NAT that changes the address, left unpaired
+  - Per process, beyond 2,048 endpoints (C/C++: or 8,192 rows of function, thread, operation and endpoint): the calls counted as not kept
+- **Outside, in the code**: a library class's methods known by the declared type of a local (a member only by a method name no other library uses, such as Qt's `connectToHost`); a temporary object's constructor arguments (`Server(port).run()`) not followed; an Asio endpoint passed as a value between functions (rather than resolved where it is used) shown as decided at run time; a path built from parts (`root + "/index.html"`) shown as decided at run time
 
 - Contributions: welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md)
 - License: MIT © 김호 (21HoKim); third-party components in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

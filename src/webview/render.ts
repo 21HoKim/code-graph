@@ -2,6 +2,7 @@
  * SVG renderer: zones (expanded containers), wires, blocks, data labels.
  * Built as strings and swapped in one go — fast for thousands of elements.
  */
+import { fmtBytes } from '../core/runio';
 import type { HeatMark, HeatOverlay, Overlay } from './overlay';
 import { PIN_ROW, PIN_HEAD, inputText, outputText, rowParts, rowText, typeClass, type BlockPins, type PinGeometry } from './pins';
 import type { PEdge, PNode, Projection } from './projection';
@@ -237,7 +238,10 @@ export class Renderer {
       if (!pts || pts.length < 2) continue;
       const d = edgePath(pts, style);
       const rw = runtime?.wires.get(e.id);
-      const w = rw ? Math.min(6, 1.6 + Math.log2(1 + rw.n) * 0.6) : Math.min(4.5, 1.25 + Math.log2(1 + e.count) * 0.55);
+      // a wire that ran: as thick as its calls, or for one to the outside as the bytes that went that way
+      const w = rw
+        ? Math.min(6, rw.bytes ? 1.6 + Math.log10(1 + rw.bytes) * 0.75 : 1.6 + Math.log2(1 + rw.n) * 0.6)
+        : Math.min(4.5, 1.25 + Math.log2(1 + e.count) * 0.55);
       const st = overlay?.wires.get(e.id);
       let extra = extraClass?.(e) ?? '';
       if (runtime) extra += rw ? (rw.observed ? ' ran observed' : ' ran') : ' cold';
@@ -354,9 +358,9 @@ export class Renderer {
       t.outside ? 'outside' : '',
       // a workspace analyzed in part: read only for what it declares, or not read
       t.partial ? 'p-' + t.partial : '',
-      t.endpoint ? `endpoint ep-${t.endpoint.conf}` : '',
-      // blocks without functions (plain structs, empty headers) neither run nor sit idle
-      runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',
+      t.endpoint ? `endpoint ep-${t.endpoint.conf}${t.endpoint.run?.only ? ' ep-run' : ''}` : '',
+      // blocks without functions (plain structs, empty headers) neither run nor sit idle; the outside was used or not
+      runtime && t.outside ? (rb ? 'seen' : 'unseen') : runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',
       hot ? `ht ht-${hot.level}${hot.waiting ? ' hwait' : ''}` : '',
     ]
       .filter(Boolean)
@@ -383,7 +387,7 @@ export class Renderer {
     else if (st?.state === 'risk') badge(`⚠ +${st.dist}`, 'bd-imp');
     else if (st?.state === 'behavior') badge(`~ +${st.dist}`, 'bd-beh');
     if (hot) badge(pctText(hot.share), `bd-heat bh-${hot.level}${hot.waiting ? ' hwait' : ''}`);
-    if (rb) badge(`×${rb.n > 9999 ? Math.round(rb.n / 1000) + 'k' : rb.n}`, 'bd-run');
+    if (rb) badge(t.outside && rb.bytes ? fmtBytes(rb.bytes) : `×${rb.n > 9999 ? Math.round(rb.n / 1000) + 'k' : rb.n}`, 'bd-run');
     // which threads ran this block: one colour stripe each along the bottom edge
     let strip = '';
     if (rb?.threads.length) {

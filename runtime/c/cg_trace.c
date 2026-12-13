@@ -9,7 +9,8 @@
  *                          in it become the process id and host name, so several processes (and
  *                          containers) can share one setting; an existing file is never overwritten
  *   CODE_GRAPH_MAX_EVENTS  detailed events to record (default 200000); call counts continue after that
- *   CODE_GRAPH_VALUES      0 = do not record argument values
+ *   CODE_GRAPH_VALUES      0 = do not record argument values (nor addresses and paths)
+ *   CODE_GRAPH_IO          0 = do not record files and sockets (Linux)
  *   CODE_GRAPH_LIVE        1 = every 200 ms, append what runs right now (each thread's call stack, call
  *                          counts, caller → callee counts) so a viewer can follow the program while it runs
  *
@@ -30,7 +31,13 @@
  * attributed to the function that was running, in every thread. The header
  * records the monotonic and wall clock at time 0, so traces of processes that
  * ran side by side (e.g. containers of one Compose project) can be lined up.
+ *
+ * On Linux it also records what the program talks to outside itself: the addresses it connects to and serves on,
+ * the files it opens, and the bytes that go through them, per function (cg_io.c, included at the end; the "io"
+ * record). Not in static programs either.
  */
+/* cg_io.c defines read(), open() …: the C library's _FORTIFY_SOURCE inline versions of them must stay out */
+#undef _FORTIFY_SOURCE
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -51,6 +58,18 @@
 
 #ifndef CGT_NFN
 #define CGT_NFN 1
+#endif
+
+/* what the program talks to outside itself: cg_io.c (Linux, where the program can stand in for the C library) */
+#if defined(CGT_INTERPOSE) && defined(__linux__)
+#define CGT_IO 1
+static void cgt_io_init(void);
+static void cgt_io_untrack(int fd);
+static void cgt_io_record(FILE *out);
+#else
+#define cgt_io_init() ((void)0)
+#define cgt_io_untrack(fd) ((void)(fd))
+#define cgt_io_record(out) ((void)(out))
 #endif
 
 #define CGT_BUF (64 * 1024)
@@ -404,6 +423,8 @@ static void cgt_init(void) {
   cgt_trace_path(path, file, sizeof file);
   g_out = cgt_open_new(file);
   if (!g_out) return;
+  cgt_io_untrack(fileno(g_out));
+  cgt_io_init();
   struct timespec ts, wall;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   clock_gettime(CLOCK_REALTIME, &wall);
@@ -1108,6 +1129,7 @@ static void cgt_finish_impl(int lock) {
     fprintf(g_out, "],\"cpu\":%s,\"every\":5000000", g_cpu_sampling ? "true" : "false");
     if (g_cal_ok) fprintf(g_out, ",\"cal\":[%.1f,%.1f,%.1f,%.1f]", g_cal[0], g_cal[1], g_cal[2], g_cal[3]);
     fputs("}\n", g_out);
+    cgt_io_record(g_out);
     fputs("{\"k\":\"agg\",\"calls\":[", g_out);
     int first = 1;
     for (unsigned i = 0; i < CGT_NFN; i++) {
@@ -1207,3 +1229,7 @@ static void cgt_on_signal(int sig) {
   if (getpid() == 1 && (sig == SIGTERM || sig == SIGINT)) _exit(128 + sig);
   raise(sig);
 }
+
+#ifdef CGT_IO
+#include "cg_io.c"
+#endif

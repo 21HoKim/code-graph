@@ -15,18 +15,17 @@
 
 ## Between programs
 
-- **Outside, confirmed by a run**: the endpoints a run actually reached (resolved addresses, bytes each way) on the *Outside* block found in the code
-- **Messages between processes**: a `send` in one container paired with the `recv` in another, the hop drawn as a wire between their blocks
+- **Messages between processes, as they happen**: each `send` in one container paired with the `recv` that took it in another, the hop drawn in the replay at its moment (a run already pairs the connection: a wire from the function that sent to the one that received, with its totals)
 - **Kubernetes pods** and dev containers, with the same wrappers as Compose
 
 ## Runtime
 
 - **Stop on a wire**: program paused when a call goes along a chosen wire, optionally only under a condition on its values
-- **System calls**: optional interception layer for the C library (files, sockets, processes)
+- **More of the system**: processes (`fork`, `exec`, `posix_spawn`), pipes and signals beside the files and sockets a run records already; files and sockets of C/C++ programs on macOS and Windows; io_uring
   - Shown on the blocks that made them
   - Traced libraries chosen in `.codegraph.json`
 - **Follow a value**: one value (a request id, a key) tracked through every function and thread it passes, as a fingerprint rather than the value itself
-- **Data volume**: bytes per wire as thickness; memory per block as heat
+- **Data volume**: memory per block as heat; the size of what each call passes, on its wire (wires to *Outside* show their bytes already)
 - **Locks and waiting**: mutex, lock, condition and queue waits, contention between threads
 - **Attach without rebuilding** (Linux uprobes) and **coverage** of the lines that ran
 

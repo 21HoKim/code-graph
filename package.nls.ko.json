@@ -47,6 +47,7 @@
   "cfg.runTimeout": "이 시간(초)이 지나면 추적 중인 프로그램을 멈춥니다. 0이면 프로그램이 끝나거나 **멈추기**를 누를 때까지. 그동안 회로도가 실시간으로 따라가고, 그때까지의 추적은 남습니다.",
   "cfg.runMaxEvents": "실행마다 자세히 기록할 이벤트 수. 넘으면 호출 횟수만 집계합니다.",
   "cfg.runValues": "인자/반환 값과 객체 식별자를 기록 (데이터 추적). 끄면 오버헤드가 줄어듭니다.",
+  "cfg.runIo": "실행이 쓰는 파일과 소켓을 기록: 연결하고 대기한 주소, 연 파일, 함수별 바이트. **외부** 블록에 *실행에서 확인됨*으로 표시됩니다. C/C++는 Linux에서. 주소와 경로는 `#codeGraph.run.captureValues#`를 따릅니다.",
   "cmd.runCompose": "Docker Compose로 실행 & 추적",
   "welcome.compose": "이 워크스페이스에는 Compose 파일이 있습니다. 서비스를 각자의 컨테이너와 네트워크에서 실행하고, 모든 컨테이너를 실시간으로 따라가며 한 타임라인으로 재생합니다.\n[Docker Compose로 실행 & 추적](command:codeGraph.runCompose)",
   "cfg.runUseBuildSystem": "C/C++ 프로그램을 프로젝트와 같은 방식으로 빌드합니다. 소스, 정의(-D), 라이브러리, 실행 위치를 makefile(`make -n`)이나 CMake(`CMakeFiles/*/link.txt`)에서 가져옵니다.",

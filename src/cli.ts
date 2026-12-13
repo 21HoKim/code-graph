@@ -11,11 +11,12 @@
  *              more source files than --max-files (default 5000) is analyzed this way, nothing but paths without
  *              --only (see src/core/partial.ts)
  *
- *   node dist/cli.js trace <dir> [--entry FILE] [--target NAME] [-o run.json] [--timeout S] [--max-events N] [--no-values] [-- ARGS…]
+ *   node dist/cli.js trace <dir> [--entry FILE] [--target NAME] [-o run.json] [--timeout S] [--max-events N] [--no-values] [--no-io] [-- ARGS…]
  *   node dist/cli.js trace <dir> --compose [FILE…] [--profile P]… [--service NAME]… [-o run.json] [--timeout S]
  *
  *              Run & Trace without VS Code: build (C/C++, instrumented) or start (Python) the program,
  *              record calls per thread with argument values, and write the trace model the viewer replays.
+ *              Also records the files and sockets it uses (what it talked to; --no-io: not).
  *              --target picks the program when the makefile / CMake builds the entry into several;
  *              --compose runs the directory's Compose project with every service whose code it reaches
  *              traced. <dir>/.codegraph.json is read as in VS Code; options given here win.
@@ -38,6 +39,7 @@ import { readBuildTargets, targetsFor } from './core/buildinfo';
 import { readChanges } from './core/changes';
 import { findComposeFiles, runComposeTrace } from './core/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
+import { ioSummary } from './core/runio';
 import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/heat';
 import { computeImpact, impactChain, impactCounts } from './core/impact';
 import { findEntries, runAndTrace, type RunResult } from './core/runner';
@@ -148,6 +150,7 @@ async function traceMain(argv: string[]): Promise<void> {
   let timeoutArg: number | undefined;
   let maxEvents = 200000;
   let values = true;
+  let io = true;
   let progArgs: string[] | undefined;
   let targetArg: string | undefined;
   let compose = false;
@@ -170,6 +173,7 @@ async function traceMain(argv: string[]): Promise<void> {
     else if (a === '--timeout') timeoutArg = Number(argv[++i]);
     else if (a === '--max-events') maxEvents = Number(argv[++i]);
     else if (a === '--no-values') values = false;
+    else if (a === '--no-io') io = false;
     else dir = a;
   }
   if (!dir) throw new Error('usage: code-graph trace <dir> [--entry FILE] [-o run.json] [-- ARGS…]');
@@ -212,6 +216,7 @@ async function traceMain(argv: string[]): Promise<void> {
       startTimeoutMs: (secs(cc.startTimeoutSeconds) ?? 600) * 1000,
       maxEvents,
       values,
+      io,
       log: (l) => console.error(l),
     });
   } else {
@@ -257,6 +262,7 @@ async function traceMain(argv: string[]): Promise<void> {
       timeoutMs: (timeoutArg ?? secs(run.timeoutSeconds) ?? 20) * 1000,
       maxEvents,
       values,
+      io,
       log: (l) => console.error(l),
     });
   }
@@ -284,6 +290,9 @@ async function traceMain(argv: string[]): Promise<void> {
             })
             .join(' · '),
       );
+    // what it talked to outside itself
+    const talked = ioSummary(tr);
+    if (talked) console.error('talked to: ' + talked);
     const json = JSON.stringify({ ...tr, diagnostics: [...r.buildDiagnostics, ...r.runtimeDiagnostics], notes: r.notes });
     if (out) {
       fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });

@@ -27,6 +27,7 @@ export interface Options {
   timeoutMs: number;
   maxEvents: number;
   values: boolean;
+  io: boolean;
   compose: {
     files: string[];
     profiles: string[];
@@ -71,6 +72,7 @@ export function options(root: string): Options {
     timeoutMs: secs(r.timeoutSeconds, Math.max(0, s.get<number>('run.timeoutSeconds', 0))) * 1000,
     maxEvents: Math.max(1000, s.get<number>('run.maxEvents', 200000)),
     values: s.get<boolean>('run.captureValues', true),
+    io: s.get<boolean>('run.captureIo', true),
     compose: {
       files: findComposeFiles(root, composeFilesOf(config) ?? (setting ? [setting] : undefined)),
       profiles: c.profiles ?? [],
