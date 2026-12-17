@@ -25,11 +25,13 @@
   - Sockets and files followed through variables, members, call and thread arguments and accepted connections, and known by their declared types (`tcp::socket&`, `std::ofstream`, `FILE *`); a read or a write goes to what its handle turns out to be (`std::cout`, `stderr` and string streams left out)
   - Files read, written or both, their paths followed like addresses
   - Addresses followed through literals, constants, environment variables, command-line arguments and options, configuration keys, parameters and members; each step linked to the code in an endpoint's details
+  - Addresses and paths built from parts (`root + "/index.html"`, `os.path.join`, `fs::path(root) / "x"`, `snprintf`, f-strings), each part followed, and what a function of the program returns (`open(data_dir() + "/x")`, `dial(peer())`)
   - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
   - C/C++: POSIX sockets, libcurl, Boost.Asio and Asio (sockets, acceptors, resolvers, endpoints, their `async_` calls, files), Beast (`tcp_stream`, `websocket::stream`, `http::read` / `http::write`); files through `fopen` / `open` and C++ file streams
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn; files through `open`, `pathlib.Path`, and `json` / `pickle` / `yaml` / `csv` on a file
   - Libraries in every language by the same categories, the protocol on the endpoint: RPC (gRPC), message queues (ZeroMQ, MQTT, AMQP), databases (MySQL / MariaDB, PostgreSQL, Redis, MongoDB, SQLite), HTTP (cpp-httplib, cpprestsdk, POCO, Qt, urllib3), other protocols (SMTP, FTP, SSH), Qt and POCO sockets, asyncio event loops, file copies and moves
-  - Addresses as libraries write them: URLs of their schemes with default ports, `host:port` targets, connection strings (`host=db port=5432`)
+  - Addresses as libraries write them: URLs of their schemes with default ports, `host:port` targets, connection strings (`host=db port=5432`, `host=db;port=3306`)
+  - Databases a library is told to use by name or by URL, in every language: soci, POCO Data, libpqxx, MySQL Connector/C++, redis-plus-plus, mongocxx and Qt SQL in C++; SQLAlchemy, databases, dataset, records and peewee in Python; a database kept in a file shown as that file (`sqlite:///state.db`, `soci::sqlite3`, `QSQLITE`)
   - Under Docker Compose: an address or a path read from the environment shown with the value the compose services give it (`environment:`, `env_file:`, `.env`), each service's value linked in the details
   - A default behind a variable read from the environment (`h ? h : "10.0.0.7"`, `os.environ.get("X") or "…"`), a Unix socket's path copied into its address
 - Outside, confirmed by a run: the files and sockets a run used, on the endpoints found in the code (`codeGraph.run.captureIo`, on by default; `--no-io` on the command line)

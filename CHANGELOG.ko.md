@@ -25,11 +25,13 @@
   - 변수, 멤버, 호출·스레드의 인자, 수락한 연결을 따라간 소켓·파일 추적, 선언한 타입(`tcp::socket&`, `std::ofstream`, `FILE *`)으로도 판별, 읽기·쓰기는 그 핸들이 실제로 무엇인지에 따라 연결(`std::cout`, `stderr`, 문자열 스트림 제외)
   - 파일은 읽기·쓰기·둘 다 구분, 경로는 주소처럼 추적
   - 리터럴, 상수, 환경 변수, 명령줄 인자·옵션, 설정 키, 매개변수, 멤버를 따라간 주소 추적, 외부 대상 블록 상세에 단계별 코드 링크
+  - 여러 조각으로 만든 주소·경로(`root + "/index.html"`, `os.path.join`, `fs::path(root) / "x"`, `snprintf`, f-string)의 조각별 추적, 프로그램의 함수가 반환하는 값(`open(data_dir() + "/x")`, `dial(peer())`) 추적
   - 확실한 정도: 코드에 적힌 주소, 환경 변수·인자로 바뀔 수 있는 기본값, 실행할 때 정해지는 주소
   - C/C++: POSIX 소켓, libcurl, Boost.Asio·Asio(소켓, 억셉터, 리졸버, 엔드포인트, `async_` 호출, 파일), Beast(`tcp_stream`, `websocket::stream`, `http::read`·`http::write`), `fopen`·`open`과 C++ 파일 스트림으로 다루는 파일
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn, `open`·`pathlib.Path`와 파일에 쓰는 `json`·`pickle`·`yaml`·`csv`로 다루는 파일
   - 모든 언어에서 같은 범주의 라이브러리 인식, 외부 대상 블록에 프로토콜 표시: RPC(gRPC), 메시지 큐(ZeroMQ, MQTT, AMQP), 데이터베이스(MySQL·MariaDB, PostgreSQL, Redis, MongoDB, SQLite), HTTP(cpp-httplib, cpprestsdk, POCO, Qt, urllib3), 기타 프로토콜(SMTP, FTP, SSH), Qt·POCO 소켓, asyncio 이벤트 루프, 파일 복사·이동
-  - 라이브러리가 쓰는 주소 형식: 스킴별 URL과 기본 포트, `host:port` 대상, 연결 문자열(`host=db port=5432`)
+  - 라이브러리가 쓰는 주소 형식: 스킴별 URL과 기본 포트, `host:port` 대상, 연결 문자열(`host=db port=5432`, `host=db;port=3306`)
+  - 라이브러리에 이름이나 URL로 지정한 데이터베이스, 모든 언어에서 인식: C++의 soci, POCO Data, libpqxx, MySQL Connector/C++, redis-plus-plus, mongocxx, Qt SQL, Python의 SQLAlchemy, databases, dataset, records, peewee, 파일에 저장하는 데이터베이스는 그 파일로 표시(`sqlite:///state.db`, `soci::sqlite3`, `QSQLITE`)
   - Docker Compose에서: 환경 변수에서 읽는 주소·경로에 compose 서비스가 주는 값 표시(`environment:`, `env_file:`, `.env`), 상세에 서비스별 값과 링크
   - 환경 변수를 담은 변수 뒤의 기본값(`h ? h : "10.0.0.7"`, `os.environ.get("X") or "…"`), 주소에 복사한 Unix 소켓 경로
 - 외부 통신, 실행으로 확인: 실행이 쓴 파일과 소켓을 코드에서 찾은 외부 대상 위에 표시(`codeGraph.run.captureIo`, 기본 켬, 명령줄은 `--no-io`로 끔)

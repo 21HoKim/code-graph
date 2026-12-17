@@ -154,6 +154,8 @@
 - **파일**: 프로그램이 여는 파일마다 블록 하나, 경로는 주소처럼 추적(**코드에 적힌 경로**, 환경 변수로 바뀔 수 있는 기본값, **실행할 때 정해지는 경로**), 읽기·쓰기·둘 다 구분
 - **주소의 출처**: 외부 대상 블록 상세에 호스트·포트·URL·경로와 각각이 코드에 적힌 곳까지의 단계(코드 링크 포함)
   - 리터럴, 상수(`#define`, `const`, 모듈 상수), 기본값이 있는 환경 변수(`getenv`, `os.environ.get`), 명령줄 인자와 옵션 기본값(`argv[1]`, `argparse`), 설정 키(`cfg.get("port", 7000)`), 그 값을 넘기는 호출까지 따라간 매개변수, 그 값을 채우는 생성자 호출까지 따라간 멤버
+  - 여러 조각으로 만든 값: 이어 붙인 문자열(`root + "/index.html"`, `p += "/x"`, `strcat`), 경로(`fs::path(root) / "conf"`, `os.path.join`, `Path(root) / "x"`), 서식 문자열(`snprintf`, `std::format`, f-string, `str.format`, `%`), 조각마다 따로 추적, 코드가 정하지 않는 조각은 그 조각을 정하는 것으로 표시(`$CACHE_DIR/blob.bin`, `/var/log/day-{day}.log`)
+  - 프로그램의 함수가 반환하는 값(`open(data_dir() + "/x")`, `connect(peer())`, `dial(peer())`): 그 함수 안까지 추적, 쌍(`return (host, port)`)은 주소로 인식
   - **코드에 적힌 주소**: 모든 부분이 코드에 적힌 경우
   - **환경 변수·인자로 바뀔 수 있는 기본값**: 환경 변수·인자·설정 키에서 오는 부분, 코드의 기본값으로 표시
   - **실행할 때 정해지는 주소**(점선 테두리): 코드가 정하지 않는 부분(기본값 없는 환경 변수, 다른 곳에서 넘겨받은 소켓)
@@ -169,13 +171,13 @@
     | --- | --- | --- |
     | RPC | gRPC(`CreateChannel`, `ServerBuilder::AddListeningPort`) | gRPC(`insecure_channel`, `secure_channel`, `server.add_insecure_port`) |
     | 메시지 큐 | ZeroMQ(`zmq_connect`·`zmq_bind`, cppzmq `socket_t`), MQTT(Mosquitto, Paho), AMQP(rabbitmq-c) | ZeroMQ(`Context().socket`), MQTT(paho), AMQP(pika, aio-pika) |
-    | 데이터베이스 | MySQL·MariaDB, PostgreSQL(`PQconnectdb`), Redis(hiredis), MongoDB, SQLite(파일) | redis, psycopg2·psycopg·asyncpg, PyMySQL·MySQLdb·mysql-connector, pymongo·motor, sqlite3(파일) |
+    | 데이터베이스 | MySQL·MariaDB, PostgreSQL(`PQconnectdb`), Redis(hiredis), MongoDB, SQLite(파일), soci·POCO Data(이 데이터베이스들을 이름으로 지정), libpqxx, MySQL Connector/C++, redis-plus-plus, mongocxx, Qt SQL(`QSqlDatabase`) | redis, psycopg2·psycopg·asyncpg, PyMySQL·MySQLdb·mysql-connector, pymongo·motor, sqlite3(파일), SQLAlchemy·databases·dataset·records(이 데이터베이스들을 URL로 지정), peewee |
     | HTTP·WebSocket | libcurl(모든 URL 스킴), cpp-httplib, cpprestsdk, POCO(`HTTPClientSession`), Qt(`QNetworkAccessManager`, `QWebSocket`) | urllib3, websocket-client 추가 |
     | 다른 라이브러리의 소켓 | POCO(`StreamSocket`, `ServerSocket`), Qt(`QTcpSocket`, `QUdpSocket`, `QLocalSocket`, `QTcpServer`) | `asyncio` 이벤트 루프(`create_connection`, `create_server`, `create_datagram_endpoint`, `create_unix_connection`) |
     | 기타 프로토콜 | SSH(libssh), libcurl URL의 SMTP·FTP | SMTP(`smtplib`), FTP(`ftplib`), SSH(paramiko, asyncssh) |
     | 파일 | `std::filesystem::copy`, `copy_file`, `rename` | `shutil`, `os.rename`, `os.replace` |
 
-  - 라이브러리가 쓰는 주소 형식: 위 스킴의 URL과 기본 포트(`redis://cache`, `mongodb://db`), `host:port` 대상(`grpc.example:50051`), 연결 문자열(`host=db port=5432`)
+  - 라이브러리가 쓰는 주소 형식: 위 스킴의 URL과 기본 포트(`redis://cache`, `mongodb://db`), `host:port` 대상(`grpc.example:50051`), 연결 문자열(`host=db port=5432`, `host=db;port=3306`), 앞에 이름으로 지정한 데이터베이스(`soci::postgresql`, `"MySQL"`, `"QPSQL"`)나 드라이버를 붙인 URL(`postgresql+asyncpg://`), 파일에 저장하는 데이터베이스는 그 파일로 표시(`sqlite:///state.db`, `soci::sqlite3`, `QSQLITE`)
 - **Docker Compose에서**: 환경 변수에서 읽는 주소·경로는 워크스페이스 compose 서비스가 주는 값으로 표시(`environment:`의 맵·목록 형식, `env_file:`, 프로젝트 `.env`로 채운 `${VAR:-default}`)
   - 서비스마다의 값은 외부 대상 블록 상세의 단계로, compose 파일 링크 포함, 서비스마다 값이 다르면 코드의 기본값 유지와 각 값 나열
   - compose 파일은 `docker compose`가 읽는 것, 또는 `.codegraph.json`의 `compose.files`
@@ -437,7 +439,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Python: 파일의 바이트는 세지 않음(열었는지와 어떻게 열었는지만), C 확장이 직접 여는 파일(sqlite3 데이터베이스)은 안 보임, C 확장의 소켓은 Linux에서 C 컴파일러가 있을 때만
   - 연결과 서버의 짝짓기는 주소 기준: 주소를 바꾸는 프록시·NAT를 거친 연결은 짝짓지 못함
   - 프로세스마다 외부 대상 2,048개(C/C++는 함수·스레드·동작·외부 대상 조합 8,192개도)를 넘으면 그 호출은 보관하지 못한 것으로만 집계
-- **외부 통신, 코드 분석**: 라이브러리 클래스의 메서드는 지역 변수의 선언 타입으로 인식(멤버는 Qt의 `connectToHost`처럼 다른 라이브러리가 쓰지 않는 메서드 이름일 때만), 임시 객체의 생성자 인자(`Server(port).run()`) 미추적, 함수 사이에 값으로 넘기는 Asio 엔드포인트(쓰는 곳에서 리졸브하지 않는 경우)와 여러 조각으로 만든 경로(`root + "/index.html"`)는 실행할 때 정해지는 것으로 표시
+- **외부 통신, 코드 분석**: 라이브러리 클래스의 메서드는 지역 변수의 선언 타입으로 인식(멤버는 Qt의 `connectToHost`처럼 다른 라이브러리가 쓰지 않는 메서드 이름일 때만), 함수가 반환하는 값은 주소·경로가 되는 첫 반환문만 추적(문자열, 경로, 엔드포인트, 쌍, C/C++의 다른 반환 타입은 코드에 적힌 값·상수·환경 변수·인자일 때만)
 
 - 기여: 언제든 환영, [CONTRIBUTING.md](../CONTRIBUTING.md) 참고
 - 라이선스: MIT © 김호 (21HoKim), 서드파티 구성 요소는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

@@ -683,6 +683,96 @@ describe('outside: libraries (every language)', () => {
     ]);
   });
 
+  it('C++ database libraries: the database named by a backend or by the URL, a file database as a file', async () => {
+    const g = await analyze({
+      'db.cpp': [
+        '#include <soci/soci.h>',
+        '#include <Poco/Data/Session.h>',
+        '#include <pqxx/pqxx>',
+        '#include <sw/redis++/redis++.h>',
+        '#include <mysqlx/xdevapi.h>',
+        '#include <QSqlDatabase>',
+        '#include <cstdlib>',
+        'using namespace soci;',
+        'const char *ORDERS = "host=orders.internal port=3307 dbname=orders";',
+        'void orders() { session sql(mysql, ORDERS); }',
+        'void accounts() { soci::session sql("postgresql://dbname=app host=pg.internal port=5433"); }',
+        'void local() { soci::session sql(soci::sqlite3, "db=state.db timeout=2"); }',
+        'void later() { soci::session sql; const char *h = std::getenv("AUDIT_DB"); sql.open(soci::postgresql, h ? h : "host=audit.internal"); }',
+        'void reports() { Poco::Data::Session s("MySQL", "host=reports.internal;port=3308;db=r"); }',
+        'void ledger() { pqxx::connection c{"postgresql://app@ledger.internal/ledger"}; }',
+        'void cache() { sw::redis::Redis r("tcp://cache.internal:6380"); }',
+        'void docs() { mysqlx::Session s("mysqlx://app@docs.internal:33060/docs"); }',
+        'void qt() { QSqlDatabase db = QSqlDatabase::addDatabase("QPSQL"); db.setHostName("qt.internal"); db.setPort(5434); db.open(); }',
+        'void qtlocal() { QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE"); db.setDatabaseName("cache.sqlite"); db.open(); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      'accounts → pg.internal:5433 (soci::session)',
+      'cache → cache.internal:6380 (sw::redis::Redis)',
+      'cache.sqlite → qtlocal (open)',
+      'docs → docs.internal:33060 (mysqlx::Session)',
+      'later → audit.internal:5432 (open)',
+      'ledger → ledger.internal:5432 (pqxx::connection)',
+      'local → state.db (soci::session)',
+      'orders → orders.internal:3307 (session)',
+      'qt → qt.internal:5434 (open)',
+      'qtlocal → cache.sqlite (open)',
+      'reports → reports.internal:3308 (Poco::Data::Session)',
+      'state.db → local (soci::session)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client mysql docs.internal:33060 known',
+      'client mysql orders.internal:3307 known',
+      'client mysql reports.internal:3308 known',
+      'client postgres audit.internal:5432 likely',
+      'client postgres ledger.internal:5432 known',
+      'client postgres pg.internal:5433 known',
+      'client postgres qt.internal:5434 known',
+      'client redis cache.internal:6380 known',
+      'file rw cache.sqlite known',
+      'file rw state.db known',
+    ]);
+  });
+
+  it('Python database libraries: the same, by URL (SQLAlchemy and the others taking one)', async () => {
+    const g = await analyze({
+      'db.py': [
+        'import os, sqlalchemy, databases, dataset, peewee',
+        'from sqlalchemy import create_engine',
+        'from sqlalchemy.ext.asyncio import create_async_engine',
+        'ORDERS = "mysql+pymysql://app@orders.internal:3307/orders"',
+        'def orders(): create_engine(ORDERS)',
+        'def accounts(): create_async_engine("postgresql+asyncpg://app@pg.internal:5433/app")',
+        'def local(): sqlalchemy.create_engine("sqlite:///state.db")',
+        'def audit(): databases.Database(os.environ.get("AUDIT_DB", "postgresql://audit.internal/audit"))',
+        'def reports(): dataset.connect("mysql://reports.internal:3308/r")',
+        'def ledger(): peewee.PostgresqlDatabase("ledger", host="ledger.internal")',
+        'def qtlocal(): peewee.SqliteDatabase("cache.sqlite")',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      'cache.sqlite → db.qtlocal (peewee.SqliteDatabase)',
+      'db.accounts → pg.internal:5433 (sqlalchemy.ext.asyncio.create_async_engine)',
+      'db.audit → audit.internal:5432 (databases.Database)',
+      'db.ledger → ledger.internal:5432 (peewee.PostgresqlDatabase)',
+      'db.local → state.db (sqlalchemy.create_engine)',
+      'db.orders → orders.internal:3307 (sqlalchemy.create_engine)',
+      'db.qtlocal → cache.sqlite (peewee.SqliteDatabase)',
+      'db.reports → reports.internal:3308 (dataset.connect)',
+      'state.db → db.local (sqlalchemy.create_engine)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client mysql orders.internal:3307 known',
+      'client mysql reports.internal:3308 known',
+      'client postgres audit.internal:5432 likely',
+      'client postgres ledger.internal:5432 known',
+      'client postgres pg.internal:5433 known',
+      'file rw cache.sqlite known',
+      'file rw state.db known',
+    ]);
+  });
+
   it('a default behind a variable read from the environment (C: `h ? h : "…"`) and a Unix socket’s path', async () => {
     const g = await analyze({
       'dial.c': [
@@ -876,5 +966,125 @@ describe('outside: names that are also built-in object properties', () => {
     assert.deepEqual(g.warnings ?? [], []);
     const names = new Set(g.entities.map((e) => e.name));
     for (const n of ['constructor', 'toString', 'valueOf', 'main']) assert.ok(names.has(n), n);
+  });
+});
+
+describe('outside: addresses and paths built or handed over (every language)', () => {
+  it('C/C++: a path built from parts, an endpoint passed as a value, a temporary object’s constructor arguments', async () => {
+    const g = await analyze({
+      'paths.cpp': [
+        '#include <boost/asio.hpp>',
+        '#include <cstdio>',
+        '#include <cstdlib>',
+        '#include <cstring>',
+        '#include <filesystem>',
+        '#include <fstream>',
+        '#include <string>',
+        'using boost::asio::ip::tcp;',
+        'namespace fs = std::filesystem;',
+        'const std::string ROOT = "/srv/www";',
+        'const char *LOGS = "/var/log/app";',
+        'const std::string INI = ROOT + "/app.ini";',
+        'void ini() { std::ifstream in(INI); }',
+        'void page() { std::ifstream in(ROOT + "/index.html"); }',
+        'void conf() { fs::path p = fs::path(ROOT) / "conf" / "app.toml"; std::ifstream in(p); }',
+        'void cache() { const char *h = std::getenv("CACHE_DIR"); std::string p = h ? h : "/tmp/cache"; p += "/blob.bin"; std::ofstream out(p); }',
+        'void log(int day) { char p[256]; snprintf(p, sizeof p, "%s/day-%d.log", LOGS, day); FILE *f = fopen(p, "a"); }',
+        'void spool() { char p[256]; strcpy(p, LOGS); strcat(p, "/spool"); FILE *f = fopen(p, "w"); }',
+        'void user(const std::string &name) { std::ofstream out(std::string("/home/") + name + "/.cfg"); }',
+        'void users() { user("ada"); }',
+        'tcp::endpoint peer() { return tcp::endpoint(boost::asio::ip::make_address("10.0.0.5"), 7000); }',
+        'void dial(tcp::socket &s, const tcp::endpoint &ep) { s.connect(ep); }',
+        'void start(boost::asio::io_context &io) { tcp::socket s(io); dial(s, peer()); }',
+        'void direct(boost::asio::io_context &io) { tcp::socket s(io); s.connect(peer()); }',
+        'class Server {',
+        ' public:',
+        '  explicit Server(int port) : port_(port) {}',
+        '  void run() { boost::asio::io_context io; tcp::acceptor a(io, tcp::endpoint(tcp::v4(), port_)); }',
+        ' private:',
+        '  int port_;',
+        '};',
+        'int main() { Server(8080).run(); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      '*:8080 → Server::run (tcp::acceptor)',
+      '/srv/www/app.ini → ini (std::ifstream)',
+      '/srv/www/conf/app.toml → conf (std::ifstream)',
+      '/srv/www/index.html → page (std::ifstream)',
+      'cache → /tmp/cache/blob.bin (std::ofstream)',
+      'dial → 10.0.0.5:7000 (connect)',
+      'direct → 10.0.0.5:7000 (connect)',
+      'log → /var/log/app/day-{day}.log (fopen)',
+      'spool → /var/log/app/spool (fopen)',
+      'user → /home/ada/.cfg (std::ofstream)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client tcp 10.0.0.5:7000 known',
+      'file r /srv/www/app.ini known',
+      'file r /srv/www/conf/app.toml known',
+      'file r /srv/www/index.html known',
+      'file w /home/ada/.cfg known',
+      'file w /tmp/cache/blob.bin likely',
+      'file w /var/log/app/day-{day}.log unknown',
+      'file w /var/log/app/spool known',
+      'server tcp *:8080 known',
+    ]);
+  });
+
+  it('Python: the same', async () => {
+    const g = await analyze({
+      'paths.py': [
+        'import os, socket, socketserver',
+        'from pathlib import Path',
+        'ROOT = "/srv/www"',
+        'LOGS = "/var/log/app"',
+        'from settings import INI',
+        'def ini(): open(INI)',
+        'def page(): open(ROOT + "/index.html")',
+        'def conf(): open(Path(ROOT) / "conf" / "app.toml")',
+        'def cache():',
+        '    p = os.environ.get("CACHE_DIR") or "/tmp/cache"',
+        '    p += "/blob.bin"',
+        '    open(p, "w")',
+        'def log(day): open(f"{LOGS}/day-{day}.log", "a")',
+        'def spool(): open(os.path.join(LOGS, "spool"), "w")',
+        'def user(name): open("/home/" + name + "/.cfg", "w")',
+        'def users(): user("ada")',
+        'def peer(): return ("10.0.0.5", 7000)',
+        'def dial(addr): socket.create_connection(addr)',
+        'def start(): dial(peer())',
+        'def direct(): socket.create_connection(peer())',
+        'class Server:',
+        '    def __init__(self, port): self.port = port',
+        '    def run(self): socketserver.TCPServer(("0.0.0.0", self.port), None)',
+        'if __name__ == "__main__":',
+        '    Server(8080).run()',
+      ].join('\n'),
+      'settings.py': ['import os', 'ROOT = "/srv/www"', 'INI = os.path.join(ROOT, "app.ini")'].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      '*:8080 → paths.Server.run (socketserver.TCPServer)',
+      '/srv/www/app.ini → paths.ini (open)',
+      '/srv/www/conf/app.toml → paths.conf (open)',
+      '/srv/www/index.html → paths.page (open)',
+      'paths.cache → /tmp/cache/blob.bin (open)',
+      'paths.dial → 10.0.0.5:7000 (socket.create_connection)',
+      'paths.direct → 10.0.0.5:7000 (socket.create_connection)',
+      'paths.log → /var/log/app/day-{day}.log (open)',
+      'paths.spool → /var/log/app/spool (open)',
+      'paths.user → /home/ada/.cfg (open)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client tcp 10.0.0.5:7000 known',
+      'file r /srv/www/app.ini known',
+      'file r /srv/www/conf/app.toml known',
+      'file r /srv/www/index.html known',
+      'file w /home/ada/.cfg known',
+      'file w /tmp/cache/blob.bin likely',
+      'file w /var/log/app/day-{day}.log unknown',
+      'file w /var/log/app/spool known',
+      'server tcp *:8080 known',
+    ]);
   });
 });

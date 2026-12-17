@@ -154,6 +154,8 @@
 - **Files**: each file the program opens, its path followed like an address (**path in the code**, a default the environment may change, **path decided at run time**), read, written or both
 - **Where the address comes from**: an endpoint's details give its host, port, URL or path, each with the steps back to where it is written, linked to the code
   - Literals, constants (`#define`, `const`, module constants), environment variables with their defaults (`getenv`, `os.environ.get`), command-line arguments and option defaults (`argv[1]`, `argparse`), configuration keys (`cfg.get("port", 7000)`), parameters followed to the calls giving them, members to the constructor calls setting them
+  - Built from parts: joined strings (`root + "/index.html"`, `p += "/x"`, `strcat`), paths (`fs::path(root) / "conf"`, `os.path.join`, `Path(root) / "x"`), formats (`snprintf`, `std::format`, f-strings, `str.format`, `%`), each part followed like a whole; a part the code does not give shown by what decides it (`$CACHE_DIR/blob.bin`, `/var/log/day-{day}.log`)
+  - What a function of the program returns (`open(data_dir() + "/x")`, `connect(peer())`, `dial(peer())`): followed into it, a pair (`return (host, port)`) as an address
   - **Address in the code**: every part written in the code
   - **A default the environment or arguments may change**: a part from an environment variable, an argument or a configuration key, shown with the code's default
   - **Address decided at run time** (dashed border): a part the code does not give (an environment variable without a default, a socket handed in from elsewhere)
@@ -169,13 +171,13 @@
     | --- | --- | --- |
     | RPC | gRPC (`CreateChannel`, `ServerBuilder::AddListeningPort`) | gRPC (`insecure_channel`, `secure_channel`, `server.add_insecure_port`) |
     | Message queues | ZeroMQ (`zmq_connect` / `zmq_bind`, cppzmq `socket_t`), MQTT (Mosquitto, Paho), AMQP (rabbitmq-c) | ZeroMQ (`Context().socket`), MQTT (paho), AMQP (pika, aio-pika) |
-    | Databases | MySQL / MariaDB, PostgreSQL (`PQconnectdb`), Redis (hiredis), MongoDB, SQLite (a file) | redis, psycopg2 / psycopg / asyncpg, PyMySQL / MySQLdb / mysql-connector, pymongo / motor, sqlite3 (a file) |
+    | Databases | MySQL / MariaDB, PostgreSQL (`PQconnectdb`), Redis (hiredis), MongoDB, SQLite (a file); soci and POCO Data (any of these by name), libpqxx, MySQL Connector/C++, redis-plus-plus, mongocxx, Qt SQL (`QSqlDatabase`) | redis, psycopg2 / psycopg / asyncpg, PyMySQL / MySQLdb / mysql-connector, pymongo / motor, sqlite3 (a file); SQLAlchemy, databases, dataset, records (any of these by URL), peewee |
     | HTTP and WebSocket | libcurl (any URL scheme), cpp-httplib, cpprestsdk, POCO (`HTTPClientSession`), Qt (`QNetworkAccessManager`, `QWebSocket`) | also urllib3, websocket-client |
     | Sockets of other libraries | POCO (`StreamSocket`, `ServerSocket`), Qt (`QTcpSocket`, `QUdpSocket`, `QLocalSocket`, `QTcpServer`) | `asyncio` event loops (`create_connection`, `create_server`, `create_datagram_endpoint`, `create_unix_connection`) |
     | Other protocols | SSH (libssh); SMTP and FTP through libcurl URLs | SMTP (`smtplib`), FTP (`ftplib`), SSH (paramiko, asyncssh) |
     | Files | `std::filesystem::copy`, `copy_file`, `rename` | `shutil`, `os.rename`, `os.replace` |
 
-  - Addresses as these libraries write them: URLs of every scheme above with their default ports (`redis://cache`, `mongodb://db`), a `host:port` target (`grpc.example:50051`), a connection string (`host=db port=5432`)
+  - Addresses as these libraries write them: URLs of every scheme above with their default ports (`redis://cache`, `mongodb://db`), a `host:port` target (`grpc.example:50051`), a connection string (`host=db port=5432`, `host=db;port=3306`), the database named before it (`soci::postgresql`, `"MySQL"`, `"QPSQL"`) or by a URL with its driver (`postgresql+asyncpg://`); a database kept in a file shown as that file (`sqlite:///state.db`, `soci::sqlite3`, `QSQLITE`)
 - **Under Docker Compose**: an address or a path read from the environment takes the value the workspace's compose services give it (`environment:` as a mapping or a list, `env_file:`, `${VAR:-default}` from the project's `.env`)
   - Every service's value as a step of the endpoint's details, linked to the compose file; services giving different values: the code's default kept, each value listed
   - Compose files as `docker compose` reads them, or the ones `.codegraph.json` names (`compose.files`)
@@ -437,7 +439,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Python: a file's bytes not counted (opened, and how); files a C extension opens itself (sqlite3's database) not seen; sockets of C extensions only on Linux with a C compiler at hand
   - A connection paired with its server by address: through a proxy or a NAT that changes the address, left unpaired
   - Per process, beyond 2,048 endpoints (C/C++: or 8,192 rows of function, thread, operation and endpoint): the calls counted as not kept
-- **Outside, in the code**: a library class's methods known by the declared type of a local (a member only by a method name no other library uses, such as Qt's `connectToHost`); a temporary object's constructor arguments (`Server(port).run()`) not followed; an Asio endpoint passed as a value between functions (rather than resolved where it is used) shown as decided at run time; a path built from parts (`root + "/index.html"`) shown as decided at run time
+- **Outside, in the code**: a library class's methods known by the declared type of a local (a member only by a method name no other library uses, such as Qt's `connectToHost`); what a function returns followed into it for its first return of an address or a path (a string, a path, an endpoint, a pair; in C/C++ any other return type only for a value written, a constant, the environment or an argument)
 
 - Contributions: welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md)
 - License: MIT © 김호 (21HoKim); third-party components in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

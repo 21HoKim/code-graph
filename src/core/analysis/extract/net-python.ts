@@ -13,18 +13,19 @@
  * its own.
  */
 import type { Node } from 'web-tree-sitter';
-import type { AddrExpr, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
-import { clip, lineOf, lookup, named } from './common';
-import { type Api, openMode, flagsMode, FN_API, FILE_COPY, OBJECT_API, PATH_METHODS, PATH_TYPES, METHOD_API, ROUTE_METHODS, CONFIG_GETTER, CONVERT } from './net-python-apis';
+import type { AddrExpr, RawBoundary, RawConstant, RawEntity, RawPass, RawReturn, SockRef } from '../model';
+import { clip, formatPieces, lineOf, lookup, named } from './common';
+import { type Api, openMode, flagsMode, FN_API, FILE_COPY, OBJECT_API, PATH_METHODS, PATH_TYPES, METHOD_API, ROUTE_METHODS, CONFIG_GETTER, CONVERT, PATH_JOIN } from './net-python-apis';
 
 interface Scope {
   key: string;
   node: Node | null;
   params: string[];
-  defs?: Map<string, { line: number; value: Node; text: string }[]>;
+  /** values given to names, with where the statement giving each ends (a use sees only what was given before it) */
+  defs?: Map<string, { line: number; end: number; value: Node; text: string }[]>;
 }
 
-export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundaries: RawBoundary[]; constants: RawConstant[]; passes: RawPass[] } {
+export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundaries: RawBoundary[]; constants: RawConstant[]; passes: RawPass[]; returns: RawReturn[] } {
   const alias = importAliases(root);
   const options = argparseOptions(root);
   // a module defining its own `open` is not calling the built-in one
@@ -32,6 +33,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
   const boundaries: RawBoundary[] = [];
   const constants: RawConstant[] = [];
   const passes: RawPass[] = [];
+  const returns: RawReturn[] = [];
   const moduleScope: Scope = { key: '', node: root, params: [] };
   const scopes = new Map<number, Scope>();
   const fns = entities.filter((e) => e.kind === 'function' && e.isDefinition);
@@ -78,6 +80,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (!fn && n.type === 'assignment' && n.parent?.type === 'expression_statement' && n.parent.parent?.type === 'module') moduleConstant(n);
     // `self.sock = sock`: a member taking a socket given as a parameter, if it is one
     if (fn && n.type === 'assignment') adopt(n, scopeOf(fn));
+    if (fn && n.type === 'return_statement') returned(n, scopeOf(fn));
     for (const c of named(n)) visit(c, fn, depth + 1);
   };
 
@@ -88,9 +91,9 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     positional(n)
       .slice(0, 6)
       .forEach((a, i) => {
-        if (a.type !== 'identifier' && a.type !== 'call' && a.type !== 'subscript' && a.type !== 'attribute') return;
+        if (!/^(?:identifier|call|subscript|attribute|binary_operator|string)$/.test(a.type)) return;
         const e = resolve(a, s, line, 0);
-        if (e.env || e.argv !== undefined || e.option || e.config || e.value !== undefined) passes.push({ caller: s.key, line, arg: i, expr: e });
+        if (e.env || e.argv !== undefined || e.option || e.config || e.value !== undefined || e.parts || e.ret) passes.push({ caller: s.key, line, arg: i, expr: e });
       });
     const full = dotted(f);
     const api = full && !(full === 'open' && ownOpen) ? lookup(FN_API, full) : undefined;
@@ -253,7 +256,31 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (left?.type !== 'identifier' || !right) return;
     const e = resolve(right, moduleScope, lineOf(n), 0);
     if (e.value !== undefined) constants.push({ name: left.text, value: e.value, line: lineOf(n) });
-    else if (e.env || e.argv !== undefined || e.option) constants.push({ name: left.text, expr: e, line: lineOf(n) });
+    else if (e.env || e.argv !== undefined || e.option || e.config || e.parts || e.ret) constants.push({ name: left.text, expr: e, line: lineOf(n) });
+  };
+
+  /**
+   * What a function returns, when it can be an address or a path (see `RawReturn`): its first such return — a pair
+   * (`return ("10.0.0.5", 7000)`), or a value the code writes, builds or reads from the environment, the arguments, a
+   * setting or a constant.
+   */
+  const returnedBy = new Set<string>();
+  const returned = (n: Node, s: Scope) => {
+    let v = named(n).find((c) => c.type !== 'comment');
+    if (!v || !s.key || returnedBy.has(s.key)) return;
+    while (v.type === 'parenthesized_expression' && named(v).length === 1) v = named(v)[0];
+    const line = lineOf(n);
+    const pair = v.type === 'tuple' || v.type === 'expression_list' ? named(v).filter((c) => c.type !== 'comment') : undefined;
+    if (pair) {
+      if (pair.length !== 2) return;
+      returnedBy.add(s.key);
+      returns.push({ caller: s.key, line, host: resolve(pair[0], s, line, 0), port: resolve(pair[1], s, line, 0) });
+      return;
+    }
+    const e = resolve(v, s, line, 0);
+    if (!(e.value !== undefined || e.env || e.argv !== undefined || e.option || e.config || e.name || e.parts)) return;
+    returnedBy.add(s.key);
+    returns.push({ caller: s.key, line, value: e });
   };
 
   const adopted: RawBoundary[] = [];
@@ -300,14 +327,16 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
 
   const defsOf = (s: Scope) => {
     if (s.defs) return s.defs;
-    const defs = new Map<string, { line: number; value: Node; text: string }[]>();
+    const defs = new Map<string, { line: number; end: number; value: Node; text: string }[]>();
     const walk = (n: Node, depth: number) => {
       if (depth > 300) return;
       if (n !== s.node && (n.type === 'function_definition' || n.type === 'class_definition' || n.type === 'lambda')) return;
       const add = (id: Node | null | undefined, v: Node) => {
-        if (id?.type === 'identifier') (defs.get(id.text) ?? defs.set(id.text, []).get(id.text)!).push({ line: lineOf(n), value: v, text: clip(n.text, 60) });
+        if (id?.type === 'identifier') (defs.get(id.text) ?? defs.set(id.text, []).get(id.text)!).push({ line: lineOf(n), end: n.endIndex, value: v, text: clip(n.text, 60) });
       };
-      if (n.type === 'assignment') {
+      // `p += "/x"`, `p /= "x"`: the whole statement, the old value one of its parts
+      if (n.type === 'augmented_assignment') add(n.childForFieldName('left'), n);
+      else if (n.type === 'assignment') {
         const l = n.childForFieldName('left');
         const v = n.childForFieldName('right');
         // `conn, addr = srv.accept()`: each name is the function's own (the value is the whole right side)
@@ -342,24 +371,41 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
   /** An address part followed back inside its function, then the module. */
   const resolve = (a: Node, s: Scope, line: number, depth: number, via: { text: string; line: number }[] = []): AddrExpr => {
     const base: AddrExpr = { text: clip(a.text, 60), line: lineOf(a), via: via.length ? via : undefined };
-    if (depth > 4) return base;
+    // a value's chain of assignments, parts and conversions: deep enough for real code, bounded all the same
+    if (depth > 10) return base;
     switch (a.type) {
       case 'string':
-      case 'concatenated_string':
-        return { ...base, value: stringValue(a, (e) => resolve(e, s, line, depth + 1).value) };
+      case 'concatenated_string': {
+        // an f-string: its text and the values it puts in (`f"{root}/day-{day}.log"`)
+        const pieces = fstringPieces(a);
+        if (!pieces.some((p) => typeof p !== 'string')) return { ...base, value: pieces.join('') };
+        const parts = pieces.map((p): AddrExpr => (typeof p === 'string' ? { text: p, value: p, line: base.line } : resolve(p, s, line, depth + 1)));
+        return { ...base, parts, join: 'concat' };
+      }
       case 'integer':
         return { ...base, value: a.text.replace(/_/g, '') };
       case 'binary_operator': {
-        // `BASE + "/items"`: known when both sides are
+        // `BASE + "/items"`, `Path(root) / "conf"`, `"%s/day-%d.log" % (root, day)`: each part followed, joined once
+        // what they are is known (across files too)
         const l = a.childForFieldName('left');
         const r = a.childForFieldName('right');
-        if (a.childForFieldName('operator')?.text !== '+' || !l || !r) return base;
-        const le = resolve(l, s, line, depth + 1);
-        const rv = resolve(r, s, line, depth + 1).value;
-        if (le.value !== undefined && rv !== undefined) return { ...base, value: le.value + rv };
-        // `API + "/items"` with `API = os.environ.get("API_URL", "https://…")`: the same variable, a longer default
-        if (le.env && rv !== undefined) return { ...base, env: le.env, fallback: le.fallback !== undefined ? le.fallback + rv : undefined, via: le.via };
+        const op = a.childForFieldName('operator')?.text;
+        if (!l || !r) return base;
+        if (op === '+') return joined(base, [l, r], isStr(l) || isStr(r) ? 'concat' : 'add', s, line, depth);
+        if (op === '/' && (isPath(l) || isPath(r))) return joined(base, [l, r], 'path', s, line, depth);
+        if (op === '%' && isStr(l) && stringValue(l) !== undefined) {
+          const items = r.type === 'tuple' || r.type === 'parenthesized_expression' ? named(r).filter((c) => c.type !== 'comment') : [r];
+          return formatted(base, stringValue(l)!, 'printf', items, new Map(), s, line, depth);
+        }
         return base;
+      }
+      case 'augmented_assignment': {
+        // a value given by `p += "/x"` or `p /= "x"` (see `defsOf`): what `p` held before, and the rest
+        const l = a.childForFieldName('left');
+        const r = a.childForFieldName('right');
+        const op = a.childForFieldName('operator')?.text;
+        if (!l || !r || (op !== '+=' && op !== '/=')) return base;
+        return joined(base, [l, r], op === '/=' ? 'path' : isStr(r) ? 'concat' : 'add', s, line, depth);
       }
       case 'parenthesized_expression':
         return named(a)[0] ? resolve(named(a)[0], s, line, depth, via) : base;
@@ -377,8 +423,9 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       }
       case 'identifier': {
         const i = s.params.indexOf(a.text);
-        const local = (defsOf(s).get(a.text) ?? []).filter((d) => d.line <= line);
-        if (i >= 0 && !local.some((d) => d.line < line)) return { ...base, param: i };
+        // what the function gave it before this use: by position, as statements on one line run in order
+        const local = (defsOf(s).get(a.text) ?? []).filter((d) => d.end <= a.startIndex);
+        if (i >= 0 && !local.length) return { ...base, param: i };
         // the function's own assignment before this line, else the module's (a function runs after the module)
         let def = local[local.length - 1];
         let where = s;
@@ -397,6 +444,12 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
           return { ...base, env: stringValue(args[0]) ?? args[0].text, fallback: fb?.value };
         }
         if (CONVERT.has(full) && args[0]) return { ...resolve(args[0], s, line, depth + 1, via), text: base.text, line: base.line };
+        // paths joined (`os.path.join(root, "x")`, `Path(root, "x")`), and a format filled in (`"{}/x".format(root)`)
+        if (PATH_JOIN.has(full) || PATH_TYPES.has(full)) return args.length === 1 ? { ...resolve(args[0], s, line, depth + 1, via), text: base.text, line: base.line } : args.length ? joined(base, args, 'path', s, line, depth) : base;
+        const fnNode = a.childForFieldName('function');
+        const obj = fnNode?.type === 'attribute' ? fnNode.childForFieldName('object') : undefined;
+        if (fnNode?.type === 'attribute' && fnNode.childForFieldName('attribute')?.text === 'format' && obj && stringValue(obj) !== undefined)
+          return formatted(base, stringValue(obj)!, 'brace', args, keywords(a), s, line, depth);
         // a setting by key (the last string argument), with its default when one is written
         const fn = a.childForFieldName('function');
         const method = fn?.type === 'attribute' ? fn.childForFieldName('attribute')?.text : undefined;
@@ -409,6 +462,8 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
           const d = kw.get('fallback') ?? kw.get('default') ?? (!parser ? args[1] : undefined);
           return { ...base, config: key, fallback: d ? resolve(d, s, line, depth + 1).value : undefined };
         }
+        // what a function of the program returns (`peer()`, `self.peer()`), followed there once linked
+        if (fn && (fn.type === 'identifier' || fn.type === 'attribute') && !lookup(FN_API, full)) return { ...base, ret: fn.text };
         return base;
       }
       case 'subscript': {
@@ -431,10 +486,29 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     }
   };
 
+  /** Parts of a value, each followed like a whole (a part that is itself joined the same way: its parts). */
+  const joined = (base: AddrExpr, nodes: Node[], join: NonNullable<AddrExpr['join']>, s: Scope, line: number, depth: number): AddrExpr => {
+    const parts = nodes.flatMap((n) => {
+      const e = resolve(n, s, line, depth + 1);
+      return e.parts && e.join === join && !e.via ? e.parts : [e];
+    });
+    return { ...base, parts, join };
+  };
+
+  /** A formatted string: the format's text and the arguments where it puts them (by position or by name). */
+  const formatted = (base: AddrExpr, fmt: string, style: 'printf' | 'brace', args: Node[], kw: Map<string, Node>, s: Scope, line: number, depth: number): AddrExpr => {
+    const parts = formatPieces(fmt, style).map((p): AddrExpr => {
+      if ('lit' in p) return { text: p.lit, value: p.lit, line: base.line };
+      const n = typeof p.arg === 'number' ? args[p.arg] : kw.get(p.arg);
+      return n ? resolve(n, s, line, depth + 1) : { text: '?', line: base.line };
+    });
+    return { ...base, parts, join: 'concat' };
+  };
+
   visit(root, null, 0);
   // members taking sockets: only in a module at the network edge
   if (boundaries.length) boundaries.push(...adopted);
-  return { boundaries, constants, passes };
+  return { boundaries, constants, passes, returns };
 }
 
 /** Local names the module's imports bind, as full dotted names: `so` → `socket`, `get` → `requests.get`. */
@@ -536,6 +610,35 @@ function paramNames(fn: Node): string[] {
 }
 
 /** A string's value; an f-string's with what its parts resolve to (`{HOST}` kept when unknown). */
+/** A string node is one for certain; with no `{…}` of an f-string. */
+function isStr(n: Node): boolean {
+  return n.type === 'string' || n.type === 'concatenated_string';
+}
+
+/** A part of a `/` that makes it a path's: a string, or a `Path` made of something (`Path(root) / "x"`). */
+function isPath(n: Node): boolean {
+  if (isStr(n)) return true;
+  if (n.type === 'call') return /(?:^|\.)(?:Path|PurePath|PosixPath|WindowsPath)$/.test(n.childForFieldName('function')?.text ?? '');
+  if (n.type === 'binary_operator' && n.childForFieldName('operator')?.text === '/') return [n.childForFieldName('left'), n.childForFieldName('right')].some((c) => !!c && isPath(c));
+  return false;
+}
+
+/** An f-string's pieces: its text, and the expressions it puts in. */
+function fstringPieces(n: Node): (string | Node)[] {
+  if (n.type === 'concatenated_string') return named(n).flatMap((c) => fstringPieces(c));
+  const out: (string | Node)[] = [];
+  for (const c of named(n)) {
+    if (c.type === 'string_content' || c.type === 'escape_sequence') {
+      if (typeof out[out.length - 1] === 'string') out[out.length - 1] += c.text;
+      else out.push(c.text);
+    } else if (c.type === 'interpolation') {
+      const e = c.childForFieldName('expression') ?? named(c)[0];
+      if (e) out.push(e);
+    }
+  }
+  return out;
+}
+
 function stringValue(n: Node, part?: (e: Node) => string | undefined): string | undefined {
   if (n.type === 'concatenated_string') return named(n).map((c) => stringValue(c, part) ?? '').join('');
   if (n.type !== 'string') return undefined;

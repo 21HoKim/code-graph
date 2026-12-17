@@ -13,8 +13,9 @@
  * what constructing one and calling its methods do) in net-cpp-apis.ts, with no code of its own.
  */
 import type { Node } from 'web-tree-sitter';
-import type { AddrExpr, BoundaryRole, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
-import { clip, lineOf, lookup, named } from './common';
+import type { AddrExpr, BoundaryRole, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, RawReturn, SockRef } from '../model';
+import { clip, formatPieces, informative, lineOf, lookup, named } from './common';
+import { backendScheme } from '../urls';
 import { SOCKET_API, ADDR_API, CONVERT, ASIO_ADDRESS, FILE_OPEN, HANDLE_IO, ASIO_FN, ASIO_SCOPE, ASIO_ONLY, HANDLE_METHOD, type LibCall, LIB_FN, SSH_OPTION, FILE_COPY, libClass, libMethod, ASIO_SOCKET, ASIO_RESOLVER, ASIO_QUERY, ASIO_ENDPOINT, FILE_STREAM, ASIO_FILE, cppHandleType, fopenMode, flagsMode, CONFIG_GETTER, wellKnown, STD_STREAMS } from './net-cpp-apis';
 
 /** An Asio file opened by its constructor: `(executor, path, stream_file::read_only)`, its path and flags. */
@@ -24,14 +25,25 @@ function asioFileArgs(args: Node[]): { path: Node; flags: Node } | undefined {
 
 const FN_NODES = new Set(['function_definition']);
 
+interface Def {
+  line: number;
+  end: number;
+  value: Node;
+  text: string;
+}
+
+/** C's string functions writing their first argument: what it holds after them (see `resolve`). */
+const STRING_WRITERS = new Set(['sprintf', 'snprintf', 'strcpy', 'strncpy', 'strcat', 'strncat', 'stpcpy', 'strlcpy', 'strlcat']);
+
 interface FnScope {
   key: string;
   node: Node | null;
   params: string[];
   /** a bare name the function does not declare: a member of its class, or a variable of its file */
   member: boolean;
-  /** values given to names in the function (declared there or not), for following an address back */
-  defs?: Map<string, { line: number; value: Node; text: string }[]>;
+  /** values given to names in the function (declared there or not), for following an address back; `end`: where
+   *  the statement giving it ends, so that a use sees only what was given before it */
+  defs?: Map<string, Def[]>;
   /** names the function declares: its own locals */
   declared?: Set<string>;
   /** the declared type of each local (`tcp::socket`, `std::ifstream`, `int`): what a handle is */
@@ -40,8 +52,9 @@ interface FnScope {
   endpoints?: Map<string, { host: AddrExpr; port: AddrExpr }>;
 }
 
-export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundaries: RawBoundary[]; constants: RawConstant[]; passes: RawPass[] } {
+export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundaries: RawBoundary[]; constants: RawConstant[]; passes: RawPass[]; returns: RawReturn[] } {
   const constants: RawConstant[] = [];
+  const returns: RawReturn[] = [];
   const boundaries: RawBoundary[] = [];
   const passes: RawPass[] = [];
   const scopes = new Map<number, FnScope>();
@@ -58,8 +71,8 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     return s;
   };
   // address parts per function, to give to its connect / bind / sendto
-  const parts = new Map<FnScope, { host: AddrExpr[]; port: AddrExpr[] }>();
-  const partsOf = (s: FnScope) => parts.get(s) ?? parts.set(s, { host: [], port: [] }).get(s)!;
+  const parts = new Map<FnScope, { host: AddrExpr[]; port: AddrExpr[]; name: AddrExpr[] }>();
+  const partsOf = (s: FnScope) => parts.get(s) ?? parts.set(s, { host: [], port: [], name: [] }).get(s)!;
   // Asio endpoints a declaration or an initializer binds to directly: not address parts of their function too
   const bound = new Set<number>();
 
@@ -69,10 +82,11 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       for (const c of named(n)) visit(c, n, true, depth + 1);
       return;
     }
-    if (!inBody) constant(n, constants);
+    if (!inBody) constant(n, constants, (v) => resolve(v, fileScope, lineOf(v), 0));
     if (n.type === 'call_expression') call(n, scopeOf(fn));
     if (fn && n.type === 'declaration') declaration(n, scopeOf(fn));
     if (fn && n.type === 'binary_expression') shift(n, scopeOf(fn));
+    if (fn && n.type === 'return_statement') returned(n, scopeOf(fn));
     if (fn && n.type === 'compound_literal_expression' && ASIO_ENDPOINT.test(n.childForFieldName('type')?.text ?? '')) endpointParts(n, scopeOf(fn));
     // a member taking a parameter (`fd_(fd)` in a constructor, `fd_ = fd;`): a socket handed over, if it is one
     if (fn && (n.type === 'field_initializer' || n.type === 'assignment_expression')) {
@@ -167,8 +181,18 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
   /** A call of a library at the program's edge (`LIB_FN`, `LIB_CLASSES`): its address or path from its arguments. */
   const libCall = (n: Node | null, lib: LibCall, api: string, args: Node[], s: FnScope, line: number, handle?: { on?: SockRef; into?: SockRef }) => {
     const at = (i?: number) => (i !== undefined && args[i] ? resolve(args[i], s, line, 0) : undefined);
+    // a method setting a part of its object's address: for the connect after it in the function
+    if (lib.part) {
+      const part = at(0);
+      if (part) partsOf(s)[lib.part].push(part);
+      return;
+    }
+    const named = lib.backend !== undefined && args[lib.backend] ? backendScheme(args[lib.backend].text) : undefined;
+    if (lib.needsBackend && !named) return;
     const b: RawBoundary = { caller: s.key, line, api, role: lib.role };
     if (lib.proto) b.proto = lib.proto;
+    const sch = named ?? lib.scheme;
+    if (sch) b.scheme = sch;
     if (lib.role === 'open') {
       b.path = at(lib.path);
       if (lib.mode) b.mode = lib.mode;
@@ -194,9 +218,9 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     if (!s.node) return;
     args.slice(0, 6).forEach((a, i) => {
       const u = unwrap(a);
-      if (!/^(?:identifier|conditional_expression|call_expression|subscript_expression|parameter_declaration|type_identifier)$/.test(u.type)) return;
+      if (!/^(?:identifier|conditional_expression|call_expression|subscript_expression|parameter_declaration|type_identifier|binary_expression)$/.test(u.type)) return;
       const e = resolve(a, s, line, 0);
-      if (e.env || e.argv !== undefined || e.config || e.value !== undefined) passes.push({ caller: s.key, line, arg: i, expr: e });
+      if (e.env || e.argv !== undefined || e.config || e.value !== undefined || e.parts || e.ret) passes.push({ caller: s.key, line, arg: i, expr: e });
     });
   };
 
@@ -447,20 +471,28 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
 
   const defsOf = (s: FnScope) => {
     if (s.defs) return s.defs;
-    const defs = new Map<string, { line: number; value: Node; text: string }[]>();
+    const defs = new Map<string, Def[]>();
     const declared = new Set<string>();
     const types = new Map<string, string>();
+    const add = (name: string, n: Node, value: Node) => (defs.get(name) ?? defs.set(name, []).get(name)!).push({ line: lineOf(n), end: n.endIndex, value, text: clip(n.text, 60) });
     const walk = (n: Node, depth: number) => {
       if (depth > 300) return;
       if (n.type === 'init_declarator') {
         const name = declName(n.childForFieldName('declarator'));
         const v = n.childForFieldName('value');
         if (name) declared.add(name);
-        if (name && v) (defs.get(name) ?? defs.set(name, []).get(name)!).push({ line: lineOf(n), value: v, text: clip(n.text, 60) });
+        if (name && v) add(name, n, v);
       } else if (n.type === 'assignment_expression') {
         const l = n.childForFieldName('left');
         const v = n.childForFieldName('right');
-        if (l?.type === 'identifier' && v) (defs.get(l.text) ?? defs.set(l.text, []).get(l.text)!).push({ line: lineOf(n), value: v, text: clip(n.text, 60) });
+        // `p += "/x"`, `p /= "x"`: the whole assignment, the old value one of its parts
+        const op = n.childForFieldName('operator')?.text ?? '=';
+        if (l?.type === 'identifier' && v) add(l.text, n, op === '=' ? v : n);
+      } else if (n.type === 'call_expression' && STRING_WRITERS.has(calleeName(n) ?? '')) {
+        // `snprintf(p, sizeof p, "%s/x", dir)`, `strcat(p, "/x")`: what `p` holds after it
+        const dst = argNodes(n)[0];
+        const d = dst && unwrap(dst);
+        if (d?.type === 'identifier') add(d.text, n, n);
       } else if (n.type === 'declaration') {
         // declared without a value (`int fd;`): still a local
         const type = n.childForFieldName('type')?.text ?? '';
@@ -492,7 +524,8 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
   const resolve = (a: Node, s: FnScope, line: number, depth: number, via: { text: string; line: number }[] = []): AddrExpr => {
     a = unwrap(a);
     const base: AddrExpr = { text: clip(a.text, 60), line: lineOf(a), via: via.length ? via : undefined };
-    if (depth > 4) return base;
+    // a value's chain of assignments, parts and conversions: deep enough for real code, bounded all the same
+    if (depth > 10) return base;
     switch (a.type) {
       case 'string_literal':
       case 'concatenated_string':
@@ -527,8 +560,9 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
         const known = wellKnown(a.text);
         if (known) return { ...base, value: known };
         const i = s.params.indexOf(a.text);
-        if (i >= 0 && !defsOf(s).get(a.text)?.some((d) => d.line < line)) return { ...base, param: i };
-        const defs = (defsOf(s).get(a.text) ?? []).filter((d) => d.line <= line);
+        // what was given to it before this use: by position, as statements on one line run in order
+        const defs = (defsOf(s).get(a.text) ?? []).filter((d) => d.end <= a.startIndex);
+        if (i >= 0 && !defs.length) return { ...base, param: i };
         const def = defs[defs.length - 1];
         if (def) return resolve(def.value, s, def.line, depth + 1, [...via, { text: def.text, line: def.line }]);
         if (s.node && s.declared?.has(a.text)) return base;
@@ -538,13 +572,14 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
         const name = calleeName(a) ?? memberName(a) ?? castName(a);
         const args = argNodes(a);
         if (name === 'getenv' && args[0]) return { ...base, env: stringValue(args[0]) ?? args[0].text };
-        if (name && (CONVERT.has(name) || /_cast$/.test(name))) {
+        // a conversion, also through a namespace (`fs::path(root)`, `boost::lexical_cast<int>(p)`)
+        const last = qualifiedLast(a);
+        if ((name && (CONVERT.has(name) || /_cast$/.test(name))) || (last && (CONVERT.has(last) || /_cast$/.test(last)))) {
           const inner = args[0] ?? objectOf(a);
           if (inner) return { ...resolve(inner, s, line, depth + 1, via), text: base.text, line: base.line };
         }
         // Asio: `make_address(host)`, `address::from_string(host)`; `tcp::v4()` and `address_v4::any()` are every
         // address of the machine, `address_v4::loopback()` its loopback
-        const last = qualifiedLast(a);
         if (last && ASIO_ADDRESS.has(last) && args[0]) return { ...resolve(args[0], s, line, depth + 1, via), text: base.text, line: base.line };
         if ((last === 'v4' || last === 'v6' || last === 'any') && !args.length) return { ...base, value: '*' };
         if (last === 'loopback' && !args.length) return { ...base, value: /v6/.test(a.text) ? '::1' : '127.0.0.1' };
@@ -554,7 +589,35 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
           const d = args[1] ? resolve(args[1], s, line, depth + 1).value : undefined;
           return { ...base, config: key, fallback: d };
         }
+        // C's string functions (what their first argument holds after them, see `defsOf`) and formatting
+        if (name && STRING_WRITERS.has(name)) {
+          if (/^(?:sn?printf)$/.test(name)) return formatted(base, args, name === 'snprintf' ? 2 : 1, 'printf', s, line, depth);
+          if (/cat$/.test(name)) return args[1] ? joined(base, [args[0], args[1]], 'concat', s, line, depth) : base;
+          return args[1] ? { ...resolve(args[1], s, line, depth + 1, via), text: base.text, line: base.line } : base;
+        }
+        if ((last ?? name) === 'format' && args[0] && stringValue(unwrap(args[0])) !== undefined) return formatted(base, args, 0, 'brace', s, line, depth);
+        // what a function of the program returns (`peer()`, `cfg.data_dir()`), followed there once linked
+        const f = a.childForFieldName('function');
+        if (f && /^(?:identifier|qualified_identifier|field_expression)$/.test(f.type) && !/^std::/.test(f.text)) return { ...base, ret: f.text.replace(/<[^<>]*>/g, '').replace(/\s+/g, '') };
         return base;
+      }
+      case 'binary_expression': {
+        // `ROOT + "/index.html"`, `std::string("/home/") + name`; `fs::path(root) / "conf"`; `PORT + 1`
+        const op = a.childForFieldName('operator')?.text;
+        const l = a.childForFieldName('left');
+        const r = a.childForFieldName('right');
+        if (!l || !r) return base;
+        if (op === '+') return joined(base, [l, r], stringy(l) || stringy(r) ? 'concat' : 'add', s, line, depth);
+        if (op === '/' && (pathy(l) || pathy(r))) return joined(base, [l, r], 'path', s, line, depth);
+        return base;
+      }
+      case 'assignment_expression': {
+        // a value given by `p += "/x"` or `p /= "x"` (see `defsOf`): what `p` held before, and the rest
+        const op = a.childForFieldName('operator')?.text;
+        const l = a.childForFieldName('left');
+        const r = a.childForFieldName('right');
+        if (!l || !r || (op !== '+=' && op !== '/=')) return base;
+        return joined(base, [l, r], op === '/=' ? 'path' : stringy(r) ? 'concat' : 'add', s, line, depth);
       }
       case 'conditional_expression': {
         // getenv("X") ? getenv("X") : "fallback"
@@ -586,6 +649,45 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     }
   };
 
+  /**
+   * What a function returns, when it can be an address or a path (see `RawReturn`): its first such return. A
+   * function returning a string, a path or an endpoint: whatever its value comes from; any other (a port number):
+   * only a value the code writes, a constant or what the environment or the arguments give.
+   */
+  const returnedBy = new Set<string>();
+  const returned = (n: Node, s: FnScope) => {
+    const v = named(n).find((c) => c.type !== 'comment');
+    if (!v || !s.key || returnedBy.has(s.key)) return;
+    const e = resolve(v, s, lineOf(n), 0);
+    const type = s.node?.childForFieldName('type')?.text ?? '';
+    const text = /\b(?:char|string|string_view|path|QString|QUrl|endpoint|uri|url)\b/i.test(type);
+    if (text ? !informative(e) : !(e.value !== undefined || e.env || e.argv !== undefined || e.config || e.option || e.name)) return;
+    returnedBy.add(s.key);
+    returns.push({ caller: s.key, line: lineOf(n), value: e });
+  };
+
+  /** Parts of a value, each followed like a whole (a part that is itself joined the same way: its parts). */
+  const joined = (base: AddrExpr, nodes: Node[], join: NonNullable<AddrExpr['join']>, s: FnScope, line: number, depth: number): AddrExpr => {
+    const parts = nodes.flatMap((n) => {
+      const e = resolve(n, s, line, depth + 1);
+      return e.parts && e.join === join && !e.via ? e.parts : [e];
+    });
+    return { ...base, parts, join };
+  };
+
+  /** A formatted string: the format's text and the arguments where it puts them. */
+  const formatted = (base: AddrExpr, args: Node[], at: number, style: 'printf' | 'brace', s: FnScope, line: number, depth: number): AddrExpr => {
+    const fmt = args[at] && stringValue(unwrap(args[at]));
+    if (fmt === undefined) return base;
+    const rest = args.slice(at + 1);
+    const parts = formatPieces(fmt, style).map((p): AddrExpr => {
+      if ('lit' in p) return { text: p.lit, value: p.lit, line: base.line };
+      const n = typeof p.arg === 'number' ? rest[p.arg] : undefined;
+      return n ? resolve(n, s, line, depth + 1) : { text: '?', line: base.line };
+    });
+    return { ...base, parts, join: 'concat' };
+  };
+
   visit(root, null, false, 0);
 
   // a connect / bind / sendto takes the address parts of its function: the nearest before it, else the first
@@ -600,6 +702,9 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     const pick = (list: AddrExpr[]) => [...list].filter((x) => x.line <= b.line).pop() ?? list[0];
     b.host = pick(p.host);
     b.port = pick(p.port);
+    // the database's name: its file, for a database kept in one
+    const name = pick(p.name);
+    if (name) b.path = name;
   }
   // a function making an address for its callers (`sockaddr_in endpoint(ip, port)`)
   for (const [s, p] of parts) {
@@ -608,11 +713,14 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
   }
   // members taking sockets: only in a file at the network edge
   if (boundaries.length) boundaries.push(...adopted);
-  return { boundaries, constants, passes };
+  return { boundaries, constants, passes, returns };
 }
 
-/** `#define PORT 7000`, `const char *HOST = "…"`, `constexpr uint16_t kPort = 7000;` outside functions. */
-function constant(n: Node, out: RawConstant[]): void {
+/**
+ * `#define PORT 7000`, `const char *HOST = "…"`, `constexpr uint16_t kPort = 7000;` outside functions; one whose
+ * value is built or read (`const std::string CFG = ROOT + "/app.toml"`, `getenv("X")`): how, followed once linked.
+ */
+function constant(n: Node, out: RawConstant[], resolve: (v: Node) => AddrExpr): void {
   if (n.type === 'preproc_def') {
     const name = n.childForFieldName('name')?.text;
     const v = n.childForFieldName('value')?.text.trim();
@@ -628,7 +736,13 @@ function constant(n: Node, out: RawConstant[]): void {
     const v = d.childForFieldName('value');
     if (!name || !v) continue;
     const value = v.type === 'number_literal' ? v.text : v.type.endsWith('string_literal') || v.type === 'concatenated_string' ? stringValue(v) : undefined;
-    if (value !== undefined) out.push({ name, value, line: lineOf(d) });
+    if (value !== undefined) {
+      out.push({ name, value, line: lineOf(d) });
+      continue;
+    }
+    const e = resolve(v);
+    if (e.value !== undefined) out.push({ name, value: e.value, line: lineOf(d) });
+    else if (e.env || e.argv !== undefined || e.config || e.parts || e.ret || e.name) out.push({ name, expr: e, line: lineOf(d) });
   }
 }
 
@@ -767,6 +881,25 @@ function paramNames(fn: Node): string[] {
   return named(list)
     .filter((p) => p.type === 'parameter_declaration' || p.type === 'optional_parameter_declaration')
     .map((p) => declName(p.childForFieldName('declarator')) ?? '');
+}
+
+/** A part of a `+` that is a string for certain: a literal, `std::string(…)`, `to_string(…)`, such a `+`. */
+function stringy(n: Node): boolean {
+  n = unwrap(n);
+  if (/^(?:string_literal|concatenated_string|raw_string_literal)$/.test(n.type)) return true;
+  if (n.type === 'call_expression') return /^(?:string|to_string|string_view|format|path|u8path|basic_string)$/.test(qualifiedLast(n) ?? calleeName(n) ?? '');
+  if (n.type === 'binary_expression' && n.childForFieldName('operator')?.text === '+')
+    return [n.childForFieldName('left'), n.childForFieldName('right')].some((c) => !!c && stringy(c));
+  return false;
+}
+
+/** A part of a `/` that makes it a path's: a literal, or a `path` made of something. */
+function pathy(n: Node): boolean {
+  n = unwrap(n);
+  if (/^(?:string_literal|concatenated_string|raw_string_literal)$/.test(n.type)) return true;
+  if (n.type === 'call_expression') return /^(?:path|u8path)$/.test(qualifiedLast(n) ?? calleeName(n) ?? '');
+  if (n.type === 'binary_expression' && n.childForFieldName('operator')?.text === '/') return [n.childForFieldName('left'), n.childForFieldName('right')].some((c) => !!c && pathy(c));
+  return false;
 }
 
 function stringValue(n: Node): string | undefined {

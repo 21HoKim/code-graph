@@ -130,6 +130,22 @@ for (const f of ['pymysql.connect', 'MySQLdb.connect', 'mysql.connector.connect'
   FN_API[f] = { role: 'connect', proto: 'mysql', host: 0, into: true, defaultPort: '3306' };
 for (const f of ['pymongo.MongoClient', 'motor.motor_asyncio.AsyncIOMotorClient']) FN_API[f] = { role: 'connect', proto: 'mongodb', url: 0, port: 1, into: true, defaultPort: '27017' };
 for (const f of ['sqlite3.connect', 'aiosqlite.connect']) FN_API[f] = { role: 'open', path: 0, into: true, fixedMode: 'rw' };
+// any database by its URL, the database named by its scheme (`postgresql+asyncpg://…`, `sqlite:///state.db`)
+for (const f of [
+  'sqlalchemy.create_engine',
+  'sqlalchemy.engine.create_engine',
+  'sqlalchemy.ext.asyncio.create_async_engine',
+  'databases.Database',
+  'dataset.connect',
+  'records.Database',
+  'playhouse.db_url.connect',
+])
+  FN_API[f] = { role: 'connect', url: 0, into: true };
+// peewee: the database's name first, its address in keywords; SQLite's a file
+for (const f of ['peewee.PostgresqlDatabase', 'playhouse.pool.PooledPostgresqlDatabase', 'playhouse.postgres_ext.PostgresqlExtDatabase'])
+  FN_API[f] = { role: 'connect', proto: 'postgres', into: true, defaultPort: '5432' };
+for (const f of ['peewee.MySQLDatabase', 'playhouse.pool.PooledMySQLDatabase']) FN_API[f] = { role: 'connect', proto: 'mysql', into: true, defaultPort: '3306' };
+for (const f of ['peewee.SqliteDatabase', 'playhouse.pool.PooledSqliteDatabase', 'playhouse.sqlite_ext.SqliteExtDatabase']) FN_API[f] = { role: 'open', path: 0, into: true, fixedMode: 'rw' };
 // other protocols: SMTP, FTP, SSH (paramiko's client connects with `.connect(host, port)`)
 Object.assign(FN_API, {
   'smtplib.SMTP': { role: 'connect', proto: 'smtp', host: 0, port: 1, into: true, defaultPort: '25' },
@@ -168,6 +184,9 @@ for (const f of ['asyncio.get_event_loop', 'asyncio.get_running_loop', 'asyncio.
 export const PATH_METHODS: Record<string, FileMode | undefined> = table({ read_text: 'r', read_bytes: 'r', write_text: 'w', write_bytes: 'w', open: undefined });
 
 export const PATH_TYPES = new Set(['pathlib.Path', 'pathlib.PurePath', 'pathlib.PosixPath', 'pathlib.WindowsPath']);
+
+/** Functions joining path parts (an absolute part starts over). */
+export const PATH_JOIN = new Set(['os.path.join', 'posixpath.join', 'ntpath.join']);
 
 /** Methods, on an object that must turn out to be a socket, connection, session or web app. */
 export const METHOD_API: Record<string, Api> = table({

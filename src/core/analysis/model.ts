@@ -201,6 +201,9 @@ export interface AddrStep {
 export interface AddrInfo {
   value?: string;
   steps: AddrStep[];
+  /** how to show it while the value is not known: its known parts with what decides the others
+   *  (`$CACHE_DIR/blob.bin`, `/var/log/day-{day}.log`) */
+  shown?: string;
 }
 
 /** How a file is opened: read, written (or appended to), or both. */
@@ -423,6 +426,26 @@ export interface AddrExpr {
   line: number;
   /** the assignments followed to get here, inside the function */
   via?: { text: string; line: number }[];
+  /**
+   * A value built from parts (`root + "/index.html"`, `os.path.join(d, f)`, `f"{d}/x"`, `snprintf(p, n, "%s/x", d)`):
+   * each part followed like a whole, then joined — `concat` as written, `path` as path parts (an absolute part
+   * starts over), `add` for a `+` whose operands' types the code does not show (numbers added, else joined)
+   */
+  parts?: AddrExpr[];
+  join?: 'concat' | 'path' | 'add';
+  /** what a function of the program returns (`peer()`, `cfg::data_dir()`): its name as called */
+  ret?: string;
+}
+
+/** What a function returns, when that can be an address or a path: one value, or an address's two parts
+ *  (`return ("10.0.0.5", 7000)`). Followed when another function uses what it returns (`AddrExpr.ret`). */
+export interface RawReturn {
+  /** RawEntity.key of the function */
+  caller: string;
+  line: number;
+  value?: AddrExpr;
+  host?: AddrExpr;
+  port?: AddrExpr;
 }
 
 /**
@@ -452,6 +475,9 @@ export interface RawBoundary {
   mode?: FileMode;
   /** a handler serving what comes in: a function or class name (`start_server(handle, …)`, `TCPServer(…, Handler)`) */
   handler?: string;
+  /** the database a library was told to use, as a URL scheme (`soci::session(soci::postgresql, "host=db")`): the
+   *  scheme of `url` when its value is written without one */
+  scheme?: string;
 }
 
 /** A call argument whose value or origin its function tells (see `FileFacts.passes`). */
@@ -557,6 +583,8 @@ export interface FileFacts {
   /** Call arguments naming something the function knows the value or origin of (`connect_to(host)` after
    *  `host = getenv("PEER")`): an address handed to a parameter is followed back through them. */
   passes?: RawPass[];
+  /** What functions return that may be an address or a path, for the functions using it. */
+  returns?: RawReturn[];
   /** Python: `from x import *` present, so unbound names cannot be judged. */
   wildcardImport?: boolean;
   /** Python: has `if __name__ == "__main__":` — a program entry point. */
