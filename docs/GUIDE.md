@@ -241,6 +241,8 @@
 - **Run & Trace with Docker Compose**: the workspace's compose project with its own images, network, fixed addresses and healthchecks
   - One trace per traced process, merged on one clock, each container's threads as lanes
   - Workspace untouched: everything built from a traced copy, project taken down at the end
+  - A project already running: a running program cannot be traced in place (its probes are compiled in, the tracer starts with it), so after asking, its containers are recreated with tracing and, when the trace is done, started again as they were (the services the trace started removed, the others keep their containers)
+  - Containers of another project, or started by hand, holding a container name or host port the project needs: said before anything is built, with the container to stop
 - **Container cards**: one card per container on the right of the circuit, live and in the replay, when there are several
   - Contents: running or how it ended, calls per second over the last second (live), calls and threads, activity line
   - Replay: the same at the playhead (calls so far, threads alive, calls per second around that moment, a mark on the activity line); the whole run before it starts
