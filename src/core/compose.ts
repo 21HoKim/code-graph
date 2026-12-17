@@ -66,6 +66,8 @@ export interface ComposeService {
   volumes?: ComposeVolume[];
   environment?: Record<string, string | null>;
   hostname?: string;
+  container_name?: string;
+  ports?: { target?: number; published?: string | number; host_ip?: string; protocol?: string }[];
 }
 
 export interface ComposeProject {
@@ -387,6 +389,20 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   const pname = project.name;
   const base = ['compose', '-p', pname, ...fileArgs(o.composeFiles, o.profiles)];
 
+  // a program that already runs cannot be traced in place (the probes are compiled in, the tracer starts with it):
+  // the project is started again with tracing. Containers of another project holding its names or host ports
+  // would make that fail halfway, so say so now
+  const others = await runningContainers(docker, cwd, o.signal);
+  const clashes = conflictsWith(project, others);
+  if (clashes.length) {
+    for (const c of clashes) {
+      notes.push(
+        `${c.service}: ${c.what} is taken by the running container ${c.container} (${c.project ? `Compose project ${c.project}` : 'not started by Compose'}) — stop it first (docker stop ${c.container}) or give this project another one; CodeGraph starts the project again with tracing, it cannot trace programs already running`,
+      );
+    }
+    return result({});
+  }
+
   // 3. the traced copy and the CodeGraph folder
   let workDir = o.workDir;
   try {
@@ -472,7 +488,8 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   }
   writeOverride();
 
-  // 6. containers of this project already up get recreated: ask first
+  // 6. containers of this project already up get recreated with tracing, and afterwards started again as they
+  //    were: ask first
   const ps0 = await run(docker, [...base, 'ps', '--format', '{{.Service}}'], { cwd, timeoutMs: 30_000, signal: o.signal });
   const running = ps0.code === 0 ? [...new Set(ps0.stdout.split('\n').map((l) => l.trim()).filter(Boolean))] : [];
   if (running.length && o.confirmRecreate && !(await o.confirmRecreate(running))) {
@@ -562,8 +579,24 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     const r = await run(docker, [...files, 'logs', '--no-color', '--no-log-prefix', p.name], { cwd, timeoutMs: 30_000 });
     logsOf.set(p.name, r.stdout + r.stderr);
   }
-  await run(docker, [...files, 'down', '--timeout', '5'], { cwd, timeoutMs: 120_000 });
-  log('codegraph: project taken down');
+  if (running.length) {
+    // it was up before: what the trace started, removed; what ran, started again from the compose files as they
+    // are, so the traced containers are replaced by the originals and the rest keep their containers
+    const extra = [...new Set(services.map((s) => s.name))].filter((n) => !running.includes(n));
+    if (extra.length) await run(docker, [...files, 'rm', '-fs', ...extra], { cwd, timeoutMs: 120_000 });
+    const back = await run(docker, [...base, 'up', '-d', '--no-build', ...running], { cwd, timeoutMs: 300_000 });
+    if (back.code === 0) {
+      log(`codegraph: started again as before the trace: ${running.join(', ')}`);
+      notes.push(`${running.join(', ')}: started again as before the trace`);
+    } else {
+      const why = (back.stderr || back.error || '').trim().split('\n').pop();
+      log(`codegraph: could not start ${running.join(', ')} again: ${why}`);
+      notes.push(`${running.join(', ')} ran before the trace and could not be started again (docker compose up -d): ${why}`);
+    }
+  } else {
+    await run(docker, [...files, 'down', '--timeout', '5'], { cwd, timeoutMs: 120_000 });
+    log('codegraph: project taken down');
+  }
 
   // 9. traces → one timeline; processes named after their container
   o.onStage?.('trace');
@@ -684,6 +717,58 @@ async function inspectImage(docker: string, image: string, cwd: string, signal?:
 }
 
 /** Exit code and state of every container of the project (`docker compose ps -a`). */
+/** A running container, as `docker ps` lists it. */
+export interface RunningContainer {
+  name: string;
+  /** Its Compose project, if Compose started it. */
+  project?: string;
+  /** Host ports it publishes, as `8080/tcp`. */
+  ports: string[];
+}
+
+async function runningContainers(docker: string, cwd: string, signal?: AbortSignal): Promise<RunningContainer[]> {
+  const r = await run(docker, ['ps', '--format', '{{json .}}'], { cwd, timeoutMs: 30_000, signal });
+  if (r.code !== 0) return [];
+  const out: RunningContainer[] = [];
+  for (const line of r.stdout.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const j = JSON.parse(line) as { Names?: string; Ports?: string; Labels?: string };
+      const project = /(?:^|,)com\.docker\.compose\.project=([^,]*)/.exec(j.Labels ?? '')?.[1];
+      const ports = [...(j.Ports ?? '').matchAll(/:(\d+)->\d+\/(\w+)/g)].map((m) => `${m[1]}/${m[2]}`);
+      for (const name of (j.Names ?? '').split(',')) if (name) out.push({ name, project, ports: [...new Set(ports)] });
+    } catch {
+      /* not a row */
+    }
+  }
+  return out;
+}
+
+/**
+ * Containers of other projects (or started by hand) that hold a container name or a host port this project's
+ * services need: `docker compose up` would stop halfway on them. Containers of the project itself are not in the
+ * way (Compose recreates them).
+ */
+export function conflictsWith(project: ComposeProject, containers: RunningContainer[]): { service: string; what: string; container: string; project?: string }[] {
+  const out: { service: string; what: string; container: string; project?: string }[] = [];
+  const foreign = containers.filter((c) => c.project !== project.name);
+  for (const [name, svc] of Object.entries(project.services)) {
+    const cname = svc.container_name;
+    const byName = cname ? foreign.find((c) => c.name === cname) : undefined;
+    if (byName) out.push({ service: name, what: `the container name ${cname}`, container: byName.name, project: byName.project });
+    for (const p of svc.ports ?? []) {
+      const m = /^(\d+)(?:-(\d+))?$/.exec(String(p.published ?? ''));
+      if (!m) continue; // a port Docker picks
+      const proto = p.protocol ?? 'tcp';
+      for (let port = Number(m[1]); port <= Number(m[2] ?? m[1]); port++) {
+        const holder = foreign.find((c) => c.ports.includes(`${port}/${proto}`));
+        if (holder) out.push({ service: name, what: `host port ${port}/${proto}`, container: holder.name, project: holder.project });
+      }
+    }
+  }
+  return out;
+}
+
 async function serviceStates(docker: string, files: string[], cwd: string): Promise<ServiceRun[]> {
   const r = await run(docker, [...files, 'ps', '-a', '--format', 'json'], { cwd, timeoutMs: 30_000 });
   if (r.code !== 0) return [];

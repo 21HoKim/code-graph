@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analyze';
 import {
   composeOverride,
+  conflictsWith,
   containerPaths,
   effectiveCommand,
   findComposeFiles,
@@ -112,6 +113,28 @@ describe('Compose: plan', () => {
     assert.deepEqual(effectiveCommand({ entrypoint: ['/x'] }, { Entrypoint: ['/init'], Cmd: ['bash'] }), ['/x']);
     assert.deepEqual(effectiveCommand({}, { Entrypoint: null, Cmd: ['bash'] }), ['bash']);
     assert.equal(effectiveCommand({}, {}), undefined);
+  });
+
+  it('finds containers of other projects holding a container name or host port it needs', () => {
+    const p: ComposeProject = {
+      name: 'shop',
+      services: {
+        api: { container_name: 'shop-api', ports: [{ target: 8000, published: '18080', protocol: 'tcp' }] },
+        web: { ports: [{ target: 80, published: '18090-18091' }, { target: 53, published: '18053', protocol: 'udp' }] },
+        free: { ports: [{ target: 9000 }] },
+      },
+    };
+    const clashes = conflictsWith(p, [
+      { name: 'shop-api', project: 'shop', ports: ['18080/tcp'] }, // its own: recreated by Compose
+      { name: 'old-api', project: 'shop-copy', ports: ['18080/tcp', '18091/tcp'] },
+      { name: 'dns', ports: ['18053/tcp'] }, // another protocol
+      { name: 'shop-api-2', project: 'other', ports: [] },
+    ]);
+    assert.deepEqual(clashes, [
+      { service: 'api', what: 'host port 18080/tcp', container: 'old-api', project: 'shop-copy' },
+      { service: 'web', what: 'host port 18091/tcp', container: 'old-api', project: 'shop-copy' },
+    ]);
+    assert.deepEqual(conflictsWith(p, [{ name: 'shop-api', ports: [] }]), [{ service: 'api', what: 'the container name shop-api', container: 'shop-api', project: undefined }]);
   });
 
   it('maps container paths of Python traces back to the workspace', () => {
@@ -513,5 +536,69 @@ if __name__ == "__main__":
     assert.ok([...ranFns(full)].some((id) => id.endsWith('SensorSource.read')));
     assert.ok(lines.some((l) => l.includes('helper ran')), 'the helper still ran');
     assert.ok(!r.notes.some((n) => n.startsWith('helper')), r.notes.join('\n'));
+  });
+
+  it('starts a project that was running again as it was, and stops early on containers of another project in the way', async () => {
+    const dir = tmp('running');
+    fs.writeFileSync(path.join(dir, 'app.py'), 'import time\n\n\ndef tick(n):\n    return n + 1\n\n\nn = 0\nwhile True:\n    n = tick(n)\n    time.sleep(0.05)\n');
+    const file = path.join(dir, 'compose.yaml');
+    const pname = path.basename(dir).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const compose = (ports?: string[]) =>
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          name: pname,
+          services: {
+            app: { image: 'python:3.12-slim', volumes: ['./:/srv'], working_dir: '/srv', command: ['python', 'app.py'], ...(ports ? { ports } : {}) },
+            side: { image: 'python:3.12-slim', command: ['sleep', 'infinity'] },
+          },
+        }),
+      );
+    const dc = (...args: string[]) => spawnSync('docker', ['compose', '-p', pname, '-f', file, ...args], { cwd: dir, encoding: 'utf8' });
+    const states = () => Object.fromEntries(dc('ps', '-a', '--format', '{{.Service}} {{.State}}').stdout.trim().split('\n').filter(Boolean).map((l) => l.split(' ')));
+    try {
+      compose();
+      assert.equal(dc('up', '-d').status, 0);
+      const sideBefore = dc('ps', '-q', 'side').stdout.trim();
+      let asked: string[] = [];
+      const { r, tr } = await traceIt(dir, [file], { timeoutMs: 3000, confirmRecreate: async (up) => ((asked = up), true) });
+      assert.deepEqual(asked.sort(), ['app', 'side']);
+      assert.ok([...ranFns(tr)].some((id) => id.endsWith('tick')));
+      // back as before: the original app (no tracing), the side container the same one
+      assert.deepEqual(states(), { app: 'running', side: 'running' });
+      const env = spawnSync('docker', ['inspect', '--format', '{{json .Config.Env}}', dc('ps', '-q', 'app').stdout.trim()], { encoding: 'utf8' }).stdout;
+      assert.ok(!env.includes('CODE_GRAPH_TRACE'), env);
+      assert.equal(dc('ps', '-q', 'side').stdout.trim(), sideBefore);
+      assert.ok(r.notes.some((n) => n.includes('started again as before the trace')), r.notes.join('\n'));
+      dc('down', '-t', '1');
+
+      // a container of another project holding the host port: said before anything is built or started
+      const holder = `cg-port-holder-${process.pid}`;
+      spawnSync('docker', ['run', '-d', '--rm', '--name', holder, '-p', '18089:80', 'python:3.12-slim', 'sleep', 'infinity'], { stdio: 'ignore' });
+      try {
+        compose(['18089:8000']);
+        const { g, files } = await analyze(dir);
+        const r2 = await runComposeTrace({
+          root: dir,
+          graph: g as CodeGraph,
+          files,
+          composeFiles: [file],
+          runtimeDir: path.join(ROOT, 'runtime'),
+          workDir: tmp('docker'),
+          parsers: () => loadParsers(WASM),
+          timeoutMs: 3000,
+          startTimeoutMs: 60_000,
+          maxEvents: 1000,
+          values: false,
+        });
+        assert.equal(r2.ok, false);
+        assert.ok(r2.notes.some((n) => n.startsWith(`app: host port 18089/tcp is taken by the running container ${holder}`)), r2.notes.join('\n'));
+        assert.deepEqual(states(), {});
+      } finally {
+        spawnSync('docker', ['rm', '-f', holder], { stdio: 'ignore' });
+      }
+    } finally {
+      dc('down', '-t', '1');
+    }
   });
 });

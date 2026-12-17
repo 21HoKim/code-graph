@@ -397,7 +397,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
           confirmRecreate: async (up) => {
             const go = vscode.l10n.t('Restart with tracing');
             const pick = await vscode.window.showWarningMessage(
-              vscode.l10n.t('{0} of this Compose project are running. CodeGraph recreates them with tracing and takes the project down when the trace is done.', up.join(', ')),
+              vscode.l10n.t('{0} of this Compose project are running. A running program cannot be traced in place: CodeGraph recreates them with tracing, and starts them again as they were when the trace is done.', up.join(', ')),
               { modal: true },
               go,
             );

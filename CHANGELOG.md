@@ -72,7 +72,8 @@
   - Cut wires' sparks under the same particle budget as the other charges: a view with thousands of them (a workspace with many problems) took seconds a frame
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
 
-### Fixed
+- Run & Trace with Docker Compose while the project was already running: after the trace the whole project was taken down, the stack that ran before gone; now the services that ran are started again as they were
+  - Containers of another project, or started by hand, holding a container name or host port the project needs: `docker compose up` failed halfway after the build; now said before anything is built, with the container in the way
 - C and C++ code whose configuration a build define picks, shown as broken although it builds and runs
   - `#if defined(A) … #elif defined(B) … #else #error "…" #endif`: the compile check ran without the build's defines, so the `#error` fired; now, when no compile command sets them, the file is checked with the first configuration defined (said in the check's notes, `verify.extraFlags` checks another), and an `#error` the build's own defines reach still counts
   - Branches that each open the same block (`#ifdef X  if (a) {  #else  if (b) {  #endif`) read as a syntax error, and the function lost from the view: the file is read again with one branch of each chain
