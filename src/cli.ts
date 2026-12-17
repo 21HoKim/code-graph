@@ -35,7 +35,7 @@ import * as path from 'path';
 import { AnalysisSession, LIST_LIMIT, walk, type FileEntry } from './core/analyze';
 import { ParsePool, defaultWorkerCount } from './core/pool';
 import { loadParsers } from './core/extract';
-import { readBuildTargets, targetsFor } from './core/buildinfo';
+import { compileCommandsOf, readBuildTargets, targetsFor } from './core/buildinfo';
 import { readChanges } from './core/changes';
 import { findComposeFiles, runComposeTrace } from './core/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
@@ -110,12 +110,18 @@ async function main(): Promise<void> {
   }
   let exitCode = 0;
   if (verify) {
+    // the project's flags, as the extension takes them: compile_commands.json, else what its makefile passes
+    let compileCommands = loadCompileCommands(root);
+    if (!compileCommands) {
+      const bt = await readBuildTargets(root, {});
+      if (bt.targets.length) compileCommands = compileCommandsOf(bt.targets);
+    }
     const r = await verifyWorkspace({
       root,
       files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: (/\.py$/i.test(f.rel) ? 'python' : /\.c$/i.test(f.rel) ? 'c' : 'cpp') as 'c' | 'cpp' | 'python' })).filter((f) => !/\.pyi$/i.test(f.rel)),
       includePaths: session.includePaths,
       toolchain: detectToolchain({ cc: process.env.CC, cxx: process.env.CXX }),
-      compileCommands: loadCompileCommands(root),
+      compileCommands,
     });
     const { units: _units, diagnostics, ...info } = r;
     graph.compile = { diagnostics, info };

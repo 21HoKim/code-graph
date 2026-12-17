@@ -75,8 +75,10 @@
 - 프로젝트가 이미 실행 중일 때 Docker Compose로 실행 & 추적: 추적이 끝나면 프로젝트 전체를 내려 원래 돌던 스택이 사라지던 문제 → 원래 돌던 서비스를 그대로 다시 시작
   - 다른 프로젝트나 직접 띄운 컨테이너가 필요한 컨테이너 이름·호스트 포트를 쓰고 있으면 빌드 뒤 `docker compose up`이 중간에 실패하던 문제 → 빌드 전에 방해하는 컨테이너와 함께 안내
 - 빌드 define으로 설정을 고르는 C·C++ 코드가 빌드·실행은 되는데 오류로 보이던 문제
-  - `#if defined(A) … #elif defined(B) … #else #error "…" #endif`: 컴파일 체크가 빌드의 define 없이 돌아 `#error`가 발동; 이제 컴파일 명령이 그 매크로를 정하지 않으면 첫 설정을 정의하고 검사(검사 노트에 표시, 다른 설정은 `verify.extraFlags`), 빌드의 define으로 닿는 `#error`는 그대로 오류
-  - 분기마다 같은 블록을 여는 코드(`#ifdef X  if (a) {  #else  if (b) {  #endif`)가 구문 오류로 읽히고 그 함수가 화면에서 빠지던 문제: 각 조건문의 한 분기만 남겨 다시 읽음
+  - `#if defined(A) … #elif defined(B) … #else #error "…" #endif`: 컴파일 체크가 빌드의 define 없이 돌아 `#error`가 발동; 이제 컴파일 명령이 그 매크로를 정하지 않으면 그 `#error`를 지나는 가장 적은 define으로 검사(검사 노트에 표시, 다른 설정은 `verify.extraFlags`), 빌드의 define으로 닿는 `#error`는 그대로 오류
+  - 매크로에 대한 모든 조건(`#ifndef`, `&&`·`||`·`!`, `NODE == 2` 같은 값), 중첩된 조건문, 한 파일의 여러 가드, 워크스페이스 안팎 헤더의 가드; 빌드 파일에 나오는 define을 먼저 시도
+  - 분기마다 같은 블록을 여는 코드(`#ifdef X  if (a) {  #else  if (b) {  #endif`)가 구문 오류로 읽히고 그 함수가 화면에서 빠지던 문제: 각 조건문의 한 분기만 남겨 다시 읽음(첫 분기들, 안 되면 마지막 분기들)
+  - `node dist/cli.js --verify`도 compile_commands.json이 없으면 확장처럼 makefile 플래그를 사용
 - macOS에서 CodeGraph가 읽지 못하는 빌드(`run.build`): 프로그램 링크에 GNU ld만 아는 옵션(`--dynamic-list`)을 넘겨 링크가 실패하던 문제
 - `codeGraph.maxFiles`를 넘는 워크스페이스: 아무 안내 없이 파일 일부만 임의로 분석, 나머지는 화면에서 빠지고 그쪽으로 가는 호출도 미해석
   - 이제 폴더 구조 전체 표시와 고른 폴더 분석(추가 항목 참고), 리눅스 커널 전체 분석의 메모리 부족과 LLVM 그래프가 너무 커서 화면으로 보내지 못하던 문제도 폴더 선택으로 회피
