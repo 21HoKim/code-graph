@@ -5,9 +5,9 @@
 
 <h1 align="center">CodeGraph</h1>
 
-<p align="center"><b>C, C++, Python 코드를 살아 있는 회로도로 봅니다.</b><br/>
-폴더·클래스·함수는 블록, 호출과 스레드는 전선이에요. 깨진 곳은 빨갛게 보이고,
-실행하면 스레드마다 자기 경로가 실제 값을 싣고 빛나요.</p>
+<p align="center"><b>C, C++, Python 코드를 살아 있는 회로도로 보여 줍니다.</b><br/>
+폴더·클래스·함수는 블록, 호출과 스레드는 전선입니다. 깨진 곳은 빨갛게 표시되고,
+실행하면 스레드마다 자기 경로가 실제 값을 싣고 빛납니다.</p>
 
 <p align="center">
   <a href="https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode"><img src="https://img.shields.io/badge/VS%20Code-마켓플레이스-007ACC?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="VS Code Marketplace"></a>
@@ -27,15 +27,15 @@
 
 ## 설치
 
-| 어디서 | 방법 |
+| 환경 | 설치 방법 |
 | --- | --- |
 | **VS Code** | **확장** 뷰에서 **CodeGraph** 검색, 또는 `code --install-extension 21HoKim.code-graph-vscode` ([마켓플레이스](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)) |
 | **Cursor, VSCodium, Windsurf, Theia** | **확장** 뷰에서 **CodeGraph** 검색, [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)에서 설치 |
-| **VSIX 파일** | [릴리스](https://github.com/21HoKim/code-graph/releases)마다 `.vsix`가 있어요. **확장** 뷰의 `…` → **VSIX에서 설치…** |
+| **VSIX 파일** | [릴리스](https://github.com/21HoKim/code-graph/releases)마다 `.vsix`가 첨부됩니다. **확장** 뷰의 `…` → **VSIX에서 설치…** |
 
 ### 소스에서 빌드하기
 
-Node.js와 npm이 필요해요.
+Node.js와 npm이 필요합니다.
 
 ```bash
 git clone https://github.com/21HoKim/code-graph && cd code-graph
@@ -46,19 +46,19 @@ npm run package        # -> code-graph-vscode-<버전>.vsix
 code --install-extension code-graph-vscode-*.vsix
 ```
 
-- 설치 없이 써 보기: `code --extensionDevelopmentPath="$PWD" examples/cpp/router` (`npm run watch`를 켜 두면 저장할 때마다 다시 빌드해요)
+- 설치 없이 써 보기: `code --extensionDevelopmentPath="$PWD" examples/cpp/router` (`npm run watch`를 켜 두면 저장할 때마다 다시 빌드합니다)
 - CodeGraph 자체를 고치려면: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ### 명령줄
 
-에디터 없이 같은 분석을 스크립트나 CI에서 돌릴 수 있어요(`npm run build` 다음에).
+`npm run build` 후에는 에디터 없이 스크립트나 CI에서 같은 분석을 실행할 수 있습니다.
 
 ```bash
 node dist/cli.js path/to/project -o graph.json            # 정적 그래프
 node dist/cli.js path/to/project --verify -o graph.json   # + 컴파일 검사, 오류가 있으면 종료 코드 2 (CI)
 node dist/cli.js trace path/to/project -o run.json        # 빌드, 실행, 추적
 node dist/cli.js trace path/to/project --compose -o run.json   # Compose 프로젝트의 모든 컨테이너
-node dist/cli.js impact path/to/project --base main -o impact.json   # 변경이 닿는 곳
+node dist/cli.js impact path/to/project --base main -o impact.json   # 변경 영향 범위 분석
 ```
 
 모든 옵션: [명령줄](docs/GUIDE.ko.md#명령줄).
@@ -66,18 +66,18 @@ node dist/cli.js impact path/to/project --base main -o impact.json   # 변경이
 ## 사용법
 
 1. C, C++, Python 코드가 있는 폴더를 열고 왼쪽 액티비티 바의 **CodeGraph**를 누릅니다.
-2. **회로도 열기**: 프로젝트가 블록과 전선으로 보여요. 블록을 누르면 전선에 무엇이 흐르는지 보이고,
-   더블클릭하면 펼쳐져요. `1`–`5`로 단계를 바꾸고 `/`로 검색합니다. 함수에서 **P**를 누르면 핀이 보여요: 받는
-   매개변수와 돌려주는 값, 그리고 호출마다 어떤 인자가 어떤 매개변수로 가고 결과가 어디로 가는지. 소켓·HTTP 호출은
-   **외부** 블록으로 이어져요: 프로그램이 주고받는 호스트와 포트, 각 주소가 어디서 오는지 보여요.
-3. **▶ 실행 & 추적**: 빌드하고 실행해요. 실행되는 동안 스레드마다 지금 있는 블록이 빛나고 호출이 전선을 따라
-   실시간으로 흘러요. 끝나거나 **■ 멈추기**를 누르면 값까지 담아 재생하고, 크래시가 나면 각 스레드가 어디 있었는지 보여요.
-   **♨ 발열**을 켜면 실행 시간이 어디에 쓰였는지 보여요: 실행 시간을 많이 차지한 함수는 달아오르고, 대부분 기다린 함수는 파랗게 보여요.
-4. **Docker Compose로 실행 & 추적**: 상대 노드가 있어야 돌아가는 프로그램용이에요. 모든 컨테이너를 한 타임라인에서
-   볼 수 있어요.
+2. **회로도 열기**: 프로젝트가 블록과 전선으로 표시됩니다. 블록을 누르면 전선에 무엇이 흐르는지 보이고,
+   더블클릭하면 펼쳐집니다. `1`–`5`로 단계를 바꾸고 `/`로 검색합니다. 함수에서 **P**를 누르면 핀이 표시됩니다. 받는
+   매개변수와 반환값, 그리고 호출마다 어떤 인자가 어떤 매개변수로 가고 결과가 어디로 가는지 확인할 수 있습니다.
+   소켓·HTTP 호출은 **외부** 블록으로 이어지며, 프로그램이 통신하는 호스트와 포트, 각 주소의 출처를 보여 줍니다.
+3. **▶ 실행 & 추적**: 빌드하고 실행합니다. 실행되는 동안 스레드마다 지금 있는 블록이 빛나고 호출이 전선을 따라
+   실시간으로 흐릅니다. 끝나거나 **■ 멈추기**를 누르면 값까지 담아 재생하고, 크래시가 나면 각 스레드가 어디 있었는지 보여 줍니다.
+   **♨ 발열**을 켜면 실행 시간이 쓰인 곳을 보여 줍니다. CPU를 많이 사용한 함수는 붉게 달아오르고, 대기 시간이 긴 함수는 파랗게 표시됩니다.
+4. **Docker Compose로 실행 & 추적**: 다른 서비스와 연동해야 동작하는 프로그램을 위한 기능입니다. 모든 컨테이너를
+   한 타임라인에서 볼 수 있습니다.
 
-리눅스 커널·LLVM 같은 아주 큰 코드도 가볍게 볼 수 있어요: 소스 파일이 3,000개를 넘으면 폴더 구조 전체를 보여 주고,
-더블클릭한 폴더만 그 폴더가 쓰는 헤더·모듈과 함께 분석해요.
+리눅스 커널·LLVM 같은 아주 큰 코드도 가볍게 볼 수 있습니다. 소스 파일이 3,000개를 넘으면 폴더 구조 전체를 보여 주고,
+더블클릭한 폴더만 그 폴더가 사용하는 헤더·모듈과 함께 분석합니다.
 
 ## 지원 언어와 플랫폼
 
@@ -96,36 +96,36 @@ node dist/cli.js impact path/to/project --base main -o impact.json   # 변경이
 | Docker Compose (Linux 컨테이너) | ✓ | ✓ Docker Desktop | ✓ Docker Desktop |
 
 - **에디터**: VS Code 1.85+([마켓플레이스](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)),
-  Cursor·VSCodium·Windsurf·Theia는 [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)에서 설치해요
-- **스스로 읽는 빌드**: makefile, CMake, Dockerfile, Compose 파일. 그 밖의 빌드는
-  [`.codegraph.json`](#환경이-특이하다면-codegraphjson에-적어-주세요)에 적어요
-- **필요한 것**: 코드를 실행·검사하려면 `gcc`/`clang` 또는 Python 3.8+, 컨테이너는 Docker(Compose v2)가 필요해요.
-  회로도만 볼 때는 아무것도 필요 없어요.
+  Cursor·VSCodium·Windsurf·Theia는 [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)에서 설치합니다
+- **자동 인식 빌드**: makefile, CMake, Dockerfile, Compose 파일. 그 밖의 빌드는
+  [`.codegraph.json`](#커스텀-빌드-환경-설정-codegraphjson)에 적습니다
+- **요구 사항**: 코드를 실행·검사하려면 `gcc`/`clang` 또는 Python 3.8+, 컨테이너는 Docker(Compose v2)가 필요합니다.
+  회로도만 볼 때는 아무것도 필요하지 않습니다.
 - 시스템별 자세한 내용: [플랫폼별 지원](docs/GUIDE.ko.md#플랫폼별-지원)
 
 ## 예시
 
-아래 내용은 모두 [examples/](examples/README.ko.md)의 프로그램으로 써 볼 수 있어요. C·C++·Python마다 기능별 작은 폴더와
-무엇을 보면 되는지 확인표, 그리고 여기 그림에 나오는 프로젝트들이 있어요.
+아래 내용은 모두 [examples/](examples/README.ko.md)의 프로그램으로 직접 사용해 볼 수 있습니다. C·C++·Python마다 기능별 작은 폴더와
+확인할 항목을 정리한 확인표, 그리고 여기 그림에 나오는 프로젝트들이 있습니다.
 
 ### make나 CMake로 빌드하는 C++ 프로그램
 
-**▶ 실행**을 누르면 makefile/CMake가 빌드하는 그대로(정의, include·라이브러리 플래그, 실행 위치) 빌드해요.
-`main.cpp` 하나로 프로그램을 여러 개 만들면 어느 걸 실행할지 물어봐요.
+**▶ 실행**을 누르면 makefile/CMake가 빌드하는 그대로(정의, include·라이브러리 플래그, 실행 위치) 빌드합니다.
+`main.cpp` 하나로 프로그램을 여러 개 만들면 어느 것을 실행할지 묻습니다.
 
 ![C++ 라우터 실행 & 추적: rx·tx 스레드가 자기 블록을 밝히고 아래 스레드 레인이 재생됨. Ctrl + 휠로 확대하고 스크롤바로 이동](docs/images/run.gif)
 
 ### Python
 
 스크립트(또는 `__main__.py`가 있는 패키지)를 열고 **▶ 실행**을 누르세요. 스레드, 스레드 풀, asyncio 태스크가
-각자 레인을 가지고, 인자·반환 값과 예외가 함께 기록돼요.
+각자 레인을 가지며, 인자·반환값과 예외가 함께 기록됩니다.
 
 ![Python 파이프라인: 펌프 스레드, 디스패처, 풀 워커와 전선 위의 값](docs/images/trace-python.png)
 
 ### 네트워크로 통신하는 두 프로그램
 
-Compose 파일은 그대로 두면 돼요. 코드를 마운트하든 Dockerfile로 이미지에 복사하든, 내 코드가 들어 있는 서비스는
-모두 추적하고 워크스페이스는 건드리지 않아요.
+Compose 파일은 수정할 필요가 없습니다. 코드를 마운트하든 Dockerfile로 이미지에 복사하든, 내 코드가 들어 있는 서비스는
+모두 추적하며 워크스페이스는 변경하지 않습니다.
 
 ```yaml
 # compose.yaml
@@ -135,52 +135,52 @@ services:
     command: ["./server"]
   client:
     image: gcc:13
-    volumes: ["./:/app"]              # 마운트하고 시작할 때 빌드해도 돼요
+    volumes: ["./:/app"]              # 마운트한 뒤 시작할 때 빌드해도 됩니다
     working_dir: /app
     command: sh -c "make client && ./client server:7000"
     depends_on: [server]
 ```
 
-**Docker Compose로 실행 & 추적**을 누르면 두 컨테이너를 실시간으로 따라가요. **■ 멈추기**로 실행을 끝내면, 한 노드가
-보낸 요청을 다른 노드의 핸들러가 받는 장면까지 재생돼요. VS Code를 컨테이너마다 붙일 필요 없이, 한 번 실행으로
-모든 컨테이너를 원하는 만큼 추적해요.
+**Docker Compose로 실행 & 추적**을 누르면 두 컨테이너를 실시간으로 따라갑니다. **■ 멈추기**로 실행을 끝내면, 한 노드가
+보낸 요청을 연동 서비스의 핸들러가 받는 장면까지 재생됩니다. VS Code를 컨테이너마다 붙일 필요 없이, 한 번의 실행으로
+모든 컨테이너를 원하는 만큼 추적합니다.
 
 ![두 컨테이너를 실시간으로 따라가며 컨테이너 카드로 node-b만 보고, 실시간 레인을 되돌려 보고, 스레드 하나를 따라간 뒤 멈추고 재생](docs/images/live.gif)
 
-오른쪽에는 컨테이너마다 카드가 떠서 실행 중인지, 초당 호출 수, 활동 그래프를 보여 줘요. 카드를 누르면 실시간이든
-재생이든 그 컨테이너의 코드와 스레드만 보여요. 회로 아래에는 스레드마다 호출 스택을 그린 레인이 실행을 따라 흘러가고(끌어서
-지난 시점을 볼 수 있어요), 스레드를 누르면 그 스레드만 따라가요.
+오른쪽에는 컨테이너마다 카드가 떠서 실행 중인지, 초당 호출 수, 활동 그래프를 보여 줍니다. 카드를 누르면 실시간이든
+재생이든 그 컨테이너의 코드와 스레드만 표시됩니다. 회로 아래에는 스레드마다 호출 스택을 그린 레인이 실행을 따라 흘러가고(끌어서
+지난 시점을 볼 수 있습니다), 스레드를 누르면 그 스레드만 따라갑니다.
 
-**⧉ 컨테이너별로 보기**를 누르면 고른 컨테이너마다 회로도가 하나씩 나란히 열려요. 함께 재생되고, 각 회로도에는 그
-컨테이너에서 실행된 것만 보여요.
+**⧉ 컨테이너별로 보기**를 누르면 고른 컨테이너마다 회로도가 하나씩 나란히 열립니다. 함께 재생되며, 각 회로도에는 그
+컨테이너에서 실행된 것만 표시됩니다.
 
 ![전체 실행과 컨테이너 카드, 그리고 따로 연 node-b와 node-a 창이 함께 재생됨](docs/images/per-container.png)
 
-### 어디가 깨졌는지
+### 컴파일 오류 및 영향 범위
 
-회로도를 열 때와 저장할 때마다 컴파일 검사를 해요. 컴파일 안 되는 곳은 빨강, 그걸 호출하는 곳은 주황, 거기를
-거쳐야만 닿는 블록은 전류가 끊겨요.
+회로도를 열 때와 저장할 때마다 컴파일 검사를 합니다. 컴파일되지 않는 곳은 빨강, 그곳을 호출하는 곳은 주황으로
+표시되고, 그곳을 거쳐야만 닿는 블록은 전류가 끊깁니다.
 
 ![깨진 C++: calibrate는 컴파일 안 됨(빨강), read와 main이 영향받음(주황)](docs/images/problems.png)
 
-## 환경이 특이하다면 `.codegraph.json`에 적어 주세요
+## 커스텀 빌드 환경 설정 (`.codegraph.json`)
 
-CodeGraph는 makefile, CMake, Dockerfile, Compose 파일을 스스로 읽어요. 그래도 빌드 스크립트, 다른 데서 빌드한
-프로그램만 실행하는 컨테이너, 예상 밖의 위치에 있는 코드처럼 스스로 알 수 없는 경우가 있어요. 그럴 땐 무엇을 못
-찾았는지 알려 주고 워크스페이스 루트에 **`.codegraph.json`**을 만들자고 해요. **CodeGraph: .codegraph.json 만들기 /
-열기** 명령으로 직접 만들어도 돼요. 빠진 것만 적으면 되고, 에디터가 모든 키를 자동 완성하고 설명해 줘요.
+CodeGraph는 makefile, CMake, Dockerfile, Compose 파일을 자동으로 인식합니다. 그래도 빌드 스크립트, 다른 곳에서 빌드한
+프로그램만 실행하는 컨테이너, 예상 밖의 위치에 있는 코드처럼 자동으로 알 수 없는 경우가 있습니다. 이때는 무엇을 찾지
+못했는지 알려 주고 워크스페이스 루트에 **`.codegraph.json`**을 만들도록 안내합니다. **CodeGraph: .codegraph.json 만들기 /
+열기** 명령으로 직접 만들어도 됩니다. 빠진 항목만 적으면 되며, 에디터가 모든 키를 자동 완성하고 설명해 줍니다.
 
 ```jsonc
 {
   "run": {
-    "build": "./build.sh",               // CodeGraph가 스스로 못 읽는 빌드와…
+    "build": "./build.sh",               // CodeGraph가 자동 인식하지 못하는 빌드와…
     "program": "out/app",                // …그 빌드가 만드는 프로그램
     "args": ["--port", "7000"]
   },
   "compose": {
     "files": ["deploy/compose.yaml", "deploy/compose.test.yaml"],
     "services": ["server", "client"],                // 추적할 서비스
-    "build": { "server": "make -C /app server" },    // 다른 데서 빌드한 프로그램만 실행하는 이미지
+    "build": { "server": "make -C /app server" },    // 다른 곳에서 빌드한 프로그램만 실행하는 이미지
     "sourcePath": { "client": "/srv/client" }        // 그 컨테이너 안에서 코드가 있는 곳
   }
 }
@@ -192,20 +192,20 @@ CodeGraph는 makefile, CMake, Dockerfile, Compose 파일을 스스로 읽어요.
 
 ## 기여하기
 
-CodeGraph는 오픈소스(MIT)이고 기여를 환영해요. 버그 제보, 예제, 수정, 새 기능 모두 좋아요.
+CodeGraph는 오픈소스(MIT)이고 기여를 환영합니다. 버그 제보, 예제, 수정, 새 기능 모두 좋습니다.
 
 1. **포크하고 브랜치 만들기**: 포크한 저장소의 브랜치에서 작업하고 `main`으로 풀 리퀘스트를 열어 주세요.
 2. **빌드하고 테스트하기**: `npm ci`, `npm run build` 다음에, 푸시하기 전에 `npm run typecheck && npm test`를
-   돌려 주세요([소스에서 빌드하기](#소스에서-빌드하기)).
+   실행해 주세요([소스에서 빌드하기](#소스에서-빌드하기)).
 3. **모든 언어에 똑같이**: C, C++, Python 중 한 언어에 넣은 기능이나 수정은 해당되는 다른 언어에도 넣어 주세요.
-   넣지 않았다면 이유를 풀 리퀘스트에 적어 주세요(C++ 네임스페이스처럼 한 언어에만 있는 것도 있어요).
+   넣지 않았다면 이유를 풀 리퀘스트에 적어 주세요(C++ 네임스페이스처럼 한 언어에만 있는 것도 있습니다).
 4. **변경 기록은 두 언어로**: 사용자가 알아챌 변경은 [CHANGELOG.md](CHANGELOG.md)와 [CHANGELOG.ko.md](CHANGELOG.ko.md)의
    `## Unreleased` 아래에 한 줄씩 적어 주세요. 화면이나 조작이 바뀌면 [docs/GUIDE.md](docs/GUIDE.md)와
    [docs/GUIDE.ko.md](docs/GUIDE.ko.md)도 함께 고쳐 주세요.
-5. **일반적인 이름만**: 예제, 테스트, 메시지에는 지어낸 이름(`Server`, `Customer`, `f`)만 쓰고 비공개 프로젝트의 코드는
+5. **일반적인 이름만**: 예제, 테스트, 메시지에는 범용적인 예시 이름(`Server`, `Customer`, `f`)만 쓰고 비공개 프로젝트의 코드는
    넣지 말아 주세요.
 6. **검사**: 모든 풀 리퀘스트는 `test`(타입 검사, 테스트, 골든 스냅샷, 패키징), `ui`(브라우저에서 회로도 동작),
-   `visual`(`main`과 스크린샷 비교)를 통과해야 해요. 분석 결과를 일부러 바꿨다면 `UPDATE_GOLDEN=1 npm test`로 만든
-   스냅샷을 함께 커밋하고, 모양을 일부러 바꿨다면 `ui-change` 라벨을 붙여 주세요.
+   `visual`(`main`과 스크린샷 비교)를 통과해야 합니다. 분석 결과를 의도적으로 변경했다면 `UPDATE_GOLDEN=1 npm test`로 만든
+   스냅샷을 함께 커밋하고, UI 외형을 의도적으로 변경했다면 `ui-change` 라벨을 붙여 주세요.
 
 폴더 구성, 릴리스, 모든 검사를 로컬에서 돌리는 법: [CONTRIBUTING.md](CONTRIBUTING.md)(영문).
