@@ -25,6 +25,44 @@
 
 ![액티비티 바의 CodeGraph를 눌러 회로도를 열면 호출을 따라 전류가 흐름](docs/images/start.gif)
 
+## 설치
+
+| 어디서 | 방법 |
+| --- | --- |
+| **VS Code** | **확장** 뷰에서 **CodeGraph** 검색, 또는 `code --install-extension 21HoKim.code-graph-vscode` ([마켓플레이스](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)) |
+| **Cursor, VSCodium, Windsurf, Theia** | **확장** 뷰에서 **CodeGraph** 검색, [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)에서 설치 |
+| **VSIX 파일** | [릴리스](https://github.com/21HoKim/code-graph/releases)마다 `.vsix`가 있어요. **확장** 뷰의 `…` → **VSIX에서 설치…** |
+
+### 소스에서 빌드하기
+
+Node.js와 npm이 필요해요.
+
+```bash
+git clone https://github.com/21HoKim/code-graph && cd code-graph
+npm ci                 # 의존성 설치
+npm run build          # dist/: 확장, 파싱 워커, 웹뷰, WASM 문법, 런타임 트레이서
+npm test               # 단위 테스트, 예제, 골든 스냅샷
+npm run package        # -> code-graph-vscode-<버전>.vsix
+code --install-extension code-graph-vscode-*.vsix
+```
+
+- 설치 없이 써 보기: `code --extensionDevelopmentPath="$PWD" examples/cpp/router` (`npm run watch`를 켜 두면 저장할 때마다 다시 빌드해요)
+- CodeGraph 자체를 고치려면: [CONTRIBUTING.md](CONTRIBUTING.md)
+
+### 명령줄
+
+에디터 없이 같은 분석을 스크립트나 CI에서 돌릴 수 있어요(`npm run build` 다음에).
+
+```bash
+node dist/cli.js path/to/project -o graph.json            # 정적 그래프
+node dist/cli.js path/to/project --verify -o graph.json   # + 컴파일 검사, 오류가 있으면 종료 코드 2 (CI)
+node dist/cli.js trace path/to/project -o run.json        # 빌드, 실행, 추적
+node dist/cli.js trace path/to/project --compose -o run.json   # Compose 프로젝트의 모든 컨테이너
+node dist/cli.js impact path/to/project --base main -o impact.json   # 변경이 닿는 곳
+```
+
+모든 옵션: [명령줄](docs/GUIDE.ko.md#명령줄).
+
 ## 사용법
 
 1. C, C++, Python 코드가 있는 폴더를 열고 왼쪽 액티비티 바의 **CodeGraph**를 누릅니다.
