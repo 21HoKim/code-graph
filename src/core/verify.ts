@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { Diagnostic } from './model';
-import { commandMacros, configurationGuard } from './preproc';
+import { commandDefines, configurationGuard, type ConfigurationGuard } from './preproc';
 
 export interface Toolchain {
   cc?: string;
@@ -157,33 +157,96 @@ export function syntaxOnly(args: string[]): string[] {
   return out;
 }
 
+/** An `#error` that fires only because of which macros are defined (see configurationGuard), where it is. */
+interface GuardHit {
+  key: string;
+  abs: string;
+  line: number;
+  guard: ConfigurationGuard;
+}
+
 /**
- * The `#error` diagnostics that are configuration guards (`#else #error "define A or B"`) whose macros the
- * command leaves unset, and the macro sets that would pick a configuration. Other errors are left out: they
- * stay as they are, in whichever configuration is checked.
+ * The configuration guards among a check's errors (`#else #error "define A or B"`), in workspace headers and
+ * outside alike, whose macros the command leaves alone. Other errors are left out: they stay as they are, in
+ * whichever configuration is checked. Defines the build files mention go first.
  */
-function configurationRetry(diags: Diagnostic[], absOf: (rel: string) => string, args: string[]): { errors: Diagnostic[]; sets: string[][] } | undefined {
-  const errors: Diagnostic[] = [];
-  const given = commandMacros(args);
-  const texts = new Map<string, string | undefined>();
-  const sets: string[][] = [];
-  for (const d of diags) {
-    if (d.severity !== 'error') continue;
-    if (!texts.has(d.file)) {
+function guardsIn(output: string, cwd: string, args: string[], hints: Set<string>, texts: Map<string, string | undefined>): GuardHit[] {
+  const given = commandDefines(args);
+  const out: GuardHit[] = [];
+  for (const raw of output.split(/\r?\n/)) {
+    const m = DIAG.exec(raw.trim());
+    if (!m || m[4] === 'warning') continue;
+    const abs = path.resolve(cwd, m[1]);
+    const line = Number(m[2]);
+    const key = `${abs}:${line}`;
+    if (out.some((g) => g.key === key)) continue;
+    if (!texts.has(abs)) {
       try {
-        texts.set(d.file, fs.readFileSync(absOf(d.file), 'utf8'));
+        texts.set(abs, fs.readFileSync(abs, 'utf8'));
       } catch {
-        texts.set(d.file, undefined);
+        texts.set(abs, undefined);
       }
     }
-    const text = texts.get(d.file);
-    const found = text === undefined ? undefined : configurationGuard(text, d.line - 1);
+    const text = texts.get(abs);
     // not a guard, or the build already chose a configuration and its #error is meant
-    if (!found || found.some((set) => set.some((m) => given.has(m)))) continue;
-    errors.push(d);
-    for (const set of found) if (!sets.some((s) => s.join() === set.join())) sets.push(set);
+    const guard = text === undefined ? undefined : configurationGuard(text, line - 1, given);
+    if (!guard) continue;
+    const known = (set: string[]) => set.every((d) => hints.has(d.split('=')[0]));
+    guard.sets.sort((a, b) => +known(b) - +known(a));
+    out.push({ key, abs, line, guard });
   }
-  return errors.length ? { errors, sets } : undefined;
+  return out;
+}
+
+const BUILD_FILE = /^(CMakeLists\.txt|.*\.cmake|GNUmakefile|[Mm]akefile|.*\.mk|meson\.build|SConstruct|SConscript|BUILD(\.bazel)?|configure\.ac|.*Dockerfile.*|(docker-)?compose(\.[\w-]+)?\.ya?ml|.*\.vcxproj|premake\d*\.lua|xmake\.lua)$/;
+const CMAKE_WORDS = new Set(['PRIVATE', 'PUBLIC', 'INTERFACE']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', '.codegraph']);
+
+/**
+ * Macros the project's build files define somewhere (`-DNODE_A`, `add_compile_definitions(NODE_A)`,
+ * `target_compile_definitions(app PRIVATE NODE=2)`, `<PreprocessorDefinitions>`): which configuration to check first
+ * when the build's own command is unknown (a CMake project not configured yet, a build inside a Dockerfile).
+ */
+export function buildFileMacros(root: string, depth = 3): Set<string> {
+  const out = new Set<string>();
+  const visit = (dir: string, d: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const abs = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (d > 0 && !SKIP_DIRS.has(e.name)) visit(abs, d - 1);
+        continue;
+      }
+      if (!BUILD_FILE.test(e.name)) continue;
+      let text: string;
+      try {
+        if (fs.statSync(abs).size > 1_000_000) continue;
+        text = fs.readFileSync(abs, 'utf8');
+      } catch {
+        continue;
+      }
+      for (const m of text.matchAll(/(?:^|[\s"'=(,;])[-/]D\s*([A-Za-z_]\w*)/g)) out.add(m[1]);
+      for (const m of text.matchAll(/(target_)?(?:compile_definitions|add_definitions|PreprocessorDefinitions>|defines\s*[=:(])\s*\(?([^)<\]]*)/gi)) {
+        // target_compile_definitions(<target> PRIVATE …): the target is not a macro
+        const words = [...m[2].matchAll(/(?:^|[\s;,"'(]|-D)([A-Za-z_]\w*)/g)].map((w) => w[1]).slice(m[1] ? 1 : 0);
+        for (const w of words) if (!CMAKE_WORDS.has(w)) out.add(w);
+      }
+    }
+  };
+  visit(root, depth);
+  return out;
+}
+
+/** `-D` flags for the defines chosen, a later value of a macro replacing an earlier one. */
+function defineFlags(sets: string[][]): string[] {
+  const byName = new Map<string, string>();
+  for (const d of sets.flat()) byName.set(d.split('=')[0], d);
+  return [...byName.values()].map((d) => '-D' + d);
 }
 
 const DIAG = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:(\d+):)?\s+(fatal error|error|warning):\s+(.*)$/;
@@ -341,8 +404,9 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
   if (tus.length && ((needsC && !tc.cc) || (needsCxx && !tc.cxx)) && !ccdb.size) {
     notes.push(`no ${needsCxx && !tc.cxx ? 'C++' : 'C'} compiler found (set codeGraph.verify.cc / cxx)`);
   }
-  const byRel = new Map(o.files.map((f) => [f.rel, f.abs]));
-  const absOf = (rel: string) => byRel.get(rel) ?? path.resolve(o.root, rel);
+  // build defines CodeGraph cannot read from a command: which configuration to check first (see guardsIn)
+  const hints = tus.length ? buildFileMacros(o.root) : new Set<string>();
+  const texts = new Map<string, string | undefined>();
   const queue = [...tus];
   const workers = Math.max(1, Math.min(o.concurrency ?? Math.max(1, os.cpus().length), 8));
   let outsideTotal = 0;
@@ -384,24 +448,43 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
       return;
     }
     let parsed = parseCompilerOutput(r.stderr + '\n' + r.stdout, cwd, o.root, 'compiler', relOf);
-    const guard = configurationRetry(parsed.diags, absOf, args);
-    if (guard) {
-      // the file stops with #error unless the build defines a configuration macro, and the build's defines are
-      // unknown here: check it as the first configuration that gets past the guard
+    let guards = guardsIn(r.stderr + '\n' + r.stdout, cwd, args, hints, texts);
+    if (guards.length) {
+      // the file stops with #error unless the build defines a configuration, and the build's defines are unknown
+      // here: check it as the first configuration that gets past every guard. Each round tries the next set of a
+      // guard still firing, and the first of a guard that only shows once another is past (nested, or in a header)
+      const chosen = new Map<string, { hit: GuardHit; at: number }>();
+      const first = guards;
       let picked: string[] | undefined;
-      for (const set of guard.sets.slice(0, 4)) {
-        const again = await run(cmd, [...set.map((m) => '-D' + m), ...args], { cwd, timeoutMs, signal: o.signal });
+      for (let round = 0; round < 8 && guards.length; round++) {
+        let stuck = false;
+        for (const g of guards) {
+          const c = chosen.get(g.key);
+          const at = c ? c.at + 1 : 0;
+          if (at >= g.guard.sets.length) stuck = true;
+          chosen.set(g.key, { hit: g, at });
+        }
+        if (stuck) break;
+        const flags = defineFlags([...chosen.values()].map((c) => c.hit.guard.sets[c.at]));
+        const again = await run(cmd, [...flags, ...args], { cwd, timeoutMs, signal: o.signal });
         if (again.error || again.timedOut) break;
-        const p = parseCompilerOutput(again.stderr + '\n' + again.stdout, cwd, o.root, 'compiler', relOf);
-        if (configurationRetry(p.diags, absOf, args)) continue;
-        r = again;
-        parsed = p;
-        picked = set;
-        break;
+        guards = guardsIn(again.stderr + '\n' + again.stdout, cwd, args, hints, texts);
+        if (!guards.length) {
+          r = again;
+          parsed = parseCompilerOutput(again.stderr + '\n' + again.stdout, cwd, o.root, 'compiler', relOf);
+          picked = flags;
+        }
       }
-      const names = [...new Set(guard.sets.flat())].join(', ');
-      if (picked) notes.push(`${f.rel}: checked with ${picked.map((m) => '-D' + m).join(' ')} — it needs one of ${names} defined, and the build's defines are unknown (set codeGraph.verify.extraFlags to check another)`);
-      else for (const d of guard.errors) d.message += ` (needs one of ${names} defined: add it to codeGraph.verify.extraFlags, or give the project a compile_commands.json)`;
+      const where = (g: GuardHit) => `${relOf(g.abs) ?? path.basename(g.abs)}:${g.line}`;
+      const options = (g: GuardHit) => g.guard.sets.slice(0, 4).map((s) => s.map((d) => '-D' + d).join(' ')).join(' or ');
+      if (picked) {
+        notes.push(`${f.rel}: checked with ${picked.join(' ')} — the #error at ${first.map(where).join(', ')} picks a configuration by defines, and the build's are unknown (set codeGraph.verify.extraFlags to check another)`);
+      } else {
+        for (const g of first) {
+          const d = parsed.diags.find((x) => x.severity === 'error' && x.line === g.line && x.file === relOf(g.abs));
+          if (d) d.message += ` (a configuration chosen by defines, e.g. ${options(g)}: add it to codeGraph.verify.extraFlags, or give the project a compile_commands.json)`;
+        }
+      }
     }
     mine.push(...parsed.diags);
     outsideTotal += parsed.outside;

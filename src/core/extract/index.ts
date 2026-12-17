@@ -77,13 +77,19 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
     return base;
   }
   if (tree.rootNode.hasError && lang !== 'python') {
-    // branches of an #if chain that each open the same brace read as an error; one branch of each may not
-    const one = oneBranchText(text);
-    const alt = one === undefined ? null : parseNewer(parser, lang, one);
-    if (alt && !alt.rootNode.hasError) {
-      tree.delete();
-      tree = alt;
-    } else alt?.delete();
+    // branches of an #if chain that each open the same brace read as an error; one branch of each may not (the
+    // first branches, else the last ones: `#else` is often the portable one)
+    for (const pick of ['first', 'last'] as const) {
+      const one = oneBranchText(text, pick);
+      const alt = one === undefined ? null : parseNewer(parser, lang, one);
+      if (alt && !alt.rootNode.hasError) {
+        tree.delete();
+        tree = alt;
+        break;
+      }
+      alt?.delete();
+      if (one === undefined) break;
+    }
   }
   try {
     if (tree.rootNode.hasError) base.syntaxErrors = syntaxIssues(tree.rootNode);

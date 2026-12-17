@@ -1,10 +1,11 @@
 /**
  * C / C++ conditional compilation (`#if` / `#ifdef` / `#ifndef` / `#elif` / `#else` / `#endif`), read from the text
- * alone — no macro values are known here. Two users:
+ * alone; `#if` expressions are parsed and evaluated as the preprocessor does (C11 6.10.1). Two users:
  *
- *   compile check  a file that stops with `#error` unless the build defines one of its configuration macros
- *                  (`#if defined(A) … #elif defined(B) … #else #error … #endif`) is checked again with one of them
- *                  defined, when the build's own defines are unknown (`configurationGuard`)
+ *   compile check  a file that stops with `#error` unless the build defines a configuration
+ *                  (`#if defined(A) … #elif defined(B) … #else #error … #endif`, `#if NODE == 2`, `#ifndef X`) is
+ *                  checked again with the fewest defines that get past it, when the build's own defines are
+ *                  unknown (`configurationGuard`, used by verify.ts)
  *   parser         tree-sitter reads every branch at once, so branches that each open the same brace
  *                  (`#ifdef X  if (a) {  #else  if (b) {  #endif`) look like a syntax error; the file is read again
  *                  with only one branch of every chain kept (`oneBranchText`)
@@ -101,67 +102,269 @@ function branchAt(chains: PreprocChain[], line: number): { chain: PreprocChain; 
   return best;
 }
 
-/** Macros a condition needs defined to hold: `defined(X)`, `defined X`, a bare `X`, joined with `&&`. */
-function wantedMacros(b: PreprocBranch): string[] | undefined {
-  if (b.kind === 'ifdef' || b.kind === 'elifdef') return NAME.test(b.cond) ? [b.cond] : undefined;
-  if (b.kind === 'ifndef' || b.kind === 'elifndef' || b.kind === 'else') return undefined;
-  // the first alternative of `a || b` is enough
-  const alt = b.cond.split('||')[0];
-  const out: string[] = [];
-  for (const part of alt.split('&&')) {
-    const p = part.trim().replace(/^\(+|\)+$/g, '').trim();
-    const d = /^defined\s*\(?\s*([A-Za-z_]\w*)\s*\)?$/.exec(p);
-    if (d) out.push(d[1]);
-    else if (NAME.test(p) && p !== 'defined') out.push(p);
-    else return undefined; // `X > 2`, `!defined(X)`, … : not a plain configuration switch
+// ---------------------------------------------------------------------------
+// #if expressions: parsed, evaluated, and solved for the macros that make one true or false
+// ---------------------------------------------------------------------------
+
+type Expr =
+  | { k: 'num'; v: number }
+  | { k: 'name'; n: string }
+  | { k: 'defined'; n: string }
+  | { k: 'un'; op: string; a: Expr }
+  | { k: 'bin'; op: string; a: Expr; b: Expr }
+  | { k: 'cond'; c: Expr; a: Expr; b: Expr };
+
+/** Binary operators by precedence, lowest first (C11 6.5). */
+const LEVELS = [['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!='], ['<', '>', '<=', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
+const TOKEN = /\s*(0[xX][0-9a-fA-F]+|\d+|[A-Za-z_]\w*|\|\||&&|==|!=|<=|>=|<<|>>|[()!~+\-*/%<>&|^?:])/y;
+
+/** Parse an `#if` condition. Undefined for what this reader does not follow: a function-like macro, `__has_include`, a character literal. */
+export function parseCondition(src: string): Expr | undefined {
+  const toks: string[] = [];
+  TOKEN.lastIndex = 0;
+  let at = 0;
+  while (at < src.length) {
+    if (/^\s*$/.test(src.slice(at))) break;
+    TOKEN.lastIndex = at;
+    const m = TOKEN.exec(src);
+    if (!m) return undefined;
+    // integer suffixes: 1u, 2UL
+    toks.push(m[1].replace(/^(0[xX][0-9a-fA-F]+|\d+)[uUlL]*$/, '$1'));
+    at = TOKEN.lastIndex;
+    if (/^[0-9]/.test(m[1])) while (/[uUlL]/.test(src[at] ?? '')) at++;
   }
-  return out.length ? out : undefined;
+  let i = 0;
+  const peek = () => toks[i];
+  const eat = (t: string) => (toks[i] === t ? (i++, true) : false);
+  const primary = (): Expr | undefined => {
+    const t = toks[i++];
+    if (t === undefined) return undefined;
+    if (t === '(') {
+      const e = ternary();
+      return e && eat(')') ? e : undefined;
+    }
+    if (t === '!' || t === '~' || t === '-' || t === '+') {
+      const a = primary();
+      return a && { k: 'un', op: t, a };
+    }
+    if (t === 'defined') {
+      const paren = eat('(');
+      const n = toks[i++];
+      if (!n || !NAME.test(n) || (paren && !eat(')'))) return undefined;
+      return { k: 'defined', n };
+    }
+    if (/^[0-9]/.test(t)) return { k: 'num', v: Number(t.startsWith('0') && t.length > 1 && !/^0[xX]/.test(t) ? parseInt(t, 8) : t) };
+    if (NAME.test(t)) {
+      if (peek() === '(') return undefined; // function-like macro, __has_include(…)
+      if (t === 'true') return { k: 'num', v: 1 };
+      if (t === 'false') return { k: 'num', v: 0 };
+      return { k: 'name', n: t };
+    }
+    return undefined;
+  };
+  const binary = (level: number): Expr | undefined => {
+    if (level === LEVELS.length) return primary();
+    let a = binary(level + 1);
+    while (a && LEVELS[level].includes(peek())) {
+      const op = toks[i++];
+      const b = binary(level + 1);
+      if (!b) return undefined;
+      a = { k: 'bin', op, a, b };
+    }
+    return a;
+  };
+  const ternary = (): Expr | undefined => {
+    const c = binary(0);
+    if (!c || !eat('?')) return c;
+    const a = ternary();
+    if (!a || !eat(':')) return undefined;
+    const b = ternary();
+    return b && { k: 'cond', c, a, b };
+  };
+  const e = ternary();
+  return e && i === toks.length ? e : undefined;
 }
 
-/** Macros whose absence makes this branch hold: `#ifndef X`, `#if !defined(X)`. */
-function missingMacro(b: PreprocBranch): string | undefined {
-  if (b.kind === 'ifndef' || b.kind === 'elifndef') return NAME.test(b.cond) ? b.cond : undefined;
-  if (b.kind !== 'if' && b.kind !== 'elif') return undefined;
-  const m = /^!\s*defined\s*\(?\s*([A-Za-z_]\w*)\s*\)?$/.exec(b.cond.replace(/^\((.*)\)$/, '$1').trim());
-  return m?.[1];
+/** Macro values: a name missing from the map is not defined (and reads 0, as the preprocessor reads it). */
+type Defines = Map<string, number>;
+
+function evaluate(e: Expr, d: Defines): number {
+  switch (e.k) {
+    case 'num':
+      return e.v;
+    case 'name':
+      return d.get(e.n) ?? 0;
+    case 'defined':
+      return d.has(e.n) ? 1 : 0;
+    case 'un': {
+      const a = evaluate(e.a, d);
+      return e.op === '!' ? +!a : e.op === '~' ? ~a : e.op === '-' ? -a : a;
+    }
+    case 'cond':
+      return evaluate(e.c, d) ? evaluate(e.a, d) : evaluate(e.b, d);
+    case 'bin': {
+      if (e.op === '&&') return evaluate(e.a, d) && evaluate(e.b, d) ? 1 : 0;
+      if (e.op === '||') return evaluate(e.a, d) || evaluate(e.b, d) ? 1 : 0;
+      const a = evaluate(e.a, d);
+      const b = evaluate(e.b, d);
+      switch (e.op) {
+        case '==': return +(a === b);
+        case '!=': return +(a !== b);
+        case '<': return +(a < b);
+        case '>': return +(a > b);
+        case '<=': return +(a <= b);
+        case '>=': return +(a >= b);
+        case '+': return a + b;
+        case '-': return a - b;
+        case '*': return a * b;
+        case '/': return b ? Math.trunc(a / b) : 0;
+        case '%': return b ? a % b : 0;
+        case '<<': return a << b;
+        case '>>': return a >> b;
+        case '&': return a & b;
+        case '|': return a | b;
+        case '^': return a ^ b;
+      }
+      return 0;
+    }
+  }
+}
+
+function namesIn(e: Expr, out = new Set<string>()): Set<string> {
+  if (e.k === 'name' || e.k === 'defined') out.add(e.n);
+  else if (e.k === 'un') namesIn(e.a, out);
+  else if (e.k === 'bin') (namesIn(e.a, out), namesIn(e.b, out));
+  else if (e.k === 'cond') (namesIn(e.c, out), namesIn(e.a, out), namesIn(e.b, out));
+  return out;
+}
+
+/** Values worth trying for each name: 1, and every number it is compared with, one either side. */
+function valuesFor(e: Expr, out: Map<string, Set<number>>): void {
+  if (e.k === 'bin') {
+    for (const [x, y] of [[e.a, e.b], [e.b, e.a]] as const) {
+      if (x.k === 'name' && y.k === 'num') for (const v of [y.v, y.v + 1, y.v - 1]) out.get(x.n)?.add(v);
+    }
+    valuesFor(e.a, out);
+    valuesFor(e.b, out);
+  } else if (e.k === 'un') valuesFor(e.a, out);
+  else if (e.k === 'cond') (valuesFor(e.c, out), valuesFor(e.a, out), valuesFor(e.b, out));
+}
+
+/** The branch's condition as an expression (`#ifdef X` is `defined(X)`); `#else` has none. */
+function conditionOf(b: PreprocBranch): Expr | undefined | null {
+  if (b.kind === 'else') return null;
+  if (b.kind === 'ifdef' || b.kind === 'elifdef') return NAME.test(b.cond) ? { k: 'defined', n: b.cond } : undefined;
+  if (b.kind === 'ifndef' || b.kind === 'elifndef') return NAME.test(b.cond) ? { k: 'un', op: '!', a: { k: 'defined', n: b.cond } } : undefined;
+  return parseCondition(b.cond);
+}
+
+const MAX_NAMES = 8;
+const MAX_TRIES = 50_000;
+
+/**
+ * The smallest sets of macros (with values) that make `e` come out `want`, as compiler defines (`A`, `N=2`), in the
+ * order the condition names them: `!defined(A) && !defined(B)` false gives `[['A'], ['B']]`. Empty when it already
+ * does with nothing defined, or when no small assignment does.
+ */
+function solve(e: Expr, want: boolean, fixed: Given, max = 4): string[][] {
+  const names = [...namesIn(e)].filter((n) => !fixed.has(n));
+  if (names.length > MAX_NAMES) return [];
+  const values = new Map(names.map((n) => [n, new Set([1])]));
+  valuesFor(e, values);
+  // defined before undefined, so solutions come in the order the names appear
+  const domains = names.map((n) => [...[...values.get(n)!].filter((v) => v >= 0), undefined]);
+  // what the command defines stays as it is
+  const base: Defines = new Map([...fixed].filter((x): x is [string, number] => x[1] !== undefined));
+  let best = Infinity;
+  let found: Defines[] = [];
+  let tries = 0;
+  const walk = (k: number, mine: Defines) => {
+    if (++tries > MAX_TRIES || mine.size > best) return;
+    if (k === names.length) {
+      if (!!evaluate(e, new Map([...base, ...mine])) !== want) return;
+      if (mine.size < best) (best = mine.size), (found = []);
+      // one solution per set of names: the first value that works
+      const key = [...mine.keys()].join();
+      if (found.length < max && !found.some((f) => [...f.keys()].join() === key)) found.push(new Map(mine));
+      return;
+    }
+    for (const v of domains[k]) {
+      if (v === undefined) walk(k + 1, mine);
+      else {
+        mine.set(names[k], v);
+        walk(k + 1, mine);
+        mine.delete(names[k]);
+      }
+    }
+  };
+  walk(0, new Map());
+  return found.filter((d) => d.size).map((d) => [...d].map(([n, v]) => (v === 1 ? n : `${n}=${v}`)));
+}
+
+export interface ConfigurationGuard {
+  /** Every macro the conditions around the `#error` read: when the build sets one, it has chosen. */
+  names: string[];
+  /**
+   * Defines that each take the code past the `#error` (`['NODE_A']`, `['NODE=2']`), best first: another branch of
+   * its own chain, then of the chains around it.
+   */
+  sets: string[][];
 }
 
 /**
- * When `line` (0-based) is an `#error` that only fires because no configuration macro is defined, the sets of
- * macros that each pick another branch, in source order (`[['A'], ['B']]` for the chain above). Undefined for
- * an `#error` that is not such a guard (unconditional, or under a condition on values).
+ * When `line` (0-based) is an `#error` that fires only because of which macros are defined, what reads them and the
+ * defines that each avoid it. Any condition the preprocessor allows, as long as it is about macros:
+ * `#if defined(A) … #elif defined(B) … #else #error`, `#ifndef X  #error`, `#if !defined(A) && !defined(B)`,
+ * `#if NODE == 1 … #elif NODE == 2 … #else`, `#if !defined(N) || N < 2`, nested chains. Undefined for an `#error`
+ * no macro can avoid (unconditional, `#if 1`) and for conditions this reader does not follow (`__has_include`).
+ * `given` is what the compile command defines (`commandDefines`): it stays as it is, and when it sets a macro of
+ * the `#error`'s own chain the build has chosen, so the `#error` is meant.
  */
-export function configurationGuard(text: string, line: number): string[][] | undefined {
+export function configurationGuard(text: string, line: number, given: Given = new Map()): ConfigurationGuard | undefined {
   const lines = text.split('\n');
   if (!/^\s*#\s*error\b/.test(lines[line] ?? '')) return undefined;
-  const at = branchAt(conditionalChains(text), line);
-  if (!at) return undefined;
-  const branch = at.chain.branches[at.branch];
-  const out: string[][] = [];
-  const add = (set: string[]) => {
-    if (!out.some((s) => s.join() === set.join())) out.push(set);
+  const chains = conditionalChains(text);
+  const sets: string[][] = [];
+  const names = new Set<string>();
+  const add = (found: string[][]) => {
+    for (const set of found) if (!sets.some((s) => s.join() === set.join())) sets.push(set);
   };
-  // `#ifndef X  #error` / `#if !defined(X)  #error`
-  const missing = missingMacro(branch);
-  if (missing) add([missing]);
-  // `#if defined(A) … #elif defined(B) … #else #error` : every earlier branch is a configuration
-  if (branch.kind === 'else' || at.branch > 0) {
-    for (const b of at.chain.branches.slice(0, at.branch)) {
-      const want = wantedMacros(b);
-      if (want) add(want);
-    }
+  // innermost first: the branch holding the #error, then the branches holding that chain
+  const innermost = branchAt(chains, line)?.chain;
+  for (let at = branchAt(chains, line); at; at = at.chain.parent) {
+    const branch = at.chain.branches[at.branch];
+    const own = conditionOf(branch);
+    if (own === undefined) return undefined;
+    const earlier = at.chain.branches.slice(0, at.branch).map(conditionOf);
+    if (earlier.some((c) => c === undefined)) return undefined;
+    const read = new Set<string>();
+    for (const c of [own, ...earlier]) if (c) namesIn(c, read);
+    // the command sets a macro of the #error's own chain: it chose that configuration, the #error is meant
+    if (at.chain === innermost && [...read].some((n) => given.has(n))) return undefined;
+    for (const n of read) names.add(n);
+    // an earlier branch taken instead
+    for (const c of earlier) add(solve(c!, true, given));
+    // or this branch's own condition false
+    if (own) add(solve(own, false, given));
   }
-  return out.length ? out : undefined;
+  return sets.length ? { names: [...names], sets } : undefined;
 }
 
-/** The macros a compile command already sets or unsets (`-DX`, `-D X=1`, `-UX`). */
-export function commandMacros(args: string[]): Set<string> {
-  const out = new Set<string>();
+/** Macros a compile command sets: a value (`-DX` is 1, `-DX=2`, 1 for a value that is not a number), or `undefined` for `-UX`. */
+export type Given = Map<string, number | undefined>;
+
+/** The macros a compile command defines or undefines (`-DX`, `-D X=1`, `-UX`, MSVC `/DX`), the last one counting. */
+export function commandDefines(args: string[]): Given {
+  const out: Given = new Map();
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    const v = a === '-D' || a === '-U' ? args[++i] : /^-[DU]/.test(a) ? a.slice(2) : undefined;
-    const name = v ? /^([A-Za-z_]\w*)/.exec(v)?.[1] : undefined;
-    if (name) out.add(name);
+    const flag = /^[-/][DU]/.test(a) ? a[1] : undefined;
+    if (!flag) continue;
+    const v = a.length === 2 ? args[++i] : a.slice(2);
+    const m = v ? /^([A-Za-z_]\w*)(?:=(.*))?$/.exec(v) : undefined;
+    if (!m) continue;
+    const n = m[2] === undefined ? 1 : Number(m[2]);
+    out.set(m[1], flag === 'U' ? undefined : Number.isFinite(n) ? n : 1);
   }
   return out;
 }
@@ -172,18 +375,19 @@ function plainlyFalse(b: PreprocBranch): boolean {
 }
 
 /**
- * The text with one branch of every conditional chain kept (the first one, or the next one after an `#if 0`), and
+ * The text with one branch of every conditional chain kept (the first, or with `last` the last; never an `#if 0`), and
  * the chain's directives and the bodies of its other branches blanked: same length, same lines and columns, so
  * positions stay valid. Undefined when the file has no chain with more than one branch.
  */
-export function oneBranchText(text: string): string | undefined {
+export function oneBranchText(text: string, pick: 'first' | 'last' = 'first'): string | undefined {
   const chains = conditionalChains(text).filter((c) => c.branches.length > 1 || plainlyFalse(c.branches[0]));
   if (!chains.length) return undefined;
   const lines = text.split('\n');
   const blank = new Array<boolean>(lines.length).fill(false);
   for (const c of chains) {
-    let keep = c.branches.findIndex((b) => !plainlyFalse(b));
-    if (keep < 0) keep = -1; // every branch is `#if 0`: blank them all
+    // every branch `#if 0`: blank them all
+    const live = c.branches.map((b, i) => (plainlyFalse(b) ? -1 : i)).filter((i) => i >= 0);
+    const keep = live.length ? (pick === 'first' ? live[0] : live[live.length - 1]) : -1;
     // the directives go too: tree-sitter reads a chain as one node, so a brace opened inside it must close inside it
     const directive = (l: number) => {
       for (; l < lines.length; l++) {

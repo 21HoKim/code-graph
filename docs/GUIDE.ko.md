@@ -99,7 +99,10 @@
 
 - **실제 툴체인**
   - C/C++: 번역 단위별 `gcc`/`clang -fsyntax-only`(`compile_commands.json`, 없으면 makefile 플래그)
-    - 빌드가 설정 매크로를 정의해야 `#error`를 지나는 파일(`#if defined(A) … #elif defined(B) … #else #error … #endif`)인데 빌드의 define을 알 수 없을 때: 첫 설정 매크로를 정의하고 검사, 검사 노트에 표시; 다른 설정은 `verify.extraFlags`(`-DB`)로 검사
+    - 빌드가 설정을 정의해야 `#error`를 지나는 파일인데 빌드의 define을 알 수 없을 때: 그 `#error`를 지나는 가장 적은 define으로 검사, 검사 노트에 표시; 다른 설정은 `verify.extraFlags`(`-DB`)로 검사
+      - 매크로에 대한 모든 조건: `#ifdef`·`#ifndef`·`#elifdef`, `&&`·`||`·`!`과 함께 쓴 `defined()`, 값(`#if NODE == 2`, `N < 2`), 중첩된 조건문, 한 파일의 여러 가드, 워크스페이스 안팎 헤더의 가드
+      - 빌드 파일에 나오는 define 우선(makefile·Dockerfile의 `-DX`, CMakeLists.txt의 `target_compile_definitions`): CodeGraph가 빌드를 읽지 못하는 프로젝트(아직 구성하지 않은 CMake, 이미지 안에서 하는 빌드)
+      - 컴파일 명령(compile_commands.json, makefile)의 define은 그대로 사용: `#error`가 속한 조건의 매크로를 정하면 그 `#error`는 오류; 무조건 걸리는 것, 어떤 define으로도 피할 수 없는 것(`#if 1`, `__has_include`)도 항상 오류
   - Python: 파일별 `compile()`, pyflakes가 있으면 정의 안 된 이름까지
   - 시점: 회로도를 열 때 전체, 저장 시 영향받는 단위만
 - **컴파일러 없이 찾는 문제**: 파싱 오류, 선언만 있고 정의 없는 함수, 호출되는 `NotImplementedError` 스텁, 정의 안 된 Python 이름, 없는 상대 import·로컬 `#include`

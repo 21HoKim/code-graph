@@ -99,7 +99,10 @@
 
 - **Your real toolchain**
   - C/C++: `gcc`/`clang -fsyntax-only` per translation unit, flags from `compile_commands.json` (or the makefile)
-    - A file that stops with `#error` unless the build defines a configuration macro (`#if defined(A) … #elif defined(B) … #else #error … #endif`), when the build's defines are unknown: checked with the first such macro defined, said in the check's notes; `verify.extraFlags` (`-DB`) checks another
+    - A file that stops with `#error` unless the build defines a configuration, when the build's defines are unknown: checked with the fewest defines that get past it, said in the check's notes; `verify.extraFlags` (`-DB`) checks another
+      - Any condition on macros: `#ifdef` / `#ifndef` / `#elifdef`, `defined()` with `&&`, `||` and `!`, values (`#if NODE == 2`, `N < 2`), nested chains, several guards at once, guards in headers in or outside the workspace
+      - Defines the build files mention first (`-DX` in a makefile or Dockerfile, `target_compile_definitions` in CMakeLists.txt), for a project whose build CodeGraph cannot read (CMake not configured yet, a build inside an image)
+      - A compile command's own defines (compile_commands.json, the makefile) used as they are: when they set a macro of the `#error`'s own condition, the `#error` counts; an unconditional one, or one no define avoids (`#if 1`, `__has_include`), always does
   - Python: `compile()` per file, plus pyflakes undefined names when installed
   - When: on opening the view; on save, only the affected units
 - **Without a compiler**: parse errors, functions declared but never defined, called `NotImplementedError` stubs, undefined Python names, missing relative imports and local `#include`s
