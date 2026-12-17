@@ -22,7 +22,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 /** Build files CodeGraph reads for flags and defines. */
-export const BUILD_FILE =
+const BUILD_FILE =
   /^(CMakeLists\.txt|.*\.cmake|GNUmakefile|[Mm]akefile|.*\.mk|meson\.build|SConstruct|SConscript|BUILD(\.bazel)?|configure\.ac|.*Dockerfile.*|(docker-)?compose(\.[\w-]+)?\.ya?ml|.*\.vcxproj|premake\d*\.lua|xmake\.lua|.*\.sh)$/;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', '.codegraph']);
 
@@ -93,7 +93,7 @@ function envKey(env: NodeJS.ProcessEnv): string {
 }
 
 /** Runs a flag query (see isFlagQuery) in `cwd` and returns its output on one line; undefined when it fails. Cached. */
-export function runFlagQuery(words: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+function runFlagQuery(words: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (!isFlagQuery(words)) return undefined;
   const key = `${cwd}\0${envKey(env)}\0${words.join('\0')}`;
   const hit = queries.get(key);
@@ -110,7 +110,7 @@ export function runFlagQuery(words: string[], cwd: string, env: NodeJS.ProcessEn
 }
 
 /** The pkg-config program: $PKG_CONFIG as autoconf and CMake take it, else pkg-config. */
-export function pkgConfig(env: NodeJS.ProcessEnv = process.env): string {
+function pkgConfig(env: NodeJS.ProcessEnv = process.env): string {
   return env.PKG_CONFIG || 'pkg-config';
 }
 
@@ -238,7 +238,7 @@ export function includeDirsIn(file: BuildFile, root: string): string[] {
 }
 
 /** Keeps the compile flags of a query's output that say where headers are and which macros are set. */
-export function compileFlagsOf(words: string[]): string[] {
+function compileFlagsOf(words: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
@@ -333,7 +333,7 @@ export function isMissingHeaderMessage(message: string): boolean {
 const searchDirs = new Map<string, string[]>();
 
 /** The folders `compiler` searches for `#include <…>` by itself (`-E -v`), for one language. Cached. */
-export function compilerSearchDirs(compiler: string, lang: 'c' | 'c++'): string[] {
+function compilerSearchDirs(compiler: string, lang: 'c' | 'c++'): string[] {
   const key = `${compiler}\0${lang}`;
   const hit = searchDirs.get(key);
   if (hit) return hit;
@@ -356,7 +356,7 @@ export function compilerSearchDirs(compiler: string, lang: 'c' | 'c++'): string[
 }
 
 /** Include folders in compile arguments (-I, -isystem, -iquote, -idirafter), resolved from `cwd`. */
-export function includeDirsOf(args: string[], cwd: string): string[] {
+function includeDirsOf(args: string[], cwd: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -391,7 +391,7 @@ function pkgIncludeIndex(env: NodeJS.ProcessEnv): { name: string; dirs: string[]
   return list;
 }
 
-export interface FoundHeader {
+interface FoundHeader {
   /** Flags that make it found: a package's whole --cflags, or `-isystem <folder>`. */
   flags: string[];
   /** For notes: `pkg-config dbclient`, `folder /usr/include/dbclient`. */
@@ -404,7 +404,7 @@ export interface FoundHeader {
  * first), then a folder one level below a folder the compiler searches (`/usr/include/<lib>/<header>`).
  * Undefined when it is nowhere: then the header is missing here, not a folder of the build.
  */
-export function locateHeader(
+function locateHeader(
   header: string,
   o: { compiler: string; lang: 'c' | 'c++'; args: string[]; cwd: string; prefer?: string[]; env?: NodeJS.ProcessEnv },
 ): FoundHeader | undefined {

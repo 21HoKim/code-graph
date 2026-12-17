@@ -261,10 +261,9 @@ export function parseCompilerOutput(
   root: string,
   source: Diagnostic['source'] = 'compiler',
   relOf: (abs: string) => string | undefined = relTo(root),
-): { diags: Diagnostic[]; outside: number; elsewhere: ElsewhereDiagnostic[] } {
+): { diags: Diagnostic[]; elsewhere: ElsewhereDiagnostic[] } {
   const diags: Diagnostic[] = [];
   const elsewhere: ElsewhereDiagnostic[] = [];
-  let outside = 0;
   let chain: { abs: string; line: number; col?: number }[] = [];
   let gccOrder = false;
   let lastWasChain = false;
@@ -288,7 +287,6 @@ export function parseCompilerOutput(
     const rel = relOf(abs);
     const severity: Diagnostic['severity'] = m[4] === 'warning' ? 'warning' : 'error';
     if (!rel) {
-      outside++;
       const innermostFirst = gccOrder ? chain : [...chain].reverse();
       let via: ElsewhereDiagnostic['via'];
       for (const c of innermostFirst) {
@@ -305,7 +303,7 @@ export function parseCompilerOutput(
     chain = [];
     gccOrder = false;
   }
-  return { diags, outside, elsewhere };
+  return { diags, elsewhere };
 }
 
 /**

@@ -35,14 +35,14 @@ describe('compiler output parsing', () => {
       'src/a.cpp:20:1: warning: unused variable',
       'In file included from src/a.cpp:3:',
     ].join('\n');
-    const { diags, outside } = parseCompilerOutput(out, '/w', '/w');
+    const { diags, elsewhere } = parseCompilerOutput(out, '/w', '/w');
     assert.equal(diags.length, 3);
     assert.deepEqual(diags.map((d) => [d.file, d.line, d.severity]), [
       ['src/a.cpp', 12, 'error'],
       ['src/b.c', 3, 'error'],
       ['src/a.cpp', 20, 'warning'],
     ]);
-    assert.equal(outside, 1);
+    assert.equal(elsewhere.length, 1);
     assert.deepEqual(parseLinkerErrors("main.cpp:(.text+0x1c): undefined reference to `telemetry::flush()'\nld: error: undefined symbol: foo"), [
       'telemetry::flush()',
       'foo',
