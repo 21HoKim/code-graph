@@ -71,6 +71,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 ## Pull requests
 
+- From outside: a branch of your fork, the pull request into `main`; `npm run typecheck && npm test` before you push
 - `main`: changes only through pull requests, merged only with the three required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
 - Required checks
   - `test` (`ci.yml`): type check, `npm test` — unit tests, the examples, golden snapshots, Docker Compose — and packaging
@@ -124,4 +125,7 @@ node test/ui/visual.mjs compare out/visual/before out/visual/after out/visual/re
 - Uncertain links: marked `guess` rather than invented; no link the analyzer cannot justify
 - Instrumenter changes: stable line numbers (probes on the line of the `{`) plus a test in `test/trace.test.ts`
 - UI strings: through `src/webview/i18n.ts` (English + Korean)
+- Every language: a feature or fix for one of C, C++ and Python is made for the others it applies to, or the pull request says why not (C++ namespaces, for example, exist only in C++)
+- Generic names only: examples, tests, comments and messages use made-up names (`Server`, `Customer`, `f`), never code from private projects
+- Korean text (UI strings, `*.ko.md`): the formal style (합니다체) throughout, short labels as nouns, the terms already used in `i18n.ts` and the Korean guide
 - Docs other than READMEs: bullet points ending in noun phrases, as in the changelog
