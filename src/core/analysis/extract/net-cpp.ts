@@ -5,7 +5,7 @@
  * clients, libssh, cpp-httplib, cpprestsdk, POCO, Qt) and files (`fopen`, `open`, `std::ifstream` / `std::ofstream`,
  * the reads and writes through them, `std::filesystem::copy` and `rename`) —
  * with the socket or file each call acts on and its address or path as far as the function tells it: a literal, a
- * `#define` or constant, `getenv`, `argv`, a parameter (followed through its callers by core/outside.ts, which makes
+ * `#define` or constant, `getenv`, `argv`, a parameter (followed through its callers by core/analysis/outside.ts, which makes
  * endpoints and wires of all this).
  *
  * A separate pass over the syntax tree the extractor already parsed: it only looks at calls by these names, so the

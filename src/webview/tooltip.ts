@@ -7,7 +7,7 @@ import { t } from './i18n';
 import { signature } from './layout';
 import { esc } from './render';
 import { threadColor } from './traceview';
-import type { Peek } from '../core/peek';
+import type { Peek } from '../core/source/peek';
 import { api, KIND_ICON } from './common';
 import type { App } from './main';
 

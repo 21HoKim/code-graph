@@ -3,9 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import type { CodeGraph, Entity, Relation } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import type { CodeGraph, Entity, Relation } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');

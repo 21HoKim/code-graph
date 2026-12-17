@@ -3,10 +3,10 @@
  * State → project() → ELK (worker) → SVG blocks/wires + canvas flow.
  */
 import './style.css';
-import { attachDiagnostics, computeHealth, type Health } from '../core/health';
-import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact } from '../core/impact';
-import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/model';
-import { isUnder } from '../core/partial';
+import { attachDiagnostics, computeHealth, type Health } from '../core/verify/health';
+import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact } from '../core/analysis/impact';
+import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
+import { isUnder } from '../core/analysis/partial';
 import type { DiagSet, HostMessage, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { setLang, t } from './i18n';
@@ -42,10 +42,10 @@ import { LiveLanes } from './livelanes';
 import { ProcBar } from './procbar';
 import { ReplayCards } from './replaycards';
 import { RuntimeMap, TraceModel, augmentGraph, threadColor } from './traceview';
-import type { LiveUpdate } from '../core/live';
-import type { Peek } from '../core/peek';
-import type { RunTrace } from '../core/trace';
-import type { HeatMetric, HeatModel } from '../core/heat';
+import type { LiveUpdate } from '../core/runtime/live';
+import type { Peek } from '../core/source/peek';
+import type { RunTrace } from '../core/runtime/trace';
+import type { HeatMetric, HeatModel } from '../core/runtime/heat';
 import { MemberIndex } from './members';
 import { TypeIndex } from './usage';
 import { Viewport } from './viewport';

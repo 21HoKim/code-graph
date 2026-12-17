@@ -33,7 +33,7 @@ connects to and serves on (with the bytes sent and received) and the files it
 opens — per function, in the "io" record at the end (see `_Io`).
 CODE_GRAPH_IO=0 turns that off.
 
-Output: JSON lines (schema code-graph-trace/1), see src/core/trace.ts.
+Output: JSON lines (schema code-graph-trace/1), see src/core/runtime/trace.ts.
 """
 import _thread
 import atexit
@@ -791,7 +791,7 @@ class Tracer:
         self.tcpu = {}
         self.tover = {}  # per thread: time its callbacks took (summed when its outermost calls end)
         # per thread: the scheduler's account at its start (native id, time on a CPU, time waiting for one) and over
-        # its life: how much a busy machine stretched its calls (src/core/trace.ts readProfile)
+        # its life: how much a busy machine stretched its calls (src/core/runtime/trace.ts readProfile)
         self.sched0 = {}
         self.sched = {}
         self.cal_tables = ({}, {}, {}, {})  # the calibration's prof, calls, edges, pedges (see enter)
@@ -1521,7 +1521,7 @@ def _sched(native_id):
 
 
 STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGHUP")
-"""Signals that ask a program to end (src/core/ending.ts; the C/C++ runtime handles the same ones)."""
+"""Signals that ask a program to end (src/core/runtime/ending.ts; the C/C++ runtime handles the same ones)."""
 
 
 def _stop_signal_names():

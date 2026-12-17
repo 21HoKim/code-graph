@@ -28,7 +28,7 @@ import type {
   RelationKind,
 } from './model';
 import { COMMON_METHOD_NAMES, lookup, table } from './extract/common';
-import type { ComposeEnv } from './composeenv';
+import type { ComposeEnv } from '../docker/composeenv';
 import { findOutside } from './outside';
 import { MAX_QUESTIONS, type Answers, type Question } from './langserver';
 
@@ -39,14 +39,14 @@ export interface LinkOptions {
   /** Max call sites stored per relation. */
   maxSites?: number;
   /**
-   * Only part of the workspace analyzed (core/partial.ts): how each file outside it was read (a `skipped` file's facts
+   * Only part of the workspace analyzed (core/analysis/partial.ts): how each file outside it was read (a `skipped` file's facts
    * are its path alone). Checks that need every file, such as "declared but never defined in the workspace", are
    * left out, and so are the problems of files outside the part.
    */
   partial?: { files: ReadonlyMap<string, FileReading>; info: PartialInfo };
-  /** The environment the workspace's compose services set (core/composeenv.ts): what `getenv("X")` is under Compose. */
+  /** The environment the workspace's compose services set (core/docker/composeenv.ts): what `getenv("X")` is under Compose. */
   composeEnv?: ComposeEnv;
-  /** A language server's answers to the questions of an earlier link (core/langserver.ts): they go before guesses. */
+  /** A language server's answers to the questions of an earlier link (core/analysis/langserver.ts): they go before guesses. */
   answers?: Answers;
 }
 
@@ -840,7 +840,7 @@ class Linker {
     return unknown.length ? { verdict: 'guess', unknown } : { verdict: 'declaration' };
   }
 
-  /** What the linker guessed, for a language server to answer (`CodeGraph.questions`, core/langserver.ts). */
+  /** What the linker guessed, for a language server to answer (`CodeGraph.questions`, core/analysis/langserver.ts). */
   private questions: Question[] = [];
 
   private ask(q: Question): void {

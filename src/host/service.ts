@@ -4,17 +4,17 @@
  */
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, statAll, type FileRef } from '../core/analyze';
-import { readChanges } from '../core/changes';
-import type { ChangeSet } from '../core/impact';
-import type { CodeGraph, Diagnostic } from '../core/model';
-import { addPath, isUnder } from '../core/partial';
-import { ParsePool, defaultWorkerCount } from '../core/pool';
-import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/buildinfo';
-import { detectToolchain, loadCompileCommands, verifyWorkspace, type Toolchain } from '../core/verify';
-import type { RunTrace } from '../core/trace';
+import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, statAll, type FileRef } from '../core/analysis/analyze';
+import { readChanges } from '../core/analysis/changes';
+import type { ChangeSet } from '../core/analysis/impact';
+import type { CodeGraph, Diagnostic } from '../core/analysis/model';
+import { addPath, isUnder } from '../core/analysis/partial';
+import { ParsePool, defaultWorkerCount } from '../core/analysis/pool';
+import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/verify/buildinfo';
+import { detectToolchain, loadCompileCommands, verifyWorkspace, type Toolchain } from '../core/verify/verify';
+import type { RunTrace } from '../core/runtime/trace';
 import type { VerifyInfo } from '../shared/protocol';
-import { AnswerBook } from '../core/langserver';
+import { AnswerBook } from '../core/analysis/langserver';
 import { LanguageServers, type RefineHost } from './langserver';
 
 const SOURCE_GLOB = '**/*.{c,h,cc,cpp,cxx,c++,hpp,hh,hxx,h++,ipp,inl,py,pyi}';
@@ -35,7 +35,7 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
   /** Every source file found in the workspace, and those analyzed (all of them unless it has more than the limit). */
   private listed: FileRef[] = [];
   private entries: FileRef[] = [];
-  /** Folders and files analyzed in a workspace over the limit, the one added last at the end (core/partial.ts). */
+  /** Folders and files analyzed in a workspace over the limit, the one added last at the end (core/analysis/partial.ts). */
   private paths: string[];
   /** A file to show at the next analysis: in a workspace over the limit, analyzed with its folder if not yet. */
   private wanted?: string;

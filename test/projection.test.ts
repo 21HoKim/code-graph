@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import type { CodeGraph, RelationKind } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import type { CodeGraph, RelationKind } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
 import {
   ALL_KINDS,
   ancestorsOf,

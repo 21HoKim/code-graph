@@ -4,8 +4,8 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { readComposeEnv } from './composeenv';
-import { composeFilesOf, loadProjectConfig } from './config';
+import { readComposeEnv } from '../docker/composeenv';
+import { composeFilesOf, loadProjectConfig } from '../config';
 import { languageOf } from './extract';
 import { AnswerBook } from './langserver';
 import { fileDependencies, link, type LinkOptions } from './link';
@@ -125,7 +125,7 @@ export class AnalysisSession {
   /** Set while only part of the workspace is analyzed: the files known by their path, and how each was read. */
   private partial?: { pathOnly: FileFacts[]; files: Map<string, FileReading>; info: PartialInfo };
   includePaths: string[];
-  /** What a language server said about the guesses of earlier links (core/langserver.ts); empty in the CLI. */
+  /** What a language server said about the guesses of earlier links (core/analysis/langserver.ts); empty in the CLI. */
   readonly answers = new AnswerBook();
 
   constructor(
@@ -145,7 +145,7 @@ export class AnalysisSession {
   }
 
   /**
-   * Analyze part of the workspace (see core/partial.ts): the files of `all` under `paths` (the most recent last), as
+   * Analyze part of the workspace (see core/analysis/partial.ts): the files of `all` under `paths` (the most recent last), as
    * many paths as fit under `limit` files, and the files those include or import, up to `limit` more. The other
    * files are in the graph by their path only. `all` needs no modification times: only the files parsed are stat'ed.
    */

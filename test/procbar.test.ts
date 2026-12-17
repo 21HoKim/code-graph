@@ -4,7 +4,7 @@ import { liveWindow } from '../src/webview/livelanes';
 import { nextSelection, sparkPath } from '../src/webview/procbar';
 import { ReplayCards, countUpTo } from '../src/webview/replaycards';
 import { TraceModel } from '../src/webview/traceview';
-import type { RunTrace } from '../src/core/trace';
+import type { RunTrace } from '../src/core/runtime/trace';
 
 describe('container cards', () => {
   const sel = (...xs: string[]) => new Set(xs);

@@ -5,7 +5,7 @@
  * (ZeroMQ, MQTT, AMQP), database clients, other protocols (SMTP, FTP, SSH) and files (`open`, `pathlib.Path`, the
  * reads and writes through a file, `json.dump(obj, f)` and the like, `shutil.copy`) — with the object each call acts on and its address
  * or path as far as the code tells it: a literal, a module constant, `os.environ`, `sys.argv`, an argparse option,
- * a parameter (followed through its callers by core/outside.ts, which makes endpoints and wires of all this).
+ * a parameter (followed through its callers by core/analysis/outside.ts, which makes endpoints and wires of all this).
  *
  * A separate pass over the syntax tree the extractor already parsed; names go through the module's imports, so
  * `import socket as so` or `from requests import get` are recognised. A library is added as a row of `FN_API`

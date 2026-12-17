@@ -36,7 +36,7 @@ const common = { bundle: true, sourcemap: !prod, minify: prod, logLevel: 'warnin
 const node = { platform: 'node', format: 'cjs', alias: { 'web-tree-sitter': './node_modules/web-tree-sitter/web-tree-sitter.cjs' } };
 const builds = [
   { ...common, ...node, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.js', external: ['vscode'] },
-  { ...common, ...node, entryPoints: ['src/core/parseWorker.ts'], outfile: 'dist/parseWorker.js' },
+  { ...common, ...node, entryPoints: ['src/core/analysis/parseWorker.ts'], outfile: 'dist/parseWorker.js' },
   { ...common, ...node, entryPoints: ['src/cli.ts'], outfile: 'dist/cli.js' },
   { ...common, entryPoints: { main: 'src/webview/main.ts' }, outdir: 'dist/webview', platform: 'browser', format: 'iife' },
 ];

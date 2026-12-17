@@ -3,8 +3,8 @@
  * so far, the threads alive, its calls per second around that moment, running or how it ended — with a marker on its
  * activity line. Before the replay starts (time 0, not playing) the cards show the whole run.
  */
-import { endingOf } from '../core/ending';
-import type { RunTrace } from '../core/trace';
+import { endingOf } from '../core/runtime/ending';
+import type { RunTrace } from '../core/runtime/trace';
 import type { ProcCard } from './procbar';
 import type { TraceModel } from './traceview';
 import { threadColor } from './traceview';

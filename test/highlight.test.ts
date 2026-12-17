@@ -4,8 +4,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import darkPlus from 'shiki/dist/themes/dark-plus.mjs';
-import { forgetThemes, highlightLines, langOf, setHighlightWasm, type EditorTheme } from '../src/core/highlight';
-import { customRules, readThemeFile } from '../src/core/themefile';
+import { forgetThemes, highlightLines, langOf, setHighlightWasm, type EditorTheme } from '../src/core/source/highlight';
+import { customRules, readThemeFile } from '../src/core/source/themefile';
 
 setHighlightWasm(path.resolve(__dirname, '..', 'dist', 'wasm', 'onig.wasm'));
 

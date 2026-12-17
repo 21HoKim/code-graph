@@ -25,10 +25,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Node } from 'web-tree-sitter';
-import type { Parsers } from './extract';
-import { named, ownReturnNodes } from './extract/common';
-import { CPP_RETURNS, findFnDeclarator } from './extract/cpp';
-import type { CodeGraph, Entity } from './model';
+import type { Parsers } from '../analysis/extract';
+import { named, ownReturnNodes } from '../analysis/extract/common';
+import { CPP_RETURNS, findFnDeclarator } from '../analysis/extract/cpp';
+import type { CodeGraph, Entity } from '../analysis/model';
 import type { TraceFn } from './trace';
 
 export interface InstrumentInput {

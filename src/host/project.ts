@@ -6,9 +6,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { CONFIG_FILE, composeFilesOf, loadProjectConfig, starterConfig, type ProjectConfig } from '../core/config';
-import { composeConfig, findComposeFiles, planServices } from '../core/compose';
-import { findEntries } from '../core/runner';
-import { targetsFor } from '../core/buildinfo';
+import { composeConfig, findComposeFiles, planServices } from '../core/docker/compose';
+import { findEntries } from '../core/runtime/runner';
+import { targetsFor } from '../core/verify/buildinfo';
 import type { AnalysisService } from './service';
 
 export interface Options {

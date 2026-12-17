@@ -12,9 +12,9 @@ import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
 import { ReplayCards } from './replaycards';
 import { TraceModel, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
-import type { LiveUpdate } from '../core/live';
-import type { RunTrace } from '../core/trace';
-import { buildHeat } from '../core/heat';
+import type { LiveUpdate } from '../core/runtime/live';
+import type { RunTrace } from '../core/runtime/trace';
+import { buildHeat } from '../core/runtime/heat';
 import { api, readPalette, h } from './common';
 import type { App } from './main';
 

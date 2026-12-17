@@ -5,9 +5,9 @@
  */
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { fallbackTheme } from '../core/fallbacktheme';
-import type { EditorTheme } from '../core/highlight';
-import { customRules, readThemeFile } from '../core/themefile';
+import { fallbackTheme } from '../core/source/fallbacktheme';
+import type { EditorTheme } from '../core/source/highlight';
+import { customRules, readThemeFile } from '../core/source/themefile';
 import { lookup, table } from '../shared/table';
 
 interface ThemeContribution {

@@ -1,9 +1,9 @@
 /** Messages between the extension host and the webview. */
-import type { ChangeSet } from '../core/impact';
-import type { CodeGraph, Diagnostic, VerifyInfo } from '../core/model';
-import type { LiveUpdate } from '../core/live';
-import type { Peek } from '../core/peek';
-import type { RunTrace } from '../core/trace';
+import type { ChangeSet } from '../core/analysis/impact';
+import type { CodeGraph, Diagnostic, VerifyInfo } from '../core/analysis/model';
+import type { LiveUpdate } from '../core/runtime/live';
+import type { Peek } from '../core/source/peek';
+import type { RunTrace } from '../core/runtime/trace';
 
 export type { VerifyInfo };
 

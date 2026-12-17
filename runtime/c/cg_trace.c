@@ -110,7 +110,7 @@ typedef struct cgt_ts {
   int cpu_ok;
   uint64_t cpu_last, cpu_sum, tov, tov_last;
   /* the scheduler's account of the thread (Linux schedstat): time on a CPU and time waiting for one, at its start
-     and over its life; how much a busy machine stretched its calls (src/core/trace.ts readProfile) */
+     and over its life; how much a busy machine stretched its calls (src/core/runtime/trace.ts readProfile) */
   int tid;
   uint64_t run0, wait0, run, wait;
   char name[64];
@@ -489,7 +489,7 @@ static void cgt_init(void) {
           (unsigned long long)wall.tv_sec * 1000000000ull + (unsigned long long)wall.tv_nsec, exe);
   pthread_key_create(&g_key, cgt_thread_exit);
   atexit(cgt_finish);
-  /* faults are crashes; SIGTERM, SIGINT, SIGHUP and CODE_GRAPH_STOP_SIGNAL are stops (src/core/ending.ts, the same
+  /* faults are crashes; SIGTERM, SIGINT, SIGHUP and CODE_GRAPH_STOP_SIGNAL are stops (src/core/runtime/ending.ts, the same
      list as the Python tracer) */
   g_stop_sig = cgt_signum(getenv("CODE_GRAPH_STOP_SIGNAL"));
   int sigs[] = {SIGSEGV, SIGFPE, SIGILL, SIGABRT, SIGTERM, SIGINT, SIGHUP,
@@ -1232,7 +1232,7 @@ static int cgt_signum(const char *s) {
   return 0;
 }
 
-/* A request to end (src/core/ending.ts STOP_SIGNALS, and the service's own stop signal), not a fault. */
+/* A request to end (src/core/runtime/ending.ts STOP_SIGNALS, and the service's own stop signal), not a fault. */
 static int cgt_is_stop(int sig) { return sig == SIGTERM || sig == SIGINT || sig == SIGHUP || (g_stop_sig > 0 && sig == g_stop_sig); }
 
 static const char *cgt_sigtext(int sig) {

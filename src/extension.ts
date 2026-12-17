@@ -4,7 +4,7 @@
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { CircuitPanel, VIEW_TYPE, verifyMode, viewSettings } from './host/panel';
-import { COMPOSE_FILES } from './core/compose';
+import { COMPOSE_FILES } from './core/docker/compose';
 import { CONFIG_FILE } from './core/config';
 import { createConfigCommand, options } from './host/project';
 import { clearTraceCommand, finishRun, loadTraceCommand, runComposeCommand, runTraceCommand, splitTraceCommand, stopRun } from './host/run';
@@ -33,7 +33,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const p = CircuitPanel.show(ctx, svc);
       if (rel) await p.showFile(rel);
     }),
-    // a workspace with more source files than codeGraph.maxFiles is analyzed a folder at a time (core/partial.ts)
+    // a workspace with more source files than codeGraph.maxFiles is analyzed a folder at a time (core/analysis/partial.ts)
     vscode.commands.registerCommand('codeGraph.analyzeFolder', async (uri?: vscode.Uri) => {
       // the explorer gives the folder; from the command palette, the folder of the file being edited
       const editing = vscode.window.activeTextEditor?.document.uri;
@@ -140,7 +140,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // the source preview's syntax colours follow the editor's theme
   ctx.subscriptions.push(
     onThemeChange(() => {
-      void import('./core/highlight').then((h) => h.forgetThemes());
+      void import('./core/source/highlight').then((h) => h.forgetThemes());
       for (const p of [CircuitPanel.current, ...CircuitPanel.scoped.values()]) p?.post({ type: 'peekReset' });
     }),
   );

@@ -8,11 +8,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { normalize, readChanges } from '../src/core/changes';
-import { computeImpact, impactChain, whatIfRemoved, type ChangeSet, type Impact } from '../src/core/impact';
-import type { CodeGraph } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { normalize, readChanges } from '../src/core/analysis/changes';
+import { computeImpact, impactChain, whatIfRemoved, type ChangeSet, type Impact } from '../src/core/analysis/impact';
+import type { CodeGraph } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
 
 const WASM = path.join(__dirname, '..', 'dist', 'wasm');
 

@@ -6,7 +6,7 @@
  *
  *   in the program   cg_trace.c includes this file. The program defines the socket and file functions below
  *                    (weak, so a definition of the program's own wins) and exports them (cgt.dynlist, see
- *                    src/core/shims.ts), so its own calls and those of the libraries it loads (libcurl, libpq,
+ *                    src/core/runtime/shims.ts), so its own calls and those of the libraries it loads (libcurl, libpq,
  *                    gRPC …) come here first. The function a call belongs to is the one on top of the calling
  *                    thread's shadow stack.
  *   libcg_io.so      built alone (-DCGT_IO_STANDALONE -shared -fPIC) and preloaded into Python processes, whose
@@ -16,7 +16,7 @@
  *
  * Every call goes on to the C library unchanged: same arguments, same result, same errno. What it did is counted,
  * not logged: per (function, thread, operation, endpoint) the calls, the bytes, the first and last time and the
- * failures, written once at the end as the trace's "io" record (see src/core/trace.ts):
+ * failures, written once at the end as the trace's "io" record (see src/core/runtime/trace.ts):
  *
  *   {"k":"io","eps":[[kind,role,addr,host,local,peer,mode]…],"rows":[[fid,th,op,ep,n,bytes,first,last,errors]…],
  *    "ips":[…],"lost":n}

@@ -1,5 +1,5 @@
 /** Helpers shared by the view's modules: the VS Code webview API, small DOM and text helpers, the theme's wire colours. */
-import type { Endpoint, RelationKind } from '../core/model';
+import type { Endpoint, RelationKind } from '../core/analysis/model';
 import type { WebviewMessage } from '../shared/protocol';
 import type { FlowPalette } from './flow';
 import { t } from './i18n';

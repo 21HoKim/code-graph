@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import {
   composeOverride,
   conflictsWith,
@@ -16,17 +16,17 @@ import {
   type ComposeProject,
   type ComposeRunInput,
   type SourceFile,
-} from '../src/core/compose';
-import { loadParsers } from '../src/core/extract';
-import type { LiveUpdate } from '../src/core/live';
-import { instrumentSources } from '../src/core/instrument';
-import { mirrorWorkspace } from '../src/core/mirror';
-import type { CodeGraph } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
-import { overlayIo, runEndpoints, runLinks } from '../src/core/runio';
-import { writeCodegraphDir } from '../src/core/shims';
-import { mergeTraces, parseTrace, type IoRow, type RunTrace } from '../src/core/trace';
-import { detectToolchain } from '../src/core/verify';
+} from '../src/core/docker/compose';
+import { loadParsers } from '../src/core/analysis/extract';
+import type { LiveUpdate } from '../src/core/runtime/live';
+import { instrumentSources } from '../src/core/runtime/instrument';
+import { mirrorWorkspace } from '../src/core/runtime/mirror';
+import type { CodeGraph } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
+import { overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
+import { writeCodegraphDir } from '../src/core/runtime/shims';
+import { mergeTraces, parseTrace, type IoRow, type RunTrace } from '../src/core/runtime/trace';
+import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');

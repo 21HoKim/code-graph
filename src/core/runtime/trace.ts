@@ -37,7 +37,7 @@
  * Lines may arrive out of time order (per-thread buffers); the parser sorts.
  */
 import { endingOf, isStopSignal, signalName, type ExitInfo } from './ending';
-import type { CodeGraph, Diagnostic, Entity } from './model';
+import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 
 export type ValKind = 'i' | 'd' | 'b' | 's' | 'n' | 'c' | 'o';
 /** [kind, repr, identity?, size?] */
@@ -183,7 +183,7 @@ export interface RunTrace {
   command: string;
   started: string;
   durationNs: number;
-  /** How it ended (see core/ending.ts: `endingOf` tells a crash, a failure and a stop apart). `stopped`: ended by
+  /** How it ended (see core/runtime/ending.ts: `endingOf` tells a crash, a failure and a stop apart). `stopped`: ended by
    *  the user (Stop) — like `timedOut`, not a failure. */
   exit: ExitInfo;
   /** The detailed event cap was reached; counts in `calls` are still complete. */

@@ -1,6 +1,6 @@
 /**
- * Outside: what a program talks to beyond itself, from its code (core/outside.ts and the scanners in
- * core/extract/net-*.ts). The feature examples are checked in examples.test.ts; these are the other APIs and cases.
+ * Outside: what a program talks to beyond itself, from its code (core/analysis/outside.ts and the scanners in
+ * core/analysis/extract/net-*.ts). The feature examples are checked in examples.test.ts; these are the other APIs and cases.
  */
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
@@ -8,10 +8,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import ELK from 'elkjs/lib/elk.bundled.js';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { parseYaml, serviceEnv } from '../src/core/composeenv';
-import type { CodeGraph } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { parseYaml, serviceEnv } from '../src/core/docker/composeenv';
+import type { CodeGraph } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
 import { runLayout } from '../src/webview/layout';
 import { ALL_KINDS, buildTree, OUTSIDE, project } from '../src/webview/projection';
 

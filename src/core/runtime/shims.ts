@@ -19,7 +19,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { CodeGraph } from './model';
+import type { CodeGraph } from '../analysis/model';
 
 export const MOUNT = '/codegraph';
 

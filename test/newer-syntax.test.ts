@@ -1,13 +1,13 @@
 /**
- * Syntax newer than the tree-sitter grammars (core/extract/newer-syntax.ts): read as the language reads it, no
+ * Syntax newer than the tree-sitter grammars (core/analysis/extract/newer-syntax.ts): read as the language reads it, no
  * syntax error shown for it, the functions and calls around it found at their own lines, and a real error beside it
  * still reported. Each case passes as well once a grammar reads the syntax itself.
  */
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
-import { extractFile, loadParsers, type Parsers } from '../src/core/extract';
-import type { FileFacts } from '../src/core/model';
+import { extractFile, loadParsers, type Parsers } from '../src/core/analysis/extract';
+import type { FileFacts } from '../src/core/analysis/model';
 
 const WASM = path.join(path.resolve(__dirname, '..'), 'dist', 'wasm');
 let parsers: Parsers;

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { attachDiagnostics, computeHealth, impactPath } from '../src/core/health';
-import type { CodeGraph, Diagnostic } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
-import { detectToolchain, parseCompilerOutput, parseLinkerErrors, splitCommand, syntaxOnly, verifyWorkspace } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { attachDiagnostics, computeHealth, impactPath } from '../src/core/verify/health';
+import type { CodeGraph, Diagnostic } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
+import { detectToolchain, parseCompilerOutput, parseLinkerErrors, splitCommand, syntaxOnly, verifyWorkspace } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const tc = detectToolchain();

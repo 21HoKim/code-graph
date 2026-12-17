@@ -3,13 +3,13 @@
  *
  * Methods of the view's `App` (main.ts), installed on its prototype: `this` is the App.
  */
-import { endingOf } from '../core/ending';
+import { endingOf } from '../core/runtime/ending';
 import { endingFlag } from './endflag';
 import { t } from './i18n';
 import { esc, pctText } from './render';
 import { fmtNs, threadColor } from './traceview';
-import type { RunTrace } from '../core/trace';
-import { HEAT_LEVELS, calleesOf, callersOf, heatValue, hotPaths, ranking, waitOf, type FnHeat, type HeatMetric } from '../core/heat';
+import type { RunTrace } from '../core/runtime/trace';
+import { HEAT_LEVELS, calleesOf, callersOf, heatValue, hotPaths, ranking, waitOf, type FnHeat, type HeatMetric } from '../core/runtime/heat';
 import { api } from './common';
 import type { App } from './main';
 

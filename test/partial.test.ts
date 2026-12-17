@@ -4,10 +4,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import type { CodeGraph } from '../src/core/model';
-import { addPath, dependenciesOf, isUnder, normalizePath, planPartial } from '../src/core/partial';
-import { ParsePool } from '../src/core/pool';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import type { CodeGraph } from '../src/core/analysis/model';
+import { addPath, dependenciesOf, isUnder, normalizePath, planPartial } from '../src/core/analysis/partial';
+import { ParsePool } from '../src/core/analysis/pool';
 import { ALL_KINDS, buildTree, nodeOfPath, pathOfNode, pickLevel, project, type ViewKind, type ViewTree } from '../src/webview/projection';
 
 const ROOT = path.resolve(__dirname, '..');

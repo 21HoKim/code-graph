@@ -1,11 +1,11 @@
 /** The "circuit" webview panel. */
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
-import { peekLines, type Peek } from '../core/peek';
-import { returnStatements, statementAt } from '../core/snippets';
-import { processTrace } from '../core/trace';
-import { liveForProc, type LiveUpdate } from '../core/live';
-import { normalizePath } from '../core/partial';
+import { peekLines, type Peek } from '../core/source/peek';
+import { returnStatements, statementAt } from '../core/source/snippets';
+import { processTrace } from '../core/runtime/trace';
+import { liveForProc, type LiveUpdate } from '../core/runtime/live';
+import { normalizePath } from '../core/analysis/partial';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
 import { currentTheme } from './theme';
@@ -53,7 +53,7 @@ function tidy(lines: string[], width = 140): string[] {
 async function colour(peek: Peek, file: string, log: (line: string) => void): Promise<void> {
   try {
     // loaded with the first view, not with the extension: the grammars are big
-    const { highlightLines, langOf } = await import('../core/highlight');
+    const { highlightLines, langOf } = await import('../core/source/highlight');
     const lang = langOf(file);
     if (!lang) return;
     const html = await highlightLines(peek.lines, lang, currentTheme(log));
@@ -67,7 +67,7 @@ async function colour(peek: Peek, file: string, log: (line: string) => void): Pr
 /** Load the grammars and find the theme while the view opens, so the first preview is not the slow one. */
 async function warmPreview(log: (line: string) => void): Promise<void> {
   try {
-    const { warmHighlighter } = await import('../core/highlight');
+    const { warmHighlighter } = await import('../core/source/highlight');
     currentTheme(log);
     await warmHighlighter();
   } catch (e) {
@@ -508,7 +508,7 @@ export class CircuitPanel implements vscode.Disposable {
         const text = abs ? await sourceText(abs) : undefined;
         const peek = text === undefined ? null : peekLines(text, m.line, { endLine: m.endLine, count: m.count, lead: m.count === 1 ? 0 : 4 });
         // grammars still loading (first hover right after opening): the plain lines now, the colours after
-        const h = peek ? await import('../core/highlight') : undefined;
+        const h = peek ? await import('../core/source/highlight') : undefined;
         if (peek && h?.langOf(m.file) && !h.highlighterReady()) this.post({ type: 'peek', req: m.req, peek: { ...peek }, final: false });
         if (peek) await colour(peek, m.file, this.note);
         this.post({ type: 'peek', req: m.req, peek, final: true });

@@ -5,15 +5,15 @@
  *
  * Methods of the view's `App` (main.ts), installed on its prototype: `this` is the App.
  */
-import { impactPath } from '../core/health';
-import { impactChain, impactCounts, type ChangeSet, type ImpactLevel } from '../core/impact';
-import type { Diagnostic, Endpoint, Entity, Relation } from '../core/model';
+import { impactPath } from '../core/verify/health';
+import { impactChain, impactCounts, type ChangeSet, type ImpactLevel } from '../core/analysis/impact';
+import type { Diagnostic, Endpoint, Entity, Relation } from '../core/analysis/model';
 import type { CodeAsk, CodeSnip } from '../shared/protocol';
 import { t } from './i18n';
 import { signature } from './layout';
 import { CONF_RANK, pathOfNode, type PEdge, type PNode, type TNode, type ViewKind } from './projection';
 import { esc } from './render';
-import { fmtBytes, opsText } from '../core/runio';
+import { fmtBytes, opsText } from '../core/runtime/runio';
 import { MemberIndex } from './members';
 import { TypeIndex, typeUsages } from './usage';
 import { api, KIND_ICON, epRoleText } from './common';

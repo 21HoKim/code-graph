@@ -6,12 +6,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { loadParsers } from '../src/core/extract';
-import { ParsePool } from '../src/core/pool';
-import { findEntries, runAndTrace } from '../src/core/runner';
-import type { RunTrace } from '../src/core/trace';
-import { detectToolchain } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { loadParsers } from '../src/core/analysis/extract';
+import { ParsePool } from '../src/core/analysis/pool';
+import { findEntries, runAndTrace } from '../src/core/runtime/runner';
+import type { RunTrace } from '../src/core/runtime/trace';
+import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -60,7 +60,7 @@ async function run(dir: string): Promise<{ tr: RunTrace }> {
  * show with the tracer's cost left in every call (C/C++: about 5%, Python: about 2%).
  */
 async function checkHeat(lang: string, names: { read: string; writer: string }, coolUnder: number): Promise<void> {
-  const { buildHeat, hotPaths, ranking } = await import('../src/core/heat');
+  const { buildHeat, hotPaths, ranking } = await import('../src/core/runtime/heat');
   const name = (tr: RunTrace, fn: number) => (tr.fns[fn]?.name ?? '').split(/::|\./).pop();
   const tr = (await run(ex(lang, 'heat'))).tr;
   const h = buildHeat(tr)!;
