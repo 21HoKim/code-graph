@@ -48,7 +48,7 @@ export const IO_FUNCTIONS: readonly string[] = [
  * loaded — on macOS by telling the linker so (`-U`), which refuses undefined symbols in a library by default.
  */
 export const PROBE_FUNCTIONS = [
-  ...['cgt_enter', 'cgt_leave', 'cgt_values', 'cgt_rets', 'cgt_note_exception'],
+  ...['cgt_enter', 'cgt_leave', 'cgt_values', 'cgt_rets', 'cgt_note_exception', 'cgt_cal_set'],
   ...['cgt_arg_i', 'cgt_arg_u', 'cgt_arg_d', 'cgt_arg_b', 'cgt_arg_s', 'cgt_arg_p', 'cgt_arg_c', 'cgt_arg_o'],
   ...['cgt_ret_i', 'cgt_ret_u', 'cgt_ret_d', 'cgt_ret_b', 'cgt_ret_s', 'cgt_ret_p', 'cgt_ret_c', 'cgt_ret_o'],
 ];
