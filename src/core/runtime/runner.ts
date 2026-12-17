@@ -16,6 +16,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type BuildTarget, type LibraryGuess } from '../verify/buildinfo';
 import { LiveTail, type LiveUpdate } from './live';
+import { heldNote, runningTimer, type PauseSession } from './pauses';
 import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from './instrument';
 import { mirrorWorkspace } from './mirror';
@@ -76,6 +77,8 @@ export interface RunInput {
   finish?: AbortSignal;
   /** Follow the program while it runs (the runtimes write what runs right now every 200 ms). */
   live?: (u: LiveUpdate) => void;
+  /** Hooks that stop the program (core/runtime/pauses.ts); the time limit waits while it is stopped. */
+  pauses?: PauseSession;
   onStage?: (stage: 'build' | 'run' | 'trace', message?: string, done?: number, total?: number) => void;
   log?: (line: string) => void;
 }
@@ -159,6 +162,12 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     env.CODE_GRAPH_MAX_EVENTS = String(o.maxEvents);
     env.CODE_GRAPH_VALUES = o.values ? '1' : '0';
   }
+  if (o.pauses) {
+    const control = path.join(o.workDir, 'control');
+    o.pauses.setFunctions(fns);
+    o.pauses.begin(control);
+    env.CODE_GRAPH_CONTROL = control;
+  }
 
   const command = [o.entry.kind === 'python' ? (o.entry.module ? `python -m ${o.entry.module}` : `python ${o.entry.file}`) : `${o.entry.file} ▸ ./${path.basename(cmd)}`, ...o.args].join(' ');
   o.onStage?.('run', command);
@@ -173,8 +182,13 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     tail = new LiveTail({ graph: o.graph, sources: () => [{ file: traceFile, fns: liveFns }], onUpdate: o.live });
     tail.begin();
   }
-  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish });
+  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish, paused: o.pauses && (() => o.pauses!.isPaused()) });
   tail?.end();
+  if (o.pauses) {
+    o.pauses.end();
+    const held = heldNote(o.pauses.state());
+    if (held) notes.push(held);
+  }
   const output = r.output;
   if (r.error) return fail('run', `could not start ${cmd}: ${r.error}`, output);
   if (r.timedOut) notes.push(`stopped after ${Math.round(o.timeoutMs / 1000)} s (codeGraph.run.timeoutSeconds)`);
@@ -722,11 +736,14 @@ function dedupe(d: Diagnostic[]): Diagnostic[] {
 }
 
 /** Run the traced program: no stdin, output captured (tail), SIGTERM at the time limit then SIGKILL. */
-/** Runs a program to its end, the time limit (0 = none) or a stop (`signal` cancels, `finish` ends it as asked). */
+/**
+ * Runs a program to its end, the time limit (0 = none) or a stop (`signal` cancels, `finish` ends it as asked). The
+ * time limit counts the time the program runs: not while `paused` says it is stopped (a hook).
+ */
 export function runProgram(
   cmd: string,
   args: string[],
-  o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; finish?: AbortSignal },
+  o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; finish?: AbortSignal; paused?: () => boolean },
 ): Promise<{ code: number | null; signal: string | null; timedOut: boolean; stopped?: boolean; output: string; error?: string }> {
   return new Promise((resolve) => {
     let output = '';
@@ -750,13 +767,10 @@ export function runProgram(
       child.kill('SIGTERM');
       killer = setTimeout(() => child.kill('SIGKILL'), 2500);
     };
-    const timer =
-      o.timeoutMs > 0
-        ? setTimeout(() => {
-            timedOut = true;
-            stop();
-          }, o.timeoutMs)
-        : undefined;
+    const timer = o.timeoutMs > 0 ? runningTimer(o.timeoutMs, o.paused, () => {
+      timedOut = true;
+      stop();
+    }) : undefined;
     // Stop (`finish`) and a cancel (`signal`) both end it on the user's word: a stop, not a failure (core/runtime/ending.ts)
     const finish = () => {
       stopped = true;
@@ -767,11 +781,11 @@ export function runProgram(
     if (o.finish?.aborted) finish();
     if (o.signal?.aborted) finish();
     child.on('error', (e) => {
-      clearTimeout(timer);
+      timer?.clear();
       resolve({ code: null, signal: null, timedOut, output, error: String(e) });
     });
     child.on('close', (code, sig) => {
-      clearTimeout(timer);
+      timer?.clear();
       if (killer) clearTimeout(killer);
       o.signal?.removeEventListener('abort', finish);
       o.finish?.removeEventListener('abort', finish);

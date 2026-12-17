@@ -810,3 +810,85 @@ body.vscode-light .n .pi.ty-obj { stroke: #0969da; }
 .cc-svg.has-sel .z:not(.hl) { opacity: 0.45; }
 /* a thread chosen: its path in its colour */
 .cc-svg.has-sel.solo .e.hl { stroke: var(--solo); }
+
+/* ---------- hooks: where a run stops (hookpanel.ts) ---------- */
+:root { --cc-hook: #ff5a6e; --cc-paused: #ffcf4a; }
+.hk circle { fill: var(--cc-hook); stroke: var(--cc-bg); stroke-width: 1.6; cursor: pointer; }
+.hk.off circle { fill: var(--cc-bg); stroke: var(--cc-hook); stroke-width: 1.4; }
+.n.paused .nb { stroke: var(--cc-paused); stroke-width: 3; animation: cc-paused 1.6s ease-in-out infinite; }
+.n.held .nb { stroke: color-mix(in srgb, var(--cc-paused) 55%, transparent); stroke-width: 2; stroke-dasharray: 4 3; }
+@keyframes cc-paused { 50% { filter: drop-shadow(0 0 7px var(--cc-paused)); } }
+@media (prefers-reduced-motion: reduce) { .n.paused .nb { animation: none; } }
+.hk-stop rect { fill: var(--cc-paused); }
+.hk-stop text { fill: #1b1400; font: 600 10px var(--cc-font); }
+.hk-stop .ps { fill: #1b1400; }
+.hk-stop.held .ps { fill: var(--cc-paused); }
+.hk-stop.held rect { fill: color-mix(in srgb, var(--cc-paused) 35%, var(--cc-panel)); }
+.hk-stop.held text { fill: var(--cc-fg); }
+.legend .sw-hk { width: 9px; height: 9px; border-radius: 50%; background: var(--cc-hook); margin: 0 2.5px; }
+.legend .sw-b.paused { border-color: var(--cc-paused); background: color-mix(in srgb, var(--cc-paused) 25%, transparent); }
+
+.hooks-sec code, .pausebar code { font-family: var(--cc-mono); font-size: 11px; }
+.hook-list li { grid-template-columns: 16px 1fr auto; }
+.hook-list input[type=checkbox] { margin: 0; accent-color: var(--cc-hook); }
+.hook-list .hk-when { cursor: pointer; word-break: break-word; }
+.hook-list .x { border: 0; background: transparent; color: var(--cc-muted); cursor: pointer; }
+.hook-list .x:hover { color: var(--cc-broken); }
+.hk-warn { color: var(--cc-affected); font-size: 10.5px; }
+.hook-add { margin-top: 6px; }
+.hook-add input, .hook-add select {
+  border: 1px solid var(--vscode-input-border, var(--cc-border));
+  background: var(--vscode-input-background, transparent);
+  color: var(--vscode-input-foreground, var(--cc-fg));
+  border-radius: 6px;
+  padding: 3px 6px;
+  font: 11px var(--cc-mono);
+  outline: none;
+  max-width: 100%;
+}
+.hook-add input { width: 100%; box-sizing: border-box; }
+.hook-add input:focus, .hook-add select:focus { border-color: var(--cc-accent); }
+.hook-add select { font-family: var(--cc-font); flex: 1; min-width: 0; }
+.hook-msg { font-size: 10.5px; min-height: 0; }
+.hook-msg.err { color: var(--cc-broken); }
+.hook-msg.warn { color: var(--cc-affected); }
+.hk-btn { margin-left: 6px; border: 1px solid var(--cc-border); background: transparent; color: var(--cc-muted); border-radius: 999px; padding: 0 7px; font-size: 10.5px; cursor: pointer; }
+.hk-btn:hover { color: var(--cc-hook); border-color: var(--cc-hook); }
+.hk-btn.on { color: var(--cc-hook); border-color: var(--cc-hook); }
+
+.pausebar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(620px, calc(100% - 24px));
+  max-height: 46%;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editorWidget-background, var(--cc-panel));
+  border: 1px solid var(--cc-paused);
+  border-radius: 8px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+  z-index: 7;
+  font-size: 12px;
+}
+.pausebar[hidden] { display: none; }
+.pausebar.sent button { opacity: 0.45; pointer-events: none; }
+.pausebar .pb-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--cc-border); }
+.pausebar .pb-ic { width: 10px; height: 11px; border-left: 3.5px solid var(--cc-paused); border-right: 3.5px solid var(--cc-paused); box-sizing: border-box; }
+.pausebar .btn.primary { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); border-color: transparent; }
+.pausebar .pb-body { overflow: auto; padding: 4px 10px 8px; }
+.pausebar .pb-item { padding: 6px 0; border-bottom: 1px solid var(--cc-faint); }
+.pausebar .pb-item.held { padding: 3px 0; }
+.pausebar .pb-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pausebar .pb-line .sw { width: 9px; height: 9px; border-radius: 50%; }
+.pausebar .flag.hk { border-color: var(--cc-hook); color: var(--cc-hook); }
+.pausebar .pb-args { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 4px 0 0 15px; }
+.pausebar details { margin: 4px 0 0 15px; }
+.pausebar summary { cursor: pointer; color: var(--cc-muted); }
+.pausebar .pb-stack { margin: 2px 0; padding-left: 22px; }
+.pausebar .pb-frame { margin: 4px 0; }
+.pausebar .pb-frame .pb-args { margin-left: 10px; }
+.pausebar .pb-held { margin-left: 0; }
+.pausebar .pb-note { margin-top: 6px; font-size: 10.5px; }
+.pausebar a { color: var(--vscode-textLink-foreground, #4daafc); cursor: pointer; }

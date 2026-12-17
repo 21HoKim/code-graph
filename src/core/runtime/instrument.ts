@@ -5,8 +5,8 @@
  * inserts one statement right after the `{` of every function body — on the
  * same line, so compiler diagnostics keep their line numbers:
  *
- *   C++   ::cgt::scope cgt_s_(7u, this); ::cgt::arg("cfg", cfg, 1);
- *   C     __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(7u, 0), cgt_arg_i("n", (long long)(n)), 7u);
+ *   C++   ::cgt::scope cgt_s_(7u, this); ::cgt::arg("cfg", cfg, 1); (void)cgt_at(7u);
+ *   C     __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(7u, 0), cgt_arg_i("n", (long long)(n)), cgt_at(7u));
  *
  * and rewrites the function's own `return e;` so the value is recorded before it
  * is returned, on the same lines (see `returnEdits`):
@@ -141,14 +141,19 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
 }
 
 /**
- * The probe at the top of a function body: the call (its id, `this` for a member) and each argument summarised.
+ * The probe at the top of a function body: the call (its id, `this` for a member), each argument summarised, then
+ * `cgt_at`: the arguments are in, where a hook stops the call (runtime/c/cg_trace.c "hooks").
  */
 function entryProbe(fid: number, params: ParamProbe[], cStyle: boolean, member: boolean): string {
   if (cStyle) {
     const args = params.filter((p) => p.c).map((p) => ', ' + p.c);
-    return ` __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(${fid}u, 0)${args.join('')}, ${fid}u);`;
+    return ` __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(${fid}u, 0)${args.join('')}, cgt_at(${fid}u));`;
   }
-  return ` ::cgt::scope cgt_s_(${fid}u, ${member ? 'this' : 'nullptr'});` + params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('');
+  return (
+    ` ::cgt::scope cgt_s_(${fid}u, ${member ? 'this' : 'nullptr'});` +
+    params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('') +
+    ` (void)cgt_at(${fid}u);`
+  );
 }
 
 /** `return e;` in C, recording the value of the declared type first (see `returnEdits`). */

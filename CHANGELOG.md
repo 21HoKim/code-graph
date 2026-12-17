@@ -67,6 +67,12 @@
   - The circuit shown at once as before, redrawn when the answers arrive; asked again a few times while a server is still indexing
   - Without one: the circuit as before and a notice once naming what to install; clangd without `compile_commands.json`: a notice once on how to make one
   - Off: `codeGraph.languageServer.enabled`; the command line never asks one
+- Hooks: a run stopped at a function, or at one call (a wire), when a condition on the call's arguments holds
+  - Set from a function's or a wire's details, before a run or during one; red dots on the circuit; conditions checked as they are typed, in the spelling of either language (`n > 100 && name has "admin"`, `x == None`, `p != NULL`)
+  - A stop holds the whole program (the other threads at their next call or return) and brings the circuit forward: the thread, its arguments, its call stack and, in Python, each frame's local variables
+  - Resume, go on to the next call (that thread alone), or attach CodeLLDB or the C/C++ debugger to a stopped C/C++ process
+  - The time stopped counts in no call's time, nor in the time limit
+  - The same in C, C++ and Python, on this machine and in Docker Compose (every traced container stops together); commands `CodeGraph: Resume the Threads Stopped by Hooks`, `CodeGraph: Remove All Hooks`
 
 ### Changed
 - READMEs reordered for a first-time reader: install, usage, examples, platforms, then the command line, `.codegraph.json` and how to build and contribute
@@ -154,6 +160,7 @@
   - A header still not found with CodeGraph's own command looked up on this machine (a pkg-config package, a folder below the compiler's own) and the file checked again; noted in the check's notes
   - Not on this machine at all and asked for by a library's header: a warning on the workspace's `#include` line, not a broken file; with the build's own command, an error on that line
   - Errors in a library's headers shown on the workspace line that includes them, instead of line 1 (compile check, Run & Trace, Docker Compose builds)
+- Run & Trace (C/C++, Linux): a shared library the build makes of the workspace's code crashed a program that loads it without the tracer (a tool the build runs, a plugin host) on its first traced call; now it runs untraced there
 
 ## 0.6.0
 

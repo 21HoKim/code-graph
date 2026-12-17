@@ -8,6 +8,7 @@ import { COMPOSE_FILES } from './core/docker/compose';
 import { CONFIG_FILE } from './core/config';
 import { createConfigCommand, options } from './host/project';
 import { clearTraceCommand, finishRun, loadTraceCommand, runComposeCommand, runTraceCommand, splitTraceCommand, stopRun } from './host/run';
+import { initHooks, removeHooks, resumeRun } from './host/hooks';
 import { AnalysisService } from './host/service';
 import { onThemeChange } from './host/theme';
 
@@ -16,6 +17,7 @@ let service: AnalysisService | undefined;
 export function activate(ctx: vscode.ExtensionContext): void {
   const svc = (service = new AnalysisService(ctx));
   ctx.subscriptions.push(svc);
+  initHooks(ctx);
   // a graph linked again with a language server's answers replaces the one shown
   ctx.subscriptions.push(
     svc.servers.onDidRefine((g) => CircuitPanel.current?.post({ type: 'graph', graph: g, settings: viewSettings(), reason: 'update' })),
@@ -59,6 +61,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('codeGraph.runCompose', () => runComposeCommand(ctx, svc)),
     vscode.commands.registerCommand('codeGraph.createConfig', () => createConfigCommand(svc)),
     vscode.commands.registerCommand('codeGraph.stopRun', () => finishRun()),
+    vscode.commands.registerCommand('codeGraph.resumeRun', () => resumeRun()),
+    vscode.commands.registerCommand('codeGraph.removeHooks', () => removeHooks()),
     vscode.commands.registerCommand('codeGraph.splitTrace', (proc?: string) => splitTraceCommand(ctx, svc, typeof proc === 'string' ? proc : undefined)),
     vscode.commands.registerCommand('codeGraph.loadTrace', () => loadTraceCommand(ctx, svc)),
     vscode.commands.registerCommand('codeGraph.clearTrace', () => clearTraceCommand(svc)),

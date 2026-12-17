@@ -51,6 +51,9 @@ To build it yourself, see [Build from source](#build-from-source).
      crash shows where each thread was.
    - **Heat (♨)**: shows where the time went. Functions that used a lot of CPU glow red; those mostly waiting turn
      blue.
+   - **Hooks**: stop the run at a function or at one call, when a condition on its arguments holds; see the
+     arguments, the call stack and (Python) the local variables, then resume, go on to the next call or attach a
+     debugger.
 4. **Run & Trace with Docker Compose**: for programs that only work together with other services. Every container
    ends up on one timeline.
 

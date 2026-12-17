@@ -16,6 +16,7 @@ import { findEntries, runAndTrace, type EntryPoint } from '../core/runtime/runne
 import { parseTrace, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
 import { mergeTraces } from '../core/runtime/merge';
 import { loadCompileCommands } from '../core/verify/verify';
+import { endPauses, startPauses } from './hooks';
 import { CircuitPanel } from './panel';
 import { options, type Options } from './project';
 import type { AnalysisService } from './service';
@@ -295,6 +296,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
     panel.post({ type: 'task', task: kind, state, message, done, total });
   task('start', label, undefined, undefined, entry.kind === 'native' ? 'build' : 'run');
+  const pauses = startPauses(graph, true);
   try {
     const r = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'CodeGraph', cancellable: false },
@@ -325,6 +327,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
           signal: ctl.signal,
           finish: fin.signal,
           live: (u) => CircuitPanel.publishLive(u),
+          pauses,
           log: (l) => out.appendLine(l),
           onStage: (stage, message, done, total) => {
             progress.report({ message: `${stage}${message ? ': ' + message : ''}${total ? ` ${done}/${total}` : ''}` });
@@ -343,6 +346,8 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
     out.appendLine('run failed: ' + ((e as Error)?.stack ?? msg));
     task('error', msg);
   } finally {
+    pauses.end();
+    endPauses(pauses);
     done(ctl, panel);
   }
 }
@@ -373,6 +378,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
   const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
     panel.post({ type: 'task', task: kind, state, message, done, total });
   task('start', label, undefined, undefined, 'build');
+  const pauses = startPauses(graph, false);
   try {
     const r = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: 'CodeGraph · Docker Compose', cancellable: true },
@@ -398,6 +404,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
           signal: ctl.signal,
           finish: fin.signal,
           live: (u) => CircuitPanel.publishLive(u),
+          pauses,
           confirmRecreate: async (up) => {
             const go = vscode.l10n.t('Restart with tracing');
             const pick = await vscode.window.showWarningMessage(
@@ -427,6 +434,8 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
     out.appendLine('run failed: ' + ((e as Error)?.stack ?? msg));
     task('error', msg);
   } finally {
+    pauses.end();
+    endPauses(pauses);
     done(ctl, panel);
   }
 }

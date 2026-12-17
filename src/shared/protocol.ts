@@ -1,7 +1,9 @@
 /** Messages between the extension host and the webview. */
 import type { ChangeSet } from '../core/analysis/impact';
 import type { CodeGraph, Diagnostic, VerifyInfo } from '../core/analysis/model';
+import type { Hook } from '../core/runtime/hooks';
 import type { LiveUpdate } from '../core/runtime/live';
+import type { PauseState } from '../core/runtime/pauses';
 import type { Peek } from '../core/source/peek';
 import type { RunTrace } from '../core/runtime/trace';
 import type { GraphPatch } from './graphpatch';
@@ -24,6 +26,9 @@ export interface ViewSettings {
   /** Workspace trust: compile checks and Run & Trace execute tools, so they need a trusted workspace. */
   trusted?: boolean;
 }
+
+/** The threads stopped by hooks in the run in progress; `local`: it runs on this machine (a debugger can attach). */
+export type RunPauses = PauseState & { local: boolean };
 
 /** compile = syntax-only check · editor = language servers · build = real build for Run & Trace · runtime = exceptions/crashes */
 export type DiagSet = 'compile' | 'editor' | 'build' | 'runtime';
@@ -75,6 +80,9 @@ export type HostMessage =
   | { type: 'peekReset' }
   /** What changed against a git version (null: change impact turned off); `error`: why there is none. */
   | { type: 'changes'; changes: ChangeSet | null; error?: string }
+  /** The workspace's hooks, and the threads they stopped in the run in progress (null: no run; `local`: on this
+   *  machine, where a debugger can attach). */
+  | { type: 'hooks'; hooks: Hook[]; pauses: RunPauses | null }
   | { type: 'error'; message: string };
 
 export type WebviewMessage =
@@ -101,4 +109,12 @@ export type WebviewMessage =
   /** The replay was played, paused, moved or sped up here: the other views of the run follow. */
   | { type: 'replay'; t: number; playing: boolean; speed: number }
   /** Change impact: compare with a git version (`pick`: let the user choose it), or stop (`off`). */
-  | { type: 'changes'; pick?: boolean; off?: boolean };
+  | { type: 'changes'; pick?: boolean; off?: boolean }
+  /** Add a hook (no id) or change one. */
+  | { type: 'setHook'; hook: Omit<Hook, 'id'> & { id?: string } }
+  /** Remove these hooks (none named: all). */
+  | { type: 'removeHooks'; ids?: string[] }
+  /** Stopped threads: all go on · one goes on to its next call · a debugger attaches to its process. */
+  | { type: 'resume' }
+  | { type: 'step'; key: string }
+  | { type: 'debugPause'; key: string };

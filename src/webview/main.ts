@@ -8,7 +8,7 @@ import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
 import { applyGraphPatch } from '../shared/graphpatch';
-import type { DiagSet, HostMessage, VerifyInfo, ViewSettings } from '../shared/protocol';
+import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { setLang, t } from './i18n';
 import { runLayout, samplePath, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure } from './layout';
@@ -47,6 +47,7 @@ import type { LiveUpdate } from '../core/runtime/live';
 import type { Peek } from '../core/source/peek';
 import type { RunTrace } from '../core/runtime/trace';
 import type { HeatMetric, HeatModel } from '../core/runtime/heat';
+import type { Hook } from '../core/runtime/hooks';
 import { MemberIndex } from './members';
 import { TypeIndex } from './usage';
 import { Viewport } from './viewport';
@@ -56,6 +57,7 @@ import * as details from './details';
 import * as replay from './replay';
 import * as heatpanel from './heatpanel';
 import * as tooltip from './tooltip';
+import * as hookpanel from './hookpanel';
 
 declare global {
   interface Window {
@@ -235,6 +237,10 @@ export class App {
   lastHover?: PointerEvent;
   /** What the tooltip shows and where it was put: it stays there while the pointer stays on that element. */
   tip = { id: '', html: '', x: 0, y: 0 };
+  /** The workspace's hooks, the threads they stopped in the run in progress, and the stops brought into view. */
+  hooks: Hook[] = [];
+  pauses: RunPauses | null = null;
+  pauseSeen = new Set<string>();
 
   // DOM
   root = document.getElementById('app') ?? document.body.appendChild(h('div', { id: 'app' }));
@@ -245,6 +251,7 @@ export class App {
   tooltip = h('div', { class: 'tooltip', hidden: '' });
   busy = h('div', { class: 'busy ui', hidden: '' });
   notice = h('div', { class: 'notice ui', hidden: '' });
+  pauseBar = h('div', { class: 'pausebar ui', hidden: '' });
   legend = h('div', { class: 'legend ui' });
   /** The legend lists every thread (after "+N more"), not only the first ones. */
   legendAllThreads = false;
@@ -266,7 +273,7 @@ export class App {
     main.append(this.stage, this.details);
     this.root.append(this.toolbar, main, this.status);
     this.renderer = new Renderer(this.stage);
-    this.stage.append(this.canvas, this.legend, this.busy, this.notice, this.tooltip, this.empty);
+    this.stage.append(this.canvas, this.legend, this.busy, this.notice, this.pauseBar, this.tooltip, this.empty);
     this.empty.innerHTML = `<div>${esc(t('analyzing'))}</div><div class="bar"><i></i></div>`;
     this.flow = new FlowLayer(this.canvas, readPalette());
 
@@ -295,6 +302,7 @@ export class App {
     window.addEventListener('message', (e) => this.onHost(e.data as HostMessage));
     this.buildToolbar();
     this.buildLegend();
+    this.initPauseBar();
     this.flow.setMode(this.state.flow);
     this.flow.resize();
     api.postMessage({ type: 'ready' });
@@ -389,6 +397,9 @@ export class App {
       case 'peekReset':
         this.peeks.clear();
         this.peekWant = '';
+        break;
+      case 'hooks':
+        this.setHooks(m.hooks, m.pauses);
         break;
       case 'error':
         this.showNotice(m.message, 8000);
@@ -793,6 +804,7 @@ export class App {
     // a soloed thread or chosen containers stay lit on the new picture
     if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
     else if (this.trace) this.applyReplay();
+    this.paintHooks();
   }
 
   /** Extra classes for a wire (hooks for runtime-observed wires). */
@@ -1126,6 +1138,7 @@ export class App {
         : '') +
       (this.trace || this.liveBar ? this.runLegend() : '') +
       (this.heatOverlay ? this.heatLegend() : '') +
+      this.hookLegend() +
       (this.overlay?.impact
         ? `<div class="lg-x"><span class="sw-b chg"></span>Δ ${esc(t('lgChanged'))}</div>` +
           `<div class="lg-x"><span class="sw-b bad"></span>✂ ${esc(t('lgCut'))}</div>` +
@@ -1350,8 +1363,8 @@ export class App {
 type Methods<M> = { [K in keyof M]: M[K] extends (this: App, ...args: infer A) => infer R ? (...args: A) => R : never };
 
 // The App's larger areas live in their own files; their functions become App methods here.
-export interface App extends Methods<typeof details>, Methods<typeof replay>, Methods<typeof heatpanel>, Methods<typeof tooltip> {}
-Object.assign(App.prototype, details, replay, heatpanel, tooltip);
+export interface App extends Methods<typeof details>, Methods<typeof replay>, Methods<typeof heatpanel>, Methods<typeof tooltip>, Methods<typeof hookpanel> {}
+Object.assign(App.prototype, details, replay, heatpanel, tooltip, hookpanel);
 
 const app = new App();
 (window as unknown as { codeGraph: App }).codeGraph = app;

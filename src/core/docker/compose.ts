@@ -30,6 +30,7 @@ import type { ProjectConfig } from '../config';
 import { endedByStop, signalName } from '../runtime/ending';
 import { analyzeDockerfile, copiedBy, traceDockerfile, type DockerfileCopy } from './dockerfile';
 import { LiveTail, type LiveUpdate } from '../runtime/live';
+import { heldNote, type PauseSession } from '../runtime/pauses';
 import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from '../runtime/instrument';
 import { mirrorWorkspace } from '../runtime/mirror';
@@ -238,7 +239,7 @@ export function effectiveCommand(s: ComposeService, image?: { Entrypoint?: strin
 /** The override file: traced copy, /codegraph, trace environment, wrapper and traced image builds. */
 export function composeOverride(
   plans: ServicePlan[],
-  o: { mirror: string; codegraph: string; maxEvents: number; values: boolean; io?: boolean; dockerfiles?: Map<string, string>; live?: boolean },
+  o: { mirror: string; codegraph: string; maxEvents: number; values: boolean; io?: boolean; dockerfiles?: Map<string, string>; live?: boolean; control?: boolean },
 ): { services: Record<string, unknown> } {
   const out: Record<string, unknown> = {};
   for (const p of plans) {
@@ -260,6 +261,7 @@ export function composeOverride(
         CODE_GRAPH_VALUES: o.values ? '1' : '0',
         CODE_GRAPH_IO: o.io === false ? '0' : '1',
         ...(o.live ? { CODE_GRAPH_LIVE: '1' } : {}),
+        ...(o.control ? { CODE_GRAPH_CONTROL: `${MOUNT}/control` } : {}),
         CODE_GRAPH_SERVICE: p.name,
         CODE_GRAPH_PY_ROOTS: [...new Set(p.roots.map((r) => r.target))].join(':'),
         ...(p.prebuild ? { CODE_GRAPH_PREBUILD: p.prebuild } : {}),
@@ -318,6 +320,8 @@ export interface ComposeRunInput {
   finish?: AbortSignal;
   /** Follow the containers while they run (what runs right now, every 200 ms). */
   live?: (u: LiveUpdate) => void;
+  /** Hooks that stop the traced programs (core/runtime/pauses.ts): every container's, the time limit waiting. */
+  pauses?: PauseSession;
   /** Containers of this project are running: may CodeGraph recreate (and afterwards stop) them? */
   confirmRecreate?: (running: string[]) => Promise<boolean>;
   onStage?: (stage: 'build' | 'run' | 'trace', message?: string) => void;
@@ -455,7 +459,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   }
   const override = path.join(workDir, 'compose.codegraph.yaml');
   const writeOverride = () =>
-    fs.writeFileSync(override, JSON.stringify(composeOverride(plans, { mirror, codegraph: cgDir, maxEvents: o.maxEvents, values: o.values, io: o.io, dockerfiles, live: !!o.live }), null, 2));
+    fs.writeFileSync(override, JSON.stringify(composeOverride(plans, { mirror, codegraph: cgDir, maxEvents: o.maxEvents, values: o.values, io: o.io, dockerfiles, live: !!o.live, control: !!o.pauses }), null, 2));
   writeOverride();
   const files = [...base, '-f', override];
   const imaged = plans.filter((p) => p.image).map((p) => p.name);
@@ -519,23 +523,42 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   const started = new Date().toISOString();
   let firstTrace = 0;
   let stopping: Promise<unknown> | undefined;
+  let stopAsked = 0;
   let timedOut = false;
   let stoppedByYou = false;
+  // `up` itself goes once the project was asked to stop and still runs two minutes later
+  const upAbort = new AbortController();
   const stop = (why: string) => {
     if (stopping) return;
     log(`codegraph: ${why} — stopping the project`);
+    stopAsked = Date.now();
     stopping = run(docker, [...files, 'stop', '-t', '5'], { cwd, timeoutMs: 90_000 });
   };
+  // hooks: the programs read the control file (each container sees it at /codegraph/control)
+  if (o.pauses) {
+    o.pauses.setFunctions(inst.fns);
+    o.pauses.begin(path.join(cgDir, 'control'), (hello) => {
+      const p = plans.find((x) => x.name === hello.svc);
+      return p && typeof hello.root === 'string' ? containerPaths(hello.root, p.roots) : undefined;
+    });
+  }
   const tracesNow = () => plans.reduce((n, p) => n + safeList(path.join(cgDir, 'trace', p.name)).filter((f) => f.endsWith('.jsonl')).length, 0);
   const t0 = Date.now();
   let checking = false;
   let seenUp = false;
+  // the time the programs ran: not while a hook holds them
+  let ran = 0;
+  let lastPoll = Date.now();
   const poll = setInterval(() => {
+    const now = Date.now();
+    if (firstTrace && !o.pauses?.isPaused()) ran += now - lastPoll;
+    lastPoll = now;
     if (!firstTrace && tracesNow() > 0) {
       firstTrace = Date.now();
       o.onStage?.('run', command);
     }
-    if (firstTrace && o.timeoutMs > 0 && Date.now() - firstTrace > o.timeoutMs) {
+    if (stopAsked && now - stopAsked > 120_000) upAbort.abort();
+    if (firstTrace && o.timeoutMs > 0 && ran > o.timeoutMs) {
       timedOut = true;
       stop(`time limit (${Math.round(o.timeoutMs / 1000)} s)`);
     } else if (!firstTrace && Date.now() - t0 > o.startTimeoutMs) stop(`no traced program started within ${Math.round(o.startTimeoutMs / 1000)} s`);
@@ -574,14 +597,17 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
       })
     : undefined;
   tail?.begin();
-  const up = await streamed(docker, [...files, 'up', '--no-color'], { cwd, onLine: log, timeoutMs: o.timeoutMs > 0 ? o.startTimeoutMs + o.timeoutMs + 120_000 : undefined });
+  const up = await streamed(docker, [...files, 'up', '--no-color'], { cwd, onLine: log, signal: upAbort.signal });
   clearInterval(poll);
   tail?.end();
+  o.pauses?.end();
   o.signal?.removeEventListener('abort', onAbort);
   o.finish?.removeEventListener('abort', onFinish);
   await stopping;
   if (timedOut) notes.push(`stopped after ${Math.round(o.timeoutMs / 1000)} s (codeGraph.run.timeoutSeconds)`);
   if (stoppedByYou) notes.push('stopped by you');
+  const held = o.pauses && heldNote(o.pauses.state());
+  if (held) notes.push(held);
   if (up.error) notes.push(`docker compose up: ${up.error}`);
 
   // 8. how each container ended, the logs of services that never ran a traced program; then down

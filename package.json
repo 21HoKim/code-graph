@@ -147,6 +147,17 @@
         "icon": "$(debug-stop)"
       },
       {
+        "command": "codeGraph.resumeRun",
+        "title": "%cmd.resumeRun%",
+        "category": "CodeGraph",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "codeGraph.removeHooks",
+        "title": "%cmd.removeHooks%",
+        "category": "CodeGraph"
+      },
+      {
         "command": "codeGraph.splitTrace",
         "title": "%cmd.splitTrace%",
         "category": "CodeGraph",
@@ -224,6 +235,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "codeGraph.resumeRun",
+          "when": "view == codeGraph.home && codeGraph.paused",
+          "group": "navigation@0"
+        },
+        {
           "command": "codeGraph.stopRun",
           "when": "view == codeGraph.home && codeGraph.running",
           "group": "navigation@0"
@@ -288,6 +304,10 @@
         {
           "command": "codeGraph.stopRun",
           "when": "codeGraph.running"
+        },
+        {
+          "command": "codeGraph.resumeRun",
+          "when": "codeGraph.paused"
         }
       ]
     },

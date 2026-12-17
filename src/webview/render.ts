@@ -109,6 +109,7 @@ export class Renderer {
   private gNodes: SVGGElement;
   private gLabels: SVGGElement;
   private gLive: SVGGElement;
+  private gMarks: SVGGElement;
   private gGhosts: SVGGElement;
   /** The wire layers' clip: a hole for every block. */
   private cover: SVGPathElement;
@@ -137,7 +138,7 @@ export class Renderer {
         <clipPath id="cc-cover" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" d="${coverClip([], 0, 0)}"/></clipPath>
       </defs>
       <g class="world">
-        <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="live"></g>
+        <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="marks"></g><g class="live"></g>
       </g>`;
     stage.appendChild(this.svg);
     this.world = this.svg.querySelector('.world')!;
@@ -149,6 +150,7 @@ export class Renderer {
     this.gNodes = this.svg.querySelector('.nodes')!;
     this.gLabels = this.svg.querySelector('.labels')!;
     this.gLive = this.svg.querySelector('.live')!;
+    this.gMarks = this.svg.querySelector('.marks')!;
     this.gGhosts = this.svg.querySelector('.ghosts')!;
     this.cover = this.svg.querySelector('#cc-cover path')!;
   }
@@ -221,6 +223,7 @@ export class Renderer {
     this.current = { proj, layout, style };
     this.activeIds = [];
     this.gLive.innerHTML = '';
+    this.gMarks.innerHTML = '';
     const zones: string[] = [];
     const nodes: string[] = [];
     const ordered = [...proj.nodes.values()].sort((a, b) => a.t.depth - b.t.depth);
@@ -563,6 +566,43 @@ export class Renderer {
         }
       }
     }
+  }
+
+  /**
+   * Hooks: a dot on each block and wire a hook stops at (hollow when every hook there is switched off), and on the
+   * block of each stopped thread a badge with the thread's name (`paused`: stopped by a hook or a step, glowing;
+   * otherwise held while another thread is stopped).
+   */
+  hookMarks(blocks: ReadonlyMap<string, boolean>, wires: ReadonlyMap<string, boolean>, stopped: ReadonlyMap<string, { text: string; paused: boolean }>, measure: Measure): void {
+    for (const el of this.svg.querySelectorAll('.n.paused, .n.held')) el.classList.remove('paused', 'held');
+    const cur = this.current;
+    if (!cur) return;
+    const out: string[] = [];
+    const dot = (id: string, x: number, y: number, on: boolean, edge: boolean) =>
+      out.push(`<g class="hk${on ? '' : ' off'}" data-id="${esc(id)}"${edge ? ' data-edge="1"' : ''}><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5"/></g>`);
+    for (const [id, on] of blocks) {
+      const b = cur.layout.boxes.get(id);
+      if (b) dot(id, b.x + 5, b.y + 5, on, false);
+    }
+    for (const [id, on] of wires) {
+      const pts = cur.layout.routes.get(id);
+      if (!pts || pts.length < 2) continue;
+      const m = midpoint(pts);
+      dot(id, m.x, m.y, on, true);
+    }
+    for (const [id, s] of stopped) {
+      const b = cur.layout.boxes.get(id);
+      if (!b) continue;
+      for (const el of this.els.get(id) ?? []) if (el.classList.contains('n')) el.classList.add(s.paused ? 'paused' : 'held');
+      // a pause sign (two bars), then the threads
+      const text = clipLabel(s.text, 28);
+      const w = Math.ceil(measure(text, '600 10px var(--cc-font)')) + 22;
+      out.push(
+        `<g class="hk-stop${s.paused ? '' : ' held'}" data-id="${esc(id)}" transform="translate(${(b.x + b.w - w).toFixed(1)},${(b.y - 18).toFixed(1)})">` +
+          `<rect width="${w}" height="15" rx="4"/><path class="ps" d="M6 4h2v7H6zM10 4h2v7h-2z"/><text x="${(w + 10) / 2}" y="10.8" text-anchor="middle">${esc(text)}</text></g>`,
+      );
+    }
+    this.gMarks.innerHTML = out.join('');
   }
 
   pulseNode(id: string | null): void {
