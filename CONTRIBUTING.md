@@ -34,9 +34,9 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 | folder | what is in it | rules |
 | --- | --- | --- |
-| `src/core/` | the analyzer and everything that runs without VS Code: extractors (`extract/`, one file per language, `cppnames.ts` for C/C++ names and library APIs), linker, compile check, Run & Trace (build, run, Compose, live), trace model | no `vscode` import: it runs in the CLI, worker threads and tests |
+| `src/core/` | the analyzer and everything that runs without VS Code, by folder: `analysis/` (extractors in `extract/`, one file per language, `cppnames.ts` for C/C++ names and library APIs, `net-*-apis.ts` for network and file APIs; linker, change impact), `verify/` (compile check), `runtime/` (Run & Trace: build, run, trace model, live, heat), `docker/` (Compose, Dockerfiles), `source/` (code for the panels and the hover preview), `config.ts` | no `vscode` import: it runs in the CLI, worker threads and tests |
 | `src/host/` | the VS Code side: commands, the circuit panel, Run & Trace and its messages, project settings | |
-| `src/webview/` | the circuit view: projection, layout, rendering, timeline, live lanes, container cards, panels | browser code, no Node APIs; UI strings in `i18n.ts` (English and Korean) |
+| `src/webview/` | the circuit view: projection, layout, rendering, timeline, live lanes, container cards; `main.ts` is the app, its larger areas in `details.ts`, `replay.ts`, `heatpanel.ts`, `tooltip.ts` (methods of the app, see docs/ARCHITECTURE.md) | browser code, no Node APIs; UI strings in `i18n.ts` (English and Korean) |
 | `src/shared/` | the messages between host and view (`protocol.ts`) | |
 | `src/extension.ts`, `src/cli.ts` | entry points of the extension and of `code-graph` on the command line | |
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
