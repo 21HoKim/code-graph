@@ -15,6 +15,8 @@
 | `host/panel.ts` | webview panel: content security policy, messages, verify on open and on save |
 | `host/run.ts` | Run & Trace: entry point choice, check, build, run, trace sent to the view |
 | `host/langserver.ts` | the analysis's guesses put to the language servers installed (through VS Code's commands, none required), the workspace linked again with their answers |
+| `host/project.ts` | run options from the VS Code settings and `.codegraph.json`, the *Create .codegraph.json* command |
+| `host/theme.ts` | the colour theme the editor shows, found among the installed extensions' themes, for the source preview's colours |
 
 **Core** (`src/core/`)
 
@@ -28,6 +30,7 @@
 | `analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
 | `partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
 | `verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
+| `preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check, the branches kept when the parser rereads split `#ifdef` code |
 | `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
 | `changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
 | `impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
@@ -43,6 +46,11 @@
 | `heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
 | `model.ts` | shared types |
+| `snippets.ts` | the details panel's code: the whole statement a call sits in, every `return` of a function (a light scanner, not a parser) |
+| `peek.ts` | the hover preview's lines: the comment above a definition, its header and the start of its body, or the line of a call |
+| `highlight.ts` | syntax colours for those lines in the user's colour theme (TextMate grammars + the theme JSON), HTML out; no VS Code API, the host hands the theme over |
+| `themefile.ts` | a VS Code colour theme file with its `include` chain merged, plus the user's token colour customizations |
+| `fallbacktheme.ts` | Dark+ / Light+ token colours for when the theme in use cannot be read (a theme installed on the other side of a remote) |
 
 **Runtime** (`runtime/`)
 - `python/cg_tracer.py`: standard library only
@@ -71,6 +79,19 @@
 | `usage.ts` | type names → classes (scopes, imports, includes): where a class's objects live |
 | `members.ts` | where each member of a class is read and written, from the functions' member chains |
 | `main.ts` | state, toolbar, details / problems / run panels, replay loop |
+| `i18n.ts` | the view's strings in English and Korean (`ko` typed by `en`, so a missing key fails the type check), `t()` |
+| `css.d.ts` | type declaration that lets `main.ts` import `style.css` (bundled by esbuild) |
+
+**Command line** (`src/cli.ts`)
+- The core without VS Code, for scripts, CI and the tests: `<dir>` (static graph, `--verify`, `--only`), `trace` (build, run, trace; `--compose`), `impact` (change impact against a git version)
+- Reads the same `.codegraph.json` as the extension; options on the command line win
+
+**Shared** (`src/shared/`, used by the host, the core and the view)
+
+| file | role |
+| --- | --- |
+| `protocol.ts` | the messages between the extension host and the webview |
+| `table.ts` | tables keyed by names from the code (see the end of this document) |
 
 **Opening the view**
 

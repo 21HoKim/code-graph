@@ -67,6 +67,7 @@
   - Off: `codeGraph.languageServer.enabled`; the command line never asks one
 
 ### Changed
+- READMEs reordered for a first-time reader: install, usage, examples, platforms, then the command line, `.codegraph.json` and how to build and contribute
 - Korean UI and documents: one formal writing style and consistent terms throughout (workspace, return value, external endpoint, auto-detected builds, maximum files analyzed)
 - Large workspaces
   - A picture over 3,000 blocks or 10,000 wires: open blocks folded from the inside out until it fits, the busiest first, the block just opened kept, with a notice; one still too big not drawn, the picture on screen kept — wires counted as well as blocks (before: only more than 6,000 blocks refused)
