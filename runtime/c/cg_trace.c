@@ -1052,11 +1052,25 @@ static long long __attribute__((noinline)) cgt_cal_probed(long long x) {
   return x;
 }
 
+/*
+ * The same two functions compiled with the program, by its compiler and with its flags, when the instrumenter added
+ * them to its source with main (they register before main runs): a program built without optimization calls the
+ * C++ probes' wrappers for real, which the runtime's own, built optimized and in C, would not count.
+ */
+typedef long long (*cgt_cal_fn)(long long);
+static cgt_cal_fn g_cal_plain_fn = 0, g_cal_probed_fn = 0;
+void cgt_cal_set(long long (*plain)(long long), long long (*probed)(long long)) {
+  if (!plain || !probed) return;
+  g_cal_plain_fn = plain;
+  g_cal_probed_fn = probed;
+}
+
 /* CGT_CAL_N calls, probed or not; what written calls leave in the buffer is dropped before it would fill */
 static void cgt_cal_loop(cgt_ts *ts, int probed) {
+  cgt_cal_fn f = g_cal_probed_fn ? (probed ? g_cal_probed_fn : g_cal_plain_fn) : (probed ? cgt_cal_probed : cgt_cal_plain);
   long long sum = 0;
   for (int i = 0; i < CGT_CAL_N; i++) {
-    sum += probed ? cgt_cal_probed(i) : cgt_cal_plain(i);
+    sum += f(i);
     if ((i & 127) == 127) ts->len = 0;
   }
   cgt_cal_sink = sum;

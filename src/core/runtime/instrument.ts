@@ -71,6 +71,8 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
   const fns: TraceFn[] = [];
   const skipped: InstrumentResult['skipped'] = [];
   let instrumented = 0;
+  const mains: { file: string; cStyle: boolean }[] = [];
+  const outs = new Map<string, string>();
 
   for (const f of o.files) {
     let text: string;
@@ -113,16 +115,9 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
         const fid = fns.length;
         fns.push({ id: ent?.id ?? '', name: ent?.qname ?? decl.childForFieldName('declarator')?.text ?? '?', file: f.rel, line });
         const params = paramsOf(decl.childForFieldName('parameters'));
-        let probe: string;
-        if (cStyle) {
-          const args = params.filter((p) => p.c).map((p) => ', ' + p.c);
-          probe = ` __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(${fid}u, 0)${args.join('')}, ${fid}u);`;
-        } else {
-          const self = isMember(fd, head, ent) ? 'this' : 'nullptr';
-          probe = ` ::cgt::scope cgt_s_(${fid}u, ${self});` + params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('');
-        }
-        edits.push({ at: body.startIndex + 1, text: probe });
+        edits.push({ at: body.startIndex + 1, text: entryProbe(fid, params, cStyle, !cStyle && isMember(fd, head, ent)) });
         edits.push(...returnEdits(text, fd, decl, body, cStyle));
+        if (!isHeader && isMain(fd, decl) && !mains.some((m) => m.file === f.rel)) mains.push({ file: f.rel, cStyle });
       }
       tree.delete();
     }
@@ -130,11 +125,60 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
     edits.sort((a, b) => b.at - a.at);
     let out = text;
     for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.end ?? e.at);
-    const dest = path.join(o.outDir, ...f.rel.split('/'));
+    outs.set(f.rel, out);
+  }
+  // the calibration's id is the one after the program's last function (the runtime's CGT_NFN): known once all are
+  for (const m of mains) {
+    const out = outs.get(m.file)!;
+    outs.set(m.file, out + (out.endsWith('\n') ? '' : '\n') + calibration(fns.length, m.cStyle) + '\n');
+  }
+  for (const [rel, out] of outs) {
+    const dest = path.join(o.outDir, ...rel.split('/'));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, out, 'latin1');
   }
   return { fns, files: o.files.length, instrumented, skipped };
+}
+
+/**
+ * The probe at the top of a function body: the call (its id, `this` for a member) and each argument summarised.
+ */
+function entryProbe(fid: number, params: ParamProbe[], cStyle: boolean, member: boolean): string {
+  if (cStyle) {
+    const args = params.filter((p) => p.c).map((p) => ', ' + p.c);
+    return ` __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(${fid}u, 0)${args.join('')}, ${fid}u);`;
+  }
+  return ` ::cgt::scope cgt_s_(${fid}u, ${member ? 'this' : 'nullptr'});` + params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('');
+}
+
+/** `return e;` in C, recording the value of the declared type first (see `returnEdits`). */
+function cReturn(type: string, put: (v: string) => string, e: string): string {
+  return `do { ${type} cgt_r_ = (${e}); ${put('cgt_r_')}; return cgt_r_; } while (0);`;
+}
+
+/** `int main(…)` of the program, outside any class or namespace. */
+function isMain(fd: Node, decl: Node): boolean {
+  return decl.childForFieldName('declarator')?.text === 'main' && fd.parent?.type === 'translation_unit';
+}
+
+/**
+ * The tracer's calibration (runtime/c/cg_trace.c `cgt_calibrate`), appended to the program's source with `main`:
+ * a function taking an argument and returning it, probed exactly as the instrumenter probes the program's functions,
+ * and the same function without probes, both compiled by the program's own compiler with its own flags (C++ at -O0
+ * makes real calls of the probes' wrappers, which a calibration compiled with the runtime would not count). They are
+ * handed to the runtime before `main` runs; without them it calibrates with its own. One line after the program's
+ * last, so every line of the program keeps its number.
+ */
+function calibration(fid: number, cStyle: boolean): string {
+  const x: ParamProbe = { name: 'x', ref: false, c: cPut('arg', 'i', 'x') };
+  const ret = cStyle ? cReturn('long long', (v) => cPut('ret', 'i', v), 'x') : 'CGT_RETURN_NAME(0,x);';
+  const attrs = '__attribute__((noinline, used))';
+  return [
+    "/* CodeGraph Run & Trace: the tracer's calibration, compiled as the program is (not part of your sources) */",
+    `static long long ${attrs} cgt_cal_plain_(long long x) { __asm__ __volatile__("" ::: "memory"); return x; }`,
+    `static long long ${attrs} cgt_cal_probed_(long long x) {${entryProbe(fid, [x], cStyle, false)} __asm__ __volatile__("" ::: "memory"); ${ret} }`,
+    'static void __attribute__((constructor, used)) cgt_cal_mine_(void) { cgt_cal_set(cgt_cal_plain_, cgt_cal_probed_); }',
+  ].join(' ');
 }
 
 /** Text inserted at `at`, or put in place of `at`…`end`. */
@@ -171,7 +215,7 @@ function returnEdits(text: string, fd: Node, decl: Node, body: Node, cStyle: boo
     if (/^\s*#/m.test(e)) continue; // a preprocessor line inside: left as written
     const ref = ret.ref ? 1 : 0;
     let rewritten: string;
-    if (ret.c) rewritten = `do { ${ret.c.type} cgt_r_ = (${e}); ${ret.c.put('cgt_r_')}; return cgt_r_; } while (0);`;
+    if (ret.c) rewritten = cReturn(ret.c.type, ret.c.put, e);
     else if (value[0].type === 'identifier') rewritten = `CGT_RETURN_NAME(${ref},${e});`;
     else rewritten = `CGT_RETURN(${ref}, (${e}));`;
     out.push({ at: r.startIndex, end: r.endIndex, text: rewritten });

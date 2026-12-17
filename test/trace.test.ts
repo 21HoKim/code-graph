@@ -217,7 +217,11 @@ describe('C/C++ instrumentation', () => {
     const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'cpp' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
     const text = fs.readFileSync(path.join(out, 'a.cpp'), 'utf8');
     const lines = text.split('\n');
-    assert.equal(lines.length, 10, 'line numbers are preserved');
+    // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
+    assert.equal(lines.length, 12, 'line numbers are preserved');
+    assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u, nullptr\);/);
+    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(long long x\) \{ ::cgt::scope cgt_s_\(4u, nullptr\); ::cgt::arg\("x", x, 0\);.*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \}$/);
+    assert.equal(lines[11], '');
     assert.match(lines[1], /cgt_s_\(\d+u, nullptr\)/, 'static member: no this');
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);
     assert.doesNotMatch(lines[3], /cgt/, 'constexpr is left alone');
@@ -229,6 +233,21 @@ describe('C/C++ instrumentation', () => {
     assert.equal(r.fns.length, 4);
     assert.ok(r.skipped.some((s) => s.why === 'constexpr'));
     assert.ok(r.fns.every((f) => f.id), 'every probe maps to an entity');
+  });
+
+  it('adds the tracer\'s calibration once, to the file with the program\'s main, in the style of its language', async () => {
+    const dir = tmp('inst-cal');
+    fs.writeFileSync(path.join(dir, 'util.c'), 'int twice(int n) { return 2 * n; }\n');
+    fs.writeFileSync(path.join(dir, 'main.c'), 'int twice(int n);\nint main(void) { return twice(0); }\n');
+    fs.writeFileSync(path.join(dir, 'other.c'), 'static int main_like(void) { return 0; }\n');
+    const { g, files } = await analyze(dir);
+    const out = path.join(dir, 'out');
+    const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
+    const main = fs.readFileSync(path.join(out, 'main.c'), 'utf8').split('\n');
+    assert.equal(main.length, 4, 'two lines of the program, the calibration, the final newline');
+    assert.match(main[2], new RegExp(`cgt_cal_probed_\\(long long x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));
+    assert.match(main[2], /do \{ long long cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
+    for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(path.join(out, f), 'utf8'), /cgt_cal/, f);
   });
 
   it('selects the translation units main needs (and not other mains)', async () => {

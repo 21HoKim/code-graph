@@ -56,6 +56,8 @@ CGT_IMPORT void cgt_ret_p(const void *p);
 CGT_IMPORT void cgt_ret_c(const void *p, unsigned long long size);
 CGT_IMPORT void cgt_ret_o(void);
 CGT_IMPORT void cgt_note_exception(const char *what);
+/* the calibration compiled with the program (src/core/runtime/instrument.ts `calibration`) */
+CGT_IMPORT void cgt_cal_set(long long (*plain)(long long), long long (*probed)(long long));
 
 static __inline__ void cgt_cleanup_(unsigned *fid) { cgt_leave(*fid); }
 
