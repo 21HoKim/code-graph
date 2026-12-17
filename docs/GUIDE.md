@@ -99,6 +99,7 @@
 
 - **Your real toolchain**
   - C/C++: `gcc`/`clang -fsyntax-only` per translation unit, flags from `compile_commands.json` (or the makefile)
+    - A file that stops with `#error` unless the build defines a configuration macro (`#if defined(A) … #elif defined(B) … #else #error … #endif`), when the build's defines are unknown: checked with the first such macro defined, said in the check's notes; `verify.extraFlags` (`-DB`) checks another
   - Python: `compile()` per file, plus pyflakes undefined names when installed
   - When: on opening the view; on save, only the affected units
 - **Without a compiler**: parse errors, functions declared but never defined, called `NotImplementedError` stubs, undefined Python names, missing relative imports and local `#include`s

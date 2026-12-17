@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { Diagnostic } from './model';
+import { commandMacros, configurationGuard } from './preproc';
 
 export interface Toolchain {
   cc?: string;
@@ -154,6 +155,35 @@ export function syntaxOnly(args: string[]): string[] {
   }
   out.push('-fsyntax-only');
   return out;
+}
+
+/**
+ * The `#error` diagnostics that are configuration guards (`#else #error "define A or B"`) whose macros the
+ * command leaves unset, and the macro sets that would pick a configuration. Other errors are left out: they
+ * stay as they are, in whichever configuration is checked.
+ */
+function configurationRetry(diags: Diagnostic[], absOf: (rel: string) => string, args: string[]): { errors: Diagnostic[]; sets: string[][] } | undefined {
+  const errors: Diagnostic[] = [];
+  const given = commandMacros(args);
+  const texts = new Map<string, string | undefined>();
+  const sets: string[][] = [];
+  for (const d of diags) {
+    if (d.severity !== 'error') continue;
+    if (!texts.has(d.file)) {
+      try {
+        texts.set(d.file, fs.readFileSync(absOf(d.file), 'utf8'));
+      } catch {
+        texts.set(d.file, undefined);
+      }
+    }
+    const text = texts.get(d.file);
+    const found = text === undefined ? undefined : configurationGuard(text, d.line - 1);
+    // not a guard, or the build already chose a configuration and its #error is meant
+    if (!found || found.some((set) => set.some((m) => given.has(m)))) continue;
+    errors.push(d);
+    for (const set of found) if (!sets.some((s) => s.join() === set.join())) sets.push(set);
+  }
+  return errors.length ? { errors, sets } : undefined;
 }
 
 const DIAG = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:(\d+):)?\s+(fatal error|error|warning):\s+(.*)$/;
@@ -311,6 +341,8 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
   if (tus.length && ((needsC && !tc.cc) || (needsCxx && !tc.cxx)) && !ccdb.size) {
     notes.push(`no ${needsCxx && !tc.cxx ? 'C++' : 'C'} compiler found (set codeGraph.verify.cc / cxx)`);
   }
+  const byRel = new Map(o.files.map((f) => [f.rel, f.abs]));
+  const absOf = (rel: string) => byRel.get(rel) ?? path.resolve(o.root, rel);
   const queue = [...tus];
   const workers = Math.max(1, Math.min(o.concurrency ?? Math.max(1, os.cpus().length), 8));
   let outsideTotal = 0;
@@ -337,7 +369,7 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
       ];
     }
     if (!cmd) return;
-    const r = await run(cmd, args, { cwd, timeoutMs, signal: o.signal });
+    let r = await run(cmd, args, { cwd, timeoutMs, signal: o.signal });
     if (r.error) {
       notes.push(`${path.basename(cmd)}: ${r.error}`);
       return;
@@ -351,7 +383,26 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
       diags.push(...mine);
       return;
     }
-    const parsed = parseCompilerOutput(r.stderr + '\n' + r.stdout, cwd, o.root, 'compiler', relOf);
+    let parsed = parseCompilerOutput(r.stderr + '\n' + r.stdout, cwd, o.root, 'compiler', relOf);
+    const guard = configurationRetry(parsed.diags, absOf, args);
+    if (guard) {
+      // the file stops with #error unless the build defines a configuration macro, and the build's defines are
+      // unknown here: check it as the first configuration that gets past the guard
+      let picked: string[] | undefined;
+      for (const set of guard.sets.slice(0, 4)) {
+        const again = await run(cmd, [...set.map((m) => '-D' + m), ...args], { cwd, timeoutMs, signal: o.signal });
+        if (again.error || again.timedOut) break;
+        const p = parseCompilerOutput(again.stderr + '\n' + again.stdout, cwd, o.root, 'compiler', relOf);
+        if (configurationRetry(p.diags, absOf, args)) continue;
+        r = again;
+        parsed = p;
+        picked = set;
+        break;
+      }
+      const names = [...new Set(guard.sets.flat())].join(', ');
+      if (picked) notes.push(`${f.rel}: checked with ${picked.map((m) => '-D' + m).join(' ')} — it needs one of ${names} defined, and the build's defines are unknown (set codeGraph.verify.extraFlags to check another)`);
+      else for (const d of guard.errors) d.message += ` (needs one of ${names} defined: add it to codeGraph.verify.extraFlags, or give the project a compile_commands.json)`;
+    }
     mine.push(...parsed.diags);
     outsideTotal += parsed.outside;
     if (r.code !== 0 && !parsed.diags.some((d) => d.severity === 'error')) {

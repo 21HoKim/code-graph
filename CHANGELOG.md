@@ -73,6 +73,9 @@
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
 
 ### Fixed
+- C and C++ code whose configuration a build define picks, shown as broken although it builds and runs
+  - `#if defined(A) … #elif defined(B) … #else #error "…" #endif`: the compile check ran without the build's defines, so the `#error` fired; now, when no compile command sets them, the file is checked with the first configuration defined (said in the check's notes, `verify.extraFlags` checks another), and an `#error` the build's own defines reach still counts
+  - Branches that each open the same block (`#ifdef X  if (a) {  #else  if (b) {  #endif`) read as a syntax error, and the function lost from the view: the file is read again with one branch of each chain
 - A build CodeGraph does not read (`run.build`) on macOS: programs linked with an option only GNU ld knows (`--dynamic-list`), so the link failed
 - Workspaces over `codeGraph.maxFiles`: an arbitrary part of their files analyzed without a word, the rest missing from the view and every call into it unresolved
   - Now the whole tree shown and the folders picked analyzed (see Added); a whole analysis of the Linux kernel ran out of memory and LLVM's graph was too big to send to the view, which picking folders avoids
