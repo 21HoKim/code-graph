@@ -25,6 +25,44 @@ run it and every thread lights up its own path, carrying real values.</p>
 
 ![Click CodeGraph in the activity bar, open the circuit view, current runs along the calls](docs/images/start.gif)
 
+## Install
+
+| Where | How |
+| --- | --- |
+| **VS Code** | **CodeGraph** in the *Extensions* view, or `code --install-extension 21HoKim.code-graph-vscode` ([Marketplace](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)) |
+| **Cursor, VSCodium, Windsurf, Theia** | **CodeGraph** in their *Extensions* view, from [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode) |
+| **VSIX file** | a `.vsix` on every [release](https://github.com/21HoKim/code-graph/releases); *Extensions* view → `…` → *Install from VSIX…* |
+
+### Build from source
+
+Needs Node.js and npm.
+
+```bash
+git clone https://github.com/21HoKim/code-graph && cd code-graph
+npm ci                 # dependencies
+npm run build          # dist/: extension, parse worker, webview, WASM grammars, runtime tracers
+npm test               # unit tests, examples, golden snapshots
+npm run package        # -> code-graph-vscode-<version>.vsix
+code --install-extension code-graph-vscode-*.vsix
+```
+
+- Try it without installing: `code --extensionDevelopmentPath="$PWD" examples/cpp/router` (`npm run watch` rebuilds on every save)
+- Working on CodeGraph itself: [CONTRIBUTING.md](CONTRIBUTING.md)
+
+### Command line
+
+The same analysis without an editor, for scripts and CI (after `npm run build`):
+
+```bash
+node dist/cli.js path/to/project -o graph.json            # static graph
+node dist/cli.js path/to/project --verify -o graph.json   # + compile check, exit code 2 on errors (CI)
+node dist/cli.js trace path/to/project -o run.json        # build, run and trace
+node dist/cli.js trace path/to/project --compose -o run.json   # every container of a compose project
+node dist/cli.js impact path/to/project --base main -o impact.json   # what a change reaches
+```
+
+Every option: [Command line](docs/GUIDE.md#command-line).
+
 ## Use
 
 1. Open a folder with C, C++ or Python code and click **CodeGraph** in the activity bar.
