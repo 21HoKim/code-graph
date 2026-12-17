@@ -413,7 +413,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 | 외부 통신 실행으로 확인: Python 소켓·파일 | ✓ | ✓ | ✓ |
 | 외부 통신 실행으로 확인: Python C 확장의 소켓 | ✓(C 컴파일러 필요) | — | — |
 | 링크의 라이브러리 폴더를 실행할 때 찾기 | `LD_LIBRARY_PATH` | `DYLD_LIBRARY_PATH` | — |
-| CodeGraph가 읽지 못하는 빌드(`run.build`) | ✓ | ✓(빌드가 만드는 공유 라이브러리 제외, [제한 사항](#제한-사항) 참고) | —(POSIX 셸 필요) |
+| CodeGraph가 읽지 못하는 빌드(`run.build`) | ✓ | ✓ | —(POSIX 셸 필요) |
 
 - **Docker Compose**: 프로그램이 Linux 컨테이너에서 실행되므로 어느 시스템에서든(macOS·Windows는 Docker Desktop) Linux 열의 기능을 모두 사용
 - **Linux가 아닌 곳**: 없는 기능은 오류 없이 빠짐, CPU 시간을 재지 못하면 발열 패널이, C/C++ 프로그램의 파일·소켓을 기록하지 못하면 실행 결과 안내가 알려 줌
@@ -425,7 +425,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **실행 & 추적**
   - 자동 인식 빌드: makefile(기본 목표의 `make -n`), CMake, 그 밖은 `run.build` 필요
   - 프로그램 실행: stdin 미연결
-  - macOS의 `run.build`: 빌드가 워크스페이스 코드로 만드는 공유 라이브러리는 링크되지 않음(그 안의 프로브가 프로그램 쪽 추적기를 부르는데 Apple 링커는 기본으로 허용하지 않음), 프로그램과 정적 라이브러리는 링크됨
+  - 빌드가 워크스페이스 코드로 만드는 공유 라이브러리: 그 안의 프로브는 라이브러리를 불러온 프로그램 쪽 추적기를 부르므로 추적 중인 프로그램에서만 추적됨(Linux는 약한 참조, macOS는 불러올 때 찾도록 링커에 지정)
   - C/C++ 반환값 미기록: 코드에 적히지 않은 반환 형식(`auto`, `decltype(auto)`, 템플릿 매개변수), `return {…};`, C에서 값으로 반환하는 구조체
 - **Docker Compose**
   - makefile이 컴파일러를 전체 경로(`/usr/bin/g++`)로 부르면 래퍼 우회(`compose.build`에 `make CXX=g++ …`)

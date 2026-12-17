@@ -413,7 +413,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 | Outside confirmed by a run: Python's sockets and files | ✓ | ✓ | ✓ |
 | Outside confirmed by a run: sockets of Python's C extensions | ✓ (with a C compiler) | — | — |
 | The link's library folders found when the program runs | `LD_LIBRARY_PATH` | `DYLD_LIBRARY_PATH` | — |
-| A build CodeGraph does not read (`run.build`) | ✓ | ✓ (not the shared libraries it makes, see [Limitations](#limitations)) | — (needs a POSIX shell) |
+| A build CodeGraph does not read (`run.build`) | ✓ | ✓ | — (needs a POSIX shell) |
 
 - **Docker Compose**: its programs run in Linux containers, so from any system (Docker Desktop on macOS and Windows) they get the Linux column
 - **Elsewhere than Linux**: what is missing is left out, never an error — the heat panel says when CPU time is not measured, a C/C++ run's notes say when its files and sockets are not recorded
@@ -425,7 +425,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **Run & Trace**
   - Builds read: makefiles (the default goal's `make -n`), CMake; others through `run.build`
   - Programs run without stdin
-  - `run.build` on macOS: a shared library the build makes of the workspace's own code does not link (its probes call the tracer in the program, which Apple's linker refuses by default); programs and static libraries link
+  - Shared libraries the build makes of the workspace's code: their probes call the tracer in the program that loads them, so they are traced in a traced program only (on Linux weak references, on macOS left by the linker to be found when loaded)
   - C/C++ return values not recorded for return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), for `return {…};`, and in C for structs returned by value
 - **Docker Compose**
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)

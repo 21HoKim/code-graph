@@ -24,7 +24,7 @@ import { mirrorWorkspace } from '../src/core/runtime/mirror';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
-import { writeCodegraphDir } from '../src/core/runtime/shims';
+import { PROBE_FUNCTIONS, writeCodegraphDir } from '../src/core/runtime/shims';
 import { parseTrace, type IoRow, type RunTrace } from '../src/core/runtime/trace';
 import { mergeTraces } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
@@ -242,6 +242,52 @@ describe('Compose: what runs inside the container', () => {
     const r = spawnSync(path.join(dir, 'app'), [], { env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout.trim(), 'a=8');
+  });
+
+  it('the probes the shim lets a shared library leave to the program are the ones cg_trace.h declares', () => {
+    const header = fs.readFileSync(path.join(ROOT, 'runtime', 'c', 'cg_trace.h'), 'utf8');
+    const declared = [...header.matchAll(/^CGT_IMPORT [\w ]+?\b(cgt_\w+)\(/gm)].map((m) => m[1]).sort();
+    assert.deepEqual([...PROBE_FUNCTIONS].sort(), declared);
+  });
+
+  it('a shared library of the workspace links even with -z defs, its probes calling the program’s tracer', { skip: !(tc.cc && process.platform === 'linux') }, () => {
+    const dir = tmp('zdefs');
+    // what the instrumenter writes into a function of the library
+    fs.writeFileSync(path.join(dir, 'a.c'), 'int a(void) { cgt_enter(0, 0); cgt_leave(0); return 1; }\n');
+    fs.writeFileSync(path.join(dir, 'main.c'), 'int a(void);\nint main(void) { return a() == 1 ? 0 : 1; }\n');
+    const cg = path.join(dir, 'cg');
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    const env: NodeJS.ProcessEnv = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims') };
+    const sh = (cmd: string) => spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', cmd], { cwd: dir, env, encoding: 'utf8' });
+    const b = sh(`cc -shared -fPIC -Wl,-z,defs -o liba.so a.c && cc -o app main.c -L. -Wl,-rpath,${dir} -la`);
+    assert.equal(b.status, 0, b.stderr);
+    const trace = path.join(dir, 'run.jsonl');
+    const r = spawnSync(path.join(dir, 'app'), [], { env: { ...env, CODE_GRAPH_TRACE: trace }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.statSync(trace).size > 0, 'the program wrote its trace');
+  });
+
+  it('on macOS a shared library leaves exactly the probes to be found when it is loaded', { skip: process.platform === 'win32' }, () => {
+    const dir = tmp('darwin');
+    const fake = path.join(dir, 'fake');
+    fs.mkdirSync(fake);
+    // a system that says it is macOS, and a compiler that prints what it is given
+    fs.writeFileSync(path.join(fake, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(fake, 'clang'), '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n', { mode: 0o755 });
+    const cg = path.join(dir, 'cg');
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    const shims = path.join(dir, 'shims');
+    fs.mkdirSync(shims);
+    fs.symlinkSync(path.join(cg, 'bin', 'cg-cc'), path.join(shims, 'clang'));
+    const run = (args: string[]) =>
+      spawnSync(path.join(shims, 'clang'), args, { env: { PATH: `${shims}:${fake}:/usr/bin:/bin`, CODE_GRAPH_SHIM_DIRS: shims }, encoding: 'utf8' }).stdout.trim().split('\n');
+    for (const flag of ['-dynamiclib', '-shared', '-bundle']) {
+      const out = run([flag, '-o', 'liba.dylib', 'a.c']);
+      assert.deepEqual(out.filter((a) => a.startsWith('-Wl,-U,')).sort(), PROBE_FUNCTIONS.map((f) => `-Wl,-U,_${f}`).sort(), flag);
+      assert.ok(out.includes(path.join(cg, 'rt', 'cg_trace.h')), 'the probes declared');
+      assert.ok(!out.some((a) => /cg_trace_c(?:pp)?\.o$/.test(a)), 'no tracer of its own');
+    }
+    assert.ok(!run(['-c', 'a.c']).some((a) => a.startsWith('-Wl,-U,')), 'a compile only: nothing to link');
   });
 
   it('builds with the project makefile through the shims and traces every program it starts', { skip: !(tc.cc && tc.cxx && has('make', ['--version'])) }, async () => {

@@ -43,6 +43,17 @@ export const IO_FUNCTIONS: readonly string[] = [
 ];
 
 /**
+ * The probes the instrumented code calls (runtime/c/cg_trace.h declares the same names; a test checks): defined by
+ * the runtime in the program, so a shared library built from the workspace leaves them to be found when it is
+ * loaded — on macOS by telling the linker so (`-U`), which refuses undefined symbols in a library by default.
+ */
+export const PROBE_FUNCTIONS = [
+  ...['cgt_enter', 'cgt_leave', 'cgt_values', 'cgt_rets', 'cgt_note_exception'],
+  ...['cgt_arg_i', 'cgt_arg_u', 'cgt_arg_d', 'cgt_arg_b', 'cgt_arg_s', 'cgt_arg_p', 'cgt_arg_c', 'cgt_arg_o'],
+  ...['cgt_ret_i', 'cgt_ret_u', 'cgt_ret_d', 'cgt_ret_b', 'cgt_ret_s', 'cgt_ret_p', 'cgt_ret_c', 'cgt_ret_o'],
+];
+
+/**
  * What a traced program exports to the libraries it loads (an ld --dynamic-list): the runtime's functions, the thread
  * starts (their threads start through the runtime's) and IO_FUNCTIONS — but not those in `own`.
  */
@@ -96,13 +107,21 @@ for a in "$@"; do
     --version|-v|-dumpversion|-dumpfullversion|-dumpmachine|-dumpspecs|-print-*|--print-*|-###|--help) exec "$real" "$@" ;;
     -E|-M|-MM) exec "$real" "$@" ;;
     -c|-S) link=0 ;;
-    -shared) shared=1 ;;
+    -shared|-dynamiclib|-bundle) shared=1 ;;
     -static|-static-pie) static=1 ;;
     -Wl,-rpath*|-Wl,--rpath*|-Wl,-R*|-Wl,*,-rpath*) rpath=1 ;;
   esac
 done
 [ -n "\${CODE_GRAPH_SERVICE:-}" ] && : > "$CG/trace/$CODE_GRAPH_SERVICE/.compiled" 2>/dev/null
-if [ $link = 0 ] || [ $shared = 1 ]; then exec "$real" -include "$CG/rt/cg_trace.h" "$@"; fi
+if [ $link = 0 ]; then exec "$real" -include "$CG/rt/cg_trace.h" "$@"; fi
+# a shared library: its probes call the program's tracer, found when it is loaded (on ELF systems they are weak
+# references; Apple's linker is told each one may stay undefined)
+if [ $shared = 1 ]; then
+  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+    exec "$real" -include "$CG/rt/cg_trace.h" "$@" ${PROBE_FUNCTIONS.map((f) => `-Wl,-U,_${f}`).join(' ')}
+  fi
+  exec "$real" -include "$CG/rt/cg_trace.h" "$@"
+fi
 
 # linking a program: build the runtime once (C++ links also get the C++ part), then link it in
 case "$self" in *++*) cxx=1 ;; *) cxx=0 ;; esac

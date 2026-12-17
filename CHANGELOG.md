@@ -90,6 +90,8 @@
   - Branches that each open the same block (`#ifdef X  if (a) {  #else  if (b) {  #endif`) read as a syntax error, and the function lost from the view: the file is read again with one branch of each chain (the first ones, else the last ones)
   - `node dist/cli.js --verify` now takes the makefile's flags too when there is no compile_commands.json, as the extension does
 - A build CodeGraph does not read (`run.build`) on macOS: programs linked with an option only GNU ld knows (`--dynamic-list`), so the link failed
+- Shared libraries a traced build makes of the workspace's code, which call the program's tracer: on macOS Apple's linker refused them, and on Linux so did a library linked with `-z defs` / `--no-undefined`; a library made with `-dynamiclib` or `-bundle` got a tracer of its own
+  - Now the probes are left to be found when the library is loaded: weak references on Linux, named to Apple's linker one by one (`-U`) on macOS; a library made with any of those options is one
 - Workspaces over `codeGraph.maxFiles`: an arbitrary part of their files analyzed without a word, the rest missing from the view and every call into it unresolved
   - Now the whole tree shown and the folders picked analyzed (see Added); a whole analysis of the Linux kernel ran out of memory and LLVM's graph was too big to send to the view, which picking folders avoids
   - Command line `trace` and `impact`: more than 5,000 source files analyzed in part without a word; now a warning

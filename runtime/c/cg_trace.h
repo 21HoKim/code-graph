@@ -25,27 +25,37 @@
 extern "C" {
 #endif
 
-void cgt_enter(unsigned fid, const void *self);
-void cgt_leave(unsigned fid);
-int cgt_values(void);
-void cgt_arg_i(const char *name, long long v);
-void cgt_arg_u(const char *name, unsigned long long v);
-void cgt_arg_d(const char *name, double v);
-void cgt_arg_b(const char *name, int v);
-void cgt_arg_s(const char *name, const char *v);
-void cgt_arg_p(const char *name, const void *p);
-void cgt_arg_c(const char *name, const void *p, unsigned long long size);
-void cgt_arg_o(const char *name);
-int cgt_rets(void);
-void cgt_ret_i(long long v);
-void cgt_ret_u(unsigned long long v);
-void cgt_ret_d(double v);
-void cgt_ret_b(int v);
-void cgt_ret_s(const char *v);
-void cgt_ret_p(const void *p);
-void cgt_ret_c(const void *p, unsigned long long size);
-void cgt_ret_o(void);
-void cgt_note_exception(const char *what);
+/* The probes, defined by the runtime linked into the program. A shared library built from the workspace calls
+ * the program's (its own copy would be a second tracer): on ELF systems they are weak references, so that a
+ * library linked with -z defs / --no-undefined links; on macOS the shim lets the linker look them up at load time
+ * (-U, see src/core/runtime/shims.ts PROBE_FUNCTIONS, which lists the same names). */
+#if defined(__ELF__)
+#define CGT_IMPORT __attribute__((weak))
+#else
+#define CGT_IMPORT
+#endif
+
+CGT_IMPORT void cgt_enter(unsigned fid, const void *self);
+CGT_IMPORT void cgt_leave(unsigned fid);
+CGT_IMPORT int cgt_values(void);
+CGT_IMPORT void cgt_arg_i(const char *name, long long v);
+CGT_IMPORT void cgt_arg_u(const char *name, unsigned long long v);
+CGT_IMPORT void cgt_arg_d(const char *name, double v);
+CGT_IMPORT void cgt_arg_b(const char *name, int v);
+CGT_IMPORT void cgt_arg_s(const char *name, const char *v);
+CGT_IMPORT void cgt_arg_p(const char *name, const void *p);
+CGT_IMPORT void cgt_arg_c(const char *name, const void *p, unsigned long long size);
+CGT_IMPORT void cgt_arg_o(const char *name);
+CGT_IMPORT int cgt_rets(void);
+CGT_IMPORT void cgt_ret_i(long long v);
+CGT_IMPORT void cgt_ret_u(unsigned long long v);
+CGT_IMPORT void cgt_ret_d(double v);
+CGT_IMPORT void cgt_ret_b(int v);
+CGT_IMPORT void cgt_ret_s(const char *v);
+CGT_IMPORT void cgt_ret_p(const void *p);
+CGT_IMPORT void cgt_ret_c(const void *p, unsigned long long size);
+CGT_IMPORT void cgt_ret_o(void);
+CGT_IMPORT void cgt_note_exception(const char *what);
 
 static __inline__ void cgt_cleanup_(unsigned *fid) { cgt_leave(*fid); }
 
