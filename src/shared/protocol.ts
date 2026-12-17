@@ -4,6 +4,7 @@ import type { CodeGraph, Diagnostic, VerifyInfo } from '../core/analysis/model';
 import type { LiveUpdate } from '../core/runtime/live';
 import type { Peek } from '../core/source/peek';
 import type { RunTrace } from '../core/runtime/trace';
+import type { GraphPatch } from './graphpatch';
 
 export type { VerifyInfo };
 
@@ -48,7 +49,10 @@ export interface CodeSnip {
 }
 
 export type HostMessage =
-  | { type: 'graph'; graph: CodeGraph; settings: ViewSettings; reason: 'initial' | 'update' }
+  /** `seq`: the graph's number, which a later 'graphPatch' names as its base (set by the host when it sends one). */
+  | { type: 'graph'; graph: CodeGraph; settings: ViewSettings; reason: 'initial' | 'update'; seq?: number }
+  /** A graph as what changed since the graph numbered `patch.base` (shared/graphpatch.ts). */
+  | { type: 'graphPatch'; patch: GraphPatch; seq: number; settings: ViewSettings; reason: 'initial' | 'update' }
   | { type: 'progress'; done: number; total: number }
   | { type: 'cursor'; file: string; line: number }
   | { type: 'focusFile'; file: string }
@@ -75,6 +79,8 @@ export type HostMessage =
 
 export type WebviewMessage =
   | { type: 'ready' }
+  /** A 'graphPatch' for a graph the view does not hold: the whole graph, please. */
+  | { type: 'needGraph' }
   | { type: 'open'; file: string; line: number }
   /** A few source lines for the tooltip: a definition (`count` lines, up to `endLine`) or a call site (`count: 1`). */
   | { type: 'peek'; req: number; file: string; line: number; endLine?: number; count?: number }

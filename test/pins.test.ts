@@ -197,3 +197,25 @@ describe('pins: wires leave from their rows', () => {
     });
   }
 });
+
+describe('layout: the same picture asked again (a save that changes nothing on screen)', () => {
+  it('is not laid out again; each result is its own, equal to a fresh layout', async () => {
+    const g = await analyze(path.join(ROOT, 'examples', 'python', 'pipeline'));
+    const p = functionLevel(g);
+    const real = new ELK();
+    let calls = 0;
+    const elk = { layout: (x: Parameters<typeof real.layout>[0]) => (calls++, real.layout(x)) } as unknown as InstanceType<typeof ELK>;
+    const first = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'full');
+    // what is done with one result (a route reversed, a box moved) does not reach the next
+    for (const r of first.routes.values()) r.reverse();
+    for (const b of first.boxes.values()) b.x += 1000;
+    const again = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'full');
+    assert.equal(calls, 1, 'laid out once');
+    const fresh = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', 'full');
+    assert.deepEqual([...again.boxes], [...fresh.boxes]);
+    assert.deepEqual([...again.routes], [...fresh.routes]);
+    // another picture: laid out
+    await runLayout(elk, p, 'circuit', 'DOWN', measure, () => '', 'full');
+    assert.equal(calls, 2);
+  });
+});
