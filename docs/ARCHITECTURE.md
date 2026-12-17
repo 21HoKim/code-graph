@@ -14,6 +14,7 @@
 | `host/service.ts` | file discovery, analysis and compile check runs, latest results; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
 | `host/panel.ts` | webview panel: content security policy, messages, verify on open and on save |
 | `host/run.ts` | Run & Trace: entry point choice, check, build, run, trace sent to the view |
+| `host/hooks.ts` | hooks kept in the workspace state, the run in progress following them (`PauseSession`), resume / one step / a debugger attached to a stopped C/C++ process |
 | `host/langserver.ts` | the analysis's guesses put to the language servers installed (through VS Code's commands, none required), the workspace linked again with their answers |
 | `host/project.ts` | run options from the VS Code settings and `.codegraph.json`, the *Create .codegraph.json* command |
 | `host/theme.ts` | the colour theme the editor shows, found among the installed extensions' themes, for the source preview's colours |
@@ -50,6 +51,8 @@
 | `runtime/ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
 | `runtime/heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `runtime/runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
+| `runtime/hooks.ts` | hooks: conditions read into postfix (`parseCondition`) and decided (`evalCondition`, the reference the runtimes follow), the control file (`controlText`), hooks placed on a run's functions (`placeHooks`) |
+| `runtime/pauses.ts` | a run's hooks from the viewer's side (`PauseSession`): the control file written, the runtimes' events read, which threads are stopped where |
 | **docker/** | *Docker Compose and Dockerfiles* |
 | `docker/compose.ts` | Run & Trace with Docker Compose: services to trace, override file, trace collection |
 | `docker/composeenv.ts` | the environment Compose gives each service (`environment:`, `env_file:`, `.env`), read without Docker |
@@ -68,6 +71,7 @@
 - `python/sitecustomize.py`: tracer start in every Python process of a traced container
 - `c/cg_trace.h` + `c/cg_trace.c`: C99 and pthreads
 - `c/cg_io.c`: the C library's socket and file functions wrapped (Linux), part of `cg_trace.c` or built alone as `libcg_io.so` for Python processes
+- `c/cg_hook.c`: hooks (read the control file, stop threads, conditions), part of `cg_trace.c`
 - `c/cg_trace_cxx.cpp`: uncaught C++ exceptions
 
 **Webview** (`src/webview/`)
@@ -93,6 +97,7 @@
 | `details.ts` | (App) selection and the details panel: functions, classes, member uses, calls inside, outside endpoints, problems, change impact, the code asked from the host |
 | `replay.ts` | (App) a run on the circuit: live view, container cards, swimlanes, replay (play, seek, step), threads and containers chosen, views of other containers kept in step, data trails |
 | `heatpanel.ts` | (App) heat on the circuit and in its panel, the run summary |
+| `hookpanel.ts` | (App) hooks set from a function's or a wire's details, their dots on the circuit, the bar of a stopped run (threads, arguments, stacks, Python locals; resume, one step, debugger) |
 | `tooltip.ts` | (App) hover tooltip with its source preview (asked from the host, cached), keyboard shortcuts |
 | `elk.ts` | the ELK layout engine: a worker from the bundled source, a CDN on the hosted demo, the main thread as a fallback |
 | `common.ts` | helpers the view's files share: the webview API, `h()`, wire colours from the theme, edge kind icons |
@@ -409,7 +414,7 @@
 - One statement after each function body's `{`, on the same line:
 
 ```cpp
-int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::arg("pkt", pkt, 1); …
+int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::arg("pkt", pkt, 1); (void)cgt_at(12u); …
 ```
 
 - C: `__attribute__((cleanup))` for the exit event; headers included by C files keep the C form
@@ -425,6 +430,8 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - Lambdas and local classes inside keep their own returns (`ownReturnNodes`, shared with the extractors)
 - Skipped: constexpr functions, coroutines, function-try-blocks
 - `cg_trace.h` force-included (`-include`), no added `#include`
+  - ELF: every probe called through a weak reference test, so a shared library with probes loaded by a program without the runtime runs untraced instead of crashing
+- `cgt_at(fid)` after the arguments: where a hook stops the call (one load and a branch when the function has no hook)
 - `cgt::arg` / `cgt::ret`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address, other objects by value as `{…}`; one classification for both, written to an argument or to the return value
 - Runtime (`cg_trace.c`)
   - Buffer and shadow stack per thread
@@ -545,6 +552,29 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - `liveForProc`: one process cut out for a view per container, fed by the host during the run
 - Webview: stacks lit, those calls pulsed, busy functions labelled
 - No time limit by default; Stop ends the run (`finish`, unlike `signal`, keeps the trace), replay follows
+
+**Hooks** (`hooks.ts`, `pauses.ts`; `cg_hook.c`, `cg_tracer.py` `_Control`)
+- A folder shared with every traced process (`CODE_GRAPH_CONTROL`, in Compose the mounted `/codegraph/control`)
+  - `control`: written whole by the viewer and renamed into place, read by each process at start (its first calls already stop) and every 50 ms after
+  - `ev-<process>.jsonl`: per process, a `hello` record (language, pid, service), then `pause` and `go` records
+```text
+cgc 1 <seq>
+hold 0|1                                              # another thread is stopped: stop at the next probe
+run <n>                                               # resume: everything stopped before goes
+go <process> <pause> 0|1                              # this pause goes (1: for one step)
+hook <id> c <fid> <caller fid|-1> <postfix…>          # C/C++: by the instrumenter's function ids
+hook <id> py <file> <line> <name> <qual> <caller…> <postfix…>   # Python: by where the function is
+end
+```
+- Conditions in postfix (`a:name n:1.5 s:text b:1 nil len ! && || == != < <= > >= has`), decided on the arguments as the trace records them; C (`cgt_eval`), Python (`_eval`) and `evalCondition` follow the same rules, checked by one test over all three
+- A stop
+  - The thread waits in `cgt_at` / `Tracer.enter` once its arguments are in (they are kept for a hooked call even with values off)
+  - `hold`: every other thread stops at its next call or return; a stopped thread writes its stack, arguments and (Python) frames
+  - The clock stands still while threads are stopped (C: `cgt_now` frozen, time 0 moved on; Python: `_T0` and open frames moved on; `libcg_io.so` told with `cgio_shift`) → time stopped in no call's time; the end record counts it (`held`)
+  - One step: that thread goes, stops at its next call (`why: step`); the others stay
+  - The control file removed (the run ends, the view closes): every thread goes
+- `PauseSession` (extension host): hooks placed on the run's functions (`placeHooks`; unplaced ones listed), events read every 50 ms into `PauseState`; `runningTimer`: the time limit counts only time running
+- Linux: `PR_SET_PTRACER_ANY` at the first stop, so a debugger the editor starts may attach
 
 **Several processes** (`mergeTraces` in `merge.ts`)
 - Each trace header: monotonic and wall clock at its time 0 (host clock shared by containers) → spans shifted onto one clock, re-sorted

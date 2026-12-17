@@ -484,6 +484,7 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
   html += this.problemsSection(n);
   html += this.impactSection(n);
   html += this.runtimeSection(n);
+  if (e?.kind === 'function') html += this.hookSection(e);
   if (n.internal) html += this.internalSection(n, host ? asks : undefined);
   html += '<div class="row">';
   if (tn.loc) html += `<button class="btn" data-act="open">${esc(t('openSource'))}</button>`;
@@ -528,6 +529,7 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
   d.innerHTML = html;
   d.hidden = false;
   this.wireDetails(n.id, tn);
+  this.bindHookSection();
   if (e?.kind === 'class') this.wireMemberUses(n.id, e);
   if (asks.length) this.askCode(n.id, asks);
   if (this.showInternal) d.querySelector('.internal-calls')?.scrollIntoView({ block: 'start' });
@@ -780,7 +782,7 @@ export function renderEdgeDetails(this: App, e: PEdge): void {
       return (
         `<li class="conf-${r.conf}"><span class="dot" style="background:var(--cc-${r.kind})"></span>` +
         `<span><a data-entity="${esc(r.from)}">${esc(this.nameOf(r.from))}</a> → <a data-entity="${esc(r.to)}">${esc(this.nameOf(r.to))}</a></span>` +
-        `<span class="cnt">${r.count > 1 ? '×' + r.count : ''}${r.via ? ' ' + esc(r.via) : ''}</span>` +
+        `<span class="cnt">${r.count > 1 ? '×' + r.count : ''}${r.via ? ' ' + esc(r.via) : ''}${this.wireHookButton(r)}</span>` +
         `<span class="args">${sig ? esc(sig) + '<br>' : ''}${sites}</span></li>`
       );
     })
@@ -789,6 +791,7 @@ export function renderEdgeDetails(this: App, e: PEdge): void {
   this.details.innerHTML = html;
   this.details.hidden = false;
   this.wireDetails(null);
+  this.bindWireHooks();
 }
 
 export function wireDetails(this: App, nodeId: string | null, tn?: TNode): void {

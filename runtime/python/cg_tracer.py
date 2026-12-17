@@ -33,6 +33,11 @@ connects to and serves on (with the bytes sent and received) and the files it
 opens — per function, in the "io" record at the end (see `_Io`).
 CODE_GRAPH_IO=0 turns that off.
 
+With CODE_GRAPH_CONTROL (a folder shared with the viewer), hooks stop the
+program at a function or at one caller → callee call when a condition on its
+arguments holds (see `_Control`; the same control file as the C/C++ runtime,
+runtime/c/cg_hook.c).
+
 Output: JSON lines (schema code-graph-trace/1), see src/core/runtime/trace.ts.
 """
 import _thread
@@ -675,6 +680,7 @@ class _Io:
             lib.cgio_slot.restype = ctypes.c_void_p
             lib.cgio_dump.restype = ctypes.c_void_p
             lib.cgio_free.argtypes = [ctypes.c_void_p]
+            lib.cgio_shift.argtypes = [ctypes.c_longlong]
             if not lib.cgio_start(_T0, 1 if self.tracer.values else 0):
                 return False
         except (OSError, AttributeError):
@@ -742,6 +748,449 @@ class _Io:
             return None
         return {"k": "io", "eps": eps, "rows": rows, "ips": ips, "lost": lost}
 
+_HEX = "0123456789abcdefABCDEF"
+
+
+def _unpct(s):
+    """A word of the control file: %XX bytes (UTF-8) back as text (src/core/runtime/hooks.ts `pct`)."""
+    if "%" not in s:
+        return s
+    out = bytearray()
+    i = 0
+    while i < len(s):
+        h = s[i + 1:i + 3]
+        if s[i] == "%" and len(h) == 2 and h[0] in _HEX and h[1] in _HEX:
+            out.append(int(h, 16))
+            i += 3
+        else:
+            out += s[i].encode("utf-8")
+            i += 1
+    return out.decode("utf-8", "replace")
+
+
+class _Val:
+    """A value as a hook's condition sees it, with the C/C++ runtime's rules (runtime/c/cg_hook.c `cgt_val`):
+    n nil · x number · b bool · s string (or bytes) · c container (its size) · o anything else."""
+    __slots__ = ("t", "x", "s")
+
+    def __init__(self, t, x=0, s=""):
+        self.t, self.x, self.s = t, x, s
+
+    @staticmethod
+    def of(v, missing=False):
+        if missing or v is None:
+            return _Val("n")
+        t = type(v)
+        if t is bool:
+            return _Val("b", 1 if v else 0)
+        if t is int or t is float:
+            return _Val("x", v)
+        if t is str or t is bytes or t is bytearray:
+            return _Val("s", 0, v)
+        if t in (list, tuple, set, frozenset, dict):
+            return _Val("c", len(v))
+        return _Val("o")
+
+    def truthy(self):
+        t = self.t
+        return (False if t == "n" else self.x != 0 if t in ("x", "b") else len(self.s) > 0 if t == "s"
+                else self.x > 0 if t == "c" else True)
+
+
+def _same_kind(a, b):
+    """Two strings to compare: both text, or both bytes (a text literal against bytes as its UTF-8)."""
+    x, y = a.s, b.s
+    if isinstance(x, str) != isinstance(y, str):
+        x = x.encode("utf-8") if isinstance(x, str) else bytes(x)
+        y = y.encode("utf-8") if isinstance(y, str) else bytes(y)
+    return x, y
+
+
+def _compare(a, b, op):
+    num = a.t in ("x", "b") and b.t in ("x", "b")
+    if num:
+        x, y = a.x, b.x
+    elif a.t == "s" and b.t == "s":
+        x, y = _same_kind(a, b)
+    elif a.t == "n" or b.t == "n":
+        return (a.t == b.t) if op == "==" else (a.t != b.t) if op == "!=" else False
+    else:
+        return op == "!="
+    if op == "==":
+        return x == y
+    if op == "!=":
+        return x != y
+    if op == "<":
+        return x < y
+    if op == "<=":
+        return x <= y
+    if op == ">":
+        return x > y
+    return x >= y
+
+
+def _eval(rpn, values):
+    """Whether a condition (postfix, src/core/runtime/hooks.ts `parseCondition`) holds for a call's arguments
+    (`values`: name → value). A malformed one never holds."""
+    if not rpn:
+        return True
+    st = []
+    for k in rpn:
+        if len(k) > 1 and k[1] == ":" and k[0] in "anbs":
+            v = k[2:]
+            if k[0] == "a":
+                st.append(_Val.of(values.get(v), v not in values))
+            elif k[0] == "n":
+                try:
+                    st.append(_Val("x", float(v) if any(c in v for c in ".eEn") else int(v)))
+                except ValueError:
+                    return False
+            elif k[0] == "b":
+                st.append(_Val("b", 1 if v == "1" else 0))
+            else:
+                st.append(_Val("s", 0, _unpct(v)))
+            continue
+        if k == "nil":
+            st.append(_Val("n"))
+            continue
+        if k in ("len", "!"):
+            if not st:
+                return False
+            v = st.pop()
+            if k == "!":
+                st.append(_Val("b", 0 if v.truthy() else 1))
+            elif v.t == "s":
+                st.append(_Val("x", len(v.s.encode("utf-8")) if isinstance(v.s, str) else len(v.s)))
+            elif v.t == "c":
+                st.append(_Val("x", v.x))
+            else:
+                st.append(_Val("n"))
+            continue
+        if len(st) < 2:
+            return False
+        b = st.pop()
+        a = st.pop()
+        if k == "&&":
+            r = a.truthy() and b.truthy()
+        elif k == "||":
+            r = a.truthy() or b.truthy()
+        elif k == "has":
+            if a.t != "s" or b.t != "s":
+                r = False
+            else:
+                x, y = _same_kind(a, b)
+                r = y in x
+        elif k in ("==", "!=", "<", "<=", ">", ">="):
+            try:
+                r = _compare(a, b, k)
+            except TypeError:
+                r = False
+        else:
+            return False
+        st.append(_Val("b", 1 if r else 0))
+    return len(st) == 1 and st[0].truthy()
+
+
+class _Control:
+    """Hooks that stop the program at a function, or at one caller → callee call, when a condition on the call's
+    arguments holds (src/core/runtime/hooks.ts writes the control file; runtime/c/cg_hook.c reads the same).
+
+    Every 50 ms a thread of its own reads CONTROL/control; the program writes what its threads do to
+    CONTROL/ev-<process>.jsonl. A thread stops once its call's arguments are in (`at`), at a hooked function whose
+    condition holds, and waits until the viewer lets that pause go. While one is stopped the process is stopped:
+    every other thread stops at its next call or return (one blocked in a system call or in untraced code goes on
+    until it reaches one), and the time stopped is taken out of every clock of the trace. "One step" lets one thread
+    go to its next call, the others staying stopped."""
+
+    def __init__(self, tracer, folder):
+        self.tr = tracer
+        self.dir = folder
+        self.tok = "%d-%x" % (os.getpid(), time.time_ns() & 0xFFFFFFFFFF)
+        self.cond = threading.Condition(threading.Lock())
+        self.seq = None
+        self.on = False
+        self.hold_ext = False
+        self.runs = -1
+        self.stepgen = 1
+        self.hooks = []  # (id, callee key, caller key or None, postfix condition)
+        self.rel = {}  # pause → let go for one step
+        self.npaused = self.norigin = self.nstep = 0
+        self.steps = {}  # thread → the step generation it goes by
+        self.known = {}  # fid → (file, first line, name, qualified name)
+        self.callers = []  # per hook: the fids its caller key matches
+        self.pseq = 0
+        self.ev = None
+        self.frz = None  # when the clock stopped (perf counter)
+        self.held_ns = 0
+        self.held_n = 0
+
+    def start(self):
+        self._read(True)  # the hooks as they are when the program starts: its first calls already stop
+        _thread.start_new_thread(self._loop, ())
+
+    # -- matching functions to hooks -------------------------------------------------------------------------
+    @staticmethod
+    def _matches(key, info):
+        if key is None:
+            return False
+        kfile, kline, kname, kqual = key
+        rel, first, name, qual = info
+        if name != kname:
+            return False
+        # the workspace's path and the tracer's (relative to its root: in a container, a shorter one)
+        if not (rel == kfile or rel.endswith("/" + kfile) or kfile.endswith("/" + rel)):
+            return False
+        if 0 <= kline - first <= 6:  # decorators move co_firstlineno above the def line
+            return True
+        return bool(kqual) and (qual == kqual or qual.endswith("." + kqual)) and 0 <= kline - first <= 40
+
+    def see(self, fid, info):
+        """A function got its fid: which hooks stop at it, which take calls from it."""
+        with self.cond:
+            self.known[fid] = info
+            self._match(fid, info)
+
+    def _match(self, fid, info):
+        hooked = [i for i, h in enumerate(self.hooks) if self._matches(h[1], info)]
+        if hooked:
+            self.tr.hooked[fid] = hooked
+        else:
+            self.tr.hooked.pop(fid, None)
+        for i, h in enumerate(self.hooks):
+            if h[2] is not None and self._matches(h[2], info):
+                self.callers[i].add(fid)
+
+    # -- the control file ------------------------------------------------------------------------------------
+    def _read(self, first=False):
+        """Reads the control file when it changed; False once it is gone (it was there before)."""
+        try:
+            with open(os.path.join(self.dir, "control"), "rb") as f:
+                text = f.read(256 * 1024).decode("utf-8", "replace")
+        except FileNotFoundError:
+            return first or self.seq is None
+        except OSError:
+            return True
+        lines = text.split("\n")
+        head = lines[0].split()
+        if len(head) < 3 or head[0] != "cgc" or head[1] != "1" or head[2] == self.seq:
+            return True
+        self._apply(head[2], lines[1:])
+        return True
+
+    def _loop(self):
+        while not self.tr.done:
+            time.sleep(0.05)
+            if not self._read():
+                break  # the viewer is done with this run: everyone goes on
+        with self.cond:
+            self.on = False
+            self.rel = {}
+            self.hooks = []
+            self.tr.hooked.clear()
+            self.hold_ext = False
+            self.steps.clear()
+            self.nstep = 0
+            self._update()
+            self.cond.notify_all()
+
+    @staticmethod
+    def _key(w):
+        if w[0] == "-":
+            return None
+        return (_unpct(w[0]), int(w[1]), _unpct(w[2]), "" if w[3] == "-" else _unpct(w[3]))
+
+    def _apply(self, seq, lines):
+        hold, runs, rel, hooks = False, 0, {}, []
+        for line in lines:
+            w = line.split()
+            if len(w) == 2 and w[0] == "hold":
+                hold = w[1] == "1"
+            elif len(w) == 2 and w[0] == "run":
+                runs = int(w[1])
+            elif len(w) == 4 and w[0] == "go" and w[1] == self.tok:
+                rel[int(w[2])] = w[3] == "1"
+            elif len(w) >= 11 and w[0] == "hook" and w[2] == "py":
+                try:
+                    hooks.append((w[1], self._key(w[3:7]), self._key(w[7:11]), w[11:]))
+                except (ValueError, IndexError):
+                    pass
+        with self.cond:
+            self.seq = seq
+            self.on = True
+            self.hold_ext = hold
+            self.rel = rel
+            if runs > self.runs:
+                if self.runs >= 0:  # a resume: every step still going ends
+                    self.stepgen += 1
+                    self.steps.clear()
+                    self.nstep = 0
+                self.runs = runs
+            if hooks != self.hooks:
+                self.hooks = hooks
+                self.callers = [set() for _ in hooks]
+                self.tr.hooked.clear()
+                for fid, info in list(self.known.items()):
+                    self._match(fid, info)
+            self._update()
+            self.cond.notify_all()
+
+    # -- stopping ------------------------------------------------------------------------------------------------
+    def _update(self):
+        """Under the lock: stopped while a hook or a step holds a thread, or the viewer says so; the clock stands
+        still while a thread waits and none is stepping."""
+        stop = self.on and (self.hold_ext or self.norigin > 0 or self.nstep > 0)
+        self.tr.halt = stop
+        want = self.npaused > 0 and self.nstep == 0
+        if want and self.frz is None:
+            self.frz = _now()
+        elif not want and self.frz is not None:
+            self._shift(_now() - self.frz)
+            self.frz = None
+
+    def _shift(self, d):
+        """The time stopped leaves the trace: later times move back by it, the calls open now lose it."""
+        global _T0
+        _T0 += d
+        for frames in list(self.tr.frames.values()):
+            for fr in list(frames):
+                fr[0] += d
+        self.held_ns += d
+        self.held_n += 1
+        lib = getattr(self.tr.io, "native", None) if self.tr.io_slots is not None else None
+        if lib is not None:
+            try:
+                lib.cgio_shift(d)
+            except Exception:
+                pass
+
+    def _ev(self, obj):
+        try:
+            if self.ev is None:
+                self.ev = open(os.path.join(self.dir, "ev-%s.jsonl" % self.tok), "a", encoding="utf-8")
+                self.ev.write(json.dumps({"k": "hello", "tok": self.tok, "pid": os.getpid(), "lang": "python",
+                                          "root": self.tr.root[:-1] or "/", "svc": os.environ.get("CODE_GRAPH_SERVICE", "")},
+                                         separators=(",", ":")) + "\n")
+            self.ev.write(json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n")
+            self.ev.flush()
+        except Exception:
+            pass
+
+    def _fns(self, fids):
+        return {str(f): list(self.known[f]) for f in fids if f in self.known}
+
+    def pause(self, t, why, hook, fid, at, frame=None, code=None):
+        """The thread stops here until the viewer lets this pause go (a hold: until the process is no longer
+        stopped)."""
+        tr = self.tr
+        stack = list(tr.stacks.get(t, ()))
+        rec = {"k": "pause", "t": 0, "th": t, "tid": getattr(threading, "get_native_id", lambda: 0)(),
+               "name": tr.names.get(t, "thread-%d" % t), "why": why, "at": at, "fid": fid, "stack": stack}
+        if hook is not None:
+            rec["hook"] = hook
+        if frame is not None:  # recorded values or not: it is one stop
+            rec["args"] = tr.args(frame, code) or []
+            rec["frames"] = self._frames(frame)
+        rec["fns"] = self._fns(set(stack) | {fid})
+        with self.cond:
+            if self.steps.pop(t, None) == self.stepgen:
+                self.nstep -= 1
+            self.pseq += 1
+            pid = rec["id"] = self.pseq
+            self.npaused += 1
+            if why != "hold":
+                self.norigin += 1
+            self._update()
+            rec["t"] = (self.frz if self.frz is not None else _now()) - _T0
+            self._ev(rec)
+            step = False
+            while True:
+                r = self.rel.get(pid)
+                if r is not None:
+                    step = r
+                    break
+                if not self.on or tr.done or (why == "hold" and not tr.halt):
+                    break
+                self.cond.wait(0.2)
+            self.npaused -= 1
+            if why != "hold":
+                self.norigin -= 1
+            if step and self.on:
+                self.steps[t] = self.stepgen
+                self.nstep += 1
+            self._update()
+            go = {"k": "go", "id": pid, "t": _now() - _T0}
+            if step:
+                go["step"] = True
+            self._ev(go)
+
+    def _frames(self, frame):
+        """The workspace's frames of the stopped thread, innermost first: each one's function, line and locals."""
+        out = []
+        f = frame
+        fids = self.tr.code_fid
+        while f is not None and len(out) < 8:
+            fid = fids.get(f.f_code)
+            if fid is not None and fid >= 0:
+                loc = []
+                try:
+                    for name, v in list(f.f_locals.items())[:24]:
+                        if not name.startswith("__"):
+                            loc.append([name] + self.tr.summ(v))
+                except Exception:
+                    pass
+                out.append([fid, f.f_lineno or 0, loc])
+            f = f.f_back
+        return out
+
+    def stepping(self, t):
+        return self.steps.get(t) == self.stepgen
+
+    def hold(self, t, fid, at):
+        """A call or a return while the process is stopped: the thread stops before it records anything."""
+        if fid < 0 or self.tr.done or self.stepping(t):
+            return
+        self.pause(t, "hold", None, fid, at)
+
+    def at(self, code, frame, fid, caller, t, hooks=True):
+        """The call's arguments are in: a step ends here, a hook whose caller and condition hold stops it (not a
+        generator resuming: `hooks` false)."""
+        if fid < 0 or self.tr.done:
+            return
+        if self.stepping(t):
+            self.pause(t, "step", None, fid, "call", frame, code)
+            return
+        hit = None
+        idx = self.tr.hooked.get(fid) if hooks else None
+        if idx:
+            values = None
+            for i in idx:
+                try:
+                    h = self.hooks[i]
+                except IndexError:
+                    continue
+                if h[2] is not None and caller not in self.callers[i]:
+                    continue
+                if h[3] and values is None:
+                    values = self._values(frame, code)
+                if _eval(h[3], values or {}):
+                    hit = h[0]
+                    break
+        if hit is not None:
+            self.pause(t, "hook", hit, fid, "call", frame, code)
+        elif self.tr.halt:
+            self.pause(t, "hold", None, fid, "call", frame, code)
+
+    @staticmethod
+    def _values(frame, code):
+        if frame is None:
+            return {}
+        try:
+            loc = frame.f_locals
+            n = code.co_argcount + code.co_kwonlyargcount + (1 if code.co_flags & 0x04 else 0) + (1 if code.co_flags & 0x08 else 0)
+            return {name: loc[name] for name in code.co_varnames[:n] if name in loc}
+        except Exception:
+            return {}
+
 
 class Tracer:
     def __init__(self, root, out, max_events, values, lazy=False):
@@ -758,6 +1207,11 @@ class Tracer:
         self.lock = threading.RLock()
         self.io_slots = None  # with libcg_io.so: thread → its "function running now" (see _Io)
         self.io = _Io(self)
+        # hooks (see _Control): the process is stopped; fid → the hooks that stop at it
+        self.halt = False
+        self.hooked = {}
+        folder = os.environ.get("CODE_GRAPH_CONTROL", "")
+        self.ctl = _Control(self, folder) if folder else None
         self.out = None if lazy else self.open()
         self.reset()
         if hasattr(os, "register_at_fork"):
@@ -824,8 +1278,17 @@ class Tracer:
         self.io.lock = threading.Lock()
         self.io.reset()
         self.start_live()  # threads do not survive a fork
+        if self.ctl is not None:  # a process of its own, with hooks of its own
+            self.halt = False
+            self.hooked = {}
+            self.ctl = _Control(self, self.ctl.dir)
+            self.start_control()
 
     # -- live: what runs right now, for a viewer following the run -----------------
+    def start_control(self):
+        if self.ctl is not None:
+            self.ctl.start()
+
     def start_live(self):
         if os.environ.get("CODE_GRAPH_LIVE", "0") in ("", "0"):
             return
@@ -910,6 +1373,8 @@ class Tracer:
         if f is not None:
             line = {"k": "f", "id": f, "file": info, "line": code.co_firstlineno, "name": code.co_name, "q": getattr(code, "co_qualname", code.co_name)}
             self.write(line)
+            if self.ctl is not None:
+                self.ctl.see(f, (info, line["line"], line["name"], line["q"]))
         return f
 
     def th(self, thread=None):
@@ -992,6 +1457,8 @@ class Tracer:
 
     # -- events -----------------------------------------------------------------
     def enter(self, code, frame, fid, args=True):
+        if self.halt:  # the process is stopped: before anything (see _Control)
+            self.ctl.hold(self.th(), fid, "enter")
         a = _now()
         t = self.th()
         st = self.stacks[t]
@@ -1030,8 +1497,18 @@ class Tracer:
         fr[3] = b - a
         if _cpu:
             fr[7] = _cpu()
+        if self.halt or (args and fid in self.hooked):
+            # the arguments are in: where a hook stops the call; deciding and stopping are the tracer's time (on the
+            # trace's clock, which leaves out the time stopped)
+            c = _now() - _T0
+            self.ctl.at(code, frame, fid, caller, t, args)
+            d = _now() - _T0 - c
+            fr[0] += d
+            fr[3] += d
 
     def leave(self, fid, value=_MISSING, exc=None, line=0):
+        if self.halt:
+            self.ctl.hold(self.th(), fid, "leave")
         a = _now()
         c = _cpu() if _cpu else 0  # read after the wall clock, as at the start: the two spans match
         t = self.th()
@@ -1411,6 +1888,8 @@ class Tracer:
         end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": self.n, "dropped": self.dropped}
         if stopped:
             end["stopped"] = stopped
+        if self.ctl is not None and self.ctl.held_n:
+            end["held"] = [self.ctl.held_n, self.ctl.held_ns]  # stopped by hooks: not in any call's time
         self.write(end)
         self.flush()
         if self.out is not None:
@@ -1473,6 +1952,7 @@ def main():
     tracer.io.start()
     _finish_on_hard_exit(tracer)
     tracer.start_live()
+    tracer.start_control()
 
     _stop_on_signals(tracer, only_default=False)
 
@@ -1607,6 +2087,7 @@ def start_auto():
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
     tracer.start_live()
+    tracer.start_control()
     return tracer
 
 

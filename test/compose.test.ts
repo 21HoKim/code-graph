@@ -26,6 +26,7 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
 import { PROBE_FUNCTIONS, writeCodegraphDir } from '../src/core/runtime/shims';
 import { parseTrace, type IoRow, type RunTrace } from '../src/core/runtime/trace';
+import { PauseSession, type Pause } from '../src/core/runtime/pauses';
 import { mergeTraces } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
 
@@ -555,6 +556,128 @@ if __name__ == "__main__":
       across.some((x) => x.from === 'py:client.py:talk' && x.to === 'cc:handle@server.c'),
       across.map((x) => `${x.from} → ${x.to}`).join('; '),
     );
+  });
+
+  it('hooks stop the programs in their containers, C and Python alike, and the run goes on when resumed', async () => {
+    // a C server and a Python client in two containers: the client stops at its hook before it connects, then the
+    // server at its own when the connection comes
+    const dir = tmp('hook-pair');
+    fs.writeFileSync(
+      path.join(dir, 'server.c'),
+      `#include <arpa/inet.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static int handle(int c, int nth) {
+  char buf[64];
+  ssize_t n = recv(c, buf, sizeof buf, 0);
+  if (n > 0) send(c, "ok", 2, 0);
+  return nth;
+}
+
+int main(void) {
+  int l = socket(AF_INET, SOCK_STREAM, 0);
+  int one = 1;
+  setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  a.sin_port = htons(7401);
+  bind(l, (struct sockaddr *)&a, sizeof a);
+  listen(l, 8);
+  for (int i = 0; i < 2; i++) {
+    int c = accept(l, NULL, NULL);
+    printf("served %d\\n", handle(c, i));
+    close(c);
+  }
+  return 0;
+}
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'client.py'),
+      `import socket
+import time
+
+
+def talk(host, port, word):
+    for _ in range(300):
+        try:
+            s = socket.create_connection((host, port))
+            break
+        except OSError:
+            time.sleep(0.1)
+    s.sendall(word.encode())
+    s.recv(64)
+    s.close()
+
+
+def main():
+    for word in ["first", "second"]:
+        talk("srv", 7401, word)
+    print("client done")
+
+
+if __name__ == "__main__":
+    main()
+`,
+    );
+    const file = path.join(dir, 'compose.yaml');
+    const mount = { volumes: ['.:/w'], working_dir: '/w' };
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        services: {
+          srv: { image: 'gcc:13', ...mount, command: ['sh', '-c', 'cc -O0 -o /tmp/server server.c && exec /tmp/server'] },
+          cli: { image: 'python:3.12-slim', ...mount, command: ['python', '-u', 'client.py'] },
+        },
+      }),
+    );
+    const { g, files } = await analyze(dir);
+    const seen: Pause[] = [];
+    const pauses: PauseSession = new PauseSession({
+      graph: g as CodeGraph,
+      hooks: [
+        { id: 'c', fn: 'cc:handle@server.c', when: 'nth == 1' },
+        { id: 'py', fn: 'py:client.py:talk', when: 'word has "fir"' },
+      ],
+      onChange: (st) => {
+        const fresh = st.paused.filter((p) => p.why === 'hook' && !seen.some((x) => x.key === p.key));
+        if (!fresh.length) return;
+        seen.push(...fresh);
+        setTimeout(() => pauses.resume(), 700);
+      },
+    });
+    const lines: string[] = [];
+    const r = await runComposeTrace({
+      root: dir,
+      graph: g as CodeGraph,
+      files,
+      composeFiles: [file],
+      runtimeDir: path.join(ROOT, 'runtime'),
+      workDir: tmp('docker'),
+      parsers: () => loadParsers(WASM),
+      timeoutMs: 30_000,
+      startTimeoutMs: 600_000,
+      maxEvents: 200_000,
+      values: true,
+      log: (l) => lines.push(l),
+      pauses,
+    });
+    assert.ok(r.ok, [...r.notes, ...lines.slice(-60)].join('\n'));
+    assert.deepEqual(
+      seen.map((p) => `${p.proc} ${p.lang} ${p.hook} ${p.fn}`),
+      ['cli python py py:client.py:talk', 'srv c c cc:handle@server.c'],
+      lines.slice(-40).join('\n'),
+    );
+    const [py, c] = seen;
+    assert.ok(py.args?.some((a) => a[0] === 'word' && a[2].includes('first')), JSON.stringify(py.args));
+    assert.equal(py.from, 'py:client.py:main');
+    assert.ok(py.frames?.length, 'Python: the stopped frame and its locals');
+    assert.ok(c.args?.some((a) => a[0] === 'nth' && a[2] === '1'), JSON.stringify(c.args));
+    assert.ok(lines.some((l) => /client done/.test(l)) && lines.some((l) => /served 1/.test(l)), lines.slice(-30).join('\n'));
+    assert.ok(r.notes.some((n) => /stopped by hooks 2×/.test(n)), r.notes.join('; '));
   });
 
   it('traces a Python service, started by name or by full path; services without workspace code run as they are', async () => {

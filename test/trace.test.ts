@@ -225,7 +225,8 @@ describe('C/C++ instrumentation', () => {
     assert.match(lines[1], /cgt_s_\(\d+u, nullptr\)/, 'static member: no this');
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);
     assert.doesNotMatch(lines[3], /cgt/, 'constexpr is left alone');
-    assert.match(lines[6], /cgt_s_\(\d+u, nullptr\); ::cgt::arg\("n", n, 0\);$/);
+    // the arguments are in: where a hook stops the call (runtime/c/cg_hook.c)
+    assert.match(lines[6], /cgt_s_\((\d+)u, nullptr\); ::cgt::arg\("n", n, 0\); \(void\)cgt_at\(\1u\);$/);
     // each own `return e;` records its value first, on the same line
     assert.match(lines[2], /CGT_RETURN\(0, \( o\.v \+ \*p \+ \(int\)d\)\);/);
     assert.match(lines[7], /^  CGT_RETURN_NAME\(0, n\);$/, 'a name: returned as written, so it can still be moved');

@@ -692,3 +692,108 @@ test.describe('a file saved: the graph comes as what changed', () => {
     expect(await holds('added_on_save')).toBe(true);
   });
 });
+
+test.describe('hooks: set on the circuit, a run stopped at one', () => {
+  type Posted = { type: string; [k: string]: unknown };
+  const posted = (page: Page) => page.evaluate(() => (window as unknown as { __posted: Posted[] }).__posted.filter((m) => m.type !== 'ready' && m.type !== 'code'));
+  const post = (page: Page, m: unknown) => page.evaluate((x) => window.postMessage(x, '*'), m);
+  // the C++ router sample: lookup(dst) is called by route() and calls matches()
+  const LOOKUP = 'cc:net::RouteTable::lookup';
+  const ROUTE = 'cc:net::Router::route';
+  /** The block that stands for a function (entity id) on screen. */
+  const blockOf = async (page: Page, entity: string) =>
+    page.locator(`svg .n[data-id="${await page.evaluate((id) => (window as unknown as { codeGraph: { proj: { repOf(id: string): string } } }).codeGraph.proj.repOf(id), entity)}"]`);
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __posted: unknown[]; acquireVsCodeApi: unknown };
+      w.__posted = [];
+      w.acquireVsCodeApi = () => ({ postMessage: (m: unknown) => w.__posted.push(m), getState: () => undefined, setState: () => undefined });
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!(window as unknown as { codeGraph?: unknown }).codeGraph);
+    await settle(page);
+    const g = await page.evaluate(() => (window as unknown as { __CODE_GRAPH_DEMO__: { graph: CodeGraph } }).__CODE_GRAPH_DEMO__.graph);
+    await load(page, g);
+    await relayout(page, () => page.click('[data-level="function"]'));
+  });
+
+  test('a function takes a hook with a condition; a wrong condition says where it is wrong', async ({ page }) => {
+    await (await blockOf(page, LOOKUP)).click();
+    const sec = page.locator('.details .hooks-sec');
+    await expect(sec).toContainText('dst');
+    await sec.locator('.hook-when').fill('dst >');
+    await expect(sec.locator('.hook-msg.err')).toContainText('character');
+    await expect(sec.locator('[data-act=hook-add]')).toBeDisabled();
+    await sec.locator('.hook-when').fill('dst > 100 && size > 1');
+    await expect(sec.locator('.hook-msg.warn'), 'a name that is no argument is only a warning').toContainText('size');
+    await sec.locator('.hook-from').selectOption(ROUTE);
+    await sec.locator('[data-act=hook-add]').click();
+    await expect.poll(() => posted(page)).toEqual([{ type: 'setHook', hook: { fn: LOOKUP, from: ROUTE, when: 'dst > 100 && size > 1' } }]);
+    await expect(sec.locator('.hook-when')).toHaveValue('');
+    // the host keeps it and sends it back: the panel lists it, the wire from route() wears a dot
+    await post(page, { type: 'hooks', hooks: [{ id: 'h1', fn: LOOKUP, from: ROUTE, when: 'dst > 100' }], pauses: null });
+    await expect(page.locator('.details .hook-list li')).toContainText('dst > 100');
+    await expect(page.locator('svg .hk[data-edge]')).toHaveCount(1);
+    await expect(page.locator('.legend')).toContainText('hook');
+    await page.locator('.details .hook-list [data-hook-on]').uncheck();
+    await expect.poll(async () => (await posted(page)).at(-1)).toEqual({ type: 'setHook', hook: { id: 'h1', fn: LOOKUP, from: ROUTE, when: 'dst > 100', off: true } });
+    await page.locator('.details .hook-list [data-hook-del]').click();
+    await expect.poll(async () => (await posted(page)).at(-1)).toEqual({ type: 'removeHooks', ids: ['h1'] });
+  });
+
+  test('a wire sets a hook on its own call', async ({ page }) => {
+    const edge = await page.evaluate(
+      (to) => (window as unknown as { codeGraph: { proj: { edges: { id: string; kind: string; rels: { to: string }[] }[] } } }).codeGraph.proj.edges.find((e) => e.kind === 'call' && e.rels.some((r) => r.to === to))!.id,
+      LOOKUP,
+    );
+    await page.evaluate((id) => (window as unknown as { codeGraph: { selectEdge(id: string): void } }).codeGraph.selectEdge(id), edge);
+    await page.locator('.details .hk-btn').first().click();
+    await expect.poll(() => posted(page)).toEqual([{ type: 'setHook', hook: { fn: LOOKUP, from: ROUTE } }]);
+  });
+
+  test('a stopped run: its threads, arguments and stack; resume and one step go to the host', async ({ page }) => {
+    const pause = (key: string, th: number, thread: string, why: string, fn: string, extra = {}) => ({ key, pid: 7, th, thread, lang: 'cpp', why, at: 'call', fn, stack: ['cc:main', fn], since: 0, ...extra });
+    await post(page, {
+      type: 'hooks',
+      hooks: [{ id: 'h1', fn: LOOKUP, when: 'dst > 100' }],
+      pauses: {
+        local: true,
+        stepping: false,
+        unplaced: [],
+        held: { n: 1, ms: 0 },
+        paused: [pause('a.1', 1, 'tx-worker', 'hook', LOOKUP, { hook: 'h1', from: ROUTE, args: [['dst', 'i', '167772161']] }), pause('a.2', 0, 'main', 'hold', 'cc:main', { at: 'leave' })],
+      },
+    });
+    const bar = page.locator('.pausebar');
+    await expect(bar).toBeVisible();
+    await expect(bar).toContainText('tx-worker');
+    await expect(bar).toContainText('dst > 100');
+    await expect(bar.locator('.pb-args')).toContainText('167772161');
+    await expect(await blockOf(page, LOOKUP)).toHaveClass(/\bpaused\b/);
+    await expect(await blockOf(page, 'cc:main')).toHaveClass(/\bheld\b/);
+    await expect(bar.locator('[data-act=pause-debug]'), 'C++ on this machine: a debugger can attach').toHaveCount(1);
+    await bar.locator('[data-act=pause-step]').first().click();
+    await expect.poll(async () => (await posted(page)).at(-1)).toEqual({ type: 'step', key: 'a.1' });
+    // the run answers: the thread is stepping, the other one still held
+    await post(page, { type: 'hooks', hooks: [{ id: 'h1', fn: LOOKUP, when: 'dst > 100' }], pauses: { local: true, stepping: true, unplaced: [], held: { n: 1, ms: 0 }, paused: [pause('a.2', 0, 'main', 'hold', 'cc:main')] } });
+    await bar.locator('[data-act=resume]').click();
+    await expect.poll(async () => (await posted(page)).at(-1)).toEqual({ type: 'resume' });
+    await post(page, { type: 'hooks', hooks: [{ id: 'h1', fn: LOOKUP, when: 'dst > 100' }], pauses: null });
+    await expect(bar).toBeHidden();
+    await expect(page.locator('svg .n.paused, svg .n.held')).toHaveCount(0);
+  });
+
+  test('no hooks where nothing can run: the demo page has no host', async ({ page }) => {
+    await page.evaluate(([g, s]) => (window as unknown as { codeGraph: { loadDemo(g: unknown, s: unknown): void } }).codeGraph.loadDemo(g, s), [
+      await page.evaluate(() => (window as unknown as { __CODE_GRAPH_DEMO__: { graph: CodeGraph } }).__CODE_GRAPH_DEMO__.graph),
+      { ...SETTINGS, host: false },
+    ] as const);
+    await settle(page);
+    await page.locator('[data-level="function"]').click();
+    await settle(page);
+    await (await blockOf(page, LOOKUP)).click();
+    await expect(page.locator('.details')).toBeVisible();
+    await expect(page.locator('.details .hooks-sec')).toHaveCount(0);
+  });
+});

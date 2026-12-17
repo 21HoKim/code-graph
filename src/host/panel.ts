@@ -11,6 +11,7 @@ import type { CodeGraph } from '../core/analysis/model';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
 import { currentTheme } from './theme';
+import { debugPause, hooksNow, onHooksChanged, removeHooks, resumeRun, setHook, stepRun } from './hooks';
 
 export const VIEW_TYPE = 'codeGraph.circuit';
 /** Views of one process (container) of a trace: not restored after a reload (no serializer). */
@@ -246,6 +247,7 @@ export class CircuitPanel implements vscode.Disposable {
     this.disposables.push(
       panel.onDidDispose(() => this.dispose()),
       panel.webview.onDidReceiveMessage((m: WebviewMessage) => this.onMessage(m)),
+      onHooksChanged((h) => this.post({ type: 'hooks', ...h })),
     );
   }
 
@@ -504,6 +506,7 @@ export class CircuitPanel implements vscode.Disposable {
           if (this.changeBase) void this.postChanges();
         } else await this.refresh('initial');
         this.postEditorDiagnostics();
+        this.post({ type: 'hooks', ...hooksNow() });
         break;
       }
       case 'needGraph':
@@ -534,6 +537,21 @@ export class CircuitPanel implements vscode.Disposable {
         break;
       case 'stopRun':
         await vscode.commands.executeCommand('codeGraph.stopRun');
+        break;
+      case 'setHook':
+        await setHook(m.hook);
+        break;
+      case 'removeHooks':
+        await removeHooks(m.ids);
+        break;
+      case 'resume':
+        resumeRun();
+        break;
+      case 'step':
+        stepRun(m.key);
+        break;
+      case 'debugPause':
+        await debugPause(m.key);
         break;
       case 'replay':
         // views of one run play together: the containers' calls line up across them

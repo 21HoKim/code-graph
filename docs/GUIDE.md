@@ -256,6 +256,23 @@
 - **A block's details**: its own and total time, CPU and waiting, calls, the longest call; who calls it and what it calls, most time first
 - **Containers**: the share of the code inside them in their title bar (`♨ 42%`)
 
+## Hooks
+
+- **A run stopped where you choose**, to look and then go on: set before a run or during one (a run in progress takes a change at once)
+  - On a function: its details → **Hooks** → **● Add hook**; a red dot on its block
+  - On one call: a wire's details → **○ Hook** beside a call; the dot on the wire, only calls from that caller stop
+  - A condition on the call's arguments (optional), in the spelling of either language: `n > 100`, `name has "admin"`, `"admin" in name`, `len(buf) >= 1024 && !done`, `p == NULL`, `x == None`, `a < 0 or b < 0`
+  - Checked as it is typed: where it cannot be read; names that are not arguments (always empty) said too
+  - Switched off with its box (kept, no stop); click its condition to change it; `CodeGraph: Remove All Hooks`
+- **A stop**: the whole program stops (the thread at its hook, every other thread at its next call or return), and the circuit comes forward
+  - Bar over the circuit: the thread, where and why (its hook's condition), the call's arguments, its call stack; Python: each workspace frame's local variables
+  - Circuit: the stopped block glowing with the thread's name; blocks of the other threads dashed
+  - **▶ Resume** (or `CodeGraph: Resume the Threads Stopped by Hooks`): every thread goes on
+  - **⤼ To next call**: that thread alone goes on to its next call and stops there; the others stay stopped
+  - **Attach debugger** (C/C++ on this machine): CodeLLDB or the C/C++ extension attaches to the process; continue or detach there before resuming here
+- **Time stopped**: in no call's time (heat, replay, `run.timeoutSeconds`); the run's notes say how often and how long
+- **The same in C, C++ and Python**, on this machine or in Docker Compose (every traced container stops together); a hooked call's arguments read even with `run.captureValues` off
+
 ## Docker Compose
 
 - **Run & Trace with Docker Compose**: the workspace's compose project with its own images, network, fixed addresses and healthchecks
@@ -361,6 +378,8 @@
 | `CodeGraph: Run & Trace with Docker Compose` | the compose project with its services traced in their containers |
 | `CodeGraph: Open a View per Container` | containers of the current trace picked; one circuit each, side by side, playing together |
 | `CodeGraph: Stop Run and Show the Trace` | end of the run in progress (the live bar's **■ Stop**), replay of what it recorded |
+| `CodeGraph: Resume the Threads Stopped by Hooks` | every thread a hook stopped goes on (the stop bar's **▶ Resume**) |
+| `CodeGraph: Remove All Hooks` | the workspace's hooks removed |
 | `CodeGraph: Create / Open .codegraph.json` | project settings for unusual setups |
 | `CodeGraph: Load Trace File…` | a trace written by the CLI or the tracers; several at once on one timeline |
 | click / double-click a block | its wires · open it, or jump to the source |
@@ -414,6 +433,9 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 | Outside confirmed by a run: sockets of Python's C extensions | ✓ (with a C compiler) | — | — |
 | The link's library folders found when the program runs | `LD_LIBRARY_PATH` | `DYLD_LIBRARY_PATH` | — |
 | A build CodeGraph does not read (`run.build`) | ✓ | ✓ | — (needs a POSIX shell) |
+| Hooks: C/C++ programs stopped, one step, arguments | ✓ | ✓ | MinGW, untested |
+| Hooks: Python programs stopped, one step, arguments, local variables | ✓ | ✓ | ✓ |
+| Hooks: a debugger attached to a stopped C/C++ program | ✓ (gdb) | CodeLLDB, untested | — |
 
 - **Docker Compose**: its programs run in Linux containers, so from any system (Docker Desktop on macOS and Windows) they get the Linux column
 - **Elsewhere than Linux**: what is missing is left out, never an error — the heat panel says when CPU time is not measured, a C/C++ run's notes say when its files and sockets are not recorded
@@ -427,6 +449,12 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Programs run without stdin
   - Shared libraries the build makes of the workspace's code: their probes call the tracer in the program that loads them, so they are traced in a traced program only (on Linux weak references, on macOS left by the linker to be found when loaded)
   - C/C++ return values not recorded for return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), for `return {…};`, and in C for structs returned by value
+- **Hooks**
+  - A thread in a system call (a read, a sleep, a lock) or in code not traced (a library) goes on until it next reaches a traced call or return
+  - Several processes stop within about 50 ms of each other (each reads the hooks every 50 ms); containers not traced keep running
+  - C/C++: strings compared on their first 255 bytes; a child made by `fork` without `exec` does not stop (Python children do)
+  - `has` / `in`: text only; `len`: text and containers (Python; C++ standard containers)
+  - Debugger: C/C++ on this machine only (not in containers, not Python); a process held by the debugger reads no hooks until it continues
 - **Docker Compose**
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)
   - Image built from a context outside the workspace: not rebuilt

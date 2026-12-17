@@ -1308,6 +1308,11 @@ CGT_IO_API int cgio_start(long long t0, int values) {
   return 1;
 }
 
+/* the tracer's clock moved on by `ns` while the program was stopped at a hook (see cg_hook.c): later times move back */
+CGT_IO_API void cgio_shift(long long ns) {
+  if (ns > 0) __atomic_add_fetch(&g_io_t0, (uint64_t)ns, __ATOMIC_RELAXED);
+}
+
 /* this thread is the tracer's thread `th`: where it writes the function running now (its fid, -1 none) */
 CGT_IO_API int *cgio_slot(int th) {
   t_th = th;
