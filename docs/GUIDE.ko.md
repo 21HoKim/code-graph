@@ -99,6 +99,7 @@
 
 - **실제 툴체인**
   - C/C++: 번역 단위별 `gcc`/`clang -fsyntax-only`(`compile_commands.json`, 없으면 makefile 플래그)
+    - 빌드가 설정 매크로를 정의해야 `#error`를 지나는 파일(`#if defined(A) … #elif defined(B) … #else #error … #endif`)인데 빌드의 define을 알 수 없을 때: 첫 설정 매크로를 정의하고 검사, 검사 노트에 표시; 다른 설정은 `verify.extraFlags`(`-DB`)로 검사
   - Python: 파일별 `compile()`, pyflakes가 있으면 정의 안 된 이름까지
   - 시점: 회로도를 열 때 전체, 저장 시 영향받는 단위만
 - **컴파일러 없이 찾는 문제**: 파싱 오류, 선언만 있고 정의 없는 함수, 호출되는 `NotImplementedError` 스텁, 정의 안 된 Python 이름, 없는 상대 import·로컬 `#include`

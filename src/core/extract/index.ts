@@ -9,6 +9,7 @@ import { scanCppBoundaries } from './net-cpp';
 import { scanPyBoundaries } from './net-python';
 import { parseNewer } from './newer-syntax';
 import { extractPython } from './python';
+import { oneBranchText } from '../preproc';
 
 export interface Parsers {
   c: Parser;
@@ -70,10 +71,19 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
   }
   const parser = lang === 'python' ? parsers.python : lang === 'c' ? parsers.c : parsers.cpp;
   // syntax newer than the grammar is read as the language reads it (see newer-syntax.ts)
-  const tree = parseNewer(parser, lang, text);
+  let tree = parseNewer(parser, lang, text);
   if (!tree) {
     base.error = 'parse failed';
     return base;
+  }
+  if (tree.rootNode.hasError && lang !== 'python') {
+    // branches of an #if chain that each open the same brace read as an error; one branch of each may not
+    const one = oneBranchText(text);
+    const alt = one === undefined ? null : parseNewer(parser, lang, one);
+    if (alt && !alt.rootNode.hasError) {
+      tree.delete();
+      tree = alt;
+    } else alt?.delete();
   }
   try {
     if (tree.rootNode.hasError) base.syntaxErrors = syntaxIssues(tree.rootNode);
