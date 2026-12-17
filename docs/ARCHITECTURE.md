@@ -291,7 +291,10 @@
 - **Compact layout** for larger views (3–5× denser, "compact wiring" in the status bar)
   - Each container laid out on its own (`SEPARATE_CHILDREN`, low thoroughness, Brandes-Köpf placement)
   - Containers with more than 60 children packed (`rectpacking`)
-  - Wires as one-bend elbows between block borders (0.7 s for the same view)
+  - Wires as one-bend elbows between block borders (0.7 s for the same view), around the blocks in the way (`route.ts`)
+    - A grid of the blocks answers which blocks a segment passes; the elbow kept when it passes none
+    - Otherwise the first path passing none: the turn moved next to either end, the other orientation, then a detour along a free row (or column) beside both ends, moved on past the blocks in its way; when every one passes some block, the one passing the fewest
+    - Wires passing a block: 81% → 4% of the wires of Redis at file level, 83% → 22% of Django's; about 0.1–0.35 s more for 10,000 wires
   - Above 6,000 blocks: refused, with a hint to focus or pick a coarser level
 - Styles
   - Circuit: orthogonal routing (RIGHT on wide screens, DOWN on tall ones)
