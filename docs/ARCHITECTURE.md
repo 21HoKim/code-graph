@@ -38,6 +38,7 @@
 | `verify/verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `verify/health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
 | `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; libraries behind undefined symbols |
+| `verify/buildflags.ts` | include folders and flags the build gives a file without a build command: flag queries (`pkg-config`, `*-config`), build files, headers looked up on this machine |
 | **runtime/** | *Run & Trace: build, run, the trace and what it shows* |
 | `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
 | `runtime/runner.ts` | build (C/C++) or start (Python) of the program with a tracer, result collection |
@@ -442,6 +443,15 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Compiler, `ar` and link commands grouped into programs: an executable link with the compile commands of its objects, archives and shared libraries the project builds itself
 - Per program: per-source compile flags (`-D`, `-I`, `-std` …), link flags (`-L`, `-l`, `-Wl,…`, `-pthread`), link directory (where `make run` would start it)
 - Compile check: the same flags when there is no `compile_commands.json`
+- A CMake build folder configured without `compile_commands.json`: commands from its generator (Ninja `-t compdb`, or a dry run of the generated makefiles plus `link.txt`)
+- Flag queries in recipes (`` `pkg-config --cflags x` ``, `$(mysql_config --cflags)`), left by make to the shell: run (`expandFlagQueries`); only commands that print flags (`isFlagQuery`), anything else dropped
+
+**Flags for files without a build command** (`buildflags.ts`, compile check and Run & Trace alike, C and C++)
+- From the build files (`buildFileFlags`): pkg-config packages (`pkg-config`, CMake `pkg_check_modules` / `pkg_search_module`, Meson `dependency()`) and `*-config` tools run here; include folders written out (`-I…`, `include_directories`) kept where they exist
+- A header still not found (`compileFindingHeaders`): looked up on this machine, a pkg-config package whose include folders hold it (its whole `--cflags`) first, then a folder one level below a folder the compiler searches; checked again, at most 8 rounds
+- Still missing, in a library's header: a warning on the workspace `#include` that leads there (`placeElsewhere`) — the build gives that folder some way not read here, so it says nothing about the workspace's code. With the build's own command (`compile_commands.json`, make, CMake) nothing is looked up, and it stays an error: that build fails the same way
+- The include chain the compiler prints (`parseCompilerOutput`: gcc innermost first, clang outermost first) places any error in an outside file on the workspace line that includes it
+- Python has no counterpart: its check compiles each file without importing anything, so a module path the build adds cannot make a file look broken
 
 **Build and run** (`runner.ts`)
 - Sources: the program's sources when the entry file belongs to one (user's choice when several do)

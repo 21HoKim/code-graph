@@ -2,7 +2,8 @@
  * Build verification with the real toolchain.
  *
  *   C / C++  every translation unit with `cc/c++ -fsyntax-only` — flags from compile_commands.json when the
- *            project has one, otherwise -std defaults + the include paths CodeGraph discovered
+ *            project has one, otherwise -std defaults + the include paths CodeGraph discovered + the folders the
+ *            build files ask for, a header still not found looked up on this machine (buildflags.ts)
  *   Python   compile() of every file in one interpreter (+ pyflakes undefined names, if installed)
  *
  * Diagnostics come back with workspace-relative paths; health.ts turns them into the red overlay.
@@ -14,6 +15,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { Diagnostic } from '../analysis/model';
 import { commandDefines, configurationGuard, type ConfigurationGuard } from '../analysis/preproc';
+import { buildFileFlags, compileFindingHeaders, isMissingHeaderMessage, packagesIn, readBuildFiles, type BuildFile } from './buildflags';
 
 export interface Toolchain {
   cc?: string;
@@ -198,47 +200,23 @@ function guardsIn(output: string, cwd: string, args: string[], hints: Set<string
   return out;
 }
 
-const BUILD_FILE = /^(CMakeLists\.txt|.*\.cmake|GNUmakefile|[Mm]akefile|.*\.mk|meson\.build|SConstruct|SConscript|BUILD(\.bazel)?|configure\.ac|.*Dockerfile.*|(docker-)?compose(\.[\w-]+)?\.ya?ml|.*\.vcxproj|premake\d*\.lua|xmake\.lua)$/;
 const CMAKE_WORDS = new Set(['PRIVATE', 'PUBLIC', 'INTERFACE']);
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', '.codegraph']);
 
 /**
  * Macros the project's build files define somewhere (`-DNODE_A`, `add_compile_definitions(NODE_A)`,
  * `target_compile_definitions(app PRIVATE NODE=2)`, `<PreprocessorDefinitions>`): which configuration to check first
  * when the build's own command is unknown (a CMake project not configured yet, a build inside a Dockerfile).
  */
-export function buildFileMacros(root: string, depth = 3): Set<string> {
+export function buildFileMacros(root: string, depth = 3, files: BuildFile[] = readBuildFiles(root, depth)): Set<string> {
   const out = new Set<string>();
-  const visit = (dir: string, d: number) => {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
+  for (const { text } of files) {
+    for (const m of text.matchAll(/(?:^|[\s"'=(,;])[-/]D\s*([A-Za-z_]\w*)/g)) out.add(m[1]);
+    for (const m of text.matchAll(/(target_)?(?:compile_definitions|add_definitions|PreprocessorDefinitions>|defines\s*[=:(])\s*\(?([^)<\]]*)/gi)) {
+      // target_compile_definitions(<target> PRIVATE …): the target is not a macro
+      const words = [...m[2].matchAll(/(?:^|[\s;,"'(]|-D)([A-Za-z_]\w*)/g)].map((w) => w[1]).slice(m[1] ? 1 : 0);
+      for (const w of words) if (!CMAKE_WORDS.has(w)) out.add(w);
     }
-    for (const e of entries) {
-      const abs = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (d > 0 && !SKIP_DIRS.has(e.name)) visit(abs, d - 1);
-        continue;
-      }
-      if (!BUILD_FILE.test(e.name)) continue;
-      let text: string;
-      try {
-        if (fs.statSync(abs).size > 1_000_000) continue;
-        text = fs.readFileSync(abs, 'utf8');
-      } catch {
-        continue;
-      }
-      for (const m of text.matchAll(/(?:^|[\s"'=(,;])[-/]D\s*([A-Za-z_]\w*)/g)) out.add(m[1]);
-      for (const m of text.matchAll(/(target_)?(?:compile_definitions|add_definitions|PreprocessorDefinitions>|defines\s*[=:(])\s*\(?([^)<\]]*)/gi)) {
-        // target_compile_definitions(<target> PRIVATE …): the target is not a macro
-        const words = [...m[2].matchAll(/(?:^|[\s;,"'(]|-D)([A-Za-z_]\w*)/g)].map((w) => w[1]).slice(m[1] ? 1 : 0);
-        for (const w of words) if (!CMAKE_WORDS.has(w)) out.add(w);
-      }
-    }
-  };
-  visit(root, depth);
+  }
   return out;
 }
 
@@ -258,34 +236,97 @@ function relTo(root: string): (abs: string) => string | undefined {
   };
 }
 
-/** gcc / clang diagnostics → workspace-relative Diagnostics. */
+/** A diagnostic in a file outside the workspace (a library's header), with the workspace line that includes it. */
+export interface ElsewhereDiagnostic {
+  /** Absolute path of the outside file. */
+  file: string;
+  line: number;
+  severity: Diagnostic['severity'];
+  message: string;
+  /** The nearest #include in the workspace that leads to it, when the compiler printed the include chain. */
+  via?: { file: string; line: number; col?: number };
+}
+
+const INCLUDED_FROM = /^(?:In file included from|from)\s+((?:[A-Za-z]:)?[^:\n]+):(\d+)(?::(\d+))?[:,]$/;
+
+/**
+ * gcc / clang diagnostics → workspace-relative Diagnostics. Diagnostics in files outside the workspace come back
+ * apart (`elsewhere`), each with the workspace #include that leads to it, read from the include chain the compiler
+ * prints before it: gcc lists it innermost first (`In file included from a.h:3,` then `from b.cpp:5:`), clang
+ * outermost first (one `In file included from` line each).
+ */
 export function parseCompilerOutput(
   text: string,
   cwd: string,
   root: string,
   source: Diagnostic['source'] = 'compiler',
   relOf: (abs: string) => string | undefined = relTo(root),
-): { diags: Diagnostic[]; outside: number } {
+): { diags: Diagnostic[]; outside: number; elsewhere: ElsewhereDiagnostic[] } {
   const diags: Diagnostic[] = [];
+  const elsewhere: ElsewhereDiagnostic[] = [];
   let outside = 0;
-  for (const line of text.split(/\r?\n/)) {
-    const m = DIAG.exec(line.trim());
-    if (!m) continue;
-    const rel = relOf(path.resolve(cwd, m[1]));
-    if (!rel) {
-      outside++;
+  let chain: { abs: string; line: number; col?: number }[] = [];
+  let gccOrder = false;
+  let lastWasChain = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const inc = INCLUDED_FROM.exec(line);
+    if (inc) {
+      if (line.startsWith('from')) gccOrder = true; // gcc's continuation lines
+      else if (!lastWasChain || gccOrder) {
+        chain = [];
+        gccOrder = false;
+      }
+      chain.push({ abs: path.resolve(cwd, inc[1]), line: Number(inc[2]), col: inc[3] ? Number(inc[3]) : undefined });
+      lastWasChain = true;
       continue;
     }
-    diags.push({
-      file: rel,
-      line: Number(m[2]),
-      col: m[3] ? Number(m[3]) : undefined,
-      severity: m[4] === 'warning' ? 'warning' : 'error',
-      source,
-      message: m[5].trim(),
-    });
+    lastWasChain = false;
+    const m = DIAG.exec(line);
+    if (!m) continue;
+    const abs = path.resolve(cwd, m[1]);
+    const rel = relOf(abs);
+    const severity: Diagnostic['severity'] = m[4] === 'warning' ? 'warning' : 'error';
+    if (!rel) {
+      outside++;
+      const innermostFirst = gccOrder ? chain : [...chain].reverse();
+      let via: ElsewhereDiagnostic['via'];
+      for (const c of innermostFirst) {
+        const r = relOf(c.abs);
+        if (r) {
+          via = { file: r, line: c.line, col: c.col };
+          break;
+        }
+      }
+      elsewhere.push({ file: abs, line: Number(m[2]), severity, message: m[5].trim(), via });
+    } else {
+      diags.push({ file: rel, line: Number(m[2]), col: m[3] ? Number(m[3]) : undefined, severity, source, message: m[5].trim() });
+    }
+    chain = [];
+    gccOrder = false;
   }
-  return { diags, outside };
+  return { diags, outside, elsewhere };
+}
+
+/**
+ * Errors in outside files, put on the workspace line that includes them. A header the outside file includes that is
+ * not found is a warning when the command was CodeGraph's own (`exact` false): the real build gives the folder that
+ * holds it some way CodeGraph did not read, so it says nothing about the workspace's code; with the build's own command
+ * the build fails the same way, and it stays an error.
+ */
+export function placeElsewhere(list: ElsewhereDiagnostic[], o: { exact: boolean; source?: Diagnostic['source'] }): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  for (const e of list) {
+    if (e.severity !== 'error' || !e.via) continue;
+    const missing = isMissingHeaderMessage(e.message);
+    const where = `${e.file}:${e.line}`;
+    const message =
+      missing && !o.exact
+        ? `${where}: ${e.message} — a header of a library included here needs a header that is not in any folder the compiler searches, a folder below them, or pkg-config on this machine; the build that compiles it gives that folder some way CodeGraph does not read (add it to codeGraph.verify.extraFlags, or give the project a compile_commands.json). The rest of this file was not checked`
+        : `${where}: ${e.message} (in a file included here)`;
+    out.push({ file: e.via.file, line: e.via.line, col: e.via.col, severity: missing && !o.exact ? 'warning' : 'error', source: o.source ?? 'compiler', message });
+  }
+  return out;
 }
 
 /** GNU ld / lld / ld64 undefined symbols. */
@@ -405,7 +446,13 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
     notes.push(`no ${needsCxx && !tc.cxx ? 'C++' : 'C'} compiler found (set codeGraph.verify.cc / cxx)`);
   }
   // build defines CodeGraph cannot read from a command: which configuration to check first (see guardsIn)
-  const hints = tus.length ? buildFileMacros(o.root) : new Set<string>();
+  const buildFiles = tus.length ? readBuildFiles(o.root) : [];
+  const hints = tus.length ? buildFileMacros(o.root, undefined, buildFiles) : new Set<string>();
+  // for files the build's commands do not cover: the flags its build files ask for, and the packages they name
+  const unexact = tus.some((f) => !ccdb.get(path.normalize(f.abs))?.args.length);
+  const derived = unexact ? buildFileFlags(o.root, { files: buildFiles }) : { flags: [], from: [] };
+  const named = unexact ? buildFiles.flatMap((b) => packagesIn(b.text)) : [];
+  const foundHeaders = new Set<string>();
   const texts = new Map<string, string | undefined>();
   const queue = [...tus];
   const workers = Math.max(1, Math.min(o.concurrency ?? Math.max(1, os.cpus().length), 8));
@@ -428,15 +475,34 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
         ...diagFlags(cpp ? tc.cxxKind : tc.ccKind),
         ...(o.extraFlags ?? []),
         ...o.includePaths.map((d) => '-I' + path.join(o.root, d)),
+        ...derived.flags,
         '-I' + path.dirname(f.abs),
         f.abs,
       ];
     }
     if (!cmd) return;
+    const exact = !!entry?.args.length;
     let r = await run(cmd, args, { cwd, timeoutMs, signal: o.signal });
     if (r.error) {
       notes.push(`${path.basename(cmd)}: ${r.error}`);
       return;
+    }
+    if (!exact && r.code !== 0 && !r.timedOut) {
+      // a header not found with CodeGraph's own command may be in a folder the real build adds: find it and check again
+      const compiler = cmd;
+      const rec = await compileFindingHeaders(
+        async (extra) => {
+          const again = await run(compiler, [...args, ...extra], { cwd, timeoutMs, signal: o.signal });
+          return again.error || again.timedOut ? undefined : { result: again, output: again.stderr + '\n' + again.stdout };
+        },
+        { compiler, lang: f.lang === 'cpp' ? 'c++' : 'c', args, cwd, prefer: named },
+        { result: r, output: r.stderr + '\n' + r.stdout },
+      );
+      if (rec?.flags.length) {
+        r = rec.result;
+        args = [...args, ...rec.flags];
+        for (const h of rec.found) foundHeaders.add(h);
+      }
     }
     cChecked = true;
     checkedC++;
@@ -486,9 +552,11 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
         }
       }
     }
-    mine.push(...parsed.diags);
-    outsideTotal += parsed.outside;
-    if (r.code !== 0 && !parsed.diags.some((d) => d.severity === 'error')) {
+    // errors in a library's headers, on the line that includes them
+    const placed = placeElsewhere(parsed.elsewhere, { exact });
+    mine.push(...parsed.diags, ...placed);
+    outsideTotal += parsed.elsewhere.length - placed.length;
+    if (r.code !== 0 && !parsed.diags.some((d) => d.severity === 'error') && !placed.length) {
       // failed only because of headers outside the workspace (or an unknown flag)
       const first = (r.stderr.split('\n').find((l) => /error/.test(l)) ?? r.stderr.split('\n')[0] ?? '').trim();
       mine.push({ file: f.rel, line: 1, severity: 'error', source: 'compiler', message: first.slice(0, 300) || `${path.basename(cmd)} exited with ${r.code}` });
@@ -504,6 +572,8 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
     }),
   );
   if (outsideTotal) notes.push(`${outsideTotal} diagnostics in files outside the workspace were ignored`);
+  if (derived.from.length) notes.push(`flags from the build files for files without a build command: ${derived.from.join(', ')}`);
+  if (foundHeaders.size) notes.push(`headers found in folders the build adds: ${[...foundHeaders].join(', ')}`);
 
   // --- Python ----------------------------------------------------------
   let pyChecked = false;

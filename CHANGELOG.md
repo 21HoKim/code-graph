@@ -141,6 +141,12 @@
 - Two definitions of the same name on one line: a run's calls given to the first one; now told apart by their column
 - Two programs of one workspace each defining the same function: a call to it shown as exact though one was picked; now likely, and asked of a language server
 - Docker Compose: a program on this machine listening on a port the project publishes, or another container's port range, let `docker compose up` fail after the build; now said before anything is built
+- Compile check: a file whose library header includes another header from a folder the real build adds (`/usr/include/<lib>`, through pkg-config, a `*-config` tool or CMake) showed as broken, `fatal error: x.h: No such file or directory`, though the build compiles it; now the same folders the build uses, for C and C++ alike
+  - Commands the build files run for flags (`pkg-config --cflags`, `mysql_config --cflags`, `` `…` `` and `$(…)` in a makefile recipe) run as the build runs them; packages CMake's `pkg_check_modules` and Meson's `dependency()` name, and include folders the build files write out, for files without a build command
+  - A configured CMake build folder without `compile_commands.json` read through its generator (Ninja, makefiles)
+  - A header still not found with CodeGraph's own command looked up on this machine (a pkg-config package, a folder below the compiler's own) and the file checked again; noted in the check's notes
+  - Not on this machine at all and asked for by a library's header: a warning on the workspace's `#include` line, not a broken file; with the build's own command, an error on that line
+  - Errors in a library's headers shown on the workspace line that includes them, instead of line 1 (compile check, Run & Trace, Docker Compose builds)
 
 ## 0.6.0
 

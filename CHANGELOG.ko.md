@@ -143,6 +143,12 @@
 - 한 줄에 같은 이름으로 정의한 두 함수: 실행의 호출이 첫 번째 함수로만 가던 문제, 이제 열(column)로 구분
 - 한 워크스페이스의 두 프로그램이 같은 함수를 각각 정의한 경우: 하나를 고른 호출이 확정으로 보이던 문제, 이제 유력으로 표시하고 언어 서버에 질문
 - Docker Compose: 이 컴퓨터의 프로그램이 프로젝트가 여는 포트를 쓰거나 다른 컨테이너가 포트 범위로 쓰면 빌드 뒤에 `docker compose up`이 실패하던 문제, 이제 빌드 전에 안내
+- 컴파일 검사: 라이브러리 헤더가 실제 빌드에서만 추가하는 폴더(`/usr/include/<lib>`, pkg-config·`*-config` 도구·CMake로 추가)의 헤더를 포함하면, 빌드는 성공하는데도 `fatal error: x.h: No such file or directory`로 깨진 파일로 보이던 문제, 이제 C·C++ 모두 빌드와 같은 폴더 사용
+  - 빌드 파일이 플래그를 얻으려 실행하는 명령(`pkg-config --cflags`, `mysql_config --cflags`, makefile 레시피의 `` `…` ``·`$(…)`)을 빌드처럼 실행; 빌드 명령이 없는 파일에는 CMake `pkg_check_modules`·Meson `dependency()`의 패키지와 빌드 파일에 적힌 include 폴더 사용
+  - `compile_commands.json` 없이 구성된 CMake 빌드 폴더도 생성기(Ninja, makefile)로 읽음
+  - CodeGraph 자체 명령으로 찾지 못한 헤더는 이 컴퓨터에서 찾아(pkg-config 패키지, 컴파일러 기본 폴더의 하위 폴더) 다시 검사, 검사 노트에 표시
+  - 이 컴퓨터에 아예 없고 라이브러리 헤더가 요구하는 헤더: 깨진 파일이 아니라 워크스페이스 `#include` 줄의 경고; 빌드 자체 명령으로 검사할 때는 그 줄의 오류
+  - 라이브러리 헤더 안의 오류는 1번째 줄 대신 그 헤더를 포함한 워크스페이스 줄에 표시(컴파일 검사, 실행 추적, Docker Compose 빌드)
 
 ## 0.6.0
 

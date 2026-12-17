@@ -22,7 +22,8 @@ import { mirrorWorkspace } from './mirror';
 import { dynamicList, ownIoFunctions, writeCodegraphDir } from './shims';
 import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 import { parseTrace, traceDiagnostics, type RunTrace, type TraceFn } from './trace';
-import { diagFlags, parseCompilerOutput, parseLinkerErrors, run, type CompileCommand, type Toolchain } from '../verify/verify';
+import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles } from '../verify/buildflags';
+import { diagFlags, parseCompilerOutput, parseLinkerErrors, placeElsewhere, run, type CompileCommand, type Toolchain } from '../verify/verify';
 
 export interface EntryPoint {
   kind: 'python' | 'native';
@@ -288,7 +289,7 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
   if (r.code !== 0) {
     const parsed = parseCompilerOutput(out, mirror, mirror, 'compiler', inMirror);
     notes.push(`the build command failed (exit ${r.code ?? r.error})`);
-    return { fns: inst.fns, diagnostics: dedupe(parsed.diags), notes, log };
+    return { fns: inst.fns, diagnostics: dedupe([...parsed.diags, ...placeElsewhere(parsed.elsewhere, { exact: true })]), notes, log };
   }
   if (!fs.existsSync(path.join(cg, 'trace', 'local', '.compiled'))) notes.push('the build compiled nothing through CodeGraph (already built, or compilers called by full path?): the program may not be traced');
   const exe = path.join(mirror, ...b.program.split('/').filter(Boolean));
@@ -358,6 +359,12 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     return undefined;
   };
   const objects = new Map<string, string>();
+  // for sources without the build's own command: the flags the build files ask for (buildflags.ts)
+  const unexact = (rel: string) => !ccdb.get(path.normalize(byRel.get(rel)!.abs))?.args.length;
+  const buildFiles = units.some(unexact) ? readBuildFiles(o.root) : [];
+  const derived = buildFiles.length ? buildFileFlags(o.root, { files: buildFiles }) : { flags: [], from: [] };
+  const named = buildFiles.flatMap((b) => packagesIn(b.text));
+  if (derived.from.length) o.log?.(`build: flags from the build files: ${derived.from.join(', ')}`);
 
   const compile = async (rel: string, instrumented = true): Promise<boolean> => {
     const f = byRel.get(rel)!;
@@ -383,6 +390,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
         '-O0',
         ...diagFlags(cpp ? tc.cxxKind : tc.ccKind),
         ...o.includePaths.flatMap((d) => [...(instrumented ? ['-I' + path.join(srcDir, d)] : []), '-I' + path.join(o.root, d)]),
+        ...derived.flags,
         '-iquote',
         path.dirname(f.abs),
       ];
@@ -393,10 +401,27 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     }
     if (instrumented) args.push('-include', hdr);
     args.push(...o.buildFlags);
-    const r = await run(cmd, args, { cwd, timeoutMs: 180_000, signal: o.signal });
+    let r = await run(cmd, args, { cwd, timeoutMs: 180_000, signal: o.signal });
     if (r.error) {
       notes.push(`${path.basename(cmd)}: ${r.error}`);
       return false;
+    }
+    if (r.code !== 0 && !entry?.args.length) {
+      // a header not found with CodeGraph's own command may be in a folder the real build adds: find it and build again
+      const compiler = cmd;
+      const rec = await compileFindingHeaders(
+        async (extra) => {
+          const again = await run(compiler, [...args, ...extra], { cwd, timeoutMs: 180_000, signal: o.signal });
+          return again.error ? undefined : { result: again, output: again.stderr + '\n' + again.stdout };
+        },
+        { compiler, lang: cpp ? 'c++' : 'c', args, cwd, prefer: named },
+        { result: r, output: r.stderr + '\n' + r.stdout },
+      );
+      if (rec?.flags.length) {
+        r = rec.result;
+        args.push(...rec.flags);
+        o.log?.(`build: ${rel}: ${rec.found.join(', ')}`);
+      }
     }
     if (r.code !== 0) {
       log += `$ ${cmd} ${args.join(' ')}\n${r.stderr}\n`;
@@ -409,8 +434,10 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
         }
       }
       const parsed = parseCompilerOutput(r.stderr + '\n' + r.stdout, cwd, o.root, 'compiler', relOf);
-      diagnostics.push(...parsed.diags);
-      if (!parsed.diags.length) diagnostics.push({ file: rel, line: 1, severity: 'error', source: 'compiler', message: (r.stderr.trim().split('\n')[0] ?? 'compile failed').slice(0, 300) });
+      // a library header's error on the line that includes it; a build that stops is an error either way
+      const placed = placeElsewhere(parsed.elsewhere, { exact: true });
+      diagnostics.push(...parsed.diags, ...placed);
+      if (!parsed.diags.length && !placed.length) diagnostics.push({ file: rel, line: 1, severity: 'error', source: 'compiler', message: (r.stderr.trim().split('\n')[0] ?? 'compile failed').slice(0, 300) });
       return false;
     }
     objects.set(rel, obj);
