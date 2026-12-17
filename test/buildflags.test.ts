@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import {
+  buildFileFlags,
+  configToolsIn,
+  expandFlagQueries,
+  includeDirsIn,
+  isFlagQuery,
+  missingHeaders,
+  packagesIn,
+} from '../src/core/verify/buildflags';
+import { cmakeBuildDirs, parseMakeDryRun, readBuildTargets, shellCommands } from '../src/core/verify/buildinfo';
+import { detectToolchain, parseCompilerOutput, verifyWorkspace, type CompileCommand } from '../src/core/verify/verify';
+
+const tc = detectToolchain();
+const has = (cmd: string) => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status === 0;
+const PKG = has('pkg-config');
+
+/**
+ * A library installed outside the default include folders, the way distributions install client libraries:
+ *
+ *   <sys>/include/wrap/wrap-db.h       a wrapper library's header, found by default — it does `#include <dbclient.h>`
+ *   <sys>/include/dbclient/dbclient.h  the client library's header, in a folder of its own that builds add
+ *   <sys>/lib/pkgconfig/dbclient.pc    `Cflags: -I<sys>/include/dbclient`
+ *
+ * The workspace's files include the wrapper. Its build finds dbclient.h through pkg-config; a check that does not
+ * read how the build adds that folder fails inside the wrapper's header, not in the workspace's code.
+ */
+function system(withClient = true): string {
+  const sys = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-sys-'));
+  fs.mkdirSync(path.join(sys, 'include', 'wrap'), { recursive: true });
+  fs.writeFileSync(path.join(sys, 'include', 'wrap', 'wrap-db.h'), '#pragma once\n#include <dbclient.h>\nstatic inline int wrap_open(void) { return db_connect(); }\n');
+  if (withClient) {
+    fs.mkdirSync(path.join(sys, 'include', 'dbclient'), { recursive: true });
+    fs.writeFileSync(path.join(sys, 'include', 'dbclient', 'dbclient.h'), '#pragma once\nint db_connect(void);\n');
+  }
+  fs.mkdirSync(path.join(sys, 'lib', 'pkgconfig'), { recursive: true });
+  fs.writeFileSync(
+    path.join(sys, 'lib', 'pkgconfig', 'dbclient.pc'),
+    `prefix=${sys}\nincludedir=\${prefix}/include\n\nName: dbclient\nDescription: database client\nVersion: 1.0\nCflags: -I\${includedir}/dbclient\n`,
+  );
+  return sys;
+}
+
+const UNITS = {
+  c: '#include <wrap/wrap-db.h>\nint main(void) { return wrap_open(); }\n',
+  cpp: '#include <wrap/wrap-db.h>\n#include <cstdio>\nint main() { std::printf("%d", wrap_open()); return 0; }\n',
+};
+
+function workspace(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-flags-'));
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  return dir;
+}
+
+/** pkg-config sees only the fixture's packages while a test runs. */
+function onlyPackagesOf(sys: string | undefined) {
+  const saved = { path: process.env.PKG_CONFIG_PATH, libdir: process.env.PKG_CONFIG_LIBDIR };
+  process.env.PKG_CONFIG_PATH = '';
+  process.env.PKG_CONFIG_LIBDIR = sys ? path.join(sys, 'lib', 'pkgconfig') : path.join(os.tmpdir(), 'cg-no-packages');
+  return () => {
+    for (const [k, v] of [
+      ['PKG_CONFIG_PATH', saved.path],
+      ['PKG_CONFIG_LIBDIR', saved.libdir],
+    ] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+}
+
+async function check(dir: string, lang: 'c' | 'cpp', sys: string, more: { compileCommands?: CompileCommand[] } = {}) {
+  const files = fs
+    .readdirSync(dir)
+    .filter((f) => /\.(c|cpp)$/.test(f))
+    .map((f) => ({ abs: path.join(dir, f), rel: f, lang }));
+  // <sys>/include stands for /usr/include: a folder the compiler searches by itself
+  return verifyWorkspace({ root: dir, files, includePaths: [], toolchain: tc, extraFlags: ['-isystem', path.join(sys, 'include')], ...more });
+}
+
+describe('build flags: flag queries', () => {
+  it('runs only commands that print flags', () => {
+    assert.ok(isFlagQuery(['pkg-config', '--cflags', 'dbclient']));
+    assert.ok(isFlagQuery(['pkg-config', '--cflags', '--libs', 'a', 'b>=1.2']));
+    assert.ok(isFlagQuery(['dbclient_config', '--cflags']));
+    assert.ok(isFlagQuery(['python3', '-m', 'pybind11', '--includes']));
+    assert.ok(!isFlagQuery(['rm', '-rf', '/']));
+    assert.ok(!isFlagQuery(['pkg-config', '--cflags', 'x', '>', '/tmp/out']));
+    assert.ok(!isFlagQuery(['sh', '-c', 'echo --cflags']));
+    assert.ok(!isFlagQuery(['git', 'rev-parse', 'HEAD']));
+  });
+
+  it('expands substitutions the shell would expand, and drops the rest', () => {
+    const env = { ...process.env, PATH: process.env.PATH };
+    const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-tool-'));
+    fs.writeFileSync(path.join(fake, 'dbclient_config'), '#!/bin/sh\necho "-I/opt/dbclient/include -DDB_FROM_TOOL"\n', { mode: 0o755 });
+    env.PATH = `${fake}${path.delimiter}${env.PATH}`;
+    const split = shellCommands;
+    assert.equal(expandFlagQueries('g++ -c a.cpp `dbclient_config --cflags`', '/', split, env), 'g++ -c a.cpp -I/opt/dbclient/include -DDB_FROM_TOOL');
+    assert.equal(expandFlagQueries('g++ -c a.cpp $(dbclient_config --cflags) -o a.o', '/', split, env), 'g++ -c a.cpp -I/opt/dbclient/include -DDB_FROM_TOOL -o a.o');
+    assert.equal(expandFlagQueries("g++ -DV=$(git rev-parse HEAD) '-DQ=$(x)' a.cpp", '/', split, env), "g++ -DV= '-DQ=$(x)' a.cpp", 'not a flag query: not run; single quotes: not a substitution');
+    // a make dry run with the query left to the shell
+    const invs = parseMakeDryRun('g++ -c -O2 src/a.cpp `dbclient_config --cflags` -o a.o', os.tmpdir(), (l, cwd) => expandFlagQueries(l, cwd, split, env));
+    assert.deepEqual(invs[0].argv, ['g++', '-c', '-O2', 'src/a.cpp', '-I/opt/dbclient/include', '-DDB_FROM_TOOL', '-o', 'a.o']);
+  });
+});
+
+describe('build flags: what build files ask for', () => {
+  it('names pkg-config packages, config tools and include folders', () => {
+    assert.deepEqual(packagesIn('CXXFLAGS += $(shell pkg-config --cflags dbclient libalpha)\nLIBS = `pkg-config --libs dbclient`'), ['dbclient', 'libalpha']);
+    assert.deepEqual(packagesIn('find_package(PkgConfig REQUIRED)\npkg_check_modules(DB REQUIRED IMPORTED_TARGET dbclient>=2.0 libbeta)'), ['dbclient', 'libbeta']);
+    assert.deepEqual(packagesIn("db = dependency('dbclient')"), ['dbclient']);
+    assert.deepEqual(packagesIn('RUN pkg-config --modversion x'), [], 'no compile or link query');
+    assert.deepEqual(configToolsIn('CFLAGS += $(shell dbclient_config --cflags)\nLDLIBS += $(shell dbclient_config --libs)'), [['dbclient_config', '--cflags']]);
+    const dir = workspace({ 'inc/a.h': '', 'sub/CMakeLists.txt': 'include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../inc ${SOME_VAR}/x)\n', Makefile: 'CPPFLAGS = -Iinc -I/nowhere/at/all\n' });
+    assert.deepEqual(includeDirsIn({ abs: path.join(dir, 'Makefile'), text: 'CPPFLAGS = -Iinc -I/nowhere/at/all\n' }, dir), [path.join(dir, 'inc')], 'only folders on this machine');
+    assert.deepEqual(includeDirsIn({ abs: path.join(dir, 'sub', 'CMakeLists.txt'), text: 'include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../inc ${SOME_VAR}/x)\n' }, dir), [path.join(dir, 'inc')]);
+  });
+
+  it('runs them on this machine', { skip: !PKG && 'no pkg-config' }, () => {
+    const sys = system();
+    const restore = onlyPackagesOf(sys);
+    try {
+      const dir = workspace({ 'CMakeLists.txt': 'pkg_check_modules(DB REQUIRED dbclient)\n' });
+      const d = buildFileFlags(dir);
+      assert.deepEqual(d.flags, [`-I${path.join(sys, 'include', 'dbclient')}`]);
+      assert.deepEqual(d.from, ['pkg-config dbclient (CMakeLists.txt)']);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('build flags: the include chain', () => {
+  it('puts a library header error on the workspace line that includes it, gcc and clang order', () => {
+    const gcc = ['In file included from /sys/include/wrap/wrap-db.h:2,', '                 from /w/src/app.cpp:3:', '/sys/include/wrap/wrap-db.h:2:10: fatal error: dbclient.h: No such file or directory'].join('\n');
+    const clang = ['In file included from /w/src/app.cpp:3:', 'In file included from /sys/include/wrap/wrap-db.h:2:', "/sys/include/wrap/inner.h:1:10: fatal error: 'dbclient.h' file not found"].join('\n');
+    for (const out of [gcc, clang]) {
+      const p = parseCompilerOutput(out, '/w', '/w');
+      assert.equal(p.diags.length, 0);
+      assert.equal(p.elsewhere.length, 1);
+      assert.deepEqual(p.elsewhere[0].via, { file: 'src/app.cpp', line: 3, col: undefined });
+    }
+    assert.deepEqual(missingHeaders(gcc, '/w'), [{ file: '/sys/include/wrap/wrap-db.h', line: 2, header: 'dbclient.h' }]);
+    assert.deepEqual(missingHeaders(clang, '/w'), [{ file: '/sys/include/wrap/inner.h', line: 1, header: 'dbclient.h' }]);
+  });
+});
+
+for (const lang of ['c', 'cpp'] as const) {
+  const compiler = lang === 'cpp' ? tc.cxx : tc.cc;
+  describe(`build flags: a library header's own include (${lang})`, { skip: !compiler && 'no compiler' }, () => {
+    let restore: (() => void) | undefined;
+    after(() => restore?.());
+
+    it('found through the package that holds it', { skip: !PKG && 'no pkg-config' }, async () => {
+      const sys = system();
+      restore = onlyPackagesOf(sys);
+      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
+      const v = await check(dir, lang, sys);
+      restore();
+      assert.deepEqual(v.diagnostics, []);
+      assert.ok(v.notes.some((n) => n.includes('dbclient.h → pkg-config dbclient')), v.notes.join('\n'));
+    });
+
+    it('found in a folder below one the compiler searches, without pkg-config', async () => {
+      const sys = system();
+      restore = onlyPackagesOf(undefined);
+      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
+      const v = await check(dir, lang, sys);
+      restore();
+      assert.deepEqual(v.diagnostics, []);
+      assert.ok(v.notes.some((n) => n.includes(`dbclient.h → folder ${path.join(sys, 'include', 'dbclient')}`)), v.notes.join('\n'));
+    });
+
+    it('taken from the build files before any guess', { skip: !PKG && 'no pkg-config' }, async () => {
+      const sys = system();
+      restore = onlyPackagesOf(sys);
+      const dir = workspace({ [`app.${lang}`]: UNITS[lang], 'build.sh': `${lang === 'c' ? 'cc' : 'c++'} app.${lang} $(pkg-config --cflags dbclient) -o app\n` });
+      const v = await check(dir, lang, sys);
+      restore();
+      assert.deepEqual(v.diagnostics, []);
+      assert.ok(v.notes.some((n) => n.includes('pkg-config dbclient (build.sh)')), v.notes.join('\n'));
+      assert.ok(!v.notes.some((n) => n.includes('headers found')), 'no header had to be looked for');
+    });
+
+    it('not on this machine: a warning on the include line, not a broken file', async () => {
+      const sys = system(false);
+      restore = onlyPackagesOf(undefined);
+      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
+      const v = await check(dir, lang, sys);
+      restore();
+      assert.equal(v.diagnostics.length, 1, JSON.stringify(v.diagnostics));
+      const d = v.diagnostics[0];
+      assert.equal(d.severity, 'warning');
+      assert.equal(d.file, `app.${lang}`);
+      assert.equal(d.line, 1, 'the #include of the wrapper');
+      assert.match(d.message, /wrap-db\.h:2: .*dbclient\.h/);
+    });
+
+    it("with the build's own command: an error, on the include line", async () => {
+      const sys = system();
+      restore = onlyPackagesOf(sys);
+      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
+      const abs = path.join(dir, `app.${lang}`);
+      const v = await check(dir, lang, sys, { compileCommands: [{ file: abs, directory: dir, args: [compiler!, '-c', abs, '-o', 'app.o'] }] });
+      restore();
+      assert.equal(v.diagnostics.length, 1);
+      assert.equal(v.diagnostics[0].severity, 'error');
+      assert.equal(v.diagnostics[0].line, 1);
+    });
+
+    it('a header the workspace itself includes, missing everywhere, stays an error', async () => {
+      const sys = system();
+      restore = onlyPackagesOf(undefined);
+      const dir = workspace({ [`app.${lang}`]: '#include <no_such_header_anywhere.h>\nint main(void) { return 0; }\n' });
+      const v = await check(dir, lang, sys);
+      restore();
+      assert.equal(v.diagnostics.length, 1);
+      assert.equal(v.diagnostics[0].severity, 'error');
+    });
+  });
+}
+
+describe('build info: a CMake build folder without compile_commands.json', { skip: (!has('cmake') || !tc.cxx) && 'no cmake' }, () => {
+  let dir: string;
+  before(() => {
+    dir = workspace({
+      'CMakeLists.txt': 'cmake_minimum_required(VERSION 3.10)\nproject(p CXX)\nadd_executable(app src/app.cpp)\ntarget_compile_definitions(app PRIVATE FROM_CMAKE=1)\n',
+      'src/app.cpp': 'int main() { return FROM_CMAKE - 1; }\n',
+    });
+  });
+
+  for (const gen of ['Unix Makefiles', 'Ninja']) {
+    it(`reads its commands from the generator (${gen})`, { skip: gen === 'Ninja' && !has('ninja') && 'no ninja' }, async () => {
+      const build = path.join(dir, gen === 'Ninja' ? 'build-ninja' : 'build');
+      const r = spawnSync('cmake', ['-S', dir, '-B', build, '-G', gen], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(cmakeBuildDirs(dir).includes(build));
+      const bt = await readBuildTargets(dir, {});
+      assert.equal(bt.from, 'cmake');
+      const app = bt.targets.find((t) => t.name === 'app');
+      assert.ok(app, bt.targets.map((t) => t.name).join(','));
+      assert.ok(app.units[0].args.includes('-DFROM_CMAKE=1'));
+      fs.rmSync(build, { recursive: true, force: true });
+    });
+  }
+});

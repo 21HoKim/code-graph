@@ -37,7 +37,7 @@ import type { CodeGraph, Diagnostic } from '../analysis/model';
 import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
 import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces } from '../runtime/merge';
-import { parseCompilerOutput, run } from '../verify/verify';
+import { parseCompilerOutput, placeElsewhere, run } from '../verify/verify';
 
 export { mirrorWorkspace };
 
@@ -712,7 +712,9 @@ function errorsIn(text: string, p: ServicePlan, mirror: string, project: Compose
     return out;
   };
   const wd = svc.working_dir ? toMirror(svc.working_dir.replace(/\/$/, '') + '/').replace(/\/$/, '') : mirror;
-  return parseCompilerOutput(toMirror(text), wd, mirror, 'compiler', (abs) => inside(mirror, abs)).diags;
+  const parsed = parseCompilerOutput(toMirror(text), wd, mirror, 'compiler', (abs) => inside(mirror, abs));
+  // the image's own build command: a library header's error is an error, on the line that includes it
+  return [...parsed.diags, ...placeElsewhere(parsed.elsewhere, { exact: true })];
 }
 
 /** Build output of traced images (BuildKit prefixes lines with step numbers): errors mapped back. */

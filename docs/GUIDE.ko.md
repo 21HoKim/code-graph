@@ -109,7 +109,9 @@
 ## 컴파일 검사
 
 - **실제 툴체인**
-  - C/C++: 번역 단위별 `gcc`/`clang -fsyntax-only`(`compile_commands.json`, 없으면 makefile 플래그)
+  - C/C++: 번역 단위별 `gcc`/`clang -fsyntax-only`(`compile_commands.json`, 없으면 makefile 또는 구성된 CMake 빌드 폴더의 플래그)
+    - 빌드 명령이 없는 파일: 빌드 파일이 요구하는 폴더(pkg-config 패키지, `*-config` 도구, include 폴더) 사용; 그래도 못 찾은 헤더는 이 컴퓨터에서 찾아(pkg-config, `/usr/include` 하위 폴더) 다시 검사, 검사 노트에 표시
+    - 라이브러리 헤더가 요구하는 헤더가 이 컴퓨터에 없을 때: 깨진 파일이 아니라 `#include` 줄의 경고
     - 빌드가 설정을 정의해야 `#error`를 지나는 파일인데 빌드의 define을 알 수 없을 때: 그 `#error`를 지나는 가장 적은 define으로 검사, 검사 노트에 표시; 다른 설정은 `verify.extraFlags`(`-DB`)로 검사
       - 매크로에 대한 모든 조건: `#ifdef`·`#ifndef`·`#elifdef`, `&&`·`||`·`!`과 함께 쓴 `defined()`, 값(`#if NODE == 2`, `N < 2`), 중첩된 조건문, 한 파일의 여러 가드, 워크스페이스 안팎 헤더의 가드
       - 빌드 파일에 나오는 define 우선(makefile·Dockerfile의 `-DX`, CMakeLists.txt의 `target_compile_definitions`): CodeGraph가 빌드를 읽지 못하는 프로젝트(아직 구성하지 않은 CMake, 이미지 안에서 하는 빌드)

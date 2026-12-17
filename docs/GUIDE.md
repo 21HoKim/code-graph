@@ -109,7 +109,9 @@
 ## Compile check
 
 - **Your real toolchain**
-  - C/C++: `gcc`/`clang -fsyntax-only` per translation unit, flags from `compile_commands.json` (or the makefile)
+  - C/C++: `gcc`/`clang -fsyntax-only` per translation unit, flags from `compile_commands.json` (or the makefile, or a configured CMake build folder)
+    - Without a build command for a file: the folders the build files ask for (pkg-config packages, `*-config` tools, include folders); a header still not found looked up on this machine (pkg-config, a folder below `/usr/include`) and the file checked again, said in the check's notes
+    - A header a library's header needs that is not on this machine: a warning on the `#include` line, not a broken file
     - A file that stops with `#error` unless the build defines a configuration, when the build's defines are unknown: checked with the fewest defines that get past it, said in the check's notes; `verify.extraFlags` (`-DB`) checks another
       - Any condition on macros: `#ifdef` / `#ifndef` / `#elifdef`, `defined()` with `&&`, `||` and `!`, values (`#if NODE == 2`, `N < 2`), nested chains, several guards at once, guards in headers in or outside the workspace
       - Defines the build files mention first (`-DX` in a makefile or Dockerfile, `target_compile_definitions` in CMakeLists.txt), for a project whose build CodeGraph cannot read (CMake not configured yet, a build inside an image)

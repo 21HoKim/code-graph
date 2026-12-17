@@ -5,7 +5,12 @@
  *
  *   make    `make -nBwk`: a dry run of the default goal that prints every compiler, linker and
  *           `ar` command with the directory it runs in, without building anything
- *   CMake   compile_commands.json for the compile steps + CMakeFiles/<target>.dir/link.txt
+ *   CMake   compile_commands.json for the compile steps + CMakeFiles/<target>.dir/link.txt; a build folder
+ *           configured without compile_commands.json gives its compile steps through its generator (Ninja
+ *           `-t compdb`, or a dry run of the generated makefiles)
+ *
+ * Flag queries in a recipe (`` `pkg-config --cflags x` ``, `$(mysql_config --cflags)`) are run as the shell would
+ * run them (buildflags.ts), so the commands carry the folders they add.
  *
  * Commands are grouped into programs: an executable link plus the compile commands of the objects,
  * archives and workspace-built libraries it uses.
@@ -15,6 +20,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { expandFlagQueries } from './buildflags';
 import { run, type CompileCommand } from './verify';
 
 export interface BuildTarget {
@@ -100,7 +106,7 @@ export function shellCommands(line: string): string[][] {
  * Compiler / archiver commands in `make -nw` output, each with the directory it runs in
  * ("Entering directory" lines and `cd dir &&` prefixes).
  */
-export function parseMakeDryRun(text: string, startDir: string): Invocation[] {
+export function parseMakeDryRun(text: string, startDir: string, expand?: (line: string, cwd: string) => string): Invocation[] {
   const out: Invocation[] = [];
   const dirs: string[] = [startDir];
   const logical = text.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
@@ -118,7 +124,8 @@ export function parseMakeDryRun(text: string, startDir: string): Invocation[] {
     }
     if (/^\S*make(\[\d+\])?: /.test(line)) continue;
     let cwd = dirs[dirs.length - 1];
-    for (const words of shellCommands(line)) {
+    // `pkg-config --cflags x` / `$(mysql_config --cflags)` in a recipe: make leaves them to the shell
+    for (const words of shellCommands(expand && /[`$]/.test(line) ? expand(line, cwd) : line)) {
       if (words[0] === 'cd' && words[1]) {
         cwd = path.resolve(cwd, words[1]);
         continue;
@@ -313,9 +320,19 @@ const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
 /** Programs built by the makefile in `dir` (dry run of its default goal). */
 export async function readMakeTargets(dir: string, o: { make?: string; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ targets: BuildTarget[]; error?: string }> {
   if (!MAKEFILES.some((f) => fs.existsSync(path.join(dir, f)))) return { targets: [] };
-  const r = await run(o.make ?? 'make', ['-nBwk'], { cwd: dir, timeoutMs: o.timeoutMs ?? 20_000, signal: o.signal, env: { ...process.env, LC_ALL: 'C', MAKEFLAGS: '' } });
+  const r = await makeDryRun(dir, o);
   if (r.error) return { targets: [], error: r.error };
-  return { targets: collectTargets(parseMakeDryRun(r.stdout, dir), 'make'), error: r.code === 0 ? undefined : r.stderr.trim().split('\n').pop() };
+  return { targets: collectTargets(r.invocations, 'make'), error: r.failed };
+}
+
+/** The compiler and archiver commands `make -nBwk` prints in `dir`, flag queries in them run (see expandFlagQueries). */
+async function makeDryRun(dir: string, o: { make?: string; timeoutMs?: number; signal?: AbortSignal }): Promise<{ invocations: Invocation[]; error?: string; failed?: string }> {
+  const r = await run(o.make ?? 'make', ['-nBwk'], { cwd: dir, timeoutMs: o.timeoutMs ?? 20_000, signal: o.signal, env: { ...process.env, LC_ALL: 'C', MAKEFLAGS: '' } });
+  if (r.error) return { invocations: [], error: r.error };
+  return {
+    invocations: parseMakeDryRun(r.stdout, dir, (line, cwd) => expandFlagQueries(line, cwd, shellCommands)),
+    failed: r.code === 0 ? undefined : r.stderr.trim().split('\n').pop(),
+  };
 }
 
 /** Programs CMake links: CMakeFiles/<target>.dir/link.txt under the build directory, compile steps from compile_commands.json. */
@@ -347,6 +364,57 @@ export function readCMakeTargets(buildDir: string, compileCommands: CompileComma
   return collectTargets(invs, 'cmake');
 }
 
+/**
+ * Commands of a configured CMake build folder that exported no compile_commands.json, as its generator gives them:
+ * Ninja `-t compdb` (compile and link steps), or the compile steps a dry run of the generated makefiles prints (their
+ * links are in link.txt, which readCMakeTargets reads).
+ */
+export async function cmakeBuildCommands(buildDir: string, o: { make?: string; signal?: AbortSignal } = {}): Promise<CompileCommand[]> {
+  if (fs.existsSync(path.join(buildDir, 'build.ninja'))) {
+    const r = await run('ninja', ['-C', buildDir, '-t', 'compdb'], { cwd: buildDir, timeoutMs: 20_000, signal: o.signal });
+    if (r.error || r.code !== 0) return [];
+    try {
+      const db = JSON.parse(r.stdout) as { directory: string; file: string; command?: string; arguments?: string[] }[];
+      // compile and link steps alike (Ninja writes no link.txt): the compiler command of each (`: && c++ … && :`)
+      return db
+        .map((e) => ({ directory: e.directory, file: path.resolve(e.directory, e.file), args: e.arguments ?? shellCommands(e.command ?? '').find((w) => COMPILER.test(path.basename(w[0] ?? ''))) ?? [] }))
+        .filter((c) => c.args.length);
+    } catch {
+      return [];
+    }
+  }
+  if (!MAKEFILES.some((f) => fs.existsSync(path.join(buildDir, f)))) return [];
+  const r = await makeDryRun(buildDir, o);
+  const out: CompileCommand[] = [];
+  for (const inv of r.invocations) {
+    const p = COMPILER.test(path.basename(inv.argv[0])) ? parseCompiler(inv) : undefined;
+    if (!p?.compileOnly) continue;
+    for (const s of p.sources) out.push({ file: s, directory: inv.cwd, args: inv.argv });
+  }
+  return out;
+}
+
+/** Configured CMake build folders of the workspace (with a CMakeCache.txt), at most two levels down. */
+export function cmakeBuildDirs(root: string): string[] {
+  const out: string[] = [];
+  const visit = (dir: string, d: number) => {
+    if (fs.existsSync(path.join(dir, 'CMakeCache.txt'))) {
+      out.push(dir);
+      return;
+    }
+    if (d === 0) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules') visit(path.join(dir, e.name), d - 1);
+  };
+  visit(root, 2);
+  return out;
+}
+
 /** The CMake build directory (the one with CMakeCache.txt) that a compile_commands.json belongs to. */
 export function cmakeBuildDir(compileCommands: CompileCommand[]): string | undefined {
   const seen = new Set<string>();
@@ -368,6 +436,12 @@ export async function readBuildTargets(
   const buildDir = o.compileCommands?.length ? cmakeBuildDir(o.compileCommands) : undefined;
   if (buildDir) {
     const targets = readCMakeTargets(buildDir, o.compileCommands!);
+    if (targets.length) return { targets, from: 'cmake' };
+  }
+  if (!o.compileCommands?.length) {
+    // configured without CMAKE_EXPORT_COMPILE_COMMANDS: the commands from the generator
+    const targets: BuildTarget[] = [];
+    for (const dir of cmakeBuildDirs(root)) targets.push(...readCMakeTargets(dir, await cmakeBuildCommands(dir, o)));
     if (targets.length) return { targets, from: 'cmake' };
   }
   const m = await readMakeTargets(root, o);
