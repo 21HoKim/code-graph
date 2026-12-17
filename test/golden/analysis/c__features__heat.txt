@@ -8,11 +8,11 @@
 main.c c 53
 
 [entities] 5
-function checksum  {"def":{"endLine":24,"file":"main.c","line":19},"flags":["static"],"lang":"c","name":"checksum","params":[],"rets":[23],"returns":"unsigned","sub":"function"}
-function log_writer  {"def":{"endLine":36,"file":"main.c","line":30},"flags":["static","threadEntry"],"lang":"c","name":"log_writer","params":[{"name":"arg","type":"void*"}],"rets":[35],"returns":"void*","sub":"function"}
-function main  {"def":{"endLine":52,"file":"main.c","line":38},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[51],"returns":"int","sub":"function"}
-function normalize  {"def":{"endLine":27,"file":"main.c","line":27},"flags":["static"],"lang":"c","name":"normalize","params":[{"name":"x","type":"unsigned"}],"rets":[27],"returns":"unsigned","sub":"function"}
-function read_input  {"def":{"endLine":16,"file":"main.c","line":13},"flags":["static"],"lang":"c","name":"read_input","params":[],"rets":[],"returns":"void","sub":"function"}
+function checksum  {"def":{"col":0,"endLine":24,"file":"main.c","line":19},"flags":["static"],"lang":"c","name":"checksum","params":[],"rets":[23],"returns":"unsigned","sub":"function"}
+function log_writer  {"def":{"col":0,"endLine":36,"file":"main.c","line":30},"flags":["static","threadEntry"],"lang":"c","name":"log_writer","params":[{"name":"arg","type":"void*"}],"rets":[35],"returns":"void*","sub":"function"}
+function main  {"def":{"col":0,"endLine":52,"file":"main.c","line":38},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[51],"returns":"int","sub":"function"}
+function normalize  {"def":{"col":0,"endLine":27,"file":"main.c","line":27},"flags":["static"],"lang":"c","name":"normalize","params":[{"name":"x","type":"unsigned"}],"rets":[27],"returns":"unsigned","sub":"function"}
+function read_input  {"def":{"col":0,"endLine":16,"file":"main.c","line":13},"flags":["static"],"lang":"c","name":"read_input","params":[],"rets":[],"returns":"void","sub":"function"}
 
 [relations] 4
 call  function main  ->  function checksum  {"conf":"exact","count":1,"sites":[{"file":"main.c","into":"sum","line":42}]}

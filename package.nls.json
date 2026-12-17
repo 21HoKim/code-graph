@@ -13,6 +13,7 @@
   "cfg.maxParticles": "Upper bound for animated charges on screen (lower = lighter).",
   "cfg.guesses": "Show links resolved by name only (drawn dashed).",
   "cfg.followCursor": "Pulse the block under the editor cursor.",
+  "cfg.languageServer": "Ask the installed language servers (clangd, Microsoft C/C++, Pylance, Pyright …) what the analysis could only guess — whether a name is a type or a value, where a call goes — and redraw the wires with their answers. Nothing is required: without a server the analysis's own reading stands.",
   "cfg.exclude": "Glob patterns of files and folders to skip.",
   "cfg.maxFiles": "Most source files analyzed at once. A workspace with more is analyzed a folder at a time: double-click a folder in the circuit view, or pick *Analyze Folder in Circuit View* in the explorer; the files it includes or imports are read along with it, the rest is shown by folder and file.",
   "cfg.includePaths": "Extra include directories (workspace-relative) for `#include` resolution. `compile_commands.json` is read automatically.",

@@ -7,6 +7,7 @@ import * as path from 'path';
 import { readComposeEnv } from './composeenv';
 import { composeFilesOf, loadProjectConfig } from './config';
 import { languageOf } from './extract';
+import { AnswerBook } from './langserver';
 import { fileDependencies, link, type LinkOptions } from './link';
 import type { CodeGraph, FileFacts, FileReading, PartialInfo } from './model';
 import { dependenciesOf, planPartial } from './partial';
@@ -124,6 +125,8 @@ export class AnalysisSession {
   /** Set while only part of the workspace is analyzed: the files known by their path, and how each was read. */
   private partial?: { pathOnly: FileFacts[]; files: Map<string, FileReading>; info: PartialInfo };
   includePaths: string[];
+  /** What a language server said about the guesses of earlier links (core/langserver.ts); empty in the CLI. */
+  readonly answers = new AnswerBook();
 
   constructor(
     public readonly root: string,
@@ -198,6 +201,7 @@ export class AnalysisSession {
       includePaths: this.includePaths,
       composeEnv: readComposeEnv(this.root, composeFilesOf(loadProjectConfig(this.root).config)),
       ...(p ? { partial: { files: p.files, info: p.info } } : {}),
+      ...(this.answers.size ? { answers: this.answers } : {}),
     };
   }
 
@@ -205,6 +209,8 @@ export class AnalysisSession {
   private async parse(entries: FileEntry[], onProgress?: Progress): Promise<number> {
     const todo = entries.filter((e) => !fresh(this.cache.get(e.rel), e));
     const parsed = await this.pool.parse(todo, onProgress);
+    // a file read again may have changed: what a server said about it no longer holds
+    for (const e of todo) this.answers.forget(e.rel);
     parsed.forEach((facts, i) => this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts }));
     return todo.length;
   }

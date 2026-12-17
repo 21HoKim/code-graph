@@ -27,9 +27,10 @@ import type {
   Relation,
   RelationKind,
 } from './model';
-import { COMMON_METHOD_NAMES, lookup } from './extract/common';
+import { COMMON_METHOD_NAMES, lookup, table } from './extract/common';
 import type { ComposeEnv } from './composeenv';
 import { findOutside } from './outside';
+import { MAX_QUESTIONS, type Answers, type Question } from './langserver';
 
 export interface LinkOptions {
   root: string;
@@ -45,6 +46,8 @@ export interface LinkOptions {
   partial?: { files: ReadonlyMap<string, FileReading>; info: PartialInfo };
   /** The environment the workspace's compose services set (core/composeenv.ts): what `getenv("X")` is under Compose. */
   composeEnv?: ComposeEnv;
+  /** A language server's answers to the questions of an earlier link (core/langserver.ts): they go before guesses. */
+  answers?: Answers;
 }
 
 const PY_BUILTINS = new Set(
@@ -239,6 +242,7 @@ class Linker {
       diagnostics: diags.length ? diags : undefined,
       warnings: this.warnings.length ? this.warnings.slice(0, 200) : undefined,
       outside,
+      ...(this.questions.length ? { questions: this.questions } : {}),
       ...(partial ? { partial: partial.info } : {}),
     };
   }
@@ -379,7 +383,7 @@ class Linker {
   }
 
   private loc(f: FileFacts, r: RawEntity): Loc {
-    return { file: f.path, line: r.line, endLine: r.endLine };
+    return { file: f.path, line: r.line, endLine: r.endLine, ...(r.col !== undefined ? { col: r.col } : {}) };
   }
 
   private parentOf(e: Entity | undefined): Entity | undefined {
@@ -812,6 +816,105 @@ class Linker {
     return found;
   }
 
+  /**
+   * `T x(a, f(b))` where the extractor could not tell some names (`RawCall.maybeTypes`): C++ makes it a function
+   * declaration only if every one is a type. A data member of the caller's class (or a base) or a function of the
+   * workspace is a value: an object is built (`value`). A class, typedef or `using` alias of the workspace is a type;
+   * all of them types: a declaration. A name the workspace does not declare (a library's) is taken for a value — local
+   * function declarations are rare — with less confidence (`guess`). A language server's answer comes first.
+   */
+  private builtOrDeclared(caller: Entity, names: readonly string[], f: FileFacts): { verdict: 'value' | 'declaration' | 'guess'; unknown?: string[] } {
+    const unknown: string[] = [];
+    for (const name of names) {
+      const parts = name.split('::');
+      const told = this.opts.answers?.kindAt(f.path, name);
+      if (told === 'value') return { verdict: 'value' };
+      if (told === 'type') continue;
+      const last = parts[parts.length - 1];
+      if (parts.length === 1 && this.fieldType(this.enclosingClass(caller), last) !== undefined) return { verdict: 'value' };
+      if (this.ccFnsByName.get(last)?.some((e) => parts.length === 1 || e.qname.endsWith('::' + name))) return { verdict: 'value' };
+      if (this.ccNames().values.has(last)) return { verdict: 'value' };
+      if (this.findClassCc(parts, this.nsParts(caller), f, this.enclosingClass(caller)) || this.ccNames().types.has(last)) continue;
+      unknown.push(name);
+    }
+    return unknown.length ? { verdict: 'guess', unknown } : { verdict: 'declaration' };
+  }
+
+  /** What the linker guessed, for a language server to answer (`CodeGraph.questions`, core/langserver.ts). */
+  private questions: Question[] = [];
+
+  private ask(q: Question): void {
+    if (this.questions.length < MAX_QUESTIONS * 5) this.questions.push(q);
+  }
+
+  private byName?: Set<string>;
+
+  /** Some function or class of the workspace has this name: a call of it that found none may still be one. */
+  private namedInWorkspace(name: string): boolean {
+    if (!this.byName) {
+      this.byName = new Set();
+      for (const e of this.entities.values()) if (e.kind !== 'namespace') this.byName.add(e.name);
+    }
+    return this.byName.has(name);
+  }
+
+  private qnameCount?: Map<string, number>;
+
+  /** Another function or class of the workspace has the same language, qualified name and parameters (not an
+   *  overload: a second definition of the same thing). */
+  private hasTwin(e: Entity): boolean {
+    const sig = (x: Entity) => `${x.lang}:${x.kind}:${x.qname}(${(x.params ?? []).map((p) => p.type ?? '').join(',')})`;
+    if (!this.qnameCount) {
+      this.qnameCount = new Map();
+      for (const x of this.entities.values()) if (x.kind !== 'namespace') this.qnameCount.set(sig(x), (this.qnameCount.get(sig(x)) ?? 0) + 1);
+    }
+    return (this.qnameCount.get(sig(e)) ?? 0) > 1;
+  }
+
+  private byFileLoc?: Map<string, Entity[]>;
+
+  /** The function or class a language server says the call goes to: the one defined or declared where it says. */
+  private toldTarget(f: FileFacts, c: RawCall): Target | undefined {
+    const loc = this.opts.answers?.targetAt(f.path, c.line, c.name);
+    if (!loc) return undefined;
+    if (!this.byFileLoc) {
+      this.byFileLoc = new Map();
+      for (const e of this.entities.values()) {
+        if (e.kind === 'namespace') continue;
+        for (const l of [e.def, e.decl]) if (l) push(this.byFileLoc, l.file, e);
+      }
+    }
+    let best: Entity | undefined;
+    let bestStart = -1;
+    for (const e of this.byFileLoc.get(loc.file) ?? []) {
+      for (const l of [e.def, e.decl]) {
+        if (!l || l.file !== loc.file || l.line > loc.line || l.endLine < loc.line) continue;
+        // the innermost one there, the one of that name first
+        const start = l.line + (e.name === c.name ? 0.5 : 0);
+        if (start > bestStart) {
+          best = e;
+          bestStart = start;
+        }
+      }
+    }
+    return best ? { to: best, conf: 'exact' } : undefined;
+  }
+
+  private declared?: { types: Set<string>; values: Set<string> };
+
+  /** Every type name the C/C++ files declare (classes, enums, typedef and `using` aliases of any type), and every
+   *  value they declare outside functions (variables, enumerators, macros). */
+  private ccNames(): { types: Set<string>; values: Set<string> } {
+    if (!this.declared) {
+      this.declared = { types: new Set(), values: new Set() };
+      for (const f of this.cc) {
+        for (const n of [...(f.typeNames ?? []), ...(f.typedefs ?? []).map((t) => t.name)]) this.declared.types.add(n);
+        for (const n of f.valueNames ?? []) this.declared.values.add(n);
+      }
+    }
+    return this.declared;
+  }
+
   private fieldType(cls: Entity | undefined, field: string): string | undefined {
     if (!cls) return undefined;
     let t: string | undefined;
@@ -1137,7 +1240,7 @@ class Linker {
     for (const f of this.py) {
       const info = infos.get(f.path);
       if (!info) continue;
-      const names: Record<string, string> = {};
+      const names: Record<string, string> = table();
       for (const name of this.pyImports.get(f.path)?.keys() ?? []) {
         const { ent } = this.resolvePyDotted(name.split('.'), f.path);
         if (ent && (ent.kind === 'class' || ent.kind === 'namespace')) names[name] = ent.id;
@@ -1314,8 +1417,19 @@ class Linker {
       for (const c of f.calls) {
         const caller = c.caller ? this.rawToEntity.get(this.rawKey(f, c.caller)) : mod;
         if (!caller) continue;
+        // C++ `T x(a, f(b))`: a declaration when every name the file could not tell is a type
+        const built = c.maybeTypes?.length && !isPy ? this.builtOrDeclared(caller, c.maybeTypes, f) : undefined;
+        if (built?.verdict === 'declaration') continue;
+        for (const name of built?.unknown ?? []) this.ask({ ask: 'kind', lang: f.lang, file: f.path, line: c.line, name });
         this.callSites++;
-        const t = isPy ? this.resolvePy(caller, c, f) : this.resolveCc(caller, c, f);
+        // where a language server says the call goes, then the linker's own reading
+        const told = this.toldTarget(f, c);
+        const t = told ?? (isPy ? this.resolvePy(caller, c, f) : this.resolveCc(caller, c, f));
+        // several definitions of what it found (two programs of one workspace each define `send`): one was picked
+        const twin = !told && !!t && this.hasTwin(t.to);
+        if (twin && t.conf === 'exact') t.conf = 'likely';
+        if (!told && (t ? t.conf === 'guess' || twin : this.namedInWorkspace(c.name)))
+          this.ask({ ask: 'target', lang: f.lang, file: f.path, line: c.line, name: c.qualifier?.length && c.form === 'qualified' ? [...c.qualifier, c.name].join(isPy ? '.' : '::') : c.name });
         if (!t) {
           this.unresolved++;
           if (isPy && c.form === 'plain' && !f.wildcardImport && f.boundNames && !PY_BUILTIN_NAMES.has(c.name) && !f.boundNames.includes(c.name)) {
@@ -1324,6 +1438,7 @@ class Linker {
           continue;
         }
         let conf = t.conf;
+        if (built?.verdict === 'guess' && conf === 'exact') conf = 'likely';
         if (c.assumed && !isPy) {
           // `thread(f)` with no `using namespace std;` in the file: fine if a header it includes has one; else, if
           // the workspace has its own function or class of that name, the bare name is that one, not a thread

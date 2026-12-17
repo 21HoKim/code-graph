@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { AnalysisSession, walk } from '../src/core/analyze';
-import { parseYaml } from '../src/core/composeenv';
+import { parseYaml, serviceEnv } from '../src/core/composeenv';
 import type { CodeGraph } from '../src/core/model';
 import { ParsePool } from '../src/core/pool';
 import { runLayout } from '../src/webview/layout';
@@ -782,7 +782,8 @@ describe('compose files read without Docker', () => {
         "    labels: { note: 'it''s' }",
       ].join('\n'),
     );
-    assert.deepEqual(value, {
+    // maps hold only their own keys (no built-in properties): compared as plain data
+    assert.deepEqual(JSON.parse(JSON.stringify(value)), {
       'x-base': { image: 'app:1', environment: { A: '1' } },
       services: {
         web: {
@@ -795,6 +796,21 @@ describe('compose files read without Docker', () => {
         },
       },
     });
+  });
+
+  it('keys named like built-in object properties are keys like any other: services, variables, __proto__', () => {
+    const { value } = parseYaml(
+      ['services:', '  constructor:', '    environment:', '      toString: "1"', '      __proto__: "2"', '      hasOwnProperty: "3"'].join('\n'),
+    );
+    type Map = { [k: string]: Map | string };
+    const env = (((value as Map).services as Map)['constructor'] as Map)['environment'] as Map;
+    assert.deepEqual(Object.keys(env), ['toString', '__proto__', 'hasOwnProperty']);
+    assert.equal(env.__proto__, '2');
+    const vars = serviceEnv(['services:', '  constructor:', '    environment:', '      toString: "1"', '      __proto__: "2"'].join('\n'), 'compose.yaml', '/w', '/w', new Map());
+    assert.deepEqual(
+      vars.map((v) => `${v.service} ${v.key}=${v.value}`),
+      ['constructor toString=1', 'constructor __proto__=2'],
+    );
   });
 });
 

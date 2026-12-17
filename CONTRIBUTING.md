@@ -50,6 +50,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `.github/` | `workflows/ci.yml` (`test`, `ui`) and `workflows/visual.yml` (`visual`): the checks every pull request needs; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
 
 - Docker Compose tests: real containers, skipped unless `CODE_GRAPH_DOCKER_TEST=1` and Docker running (set in CI) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
+- Tests that time things (`*.timing.test.ts`, the heat checks): run by `npm test` after the others, one at a time (`scripts/test.mjs`), so the other tests are not their load
 - README GIFs: recorded from code-server with Playwright (drawn cursor, segments cut with ffmpeg, compressed with gifsicle)
 
 ## Releases

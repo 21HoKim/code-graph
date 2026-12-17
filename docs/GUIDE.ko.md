@@ -71,12 +71,23 @@
   - 재생: 그 시점 호출의 인자는 입력 핀에, 반환값은 출력 핀에, 스레드 색으로
 - **전류**: 호출자 → 피호출자 방향의 인자 흐름, 반대 방향의 주황 반환값 흐름, 블록 클릭 시 전선 내용(`(pkt, 100) ⟲ bool`) 표시
 - **정적 스레드 분석**: `std::thread`, `std::async`, `std::jthread`, `pthread_create`, `threading.Thread(target=…)`, `executor.submit`, `asyncio.create_task` 등의 주황 ⚡ 전선
-- **연결 신뢰도**: **확정**, **유력**(타입 추론), **추정**(이름만 일치, 점선)
+- **연결 신뢰도**: **확정**, **유력**(타입 추론), **추정**(이름만 일치, 점선); 언어 서버가 있으면 추정을 확정으로 보정([언어 서버](#언어-서버))
+- **C++이 읽는 방식 그대로**: `Router r(cfg_, make_port(port));`는 인자 중 하나라도 값(지역 변수, 멤버, 전역 변수, 열거자, 매크로, 함수)이면 인자로 만든 객체, 안의 이름이 모두 타입이면 함수 선언; 다른 파일에만 선언된 이름은 워크스페이스에서 조회
 - **기타**: 회로/네트워크 배치, 소스로 이동, 커서 따라가기, 저장 시 바뀐 부분만 재분석
 
 | 클래스 단계 (C++) | 네트워크 배치 (Python) |
 | --- | --- |
 | ![C++ 라우터 클래스 단계: 폴더·파일·네임스페이스 영역](images/circuit-cpp.png) | ![Python 파이프라인 네트워크 배치](images/network-python.png) |
+
+## 언어 서버
+
+- **선택 사항, 필수 아님**: CodeGraph가 코드를 직접 읽고, 추정할 수밖에 없던 곳만 이미 설치된 언어 서버에 물어 전선을 확정
+  - C/C++: clangd 또는 Microsoft C/C++, Python: Pylance, Pyright, basedpyright 중 설치된 서버가 VS Code를 통해 응답(별도 설정·설치 없음)
+  - 묻는 내용: 이름이 값인지 타입인지(C++의 `T x(a)`), 후보 함수가 여럿일 때 호출이 가는 곳(워크스페이스의 두 프로그램에 같은 이름의 함수, 이름만으로 찾은 호출)
+  - 시점: 회로도는 코드를 읽은 대로 바로 표시, 답은 백그라운드에서 받아 전선을 다시 그림, 서버가 색인 중이면 몇 차례 다시 질문
+  - 언어 서버가 없을 때: 지금과 같은 회로도, 추정은 점선, 설치할 서버를 한 번 안내
+  - `compile_commands.json` 없는 clangd: 한 번 안내(CMake: `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, make: `bear -- make`), clangd가 답하지 못한 곳은 CodeGraph 자체 판단 유지
+  - 끄기: `codeGraph.languageServer.enabled`, 명령줄은 언어 서버를 쓰지 않음
 
 ## 큰 워크스페이스
 
@@ -200,6 +211,7 @@
   - 블록·전선 클릭: 업데이트가 와도 선택 유지, 그 블록의 활동(그 안의 스레드, 그 전선의 호출, 호출 수)만 표시, Esc나 빈 곳 클릭 시 전체로 복귀
   - 실행 기간: 프로그램 종료 또는 멈추기 버튼까지(`run.timeoutSeconds`로 제한 가능, 기본값 0 = 무제한)
   - 멈춘 뒤: 그때까지의 기록 전부 유지, 바로 재생
+- **실행 종료 판정**: C, C++, Python, 로컬 실행과 컨테이너 모두 같은 기준 — **충돌**(`SIGSEGV` 같은 오류, 처리되지 않은 예외), **실패**(0이 아닌 종료 코드), **중지**(■ 중지, 취소, `SIGTERM` / `SIGINT` / `SIGHUP`, 서비스의 `stop_signal`), **시간 초과**, 정상 종료
   - 오래 실행 시: 재생은 처음 `run.maxEvents`개 호출만 자세히, 실시간 보기는 끝까지 표시
 - **재생**
   - 스레드 레인의 재생, 탐색, 한 단계씩 넘기기
@@ -228,6 +240,7 @@
 - **실행 시간이 어디에 쓰였는지 추측이 아닌 측정으로**: 실행 뒤 도구 모음 **♨ 발열**
   - 모든 호출의 시간 측정, 추적기 비용 제외: 추적기가 스스로 잰 시간과, 그 밖에 호출마다 드는 비용(실행이 끝날 때 그 컴퓨터에서 측정)
   - 끝날 때까지 실행 중이던 호출(■ 중지나 시간 제한으로 멈춘 서버): 그 시점까지 계산
+  - 바쁜 컴퓨터(빌드, 다른 프로그램): 스레드가 CPU를 기다린 시간만큼 추적기 비용을 늘려 계산, 비율은 프로그램 자체의 것으로 유지(Linux)
 - **실행 시간 대비 비율, 고정 단계**: 블록이 실행 시간 중 차지한 비율만큼 달아오름 — 1%, 3%, 10%, 25%, 50% 이상, 1% 미만은 표시 없음
   - 추적기를 뺀 실행 시간 기준: 추적은 프로그램을 느리게 함(C보다 Python이 훨씬 더), 그래서 실행 시간에서도 그 비용 제외
   - 가장 뜨거운 함수 대비가 아닌 고정 비율: 같은 색은 어느 실행에서나 같은 비율, 병목이 없는 실행은 발열 없음
@@ -245,7 +258,8 @@
   - 추적 프로세스별 추적 파일 → 한 시계로 병합, 컨테이너별 스레드 레인
   - 모든 빌드는 추적용 복사본에서 진행(워크스페이스 원본 유지), 종료 후 프로젝트 내림
   - 이미 실행 중인 프로젝트: 실행 중인 프로그램에는 추적을 붙일 수 없음(프로브는 컴파일 때 들어가고 추적기는 프로그램과 함께 시작) → 확인 후 컨테이너를 추적을 켜서 다시 만들고, 추적이 끝나면 원래대로 다시 시작(추적이 띄운 서비스는 제거, 나머지는 원래 컨테이너 유지)
-  - 다른 프로젝트나 직접 띄운 컨테이너가 프로젝트에 필요한 컨테이너 이름·호스트 포트를 쓰는 경우: 빌드 전에 멈출 컨테이너와 함께 안내
+  - 다른 프로젝트나 직접 띄운 컨테이너가 프로젝트에 필요한 컨테이너 이름·호스트 포트(포트 범위 포함)를 쓰거나, 이 컴퓨터의 프로그램이 그 포트를 쓰는 경우: 빌드 전에 멈출 대상과 함께 안내
+  - 서비스의 `stop_signal`: `SIGTERM`과 같은 중지로 처리, 충돌 아님
 - **컨테이너 카드**: 컨테이너가 여럿일 때 실시간 보기·재생 모두 회로 오른쪽에 컨테이너별 카드
   - 내용: 실행 중·종료 상태, 최근 1초의 초당 호출 수(실시간), 호출·스레드 수, 활동 그래프
   - 재생: 같은 내용을 재생 위치 기준으로(그때까지의 호출 수, 살아 있는 스레드, 그 시점의 초당 호출 수, 활동 그래프의 재생 위치 표시), 재생 전에는 실행 전체
@@ -353,6 +367,7 @@
 
 - 설정(`codeGraph.*`)
   - 회로도: `defaultLevel`, `layout`, `flow.mode`, `flow.maxParticles`, `showGuessedLinks`, `followCursor`, `exclude`, `maxFiles`, `cpp.includePaths`, `analysis.workers`
+  - 언어 서버: `languageServer.enabled`
   - 컴파일 검사: `verify.mode`(`onOpenAndSave` · `onOpen` · `manual`), `verify.cc`, `verify.cxx`, `verify.python`, `verify.extraFlags`, `verify.useCompileCommands`, `verify.editorDiagnostics`, `verify.timeoutSeconds`
   - 실행 & 추적: `run.entry`, `run.args`, `run.cwd`, `run.env`, `run.buildFlags`, `run.linkFlags`, `run.useBuildSystem`, `run.target`, `run.timeoutSeconds`, `run.maxEvents`, `run.captureValues`, `run.captureIo`
   - Docker Compose: `run.compose.file`, `run.compose.services`, `run.compose.startTimeoutSeconds`, `run.compose.docker`
@@ -389,6 +404,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 | C/C++: 스레드 이름 | ✓ | ✓ | `thread-N` |
 | 발열의 계산·대기 구분: C/C++ | ✓ | —(발열 패널에 안내) | —(발열 패널에 안내) |
 | 발열의 계산·대기 구분: Python | ✓ | ✓ | ✓ |
+| 바쁜 컴퓨터에서의 발열: 스레드의 CPU 대기 시간만큼 추적 비용 보정 | ✓ | — | — |
 | 외부 통신 실행으로 확인: C/C++ 파일·소켓 | ✓ | —(실행 결과 안내에 표시) | —(실행 결과 안내에 표시) |
 | 외부 통신 실행으로 확인: Python 소켓·파일 | ✓ | ✓ | ✓ |
 | 외부 통신 실행으로 확인: Python C 확장의 소켓 | ✓(C 컴파일러 필요) | — | — |

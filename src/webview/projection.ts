@@ -16,6 +16,7 @@
  *
  * Pure functions, no DOM: unit-tested in Node.
  */
+import { lookup, table } from '../shared/table';
 import type { CodeGraph, Confidence, Endpoint, Entity, FileInfo, FileReading, Loc, Relation, RelationKind } from '../core/model';
 
 export type ViewKind = 'dir' | 'file' | 'namespace' | 'class' | 'function';
@@ -62,14 +63,14 @@ export interface ViewTree {
   fileNode: Map<string, string>;
 }
 
-const EXT_TAG: Record<string, string> = {
+const EXT_TAG: Record<string, string> = table({
   c: 'c', h: 'h', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', 'c++': 'cpp', hpp: 'hpp', hh: 'hpp', hxx: 'hpp',
   ipp: 'hpp', inl: 'hpp', py: 'py', pyi: 'pyi',
-};
+});
 
 function fileTag(path: string): string {
   const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
-  return EXT_TAG[ext] ?? ext;
+  return lookup(EXT_TAG, ext) ?? ext;
 }
 
 function entityTag(e: Entity): string {

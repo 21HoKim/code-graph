@@ -8,11 +8,11 @@
 main.py python 52
 
 [entities] 6
-function main.checksum  in namespace main  {"def":{"endLine":19,"file":"main.py","line":13},"lang":"python","name":"checksum","params":[{"name":"block"}],"rets":[19],"sub":"function"}
-function main.log_writer  in namespace main  {"def":{"endLine":33,"file":"main.py","line":27},"flags":["threadEntry"],"lang":"python","name":"log_writer","params":[{"name":"lines"}],"rets":[32],"sub":"function"}
-function main.main  in namespace main  {"def":{"endLine":47,"file":"main.py","line":36},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
-function main.normalize  in namespace main  {"def":{"endLine":24,"file":"main.py","line":22},"lang":"python","name":"normalize","params":[{"name":"x"}],"rets":[24],"sub":"function"}
-function main.read_input  in namespace main  {"def":{"endLine":10,"file":"main.py","line":7},"lang":"python","name":"read_input","params":[],"rets":[10],"sub":"function"}
+function main.checksum  in namespace main  {"def":{"col":0,"endLine":19,"file":"main.py","line":13},"lang":"python","name":"checksum","params":[{"name":"block"}],"rets":[19],"sub":"function"}
+function main.log_writer  in namespace main  {"def":{"col":0,"endLine":33,"file":"main.py","line":27},"flags":["threadEntry"],"lang":"python","name":"log_writer","params":[{"name":"lines"}],"rets":[32],"sub":"function"}
+function main.main  in namespace main  {"def":{"col":0,"endLine":47,"file":"main.py","line":36},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.normalize  in namespace main  {"def":{"col":0,"endLine":24,"file":"main.py","line":22},"lang":"python","name":"normalize","params":[{"name":"x"}],"rets":[24],"sub":"function"}
+function main.read_input  in namespace main  {"def":{"col":0,"endLine":10,"file":"main.py","line":7},"lang":"python","name":"read_input","params":[],"rets":[10],"sub":"function"}
 namespace main  {"def":{"endLine":52,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
 
 [relations] 5

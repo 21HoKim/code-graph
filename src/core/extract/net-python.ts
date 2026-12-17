@@ -14,7 +14,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
 import type { HandleType } from '../outside';
-import { clip, lineOf, lookup, named } from './common';
+import { clip, lineOf, lookup, named, table } from './common';
 
 interface Api {
   role: BoundaryRole;
@@ -66,7 +66,7 @@ function flagsMode(flags: string): FileMode | undefined {
 const HTTP_VERBS = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options'];
 
 /** Functions and classes, by full name. */
-const FN_API: Record<string, Api> = {
+const FN_API: Record<string, Api> = table({
   'socket.socket': { role: 'socket', into: true },
   'socket.create_connection': { role: 'connect', proto: 'tcp', addr: 0, into: true },
   'socket.create_server': { role: 'listen', proto: 'tcp', addr: 0, into: true },
@@ -95,7 +95,7 @@ const FN_API: Record<string, Api> = {
   'fastapi.APIRouter': { role: 'socket', proto: 'http', into: true },
   'requests.request': { role: 'request', url: 1 },
   'httpx.request': { role: 'request', url: 1 },
-};
+});
 for (const v of HTTP_VERBS) {
   FN_API[`requests.${v}`] = { role: 'request', url: 0 };
   FN_API[`httpx.${v}`] = { role: 'request', url: 0 };
@@ -152,32 +152,32 @@ Object.assign(FN_API, {
 const FILE_COPY = new Set(['shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.move', 'os.rename', 'os.replace']);
 
 /** The event loop's connections and servers (`loop.create_connection(factory, host, port)`). */
-const LOOP_API: Record<string, Api> = {
+const LOOP_API: Record<string, Api> = table({
   create_connection: { role: 'connect', proto: 'tcp', host: 1, port: 2 },
   create_server: { role: 'listen', proto: 'tcp', handler: 0, host: 1, port: 2 },
   create_datagram_endpoint: { role: 'connect', proto: 'udp', addrKw: ['remote_addr'] },
   create_unix_connection: { role: 'connect', proto: 'unix', url: 1 },
   create_unix_server: { role: 'listen', proto: 'unix', handler: 0, url: 1 },
   sock_connect: { role: 'connect', addr: 1, on: 0 },
-};
+});
 
 /**
  * Methods of what a library function returns, by that function: `ctx = zmq.Context(); s = ctx.socket(zmq.REQ)`,
  * `server = grpc.server(…); server.add_insecure_port("[::]:50051")`, `loop = asyncio.get_running_loop()`.
  */
-const OBJECT_API: Record<string, Record<string, Api>> = {
+const OBJECT_API: Record<string, Record<string, Api>> = table({
   'grpc.server': { add_insecure_port: { role: 'listen', proto: 'grpc', url: 0 }, add_secure_port: { role: 'listen', proto: 'grpc', url: 0 } },
   'grpc.aio.server': { add_insecure_port: { role: 'listen', proto: 'grpc', url: 0 }, add_secure_port: { role: 'listen', proto: 'grpc', url: 0 } },
-};
+});
 for (const f of ['zmq.Context', 'zmq.Context.instance', 'zmq.asyncio.Context', 'zmq.asyncio.Context.instance']) OBJECT_API[f] = { socket: { role: 'socket', proto: 'zmq', into: true } };
 for (const f of ['asyncio.get_event_loop', 'asyncio.get_running_loop', 'asyncio.new_event_loop']) OBJECT_API[f] = LOOP_API;
 
 /** `pathlib.Path(p).read_text()`: a file read or written in one call, its path the `Path`'s. */
-const PATH_METHODS: Record<string, FileMode | undefined> = { read_text: 'r', read_bytes: 'r', write_text: 'w', write_bytes: 'w', open: undefined };
+const PATH_METHODS: Record<string, FileMode | undefined> = table({ read_text: 'r', read_bytes: 'r', write_text: 'w', write_bytes: 'w', open: undefined });
 const PATH_TYPES = new Set(['pathlib.Path', 'pathlib.PurePath', 'pathlib.PosixPath', 'pathlib.WindowsPath']);
 
 /** Methods, on an object that must turn out to be a socket, connection, session or web app. */
-const METHOD_API: Record<string, Api> = {
+const METHOD_API: Record<string, Api> = table({
   // `(host, port)`, or a host and a port (paho's and paramiko's `connect(host, port)`), or a URL (ZeroMQ)
   connect: { role: 'connect', addr: 0, port: 1 },
   connect_ex: { role: 'connect', addr: 0 },
@@ -205,7 +205,7 @@ const METHOD_API: Record<string, Api> = {
   readinto: { role: 'read' },
   write: { role: 'write' },
   writelines: { role: 'write' },
-};
+});
 for (const v of HTTP_VERBS) METHOD_API[v] = { role: 'request', url: 0 };
 
 /** Decorators of web routes: `@app.route("/x")`, `@router.get("/x")`, `@bp.post(…)`. */

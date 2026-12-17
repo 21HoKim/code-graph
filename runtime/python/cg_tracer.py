@@ -790,6 +790,10 @@ class Tracer:
         self.frames = {}
         self.tcpu = {}
         self.tover = {}  # per thread: time its callbacks took (summed when its outermost calls end)
+        # per thread: the scheduler's account at its start (native id, time on a CPU, time waiting for one) and over
+        # its life: how much a busy machine stretched its calls (src/core/trace.ts readProfile)
+        self.sched0 = {}
+        self.sched = {}
         self.cal_tables = ({}, {}, {}, {})  # the calibration's prof, calls, edges, pedges (see enter)
         self._calw = False  # calibrating calls whose events are written (to a scratch list)
         self._scratch = []
@@ -922,6 +926,10 @@ class Tracer:
                 else:
                     new = False
             if new:
+                native = getattr(threading, "get_native_id", lambda: None)()
+                s = _sched(native)
+                if s is not None:
+                    self.sched0[t] = (native, s[0], s[1])
                 if self.io_slots is not None:
                     self.io.bind_thread(t)
                 # threading._active is filled a moment after the thread starts: use the object we were given
@@ -1330,10 +1338,18 @@ class Tracer:
                     orig_boot(thread)
                 finally:
                     try:
+                        tracer.sched_take(tracer.th())
                         tracer.write(["e", _now() - _T0, tracer.th()])
                     except Exception:
                         pass
             threading.Thread._bootstrap_inner = boot
+
+    def sched_take(self, t):
+        """The thread's time on a CPU and waiting for one since it was first seen (before its /proc entry goes)."""
+        start = self.sched0.get(t)
+        s = _sched(start[0]) if start else None
+        if s is not None and s[0] >= start[1] and s[1] >= start[2]:
+            self.sched[t] = (s[0] - start[1], s[1] - start[2])
 
     def exception(self, exc, uncaught):
         frames = []
@@ -1373,10 +1389,13 @@ class Tracer:
             except Exception:
                 cal = None
         self.close_frames(ended)
+        for t in self.sched0:
+            if t not in self.sched:
+                self.sched_take(t)
         prof = {"k": "prof", "fns": [[f, self.calls.get(f, 0)] + p[:8] + [p[8] if p[8] != _NEVER else -1]
                                      for f, p in self.prof.items() if f >= 0],
                 "edges": [[a, b] + e for (a, b), e in self.pedges.items() if b >= 0],
-                "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] for t in self.stacks],
+                "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] + list(self.sched.get(t, (0, 0))) for t in self.stacks],
                 "cpu": _cpu is not None, "every": 0}
         if cal is not None:
             prof["cal"] = cal
@@ -1455,18 +1474,7 @@ def main():
     _finish_on_hard_exit(tracer)
     tracer.start_live()
 
-    import signal
-
-    def on_term(signum, _frame):
-        tracer.finish(128 + signum, stopped=signal.Signals(signum).name)
-        os._exit(128 + signum)
-
-    for s in ("SIGTERM", "SIGINT"):
-        if hasattr(signal, s):
-            try:
-                signal.signal(getattr(signal, s), on_term)
-            except (ValueError, OSError):
-                pass
+    _stop_on_signals(tracer, only_default=False)
 
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
@@ -1498,6 +1506,63 @@ def main():
                 pass
     tracer.finish(code)
     return code
+
+
+def _sched(native_id):
+    """(time on a CPU, time waiting for one) of a thread, ns, from Linux's schedstat; None elsewhere."""
+    if native_id is None:
+        return None
+    try:
+        with open("/proc/self/task/%d/schedstat" % native_id) as f:
+            run, wait = f.read().split()[:2]
+        return int(run), int(wait)
+    except (OSError, ValueError):
+        return None
+
+
+STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGHUP")
+"""Signals that ask a program to end (src/core/ending.ts; the C/C++ runtime handles the same ones)."""
+
+
+def _stop_signal_names():
+    """STOP_SIGNALS and CODE_GRAPH_STOP_SIGNAL (a Compose service's stop_signal: `SIGQUIT`, `QUIT` or `3`)."""
+    import signal
+
+    names = list(STOP_SIGNALS)
+    extra = (os.environ.get("CODE_GRAPH_STOP_SIGNAL") or "").strip().upper()
+    if extra.isdigit():
+        try:
+            extra = signal.Signals(int(extra)).name
+        except ValueError:
+            extra = ""
+    elif extra and not extra.startswith("SIG"):
+        extra = "SIG" + extra
+    if extra and extra not in names and extra not in ("SIGKILL", "SIGSTOP"):
+        names.append(extra)
+    return names
+
+
+def _stop_on_signals(tracer, only_default):
+    """A stop signal ends the trace as a stop (the signal's name on the end record) and the process as the signal
+    would (exit code 128 + its number). `only_default`: leave the signals the program handles itself alone."""
+    import signal
+
+    def on_stop(signum, _frame):
+        tracer.finish(128 + signum, stopped=signal.Signals(signum).name)
+        os._exit(128 + signum)
+
+    for name in _stop_signal_names():
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            current = signal.getsignal(sig)
+            # SIGINT's default in Python raises KeyboardInterrupt: the program's own `except KeyboardInterrupt` runs
+            if only_default and current not in (signal.SIG_DFL, None):
+                continue
+            signal.signal(sig, on_stop)
+        except (ValueError, OSError, AttributeError):
+            pass
 
 
 def start_auto():
@@ -1537,17 +1602,8 @@ def start_auto():
     sys.excepthook = hook
     # non-daemon threads are joined before atexit handlers run
     atexit.register(lambda: tracer.finish(tracer.exit_code))
-    import signal
-
-    try:
-        if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
-            def on_term(signum, _frame):
-                tracer.finish(128 + signum, stopped="SIGTERM")
-                os._exit(128 + signum)
-
-            signal.signal(signal.SIGTERM, on_term)
-    except (ValueError, OSError, AttributeError):
-        pass
+    # the program's own handlers stay: only signals left at their default action
+    _stop_on_signals(tracer, only_default=True)
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
     tracer.start_live()

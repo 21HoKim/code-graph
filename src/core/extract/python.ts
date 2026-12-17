@@ -3,7 +3,7 @@
  */
 import type { Node } from 'web-tree-sitter';
 import type { Param, RawAccess, RawCall, RawEntity, RawImport, ScopeKind } from '../model';
-import { AccessLog, KeyRegistry, argTexts, clip, endLineOf, intoOf, lineOf, named, ownReturns, sameNode, type IntoRules, type ReturnRules } from './common';
+import { AccessLog, KeyRegistry, argTexts, clip, colOf, endLineOf, intoOf, lineOf, named, ownReturns, sameNode, table, type IntoRules, type ReturnRules } from './common';
 
 /** A function's own returns and yields: nested functions, lambdas and classes inside it return for themselves. */
 const PY_RETURNS: ReturnRules = {
@@ -334,10 +334,11 @@ class PyExtractor {
       parentKey: scope.parentKey,
       line: lineOf(n),
       endLine: endLineOf(n),
+      col: colOf(n),
       isDefinition: true,
       bases: bases.length ? bases : undefined,
       flags: decorators?.length ? decorators.map((d) => '@' + d) : undefined,
-      fields: {},
+      fields: table(),
     };
     this.entities.push(ent);
     const inner: Scope = { names: [...scope.names, name], kinds: [...scope.kinds, 'class'], parentKey: key, cls: ent };
@@ -388,6 +389,7 @@ class PyExtractor {
       parentKey: scope.parentKey,
       line: lineOf(n.parent?.type === 'decorated_definition' ? n.parent : n),
       endLine: endLineOf(n),
+      col: colOf(n.parent?.type === 'decorated_definition' ? n.parent : n),
       isDefinition: true,
       params,
       returns: clip(n.childForFieldName('return_type')?.text ?? '', 160) || undefined,

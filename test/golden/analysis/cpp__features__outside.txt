@@ -8,14 +8,14 @@
 main.cpp cpp 69
 
 [entities] 9
-class net::Client  in namespace net  {"def":{"endLine":29,"file":"main.cpp","line":16},"fields":[{"name":"fd_","type":"int"}],"lang":"cpp","name":"Client","sub":"class"}
-class net::Server  in namespace net  {"def":{"endLine":55,"file":"main.cpp","line":31},"fields":[{"name":"log_","type":"std::ofstream"}],"lang":"cpp","name":"Server","sub":"class"}
-function main  {"def":{"endLine":68,"file":"main.cpp","line":59},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
-function net::Client::open  in class net::Client  {"def":{"endLine":24,"file":"main.cpp","line":18},"lang":"cpp","name":"open","params":[{"name":"host","type":"const std::string&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[19],"path":["fd_"],"self":true,"write":true},{"lines":[21],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[22],"path":["sin_addr"],"type":"sockaddr_in","write":true},{"lines":[23],"path":["fd_"],"self":true}]}
-function net::Client::ping  in class net::Client  {"def":{"endLine":25,"file":"main.cpp","line":25},"lang":"cpp","name":"ping","params":[{"name":"msg","type":"const std::string&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[25],"path":["fd_"],"self":true}]}
-function net::Server::Server  in class net::Server  {"def":{"endLine":33,"file":"main.cpp","line":33},"flags":["explicit"],"lang":"cpp","name":"Server","params":[{"name":"logPath","type":"const std::string&"}],"rets":[],"sub":"ctor","uses":[{"lines":[33],"path":["log_"],"self":true,"write":true}]}
-function net::Server::handle  in class net::Server  {"def":{"endLine":51,"file":"main.cpp","line":46},"flags":["threadEntry"],"lang":"cpp","name":"handle","params":[{"name":"c","type":"int"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[49],"path":["log_"],"self":true}]}
-function net::Server::run  in class net::Server  {"def":{"endLine":45,"file":"main.cpp","line":34},"lang":"cpp","name":"run","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[37],"path":["sin_addr","s_addr"],"type":"sockaddr_in","write":true},{"lines":[38],"path":["sin_port"],"type":"sockaddr_in","write":true}]}
+class net::Client  in namespace net  {"def":{"col":0,"endLine":29,"file":"main.cpp","line":16},"fields":[{"name":"fd_","type":"int"}],"lang":"cpp","name":"Client","sub":"class"}
+class net::Server  in namespace net  {"def":{"col":0,"endLine":55,"file":"main.cpp","line":31},"fields":[{"name":"log_","type":"std::ofstream"}],"lang":"cpp","name":"Server","sub":"class"}
+function main  {"def":{"col":0,"endLine":68,"file":"main.cpp","line":59},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
+function net::Client::open  in class net::Client  {"def":{"col":2,"endLine":24,"file":"main.cpp","line":18},"lang":"cpp","name":"open","params":[{"name":"host","type":"const std::string&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[19],"path":["fd_"],"self":true,"write":true},{"lines":[21],"path":["sin_port"],"type":"sockaddr_in","write":true},{"lines":[22],"path":["sin_addr"],"type":"sockaddr_in","write":true},{"lines":[23],"path":["fd_"],"self":true}]}
+function net::Client::ping  in class net::Client  {"def":{"col":2,"endLine":25,"file":"main.cpp","line":25},"lang":"cpp","name":"ping","params":[{"name":"msg","type":"const std::string&"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[25],"path":["fd_"],"self":true}]}
+function net::Server::Server  in class net::Server  {"def":{"col":2,"endLine":33,"file":"main.cpp","line":33},"flags":["explicit"],"lang":"cpp","name":"Server","params":[{"name":"logPath","type":"const std::string&"}],"rets":[],"sub":"ctor","uses":[{"lines":[33],"path":["log_"],"self":true,"write":true}]}
+function net::Server::handle  in class net::Server  {"def":{"col":2,"endLine":51,"file":"main.cpp","line":46},"flags":["threadEntry"],"lang":"cpp","name":"handle","params":[{"name":"c","type":"int"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[49],"path":["log_"],"self":true}]}
+function net::Server::run  in class net::Server  {"def":{"col":2,"endLine":45,"file":"main.cpp","line":34},"lang":"cpp","name":"run","params":[],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[37],"path":["sin_addr","s_addr"],"type":"sockaddr_in","write":true},{"lines":[38],"path":["sin_port"],"type":"sockaddr_in","write":true}]}
 namespace net  {"lang":"cpp","name":"net","sub":"namespace"}
 
 [relations] 12

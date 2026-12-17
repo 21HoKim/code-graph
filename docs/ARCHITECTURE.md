@@ -14,6 +14,7 @@
 | `host/service.ts` | file discovery, analysis and compile check runs, latest results; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
 | `host/panel.ts` | webview panel: content security policy, messages, verify on open and on save |
 | `host/run.ts` | Run & Trace: entry point choice, check, build, run, trace sent to the view |
+| `host/langserver.ts` | the analysis's guesses put to the language servers installed (through VS Code's commands, none required), the workspace linked again with their answers |
 
 **Core** (`src/core/`)
 
@@ -21,7 +22,8 @@
 | --- | --- |
 | `pool.ts`, `parseWorker.ts` | file parsing on worker threads |
 | `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
-| `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler |
+| `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess) |
+| `langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses |
 | `outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
 | `partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
@@ -37,6 +39,7 @@
 | `shims.ts`, `mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
 | `trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out); process merge |
+| `ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
 | `heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
 | `model.ts` | shared types |
@@ -118,9 +121,12 @@
 - `using ns::f;`, `using namespace` inside a function: carried with the call as `usingNames`, tried by the linker right after the class's own methods
 
 **Forms read as C++ reads them**
-- `T t(a, f(b));` inside a function (`std::thread t(worker, std::ref(items));`, `Router r(cfg, make_port(port));`): a function declaration in the grammar, which cannot look names up. C++ makes it a variable when one item cannot be a parameter declaration; the extractor applies that rule with the names it knows (`ctorArgs` in `cpp.ts`)
-  - Every item reads as an expression: a name, or a call of one (`ref(items)`); a named parameter (`int n`), `const`, `*`, `&` make it a real declaration
-  - A thread type is enough; any other type needs one item that is a value: a variable in reach, a function of the file, a library function whose call is a value, or a call with such an argument
+- `T t(a, f(b));` inside a function (`std::thread t(worker, std::ref(items));`, `Router r(cfg, make_port(port));`): a function declaration in the grammar, which cannot look names up. C++ makes it a function declaration only when every name in it is a type; the extractor applies that rule name by name (`ctorArgs`, `itemKind` in `cpp.ts`)
+  - A named parameter (`int n`), `const`, `*`, `&`: a declaration
+  - One value among the items: a variable built from them. Values: parameters and locals, members of the method's class (declared anywhere in the file), variables outside functions, enumerators, macros, functions, library functions whose call is a value (`std::ref`), an element of a value (`argv[1]`)
+  - Types: classes, enums, `typedef` and `using` names of the file; every name a type → a declaration
+  - Names the file does not declare (a member declared in a header, a global of another file): a thread type is enough, otherwise left to the linker as `RawCall.maybeTypes` (§ 2)
+  - The file's names collected before it is read (`fileNames`), as C++ sees a class's members declared below a method; kept as `FileFacts.typeNames` / `valueNames` for the files including it
   - Calls among the items (`make_port(port)`) are calls of the function
 - `T t{…}`: a construction too
 - Thread members started in a constructor's initializer list: confirmed by the member's declared type
@@ -166,6 +172,27 @@
   - C/C++: from the writing scope outwards
   - Several classes still sharing the name: the writing file first, then a file it includes, then a file including it
 - Spawns via containers (`workers_.emplace_back(&Router::txLoop, this)`): confirmed against the field's declared type (`std::vector<std::thread>`), dropped when the field is known not to hold threads
+- C++ `T x(a, f(b))` with names the file could not tell (`maybeTypes`, § 1): decided with the workspace's names (`builtOrDeclared`)
+  - A data member of the caller's class or a base, a function, a variable, enumerator or macro of a header → a value: an object built
+  - A class, `typedef` or `using` name of the workspace for each → a declaration, no call
+  - A name the workspace does not declare (a library's): taken for a value, the call at most **likely**, and a question for a language server
+- Several definitions of the same function (two programs of one workspace each defining `send`): the nearest picked, at most **likely**
+- Same-line definitions (`int a() { … } int b() { … }`): `Loc.col` (the definition's column) tells them apart, for the probes of `instrument.ts` too
+
+**Guesses and language servers** (`langserver.ts`, `host/langserver.ts`)
+- The syntax tree first: the graph shown as soon as the files are read, whatever is installed
+- What the linker guessed, as `CodeGraph.questions`
+  - `kind`: is this name a value or a type (C++ `T x(a)` above)
+  - `target`: where does this call go (a **guess**, several definitions, a call it found nothing for while the workspace has the name)
+  - At most `MAX_QUESTIONS` asked per round, the same for every language
+- Host: the questions put to whichever language server is installed, through VS Code's commands, none named in the asking code
+  - `kind`: semantic tokens (`vscode.provideDocumentSemanticTokens`), the token type at the name (`class`, `struct`, `enum`, `type`, `typeParameter` → type; `variable`, `parameter`, `property`, `enumMember`, `function`, `method`, `macro` → value)
+  - `target`: `vscode.executeDefinitionProvider` at the name's column; a place inside the workspace → the innermost function or class defined or declared there, **exact**; outside it (a library) → no workspace target
+  - No answer yet (a server still indexing): asked again after 3 s, 10 s, 30 s; each new answer → the workspace linked again (`relink`, the facts cached) and the graph posted again
+- Answers in `AnswerBook`, per file: a file parsed again loses its answers
+- No server for a language, the CLI, `codeGraph.languageServer.enabled` off: the syntax tree's reading alone, as before
+- Told to the user once: a language server for C/C++ or Python makes the wires exact; clangd without `compile_commands.json` reads files without the build's flags
+- Same for every language: a new language needs no code here, only its server's extension ids in `SERVERS` (to tell the user what to install)
 
 **Partial analysis** (a workspace with more source files than the limit)
 
@@ -442,9 +469,13 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - `PYTHONPATH` with `/codegraph/rt/py`, whose `sitecustomize` starts the tracer in every other Python process (full path, gunicorn, multiprocessing children)
   - Trace file created only once workspace code runs; own file for a forked child
   - `libcg_io.so` built by `cg-run` with the container's C compiler, when it has one, and preloaded; without one, the tracer's own wrappers
+- Before the build: what would stop `up` (`conflictsWith`)
+  - Another project's or a hand-started container holding a `container_name` or a published host port (`docker ps` ports, ranges and IPv6 included: `publishedPorts`)
+  - A host process listening on a published port (`busyHostPorts`: a bind on the port, the protocol of the mapping; skipped for a remote Docker daemon, whose ports are on another machine)
 - Run
   - `up`; time limit counted from the first trace file
-  - Every traced container exited or limit reached → project stopped (runtime exits on `SIGTERM` even as PID 1) and taken down
+  - Every traced container exited or limit reached → project stopped (runtime exits on a stop signal even as PID 1) and taken down
+  - A service's `stop_signal`: passed to its runtimes as `CODE_GRAPH_STOP_SIGNAL`, read back with `docker inspect` for its exit code
 - Service ended without a traced program: note with what to write in `.codegraph.json` (nothing compiled, no workspace Python ran); log parsed for compiler errors, container paths mapped back to the workspace
 
 **Live** (`live.ts`)
@@ -466,7 +497,16 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Object identities prefixed with the process name (same address in two processes ≠ one object)
 - `procs`: each process's threads and exit (and its own addresses, from the `io` record)
 - `io` records: endpoints tagged with their process, rows' functions, threads and times moved like the calls'; a container's paths under the traced code mapped to the workspace's
-- Stop by `SIGTERM` / `SIGINT` (time limit, `docker stop`): open spans ended, no failure
+- Ended by a stop signal (time limit, Stop, `docker stop`): open spans ended, no failure (*How a run ended* below)
+
+**How a run ended** (`ending.ts`, `endingOf`): one reading for every language, a process or a container, in the host, the CLI and the view
+- Stop signals: `STOP_SIGNALS` (`SIGTERM`, `SIGINT`, `SIGHUP`) and a service's `stop_signal`; the runtimes handle the same list (`cgt_is_stop` in `cg_trace.c`, `STOP_SIGNALS` in `cg_tracer.py`) and record the one they received (`{"k":"stopped","sig"}`, Python's end record)
+- In order
+  - A fault the runtime caught (`SIGSEGV`, `SIGABRT` …) → **crash**, whoever stopped the run
+  - Ended by a stop signal (as the runner saw it, or an exit code of 128 + n from a container) → **stopped** (by the user's Stop or cancel) or **timed out**
+  - Any other code but 0 → **failed**; 0 → **ok**
+- Stop and cancel alike end the run by the user's word (`runner.ts` `finish`); the `x` record of a stop signal is not an exception
+- The view's flags (`endflag.ts`), the replay cards, the process list and the host's messages read the same `Ending`; no signal or exit code written anywhere else
 - `processTrace`: one process cut back out for a view per container
   - Its threads, spans, values, exceptions, call counts from its edges
   - Merged duration kept → one shared time axis
@@ -507,6 +547,10 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 **Taken out in the viewer** (`readProfile` in `trace.ts`)
 - A function loses `in` per call and `all − in` per call it made; a total loses `in` and then `all` per traced call inside; written calls (`written` per function and per caller → callee) with their own pair
 - A call shorter than the calibration's: the machine ran slower while calibrating → the calibration scaled down (to half at most)
+- A busy machine (other programs, parallel builds): the calibration runs on a CPU it has to itself (best of its rounds), while each of the program's calls also waits its turn for a CPU, the tracer's part included
+  - Each thread's time running and waiting for a CPU, from the scheduler (Linux `/proc/self/task/<tid>/schedstat`), taken at its start and its end by both runtimes (thread rows `[id, cpu, probes, run, wait]`)
+  - `busyStretch`: per thread (run + wait) / run, weighed by its calls → the calibration stretched by it (`TraceProfile.stretch`; 1 on an idle machine; absent off Linux)
+  - CPU time loses the calibrated cost without the stretch (a wait for a CPU is not CPU time)
 - CPU time loses as much as self time, never more than self time
 - Per thread: its probes' time plus the calibrated cost of its calls → the run's length without the tracer (its longest thread)
 
@@ -524,7 +568,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 
 **Found per file** (`extract/net-cpp.ts`, `extract/net-python.ts`)
 - A second walk of the syntax tree the extractor parsed, looking only at calls by the APIs' names: the rest of the extraction untouched
-- APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FILE_OPEN`, `HANDLE_IO`, `ASIO_FN`, `HANDLE_METHOD`, `FN_API`, `METHOD_API`)
+- APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FILE_OPEN`, `HANDLE_IO`, `ASIO_FN`, `HANDLE_METHOD`, `FN_API`, `METHOD_API`), keyed by names from the code: made with `table()` and read with `lookup()` (*Tables keyed by names from the code*, § 10)
   - Libraries by the same categories in every language (RPC, message queues, databases, HTTP, other protocols, file copies): a row each, no code of their own — C/C++ `LIB_FN` (functions) and `LIB_CLASSES` (a class: what constructing one does, what its methods do, whether it is a socket); Python `FN_API` (functions and classes) and `OBJECT_API` (methods of what a library function returns: `zmq.Context().socket`, an asyncio loop)
   - A library's protocol as `NetProto` (`grpc`, `zmq`, `mysql` …); its address as a host and port, a URL, a `host:port` target or a connection string (`parseUrl` in `outside.ts`, URL schemes and default ports in `SCHEMES`)
   - C/C++ socket calls checked by argument count: a program's own `connect(x)` is not one, nor `std::bind(f, a, b)`
@@ -571,6 +615,9 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 4. `extract/net-<lang>.ts`: the language's socket, HTTP, server and file APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), its handle types (`HandleType`), cases in `test/outside.test.ts`
 5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
 6. Run & Trace: a tracer writing the trace format of § 7, its files and sockets as the `io` record (same endpoint fields and operations as `cg_io.c` and `_Io`), so a run confirms Outside the same way; cases in `test/runio.test.ts`
+   - Stop signals: the list of `STOP_SIGNALS` (`ending.ts`) plus `CODE_GRAPH_STOP_SIGNAL`, handled as a stop and recorded (§ 7 *How a run ended*); cases in `test/general.test.ts`
+   - Heat: each thread's scheduler time (run, wait) at its start and end in the thread rows, so `busyStretch` applies (§ 8)
+7. Language server: the extension ids of the language's servers in `SERVERS` (`host/langserver.ts`), only to tell the user what to install; the questions and answers need nothing new
 
 - Rules shared by every extractor (same behaviour in every language)
   - A call anywhere in a function body, a `return` included: a call of that function
@@ -587,3 +634,14 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - Library APIs (threads, tasks, object creation): recognised by meaning, not spelling
     - Through the language's imports, `use` / `using` declarations and aliases (`CppNames` for C/C++, import names in `python.ts`)
     - A block for the new language in the test *threads started through every spelling of the API (every language)*
+  - Definitions with their column (`RawEntity.col`): two on one line stay apart
+  - A guess (a name read two ways, a call with several candidates): asked as a question (`CodeGraph.questions`) rather than settled by one more special case
+
+**Tables keyed by names from the code** (`src/shared/table.ts`)
+- A plain object answers names it never stored: `constructor`, `toString`, `__proto__` (a field, a function, an environment variable named so)
+- Tables whose keys come from the code read (APIs, fields, imported names, YAML maps): made with `table()` (no prototype), read with `lookup()` (its own entries only); a `Map` where the table changes often
+- Cases: fields and names called `constructor` / `__proto__` in every language (`test/general.test.ts`)
+
+**Tests that time things** (`*.timing.test.ts`)
+- Run alone after the others (`scripts/test.mjs`, one at a time): the machine's other tests are not their load
+- Bounds scaled by the run's own `stretch` (§ 8), no retry or skip

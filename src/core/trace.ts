@@ -36,6 +36,7 @@
  * Value kinds: i int · d float · b bool · s string · n null/None · c container (size) · o object/pointer (identity).
  * Lines may arrive out of time order (per-thread buffers); the parser sorts.
  */
+import { endingOf, isStopSignal, signalName, type ExitInfo } from './ending';
 import type { CodeGraph, Diagnostic, Entity } from './model';
 
 export type ValKind = 'i' | 'd' | 'b' | 's' | 'n' | 'c' | 'o';
@@ -124,6 +125,8 @@ export interface TraceProfile {
   every?: number;
   /** ns per traced call taken out: [inside the callee, in all] (one process; absent: not calibrated) */
   cal?: [number, number];
+  /** How much a busy machine stretched the calls (see `busyStretch`): 1 on a machine to itself; absent: not known. */
+  stretch?: number;
 }
 
 /** Something a program talked to outside itself, as the runtime saw it (a socket's other end, a file). */
@@ -180,8 +183,9 @@ export interface RunTrace {
   command: string;
   started: string;
   durationNs: number;
-  /** `stopped`: ended by the user (Stop) — like `timedOut`, not a failure. */
-  exit: { code: number | null; signal?: string; timedOut?: boolean; stopped?: boolean; crash?: string };
+  /** How it ended (see core/ending.ts: `endingOf` tells a crash, a failure and a stop apart). `stopped`: ended by
+   *  the user (Stop) — like `timedOut`, not a failure. */
+  exit: ExitInfo;
   /** The detailed event cap was reached; counts in `calls` are still complete. */
   truncated: boolean;
   events: number;
@@ -308,6 +312,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   let profRaw: Record<string, unknown> | undefined;
   let ioRaw: Record<string, unknown> | undefined;
   let crash: string | undefined;
+  let stopSignal: string | undefined;
   let header: Record<string, unknown> = {};
   const locator = new EntityLocator(g);
   const pyFn = new Map<number, number>();
@@ -369,10 +374,12 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         crash = String(l.sig ?? 'crash');
         break;
       case 'stopped':
-        crash = crash ?? undefined;
+        // C/C++: the stop signal it received (Python writes it on its end record)
+        stopSignal = signalName(String(l.sig ?? '')) ?? stopSignal;
         break;
       case 'end':
         end = l;
+        if (typeof l.stopped === 'string') stopSignal = signalName(l.stopped) ?? stopSignal;
         break;
     }
   }
@@ -446,8 +453,8 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         }
       } else if (kind === 'x' && st.length) span = st[st.length - 1]; // C/C++ crash: still inside
       if (kind === 'r' && isVal(ev[4]) && span >= 0) rets[span] = ev[4];
-      // SIGTERM / SIGINT: the run was stopped (time limit, docker stop), not a failure — the spans end, nothing turns red
-      if (kind === 'x' && lang !== 'python' && (ev[4] === 'SIGTERM' || ev[4] === 'SIGINT')) continue;
+      // a stop signal (Stop, time limit, docker stop): the run was stopped, not a failure — the spans end, nothing turns red
+      if (kind === 'x' && isStopSignal(String(ev[4] ?? ''), [stopSignal, opts.exit?.stopSignal])) continue;
       if (kind === 'x') {
         exceptions.push({
           t,
@@ -529,7 +536,11 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     command: opts.command ?? '',
     started: opts.started ?? new Date().toISOString(),
     durationNs: endT,
-    exit: { ...(opts.exit ?? { code: typeof end?.exit === 'number' ? (end.exit as number) : null }), crash: crash ?? opts.exit?.crash },
+    exit: {
+      ...(opts.exit ?? { code: typeof end?.exit === 'number' ? (end.exit as number) : null }),
+      crash: crash ?? opts.exit?.crash,
+      ...(stopSignal || opts.exit?.stopSignal ? { stopSignal: stopSignal ?? opts.exit?.stopSignal } : {}),
+    },
     truncated: Number(end?.dropped ?? 0) > 0,
     events: Number(end?.events ?? events.length),
     dropped: Number(end?.dropped ?? 0) + bad,
@@ -615,7 +626,10 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
   // machine ran slower while calibrating (a busy core, a lower clock), by at least that much
   const shortest = Math.min(...fnRows.map((r) => (r.length > 10 && r[10] >= 0 ? r[10] : Infinity)));
   const slower = cal && shortest < cal[0] ? Math.max(0.5, shortest / cal[0]) : 1;
-  const [inN, allN, inW = inN, allW = allN] = (cal ?? [0, 0]).map((x) => x * slower);
+  // threads: [id, CPU time, tracer's time, time on a CPU, time waiting for one] (the last two: Linux schedstat)
+  const threadRows = rows(l.threads, 2);
+  const stretch = busyStretch(threadRows, threadCalls);
+  const [inN, allN, inW = inN, allW = allN] = (cal ?? [0, 0]).map((x) => x * slower * stretch);
   const outN = Math.max(0, allN - inN);
   const outW = Math.max(0, allW - inW);
   const inOf = (calls: number, written: number) => (calls - written) * inN + written * inW;
@@ -643,7 +657,8 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
       s,
       Math.max(0, total - outer * each - outerIn * allInside),
       Math.max(0, max - each - maxIn * allInside),
-      sampled ? Math.min(s, Math.max(0, cpu - (self - s))) : -1,
+      // on the CPU the tracer's cost is what the calibration measured: a busy machine stretches wall time, not CPU time
+      sampled ? Math.min(s, Math.max(0, cpu - (inOf(n, w) + (made.get(fid) ?? 0)) / stretch)) : -1,
     ]);
   }
   const edges: number[][] = [];
@@ -652,8 +667,35 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
     if (to < 0) continue;
     edges.push([a < 0 ? -1 : F(a), to, n, Math.max(0, time - inOf(n, w) - inner * allInside)]);
   }
-  const threads = rows(l.threads, 2).map(([th, cpu, tracer = 0]) => [th, cpu, tracer + (threadCalls.get(th) ?? 0) * allInside] as [number, number, number]);
-  return { fns, edges, threads, cpu: sampled, every: typeof l.every === 'number' ? l.every : undefined, cal: cal ? [inN, allN] : undefined };
+  const threads = threadRows.map(([th, cpu, tracer = 0]) => [th, cpu, tracer + (threadCalls.get(th) ?? 0) * allInside] as [number, number, number]);
+  return {
+    fns,
+    edges,
+    threads,
+    cpu: sampled,
+    every: typeof l.every === 'number' ? l.every : undefined,
+    cal: cal ? [inN, allN] : undefined,
+    ...(threadRows.some((r) => (r[3] ?? 0) > 0) ? { stretch } : {}),
+  };
+}
+
+/**
+ * How much a busy machine stretched the traced calls: the calibration times the tracer's cost on a CPU it has to
+ * itself (the shortest of several rounds), while every call of the program also waits its turn for a CPU, in
+ * proportion to its length, the tracer's part included. A thread that waited W for a CPU while it ran for R had each
+ * of its calls stretched by (R + W) / R. The threads' factors are weighed by their calls; 1 when the scheduler's
+ * account is not known (not Linux) or no thread waited.
+ */
+export function busyStretch(threads: readonly number[][], callsOf: ReadonlyMap<number, number>): number {
+  let calls = 0;
+  let sum = 0;
+  for (const [th, , , run = 0, wait = 0] of threads) {
+    const n = callsOf.get(th) ?? 0;
+    if (!n || run <= 0) continue;
+    calls += n;
+    sum += n * ((run + wait) / run);
+  }
+  return calls ? Math.max(1, sum / calls) : 1;
 }
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
@@ -770,8 +812,8 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
   parts.forEach((p, pi) => {
     for (const [f, n] of p.trace.calls) calls.set(F(pi, f), (calls.get(F(pi, f)) ?? 0) + n);
   });
-  const crashed = parts.find((p) => p.trace.exit.crash && p.trace.exit.crash !== 'SIGTERM');
-  const failed = parts.find((p) => p.trace.exit.code);
+  const crashed = parts.find((p) => endingOf(p.trace.exit).kind === 'crash');
+  const failed = parts.find((p) => endingOf(p.trace.exit).kind === 'failed');
   const trace: RunTrace = {
     schema: 1,
     lang: parts.some((p) => p.trace.lang === 'cpp') ? 'cpp' : (parts[0]?.trace.lang ?? 'cpp'),
@@ -820,6 +862,7 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
           threads: parts.flatMap((p, pi) => (p.trace.prof?.threads ?? []).map(([th, c, cost]) => [TH(pi, th), c, cost] as [number, number, number])),
           cpu: parts.some((p) => p.trace.prof?.cpu),
           every: parts.find((p) => p.trace.prof?.every)?.trace.prof?.every,
+          ...(parts.some((p) => p.trace.prof?.stretch) ? { stretch: Math.max(...parts.map((p) => p.trace.prof?.stretch ?? 1)) } : {}),
         }
       : undefined,
     io: mergeIo(parts.map((p) => p.trace.io), F, TH, offset),

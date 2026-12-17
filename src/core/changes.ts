@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { AnalysisSession } from './analyze';
 import type { ChangeSet, ChangedEntity, ChangedFile } from './impact';
+import { lookup } from '../shared/table';
 import { SOURCE_EXTENSIONS, type CodeGraph, type Entity, type FileFacts, type Lang } from './model';
 import { isUnder } from './partial';
 import type { ParsePool } from './pool';
@@ -51,7 +52,7 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
   const inWorkspace = new Set(o.graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path));
   const part = o.graph.partial;
   const wasRead = (p: string) => !part || part.paths.some((q) => isUnder(p, q));
-  const source = (p: string) => !!SOURCE_EXTENSIONS[path.extname(p).toLowerCase()];
+  const source = (p: string) => !!lookup(SOURCE_EXTENSIONS, path.extname(p).toLowerCase());
   const relevant = files.filter((f) => source(f.path) && (f.status === 'deleted' ? wasRead(f.path) : inWorkspace.has(f.path)));
   const local = (rel: string) => rel.slice(pre.length);
 

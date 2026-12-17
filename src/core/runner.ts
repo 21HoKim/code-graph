@@ -730,13 +730,15 @@ export function runProgram(
             stop();
           }, o.timeoutMs)
         : undefined;
+    // Stop (`finish`) and a cancel (`signal`) both end it on the user's word: a stop, not a failure (core/ending.ts)
     const finish = () => {
       stopped = true;
       stop();
     };
-    o.signal?.addEventListener('abort', stop);
+    o.signal?.addEventListener('abort', finish);
     o.finish?.addEventListener('abort', finish);
     if (o.finish?.aborted) finish();
+    if (o.signal?.aborted) finish();
     child.on('error', (e) => {
       clearTimeout(timer);
       resolve({ code: null, signal: null, timedOut, output, error: String(e) });
@@ -744,7 +746,7 @@ export function runProgram(
     child.on('close', (code, sig) => {
       clearTimeout(timer);
       if (killer) clearTimeout(killer);
-      o.signal?.removeEventListener('abort', stop);
+      o.signal?.removeEventListener('abort', finish);
       o.finish?.removeEventListener('abort', finish);
       resolve({ code, signal: sig, timedOut, stopped, output: output.length > OUTPUT_MAX ? '…' + output.slice(-OUTPUT_MAX) : output });
     });

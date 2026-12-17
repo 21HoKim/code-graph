@@ -55,6 +55,9 @@ export interface HeatModel {
   sampledEvery?: number;
   /** ns per traced call taken out (inside the callee, in all) */
   cal?: [number, number];
+  /** How much a busy machine stretched the calls, the tracer's cost with them (1: a machine to itself; see
+   *  trace.ts `busyStretch`): the larger, the less exact the shares of short functions called very often. */
+  stretch?: number;
   /** Functions that ran, hottest (by self time) first. */
   fns: FnHeat[];
   byFn: Map<number, FnHeat>;
@@ -106,6 +109,7 @@ export function buildHeat(tr: RunTrace): HeatModel | undefined {
     cpu: fns.some((r) => r.cpu >= 0) && !!p?.fns.length,
     sampledEvery: p?.cpu && p.every ? p.every : undefined,
     cal: p?.cal,
+    stretch: p?.stretch,
     fns,
     byFn,
     edges: [...edges.values()].sort((a, b) => b.time - a.time),
