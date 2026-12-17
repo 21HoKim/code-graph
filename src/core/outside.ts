@@ -25,7 +25,7 @@ import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMod
 import { cppHandleType } from './extract/net-cpp';
 import { pyHandleType } from './extract/net-python';
 import type { ComposeEnv } from './composeenv';
-import { lookup } from './extract/common';
+import { lookup, table } from './extract/common';
 
 /** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `handleType`. */
 export interface HandleType {
@@ -681,7 +681,7 @@ function literal(a: string): string | undefined {
 }
 
 /** URL schemes and the protocol each names, with its default port. */
-const SCHEMES: Record<string, { proto: NetProto; port: string }> = {
+const SCHEMES: Record<string, { proto: NetProto; port: string }> = table({
   http: { proto: 'http', port: '80' },
   https: { proto: 'https', port: '443' },
   ws: { proto: 'ws', port: '80' },
@@ -703,7 +703,7 @@ const SCHEMES: Record<string, { proto: NetProto; port: string }> = {
   ftp: { proto: 'ftp', port: '21' },
   ssh: { proto: 'ssh', port: '22' },
   sftp: { proto: 'ssh', port: '22' },
-};
+});
 
 function scheme(u: string): { proto: NetProto; port: string } | undefined {
   const m = /^([\w+.-]+):\/\//.exec(u);

@@ -14,6 +14,8 @@ import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/b
 import { detectToolchain, loadCompileCommands, verifyWorkspace, type Toolchain } from '../core/verify';
 import type { RunTrace } from '../core/trace';
 import type { VerifyInfo } from '../shared/protocol';
+import { AnswerBook } from '../core/langserver';
+import { LanguageServers, type RefineHost } from './langserver';
 
 const SOURCE_GLOB = '**/*.{c,h,cc,cpp,cxx,c++,hpp,hh,hxx,h++,ipp,inl,py,pyi}';
 /** Workspace state: the folders analyzed while the workspace has more source files than `codeGraph.maxFiles`. */
@@ -23,7 +25,7 @@ export interface AnalysisEvents {
   onProgress(done: number, total: number): void;
 }
 
-export class AnalysisService implements vscode.Disposable {
+export class AnalysisService implements vscode.Disposable, RefineHost {
   private pool: ParsePool;
   private session?: AnalysisSession;
   private absOf = new Map<string, string>();
@@ -45,6 +47,9 @@ export class AnalysisService implements vscode.Disposable {
   /** Latest runtime trace (survives closing the panel). */
   lastTrace?: { trace: RunTrace; notes: string[] };
   readonly log: vscode.OutputChannel;
+  /** The user's language servers, asked what the analysis guessed (host/langserver.ts). */
+  readonly servers: LanguageServers;
+  private readonly noAnswers = new AnswerBook();
 
   constructor(private ctx: vscode.ExtensionContext) {
     this.paths = ctx.workspaceState.get<string[]>(PATHS_KEY, []);
@@ -56,9 +61,24 @@ export class AnalysisService implements vscode.Disposable {
       vscode.Uri.joinPath(dist, 'parseWorker.js').fsPath,
       defaultWorkerCount(cfg.get<number>('analysis.workers', 0)),
     );
+    this.servers = new LanguageServers(ctx, this);
+  }
+
+  /** What language servers said about the guesses of the current session. */
+  get answers(): AnswerBook {
+    return this.session?.answers ?? this.noAnswers;
+  }
+
+  /** The workspace linked again (with the language servers' answers so far); undefined while an analysis runs. */
+  relink(): CodeGraph | undefined {
+    if (this.running || !this.session) return undefined;
+    const g = this.session.link();
+    this.graph = g;
+    return g;
   }
 
   dispose(): void {
+    this.servers.dispose();
     this.pool.dispose();
     this.log.dispose();
   }
@@ -343,6 +363,11 @@ export class AnalysisService implements vscode.Disposable {
         this.running = undefined;
       }
     })();
+    // shown as the syntax reads it; refined in the background where a language server can tell
+    void this.running.then(
+      (g) => this.servers.refine(g),
+      () => undefined,
+    );
     return this.running;
   }
 

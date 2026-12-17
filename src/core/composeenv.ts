@@ -11,6 +11,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { table } from '../shared/table';
 
 export const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 export const OVERRIDE_FILES = ['compose.override.yaml', 'compose.override.yml', 'docker-compose.override.yaml', 'docker-compose.override.yml'];
@@ -227,7 +228,7 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
         i++;
         return arr;
       }
-      const map: YMap = {};
+      const map: YMap = table();
       const at = new Map<string, number>();
       where.set(map, at);
       for (;;) {
@@ -287,7 +288,7 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
   };
 
   const map = (indent: number): YMap => {
-    const out: YMap = {};
+    const out: YMap = table();
     const at = new Map<string, number>();
     where.set(out, at);
     while (pos < lines.length && lines[pos].indent === indent && !lines[pos].text.startsWith('- ')) {

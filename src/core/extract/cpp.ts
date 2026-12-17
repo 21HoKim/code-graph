@@ -12,6 +12,7 @@ import {
   KeyRegistry,
   argTexts,
   clip,
+  colOf,
   elemCppType,
   endLineOf,
   intoOf,
@@ -21,6 +22,7 @@ import {
   ownReturns,
   sameNode,
   stripTemplateArgs,
+  table,
   type IntoRules,
   type ReturnRules,
 } from './common';
@@ -64,6 +66,70 @@ function ownFunctions(root: Node): Set<string> {
           visit(c, depth + 1);
           break;
       }
+    }
+  };
+  visit(root, 0);
+  return out;
+}
+
+/**
+ * What the names a file declares are, for reading `T x(a, f(b))` the way C++ does (see `ctorArgs`): values — variables
+ * outside functions, enumerators, macros — types — classes, enums, typedef and `using` aliases — and the data members
+ * of each class it declares, by class name. Collected over the whole file before it is read, so that a member declared
+ * below the function using it counts, as it does in C++.
+ */
+export interface FileNames {
+  values: Set<string>;
+  types: Set<string>;
+  fields: Map<string, Set<string>>;
+}
+
+const CLASS_TYPES = new Set(['class_specifier', 'struct_specifier', 'union_specifier']);
+
+function fileNames(root: Node): FileNames {
+  const out: FileNames = { values: new Set(), types: new Set(), fields: new Map() };
+  const named1 = (n: Node | null) => (n ? qualifiedParts(n).at(-1) : undefined);
+  for (const n of root.descendantsOfType(['enumerator', 'preproc_def', 'preproc_function_def'])) {
+    const name = n?.childForFieldName('name')?.text;
+    if (name) out.values.add(name);
+  }
+  for (const n of root.descendantsOfType(['class_specifier', 'struct_specifier', 'union_specifier', 'enum_specifier'])) {
+    if (!n?.childForFieldName('body')) continue;
+    const name = named1(n.childForFieldName('name'));
+    if (!name) continue;
+    out.types.add(name);
+    if (!CLASS_TYPES.has(n.type)) continue;
+    const fields = out.fields.get(name) ?? out.fields.set(name, new Set()).get(name)!;
+    for (const fd of named(n.childForFieldName('body'))) {
+      if (fd.type !== 'field_declaration') continue;
+      for (const d of fd.childrenForFieldName('declarator')) {
+        if (d && findFnDeclarator(d)) continue; // a method
+        const m = declName(d);
+        if (m) fields.add(m);
+      }
+    }
+  }
+  for (const n of root.descendantsOfType(['type_definition', 'alias_declaration'])) {
+    if (!n) continue;
+    if (n.type === 'alias_declaration') {
+      const name = n.childForFieldName('name')?.text;
+      if (name) out.types.add(name);
+    } else for (const d of n.childrenForFieldName('declarator')) {
+      const name = declName(d);
+      if (name) out.types.add(name);
+    }
+  }
+  // variables outside functions: at file level, in namespaces and `extern "C"` blocks
+  const visit = (n: Node, depth: number): void => {
+    if (depth > 12) return;
+    for (const c of named(n)) {
+      if (c.type === 'declaration') {
+        for (const d of c.childrenForFieldName('declarator')) {
+          if (!d || findFnDeclarator(d)) continue;
+          const name = declName(d);
+          if (name) out.values.add(name);
+        }
+      } else if (['namespace_definition', 'declaration_list', 'linkage_specification', 'preproc_if', 'preproc_ifdef', 'preproc_else', 'preproc_elif'].includes(c.type)) visit(c, depth + 1);
     }
   };
   visit(root, 0);
@@ -152,7 +218,15 @@ interface FnCtx {
   member?: boolean;
   /** Every parameter and local declared so far, typed or not (they hide members of the same name). */
   names?: Set<string>;
+  /** A method: its class's name (`Router` for `Router::start` or inline in `class Router`). */
+  cls?: string;
 }
+
+/**
+ * What a name written as an item of `T x(…)` is (see `ctorArgs`): a value, a type, or not known in this file (a
+ * member declared in a header, a global of another file) — for the linker to decide, which sees the workspace.
+ */
+type ItemKind = { kind: 'value' } | { kind: 'type' } | { kind: 'unknown'; names: string[] };
 
 export interface CppFacts {
   entities: RawEntity[];
@@ -160,6 +234,8 @@ export interface CppFacts {
   includes: RawInclude[];
   usingNamespaces: string[];
   typedefs: RawTypedef[];
+  typeNames: string[];
+  valueNames: string[];
   accesses: RawAccess[];
 }
 
@@ -168,9 +244,10 @@ const MAX_DEPTH = 600;
 
 /** `cxx`: the file is C++ (C has no namespaces, so no `std::thread` is assumed from a bare `thread`). */
 export function extractCpp(root: Node, cxx = true): CppFacts {
-  const x = new CppExtractor(cxx, ownFunctions(root));
+  const own = fileNames(root);
+  const x = new CppExtractor(cxx, ownFunctions(root), own);
   x.decls(named(root), { names: [], kinds: [] });
-  return { entities: x.entities, calls: x.calls, includes: x.includes, usingNamespaces: x.usingNs, typedefs: x.typedefs, accesses: x.access.list };
+  return { entities: x.entities, calls: x.calls, includes: x.includes, usingNamespaces: x.usingNs, typedefs: x.typedefs, typeNames: [...own.types], valueNames: [...own.values], accesses: x.access.list };
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +431,7 @@ class CppExtractor {
   constructor(
     cxx: boolean,
     private fns: ReadonlySet<string> = new Set(),
+    private own: FileNames = { values: new Set(), types: new Set(), fields: new Map() },
   ) {
     this.names = new CppNames(cxx);
   }
@@ -551,7 +629,7 @@ class CppExtractor {
           const at = dt.lastIndexOf(name);
           const decor = at >= 0 ? (dt.slice(0, at) + dt.slice(at + name.length)).replace(/\s+/g, '') : '';
           (owner.members ??= []).push({ name, type: clip(type.text + decor, 160) });
-          owner.fields ??= {};
+          owner.fields ??= table();
           owner.fields[name] = this.names.type(normCppType(type.text));
           const elem = elemCppType(type.text);
           if (elem) owner.fields[name + '[]'] = this.names.type(elem);
@@ -607,6 +685,7 @@ class CppExtractor {
       parentKey: scope.classKey,
       line: lineOf(n),
       endLine: endLineOf(n),
+      col: colOf(n),
       isDefinition: true,
       bases: bases.length ? bases : undefined,
       flags: flags?.length ? [...flags] : undefined,
@@ -693,6 +772,7 @@ class CppExtractor {
       parentKey: scope.classKey,
       line: lineOf(n),
       endLine: endLineOf(n),
+      col: colOf(n),
       isDefinition: false,
       params,
       returns: returnType(n, d),
@@ -734,13 +814,21 @@ class CppExtractor {
       parentKey: scope.classKey,
       line: lineOf(n),
       endLine: endLineOf(n),
+      col: colOf(n),
       isDefinition: true,
       params,
       returns: returnType(n, declarator),
       rets: ownReturns(n.childForFieldName('body'), CPP_RETURNS),
       flags: fl.size ? [...fl] : undefined,
     });
-    const ctx: FnCtx = { key, locals: new Map(), rawLocals: new Map(), member: !!scope.className || qualifier.length > 0, names: new Set() };
+    const ctx: FnCtx = {
+      key,
+      locals: new Map(),
+      rawLocals: new Map(),
+      member: !!scope.className || qualifier.length > 0,
+      cls: scope.className ?? qualifier.at(-1),
+      names: new Set(),
+    };
     for (const p of params) {
       if (p.name) ctx.names!.add(p.name);
       if (p.name && p.type) {
@@ -907,10 +995,14 @@ class CppExtractor {
       }
       // `T x(a, b)` / `T x{a, b}`, or `T x(a, f(b))` that the grammar reads as a function declaration
       let init: Node[] | undefined;
+      // names that make it a declaration if every one is a type (the linker decides: `RawCall.maybeTypes`)
+      let maybeTypes: string[] | undefined;
       if (value && (value.type === 'argument_list' || value.type === 'initializer_list')) init = argNodes(value);
       else if (!value && declNode?.type === 'function_declarator') {
-        init = this.ctorArgs(declNode, f, !!spawn);
-        if (init) for (const item of init) this.itemCall(item, f, lineOf(n));
+        const c = this.ctorArgs(declNode, f, !!spawn);
+        init = c?.items;
+        maybeTypes = c?.unknown.length ? c.unknown : undefined;
+        if (init) for (const item of init) this.itemCall(item, f, lineOf(n), maybeTypes);
       }
       if (spawn && init) {
         this.spawnFromArgs(init, f, lineOf(n), spawn, depth);
@@ -927,6 +1019,7 @@ class CppExtractor {
           args: value ? argTexts(value) : init.map((a) => clip(a.text, 32)),
           ...(name ? { into: name } : {}),
           instantiate: true,
+          ...(maybeTypes ? { maybeTypes } : {}),
         });
       }
       if (value) this.body(value, f, depth + 1);
@@ -936,55 +1029,74 @@ class CppExtractor {
   /**
    * `std::thread t(worker, std::ref(items));` or `Router r(cfg, make_port(port));` inside a function. C++ makes it a
    * variable built from those arguments; tree-sitter, which cannot look names up, reads a declaration of a function
-   * `t` whose parameters have the types `worker` and `std::ref` (taking an `items`). C++'s rule is that it declares a
-   * function only if every item can be a parameter declaration; the same rule here, with the names the extractor
-   * can look up:
+   * `t` whose parameters have the types `worker` and `std::ref` (taking an `items`). C++'s rule: it declares a function
+   * only if every item can be a parameter declaration, that is if every name in it is a type. The same rule here, each
+   * name looked up (`itemKind`):
    *
-   * - every item reads as an expression: a name (`worker`, `ns::worker`) or a call of one (`ref(items)`,
-   *   `std::make_shared<Cfg>(x)`); a named parameter (`int n`), `const`, `*` or `&` make it a real declaration;
-   * - and the type starts a thread (a local function returning a thread object would be odd), or one item at least
-   *   is a value: a variable in reach, a function of this file, a library function whose call is a value
-   *   (`std::ref`, through `using` and aliases), or a call with such an argument.
+   * - an item that can only be a declaration (`int n`, `const T`, `T*`) makes it a declaration;
+   * - one item that is a value (a variable, member, enumerator or macro, a function, a library function whose call is
+   *   a value, an element `argv[1]` of a value) makes it a variable built from the items;
+   * - every name a type: a declaration;
+   * - otherwise names not known in this file are left: the type starts a thread (a local function returning a thread
+   *   object would be odd), or the linker decides with the workspace's names (`RawCall.maybeTypes`).
    *
-   * Returns the items as the constructor's arguments (a name, or the whole call), undefined for a real declaration.
+   * Returns the items as the constructor's arguments (a name, or the whole call) and the names left to decide, or
+   * undefined for a declaration.
    */
-  private ctorArgs(fd: Node, f: FnCtx, thread: boolean): Node[] | undefined {
+  private ctorArgs(fd: Node, f: FnCtx, thread: boolean): { items: Node[]; unknown: string[] } | undefined {
     const items = named(fd.childForFieldName('parameters')).filter((p) => p.type !== 'comment');
     if (!items.length) return undefined;
     let value = false;
+    const unknown: string[] = [];
     for (const p of items) {
-      const v = this.valueItem(p, f);
-      if (v === undefined) return undefined;
-      value ||= v;
+      const k = this.itemKind(p, f);
+      if (k === undefined) return undefined;
+      if (k.kind === 'value') value = true;
+      else if (k.kind === 'unknown') unknown.push(...k.names);
     }
-    if (!thread && !value) return undefined;
-    return items.map((p) => (p.childForFieldName('declarator') ? p : p.childForFieldName('type')!));
+    if (!value && !unknown.length) return undefined; // every name a type
+    const args = items.map((p) => (p.childForFieldName('declarator') ? p : p.childForFieldName('type')!));
+    return { items: args, unknown: value || thread ? [] : [...new Set(unknown)] };
   }
 
   /**
    * An item of `T t(…)` read as an expression (see `ctorArgs`): undefined when it can only be a parameter
-   * declaration, otherwise whether it can only be a value.
+   * declaration, otherwise what its names make it.
    */
-  private valueItem(p: Node, f: FnCtx, depth = 0): boolean | undefined {
+  private itemKind(p: Node, f: FnCtx, depth = 0): ItemKind | undefined {
     if (p.type !== 'parameter_declaration' || depth > 4) return undefined;
     const type = p.childForFieldName('type');
     const decl = p.childForFieldName('declarator');
     if (!type || named(p).length !== (decl ? 2 : 1)) return undefined; // `const T`, `T x`
+    if (type.type === 'primitive_type' || type.type === 'sized_type_specifier') return decl ? undefined : { kind: 'type' };
     if (type.type !== 'type_identifier' && type.type !== 'qualified_identifier' && type.type !== 'template_type') return undefined;
     const parts = qualifiedParts(type);
-    const last = parts[parts.length - 1];
-    if (!decl) return (parts.length === 1 && (!!f.names?.has(last) || f.locals.has(last))) || this.fns.has(last);
-    // `argv[1]`: an element of a variable in reach, read by the grammar as an unnamed array of that type
-    if (decl.type === 'abstract_array_declarator') return parts.length === 1 && (!!f.names?.has(last) || f.locals.has(last)) ? true : undefined;
+    const name = this.nameKind(parts, f);
+    // `x` alone, or `argv[1]`: an element of x, read by the grammar as an unnamed array of the type x
+    if (!decl || decl.type === 'abstract_array_declarator') return name;
     // a call of a name with its arguments: `ref(items)`, `std::make_shared<Cfg>(x)`
     if (decl.type !== 'abstract_function_declarator' || decl.childForFieldName('declarator')) return undefined;
-    let value = this.fns.has(last) || this.valueFn(parts);
+    if (name.kind === 'value' || this.valueFn(parts)) return { kind: 'value' };
+    const unknown = name.kind === 'unknown' ? [...name.names] : [];
     for (const a of named(decl.childForFieldName('parameters')).filter((x) => x.type !== 'comment')) {
-      const v = this.valueItem(a, f, depth + 1);
-      if (v === undefined) return undefined;
-      value ||= v;
+      const k = this.itemKind(a, f, depth + 1);
+      if (k === undefined) return undefined;
+      if (k.kind === 'value') return { kind: 'value' };
+      if (k.kind === 'unknown') unknown.push(...k.names);
     }
-    return value;
+    return unknown.length ? { kind: 'unknown', names: unknown } : { kind: 'type' };
+  }
+
+  /** What a written name is, by what the file declares (see `FileNames`) and the library names. */
+  private nameKind(parts: string[], f: FnCtx): ItemKind {
+    const last = parts[parts.length - 1];
+    const bare = parts.length === 1;
+    if (bare && (!!f.names?.has(last) || f.locals.has(last))) return { kind: 'value' };
+    if (bare && f.member && f.cls && this.own.fields.get(f.cls)?.has(last)) return { kind: 'value' };
+    if (this.own.values.has(last) || this.fns.has(last)) return { kind: 'value' };
+    if (this.valueFn(parts)) return { kind: 'value' };
+    if (this.own.types.has(last) || CPP_PRIMITIVES.has(last) || this.names.library(parts) || this.names.type(parts.join('::')) !== parts.join('::')) return { kind: 'type' };
+    return { kind: 'unknown', names: [parts.join('::')] };
   }
 
   /** A library function whose call is a value (`std::ref`, `std::move`, `std::make_shared` …, see `CPP_LIBRARY`). */
@@ -994,12 +1106,12 @@ class CppExtractor {
   }
 
   /** A call written as an item of `T t(…)` (see `ctorArgs`): `make_port(port)` calls make_port, `ref(x)` nothing here. */
-  private itemCall(item: Node, f: FnCtx, line: number, depth = 0): void {
+  private itemCall(item: Node, f: FnCtx, line: number, maybeTypes?: string[], depth = 0): void {
     const decl = item.type === 'parameter_declaration' ? item.childForFieldName('declarator') : null;
     const type = item.childForFieldName('type');
     if (decl?.type !== 'abstract_function_declarator' || !type || depth > 4) return;
     const inner = named(decl.childForFieldName('parameters')).filter((x) => x.type !== 'comment');
-    for (const a of inner) this.itemCall(a, f, line, depth + 1);
+    for (const a of inner) this.itemCall(a, f, line, maybeTypes, depth + 1);
     const parts = this.names.expand(qualifiedParts(type));
     if (this.valueFn(parts)) return;
     const name = parts[parts.length - 1];
@@ -1010,6 +1122,7 @@ class CppExtractor {
         ? { caller: f.key, form: 'plain', name, line, args }
         : { caller: f.key, form: 'qualified', name, qualifier: parts.slice(0, -1), line, args };
     if (usingNames) call.usingNames = usingNames;
+    if (maybeTypes) call.maybeTypes = maybeTypes;
     this.calls.push(call);
   }
 

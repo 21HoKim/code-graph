@@ -8,6 +8,8 @@ import { attachDiagnostics, computeHealth, impactPath, type Health } from '../co
 import { computeImpact, impactChain, impactCounts, whatIfRemoved, type ChangeSet, type Impact, type ImpactLevel } from '../core/impact';
 import type { CodeGraph, Confidence, Diagnostic, Endpoint, Entity, Relation, RelationKind } from '../core/model';
 import { isUnder } from '../core/partial';
+import { endingOf } from '../core/ending';
+import { endingFlag } from './endflag';
 import type { CodeAsk, CodeSnip, DiagSet, HostMessage, VerifyInfo, ViewSettings, WebviewMessage } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode, type FlowPalette } from './flow';
 import { setLang, t } from './i18n';
@@ -3209,10 +3211,7 @@ class App {
     const ex = tr.exit;
     let html = `<h2><span class="pill" style="--k:var(--cc-call)">◉</span>${esc(t('runTitle'))}<button class="close">✕</button></h2>`;
     html += `<div class="qn">${esc(tr.command)}</div><div class="row">`;
-    if (ex.crash && ex.crash !== 'SIGTERM') html += `<span class="flag bad">✕ ${esc(ex.crash)}</span>`;
-    else if (ex.stopped) html += `<span class="flag warn">■ ${esc(t('stoppedByYou'))}</span>`;
-    else if (ex.timedOut) html += `<span class="flag warn">⏱ ${esc(t('stopped'))}</span>`;
-    else html += `<span class="flag ${ex.code ? 'bad' : ''}">${esc(ex.code ? t('exitCode', { n: ex.code }) : t('exitOk'))}</span>`;
+    html += endingFlag(endingOf(ex), t);
     html += `<span class="flag">${fmtNs(tr.durationNs)}</span><span class="flag">${esc(t('callsN', { n: tr.spans.t.length }))}</span></div>`;
     if (this.settings?.host !== false) {
       const split = tr.procs && tr.procs.length > 1 ? `<button class="btn" data-act="split" title="${esc(t('splitHint'))}">⧉ ${esc(t('split'))}</button>` : '';
@@ -3222,17 +3221,7 @@ class App {
     if (tr.procs && tr.procs.length > 1) {
       html += `<h3>▣ ${esc(t('processes'))} (${tr.procs.length})</h3><ul class="lst">`;
       for (const p of tr.procs) {
-        const x = p.exit;
-        // a stop (time limit, Stop) ends a container with SIGTERM: 143, or -15 for a plain process
-        const stopped = (x.timedOut || x.stopped) && (x.code === null || [143, 130, -15, -2].includes(x.code));
-        const flag =
-          x.crash && x.crash !== 'SIGTERM'
-            ? `<span class="flag bad">✕ ${esc(x.crash)}</span>`
-            : stopped
-              ? `<span class="flag warn">${x.stopped ? `■ ${esc(t('stoppedByYou'))}` : `⏱ ${esc(t('stopped'))}`}</span>`
-              : x.code === null
-                ? ''
-                : `<span class="flag ${x.code ? 'bad' : ''}">${esc(x.code ? t('exitCode', { n: x.code }) : t('exitOk'))}</span>`;
+        const flag = endingFlag(endingOf(p.exit), t);
         const name = this.settings?.host !== false ? `<a data-proc="${esc(p.name)}" title="${esc(t('splitOne'))}">${esc(p.name)}</a>` : esc(p.name);
         html +=
           `<li><span class="dot" style="background:var(--cc-call)"></span><b>${name}</b>${flag}` +

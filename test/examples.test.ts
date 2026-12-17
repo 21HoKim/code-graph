@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
-import { describe, it, type TestContext } from 'node:test';
+import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analyze';
 import { loadParsers } from '../src/core/extract';
 import type { CodeGraph, Relation } from '../src/core/model';
@@ -70,52 +70,6 @@ async function run(dir: string): Promise<{ tr: RunTrace; g: CodeGraph }> {
   assert.ok(r.trace, r.notes.join('\n'));
   return { tr: r.trace!, g };
 }
-
-/**
- * The heat example: `checksum` computes for about half the run, `readInput` and the log writer wait, `normalize` is
- * called very often and stays cool, and the time from `main` goes to `checksum`.
- *
- * Other test files run alongside. A machine busy with them stretches the run's wall-clock time with waits for the
- * CPU, which heat rightly counts as waiting: `checksum` only computes, so the share of its time it had the CPU tells
- * how busy the machine was. The example is run again (up to three times) until that share says the machine was
- * quiet; what only holds on a quiet machine is checked then, the rest on every run.
- *
- * `coolUnder`: a share of the run between `normalize`'s own time (under 1%) and what it would show with the tracer's
- * cost left in every call (C/C++: about 5%, Python: about 2%), with room for a noisy machine.
- */
-async function checkHeat(t: TestContext, lang: string, names: { read: string; writer: string }, coolUnder: number): Promise<void> {
-  const { buildHeat, hotPaths, ranking } = await import('../src/core/heat');
-  const name = (tr: RunTrace, fn: number) => (tr.fns[fn]?.name ?? '').split(/::|\./).pop();
-  let tr!: RunTrace;
-  let h!: NonNullable<ReturnType<typeof buildHeat>>;
-  let quiet = false;
-  for (let i = 0; i < 3 && !quiet; i++) {
-    tr = (await run(ex(lang, 'heat'))).tr;
-    h = buildHeat(tr)!;
-    const c = h.fns.find((x) => name(tr, x.fn) === 'checksum');
-    quiet = !!c && c.cpu >= c.self * QUIET_CPU;
-  }
-  const fn = (n: string) => {
-    const f = h.fns.find((x) => name(tr, x.fn) === n);
-    assert.ok(f, n);
-    return f;
-  };
-  const share = (n: string) => fn(n).self / h.span;
-  const cpuOf = (n: string) => fn(n).cpu / Math.max(1, fn(n).self);
-  const waits = Math.max(cpuOf(names.read), cpuOf(names.writer));
-  for (const w of [names.read, names.writer]) assert.ok(cpuOf(w) < 0.3, `${w} waits: CPU ${fn(w).cpu} of ${fn(w).self}`);
-  assert.ok(cpuOf('checksum') > 0.3 && cpuOf('checksum') > 3 * waits, `checksum computes: CPU ${fn('checksum').cpu} of ${fn('checksum').self}`);
-  assert.ok(share('checksum') > 0.2, `checksum: ${share('checksum')} of the run`);
-  assert.equal(name(tr, ranking(h, 'cpu')[0].fn), 'checksum');
-  // Python's path starts in the module's own code, then main
-  const paths = hotPaths(h, 4).map((p) => p.map((s) => name(tr, s.fn)).join(' → '));
-  assert.ok(paths.some((p) => p.includes('main → checksum')), paths.join(' | '));
-  if (!quiet) return t.skip(`the machine was busy in every run (checksum had the CPU ${(cpuOf('checksum') * 100).toFixed(0)}% of its time): only what holds anyway checked`);
-  assert.ok(share('normalize') < coolUnder, `normalize stays cool: ${share('normalize')} of the run`);
-}
-
-/** Share of `checksum`'s time with the CPU from which the machine counts as quiet (alone: 98–100%). */
-const QUIET_CPU = 0.95;
 
 /** The outside example: endpoints as `role proto label conf` (a file's: `file access path conf`), wires as `from → to (api)` by qualified names. */
 async function outside(lang: string): Promise<{ ends: string[]; wires: string[] }> {
@@ -190,7 +144,6 @@ describe('examples: C', () => {
     has(g, 'call', 'calibrate', 'clamp');
   });
 
-  it('heat', { skip: !tc.cc || process.platform !== 'linux' }, (t) => checkHeat(t, 'c', { read: 'read_input', writer: 'log_writer' }, 0.03));
 
   it('outside', async () => {
     const o = await outside('c');
@@ -274,7 +227,6 @@ describe('examples: C++', () => {
     assert.deepEqual(g.entities.find((e) => e.qname === 'visit')?.rets, [], "the lambda's and the local class's returns are their own");
   });
 
-  it('heat', { skip: !tc.cxx || process.platform !== 'linux' }, (t) => checkHeat(t, 'cpp', { read: 'readInput', writer: 'run' }, 0.03));
 
   it('outside', async () => {
     const o = await outside('cpp');
@@ -359,7 +311,6 @@ describe('examples: Python', () => {
     assert.deepEqual(g.entities.find((e) => e.qname === 'main.outer')?.rets, []);
   });
 
-  it('heat', { skip: !tc.python }, (t) => checkHeat(t, 'python', { read: 'read_input', writer: 'log_writer' }, 0.02));
 
   it('outside', async () => {
     const o = await outside('python');

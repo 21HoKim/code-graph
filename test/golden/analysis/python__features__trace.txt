@@ -8,12 +8,12 @@
 main.py python 37
 
 [entities] 7
-class main.Ledger  in namespace main  {"def":{"endLine":13,"file":"main.py","line":5},"fields":[{"name":"lock","type":"threading.Lock"},{"name":"entries"}],"lang":"python","name":"Ledger","sub":"class"}
-function main.Ledger.__init__  in class main.Ledger  {"def":{"endLine":8,"file":"main.py","line":6},"lang":"python","name":"__init__","params":[],"rets":[],"sub":"ctor","uses":[{"lines":[7],"path":["lock"],"self":true,"write":true},{"lines":[8],"path":["entries"],"self":true,"write":true}]}
-function main.Ledger.add  in class main.Ledger  {"def":{"endLine":13,"file":"main.py","line":10},"lang":"python","name":"add","params":[{"name":"who"},{"name":"amount"}],"rets":[13],"sub":"method","uses":[{"lines":[11],"path":["lock"],"self":true},{"lines":[12,13],"path":["entries"],"self":true}]}
-function main.main  in namespace main  {"def":{"endLine":32,"file":"main.py","line":25},"lang":"python","name":"main","params":[],"rets":[],"sub":"function","uses":[{"lines":[32],"path":["entries"],"type":"Ledger"}]}
-function main.on_total  in namespace main  {"def":{"endLine":17,"file":"main.py","line":16},"lang":"python","name":"on_total","params":[{"name":"n"}],"rets":[17],"sub":"function"}
-function main.work  in namespace main  {"def":{"endLine":22,"file":"main.py","line":20},"flags":["threadEntry"],"lang":"python","name":"work","params":[{"name":"ledger"},{"name":"who"},{"name":"report"}],"rets":[],"sub":"function"}
+class main.Ledger  in namespace main  {"def":{"col":0,"endLine":13,"file":"main.py","line":5},"fields":[{"name":"lock","type":"threading.Lock"},{"name":"entries"}],"lang":"python","name":"Ledger","sub":"class"}
+function main.Ledger.__init__  in class main.Ledger  {"def":{"col":4,"endLine":8,"file":"main.py","line":6},"lang":"python","name":"__init__","params":[],"rets":[],"sub":"ctor","uses":[{"lines":[7],"path":["lock"],"self":true,"write":true},{"lines":[8],"path":["entries"],"self":true,"write":true}]}
+function main.Ledger.add  in class main.Ledger  {"def":{"col":4,"endLine":13,"file":"main.py","line":10},"lang":"python","name":"add","params":[{"name":"who"},{"name":"amount"}],"rets":[13],"sub":"method","uses":[{"lines":[11],"path":["lock"],"self":true},{"lines":[12,13],"path":["entries"],"self":true}]}
+function main.main  in namespace main  {"def":{"col":0,"endLine":32,"file":"main.py","line":25},"lang":"python","name":"main","params":[],"rets":[],"sub":"function","uses":[{"lines":[32],"path":["entries"],"type":"Ledger"}]}
+function main.on_total  in namespace main  {"def":{"col":0,"endLine":17,"file":"main.py","line":16},"lang":"python","name":"on_total","params":[{"name":"n"}],"rets":[17],"sub":"function"}
+function main.work  in namespace main  {"def":{"col":0,"endLine":22,"file":"main.py","line":20},"flags":["threadEntry"],"lang":"python","name":"work","params":[{"name":"ledger"},{"name":"who"},{"name":"report"}],"rets":[],"sub":"function"}
 namespace main  {"def":{"endLine":37,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
 
 [relations] 3

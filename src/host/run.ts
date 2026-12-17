@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { targetsFor, type BuildTarget } from '../core/buildinfo';
 import { runComposeTrace } from '../core/compose';
+import { endedBadly, endingOf } from '../core/ending';
 import { CONFIG_FILE } from '../core/config';
 import { loadParsers } from '../core/extract';
 import type { LiveProc } from '../core/live';
@@ -172,7 +173,7 @@ function showRun(
 /** A program run here that exited badly in a workspace with a compose file: it may need its peers. */
 function offerCompose(svc: AnalysisService, label: string, tr: RunTrace): void {
   if (options(svc.root).compose.files.length === 0) return;
-  if (!tr.exit.code && !(tr.exit.crash && tr.exit.crash !== 'SIGTERM')) return;
+  if (!endedBadly(tr.exit)) return;
   const go = vscode.l10n.t('Run & Trace with Docker Compose');
   void vscode.window
     .showInformationMessage(vscode.l10n.t('{0} ran on this machine. If it needs its peers or its container, run the Compose project traced: every container on one timeline.', label), go)
@@ -230,13 +231,15 @@ function processItems(tr: RunTrace): (vscode.QuickPickItem & { name: string })[]
   return tr.procs!.map((p) => {
     const calls = p.threads.reduce((n, th) => n + (callsOf.get(th) ?? 0), 0);
     const e = p.exit;
-    const end = e.crash && e.crash !== 'SIGTERM' && e.crash !== 'SIGINT'
-      ? `$(error) ${e.crash}`
-      : e.code
-        ? `$(warning) ${vscode.l10n.t('exit code {0}', e.code)}`
-        : e.stopped || e.timedOut || e.signal
-          ? `$(debug-stop) ${vscode.l10n.t('stopped')}`
-          : `$(check) ${vscode.l10n.t('ended normally')}`;
+    const ending = endingOf(e);
+    const end =
+      ending.kind === 'crash'
+        ? `$(error) ${ending.detail}`
+        : ending.kind === 'failed'
+          ? `$(warning) ${vscode.l10n.t('exit code {0}', ending.detail ?? '')}`
+          : ending.kind === 'stopped' || ending.kind === 'timedOut' || e.signal
+            ? `$(debug-stop) ${vscode.l10n.t('stopped')}`
+            : `$(check) ${vscode.l10n.t('ended normally')}`;
     return {
       name: p.name,
       label: p.name,

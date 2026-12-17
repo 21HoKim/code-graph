@@ -49,11 +49,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #if !defined(_WIN32) && !defined(CGT_NO_INTERPOSE)
 #define CGT_INTERPOSE 1
 #include <dlfcn.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
 #endif
 
 #ifndef CGT_NFN
@@ -105,6 +109,10 @@ typedef struct cgt_ts {
 #endif
   int cpu_ok;
   uint64_t cpu_last, cpu_sum, tov, tov_last;
+  /* the scheduler's account of the thread (Linux schedstat): time on a CPU and time waiting for one, at its start
+     and over its life; how much a busy machine stretched its calls (src/core/trace.ts readProfile) */
+  int tid;
+  uint64_t run0, wait0, run, wait;
   char name[64];
   size_t len;
   char buf[CGT_BUF];
@@ -250,10 +258,45 @@ static void cgt_close(cgt_ts *ts) {
 static void cgt_sample_thread(cgt_ts *ts);
 static void cgt_close_frames(cgt_ts *ts, uint64_t end);
 
+/* Time a thread has been on a CPU and waiting for one, ns, from /proc/self/task/<tid>/schedstat; 0 when unknown. */
+static int cgt_sched(int tid, uint64_t *run, uint64_t *wait) {
+#ifdef __linux__
+  char path[64];
+  snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", tid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  char b[96];
+  ssize_t n = read(fd, b, sizeof b - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  b[n] = 0;
+  unsigned long long r = 0, w = 0;
+  if (sscanf(b, "%llu %llu", &r, &w) != 2) return 0;
+  *run = r;
+  *wait = w;
+  return 1;
+#else
+  (void)tid;
+  (void)run;
+  (void)wait;
+  return 0;
+#endif
+}
+
+/* The thread's time on a CPU and waiting for one since it started being traced. */
+static void cgt_sched_take(cgt_ts *ts) {
+  uint64_t r, w;
+  if (ts->tid && cgt_sched(ts->tid, &r, &w) && r >= ts->run0 && w >= ts->wait0) {
+    ts->run = r - ts->run0;
+    ts->wait = w - ts->wait0;
+  }
+}
+
 static void cgt_thread_exit(void *p) {
   cgt_ts *ts = (cgt_ts *)p;
   if (!ts || ts->done) return;
   if (ts->cpu_ok) cgt_sample_thread(ts); /* its last CPU time, before the clock goes with the thread */
+  cgt_sched_take(ts);                    /* and its scheduler account, before its /proc entry goes */
   if (g_on) cgt_close_frames(ts, cgt_now()); /* a thread ended in the middle of calls (pthread_exit) */
   ts->depth = 0;
   if (g_on) {
@@ -267,6 +310,10 @@ static void cgt_thread_exit(void *p) {
 static void cgt_finish(void);
 static void cgt_finish_impl(int lock);
 static void cgt_on_signal(int sig);
+static int cgt_is_stop(int sig);
+static int cgt_signum(const char *s);
+/* a stop signal besides SIGTERM, SIGINT and SIGHUP: CODE_GRAPH_STOP_SIGNAL (a Compose service's stop_signal) */
+static int g_stop_sig;
 static char g_main_name[64];
 static void *cgt_live_loop(void *arg);
 static void *cgt_cpu_loop(void *arg);
@@ -442,12 +489,16 @@ static void cgt_init(void) {
           (unsigned long long)wall.tv_sec * 1000000000ull + (unsigned long long)wall.tv_nsec, exe);
   pthread_key_create(&g_key, cgt_thread_exit);
   atexit(cgt_finish);
-  int sigs[] = {SIGSEGV, SIGFPE, SIGILL, SIGABRT, SIGTERM, SIGINT,
+  /* faults are crashes; SIGTERM, SIGINT, SIGHUP and CODE_GRAPH_STOP_SIGNAL are stops (src/core/ending.ts, the same
+     list as the Python tracer) */
+  g_stop_sig = cgt_signum(getenv("CODE_GRAPH_STOP_SIGNAL"));
+  int sigs[] = {SIGSEGV, SIGFPE, SIGILL, SIGABRT, SIGTERM, SIGINT, SIGHUP,
 #ifdef SIGBUS
                 SIGBUS,
 #endif
   };
   for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) signal(sigs[i], cgt_on_signal);
+  if (g_stop_sig > 0 && g_stop_sig != SIGKILL && g_stop_sig != SIGSTOP) signal(g_stop_sig, cgt_on_signal);
   const char *live = getenv("CODE_GRAPH_LIVE");
   g_live = live && *live && *live != '0';
   g_on = 1;
@@ -495,6 +546,8 @@ static cgt_ts *cgt_thread(void) {
     ts->cpu_last = cgt_thread_cpu(ts);
     ts->cpu_ok = 1;
   }
+  ts->tid = (int)syscall(SYS_gettid);
+  if (!cgt_sched(ts->tid, &ts->run0, &ts->wait0)) ts->tid = 0;
 #endif
   cgt_putf(ts, "{\"k\":\"t\",\"id\":%d,\"t\":%llu,", ts->id, (unsigned long long)cgt_now());
   if (t_parent > 0) cgt_putf(ts, "\"parent\":%d,", t_parent);
@@ -1123,7 +1176,9 @@ static void cgt_finish_impl(int lock) {
     for (int i = 0; i < n; i++) {
       cgt_ts *ts = g_threads[i];
       if (!ts) continue;
-      fprintf(g_out, "%s[%d,%llu,%llu]", one ? "" : ",", ts->id, (unsigned long long)ts->cpu_sum, (unsigned long long)ts->tov);
+      if (!ts->done) cgt_sched_take(ts);
+      fprintf(g_out, "%s[%d,%llu,%llu,%llu,%llu]", one ? "" : ",", ts->id, (unsigned long long)ts->cpu_sum, (unsigned long long)ts->tov,
+              (unsigned long long)ts->run, (unsigned long long)ts->wait);
       one = 0;
     }
     fprintf(g_out, "],\"cpu\":%s,\"every\":5000000", g_cpu_sampling ? "true" : "false");
@@ -1145,20 +1200,40 @@ static void cgt_finish_impl(int lock) {
   if (lock) pthread_mutex_unlock(&g_mu);
 }
 
-static const char *cgt_signame(int sig) {
-  switch (sig) {
-  case SIGSEGV: return "SIGSEGV";
+static const struct {
+  const char *name;
+  int sig;
+} cgt_signals[] = {
+    {"SIGHUP", SIGHUP},   {"SIGINT", SIGINT},   {"SIGQUIT", SIGQUIT}, {"SIGILL", SIGILL},   {"SIGTRAP", SIGTRAP},
+    {"SIGABRT", SIGABRT}, {"SIGFPE", SIGFPE},   {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1}, {"SIGSEGV", SIGSEGV},
+    {"SIGUSR2", SIGUSR2}, {"SIGPIPE", SIGPIPE}, {"SIGALRM", SIGALRM}, {"SIGTERM", SIGTERM}, {"SIGSTOP", SIGSTOP},
 #ifdef SIGBUS
-  case SIGBUS: return "SIGBUS";
+    {"SIGBUS", SIGBUS},
 #endif
-  case SIGFPE: return "SIGFPE";
-  case SIGILL: return "SIGILL";
-  case SIGABRT: return "SIGABRT";
-  case SIGTERM: return "SIGTERM";
-  case SIGINT: return "SIGINT";
-  default: return "signal";
-  }
+#ifdef SIGPWR
+    {"SIGPWR", SIGPWR},
+#endif
+};
+
+static const char *cgt_signame(int sig) {
+  for (size_t i = 0; i < sizeof cgt_signals / sizeof cgt_signals[0]; i++)
+    if (cgt_signals[i].sig == sig) return cgt_signals[i].name;
+  return "signal";
 }
+
+/* A signal as Compose writes it: `SIGQUIT`, `QUIT` or `3`; 0 when unknown. */
+static int cgt_signum(const char *s) {
+  if (!s || !*s) return 0;
+  if (*s >= '0' && *s <= '9') return atoi(s);
+  for (size_t i = 0; i < sizeof cgt_signals / sizeof cgt_signals[0]; i++) {
+    const char *n = cgt_signals[i].name;
+    if (!strcasecmp(s, n) || !strcasecmp(s, n + 3)) return cgt_signals[i].sig;
+  }
+  return 0;
+}
+
+/* A request to end (src/core/ending.ts STOP_SIGNALS, and the service's own stop signal), not a fault. */
+static int cgt_is_stop(int sig) { return sig == SIGTERM || sig == SIGINT || sig == SIGHUP || (g_stop_sig > 0 && sig == g_stop_sig); }
 
 static const char *cgt_sigtext(int sig) {
   switch (sig) {
@@ -1171,7 +1246,7 @@ static const char *cgt_sigtext(int sig) {
   case SIGABRT: return "aborted";
   case SIGTERM: return "stopped (time limit)";
   case SIGINT: return "interrupted";
-  default: return "signal";
+  default: return cgt_is_stop(sig) ? "stopped" : "signal";
   }
 }
 
@@ -1216,17 +1291,17 @@ static void cgt_on_signal(int sig) {
       }
       fputs("\",0]\n", g_out);
     }
-    fprintf(g_out, "{\"k\":\"%s\",\"sig\":\"%s\",\"th\":%d}\n", sig == SIGTERM || sig == SIGINT ? "stopped" : "crash", cgt_signame(sig),
+    fprintf(g_out, "{\"k\":\"%s\",\"sig\":\"%s\",\"th\":%d}\n", cgt_is_stop(sig) ? "stopped" : "crash", cgt_signame(sig),
             me ? me->id : 0);
     /* a stop is how a server ends: its profile is worth correcting; after a crash, touch as little as possible */
     g_ended = t;
-    if (sig == SIGTERM || sig == SIGINT) cgt_calibrate();
+    if (cgt_is_stop(sig)) cgt_calibrate();
     cgt_finish_impl(0);
     if (locked) pthread_mutex_unlock(&g_mu);
   }
   /* PID 1 (a container's main process) ignores signals left at their default action:
      end the way a shell would report it instead of waiting to be killed */
-  if (getpid() == 1 && (sig == SIGTERM || sig == SIGINT)) _exit(128 + sig);
+  if (getpid() == 1 && cgt_is_stop(sig)) _exit(128 + sig);
   raise(sig);
 }
 

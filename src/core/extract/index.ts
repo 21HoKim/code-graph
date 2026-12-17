@@ -3,7 +3,7 @@ import { Language, Parser } from 'web-tree-sitter';
 import type { Node } from 'web-tree-sitter';
 import type { FileFacts, Lang } from '../model';
 import { SOURCE_EXTENSIONS } from '../model';
-import { hashText } from './common';
+import { hashText, lookup } from './common';
 import { extractCpp } from './cpp';
 import { scanCppBoundaries } from './net-cpp';
 import { scanPyBoundaries } from './net-python';
@@ -40,7 +40,7 @@ export async function loadParsers(wasmDir: string): Promise<Parsers> {
 
 export function languageOf(relPath: string, text?: string): Lang | undefined {
   const ext = path.extname(relPath).toLowerCase();
-  const l = SOURCE_EXTENSIONS[ext];
+  const l = lookup(SOURCE_EXTENSIONS, ext);
   if (!l) return undefined;
   if (l !== 'header') return l;
   // .h is shared by C and C++. Look for C++-only syntax.
@@ -110,6 +110,8 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
       base.includes = r.includes;
       base.usingNamespaces = r.usingNamespaces;
       if (r.typedefs.length) base.typedefs = r.typedefs;
+      if (r.typeNames.length) base.typeNames = r.typeNames;
+      if (r.valueNames.length) base.valueNames = r.valueNames;
       if (r.accesses.length) base.accesses = r.accesses;
       edge(base, scanCppBoundaries(tree.rootNode, r.entities));
     }

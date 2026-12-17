@@ -15,7 +15,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
 import type { HandleType } from '../outside';
-import { clip, lineOf, lookup, named } from './common';
+import { clip, lineOf, lookup, named, table } from './common';
 
 interface SocketApi {
   role: BoundaryRole;
@@ -25,7 +25,7 @@ interface SocketApi {
   sock?: number;
 }
 
-const SOCKET_API: Record<string, SocketApi> = {
+const SOCKET_API: Record<string, SocketApi> = table({
   socket: { role: 'socket', arity: [3] },
   connect: { role: 'connect', arity: [3], sock: 0 },
   bind: { role: 'listen', arity: [3], sock: 0 },
@@ -38,17 +38,17 @@ const SOCKET_API: Record<string, SocketApi> = {
   recv: { role: 'recv', arity: [4], sock: 0 },
   recvfrom: { role: 'recv', arity: [6], sock: 0 },
   recvmsg: { role: 'recv', arity: [3], sock: 0 },
-};
+});
 
 /** Calls that put a host or a port into an address: where it is among their arguments. */
-const ADDR_API: Record<string, { host?: number; port?: number }> = {
+const ADDR_API: Record<string, { host?: number; port?: number }> = table({
   inet_pton: { host: 1 },
   inet_aton: { host: 0 },
   inet_addr: { host: 0 },
   gethostbyname: { host: 0 },
   getaddrinfo: { host: 0, port: 1 },
   htons: { port: 0 },
-};
+});
 
 /** One-argument conversions a host or port goes through without changing what it is (Asio's `make_address` too). */
 const CONVERT = new Set([
@@ -59,20 +59,21 @@ const CONVERT = new Set([
 const ASIO_ADDRESS = new Set(['make_address', 'make_address_v4', 'make_address_v6', 'from_string']);
 
 /** Calls opening a file: where the path is, and the mode (`"rb"`) or the flags (`O_WRONLY | O_CREAT`). */
-const FILE_OPEN: Record<string, { arity: number[]; path: number; mode?: number; flags?: number; fixed?: FileMode }> = {
+const FILE_OPEN: Record<string, { arity: number[]; path: number; mode?: number; flags?: number; fixed?: FileMode }> = table({
   fopen: { arity: [2], path: 0, mode: 1 },
   freopen: { arity: [3], path: 0, mode: 1 },
   open: { arity: [2, 3], path: 0, flags: 1 },
   openat: { arity: [3, 4], path: 1, flags: 2 },
   creat: { arity: [2], path: 0, fixed: 'w' },
-};
+});
 
 /**
  * Reads and writes through a stream or a descriptor, with where the handle is for each argument count: a file or a
  * socket, as the handle turns out to be (`read(fd, …)` on a socket receives; Asio's `write(socket, buffer)` sends).
  * `variadic`: the handle's place whatever the count (`fprintf(f, fmt, …)`).
  */
-const HANDLE_IO: Record<string, { role: 'read' | 'write'; on: Record<number, number>; variadic?: number }> = {
+type HandleIo = { role: 'read' | 'write'; on: Record<number, number>; variadic?: number };
+const HANDLE_IO: Record<string, HandleIo> = table<HandleIo>({
   fread: { role: 'read', on: { 4: 3 } },
   fgets: { role: 'read', on: { 3: 2 } },
   fgetc: { role: 'read', on: { 1: 0 } },
@@ -90,11 +91,11 @@ const HANDLE_IO: Record<string, { role: 'read' | 'write'; on: Record<number, num
   vfprintf: { role: 'write', on: { 3: 0 } },
   write: { role: 'write', on: { 2: 0, 3: 0 } },
   pwrite: { role: 'write', on: { 4: 0 } },
-};
+});
 
 /** Asio's and Beast's free functions on a socket or stream, its first argument: `asio::connect(s, endpoints)`,
  *  `asio::async_write(s, …)`, `http::read(stream, buffer, res)`. */
-const ASIO_FN: Record<string, BoundaryRole> = {
+const ASIO_FN: Record<string, BoundaryRole> = table({
   connect: 'connect',
   async_connect: 'connect',
   write: 'write',
@@ -105,7 +106,7 @@ const ASIO_FN: Record<string, BoundaryRole> = {
   async_read_until: 'read',
   read_header: 'read',
   async_read_header: 'read',
-};
+});
 /** The namespaces they are called through (`boost::asio::`, Beast's `net::` alias, `http::`, `websocket::`). */
 const ASIO_SCOPE = /(?:^|::)(?:asio|net|beast|http|websocket)$/;
 /** Their names no other library uses: recognised without a namespace (`using namespace boost::asio`). */
@@ -116,7 +117,7 @@ const ASIO_ONLY = new Set(['async_connect', 'async_write', 'async_read', 'async_
  * so the object is one whatever its type; the others (`connect`, `send`, `read`, `open` …) count only on an object
  * known to be a socket or a file (by its type, or by what made it).
  */
-const HANDLE_METHOD: Record<string, { role: BoundaryRole; own?: boolean }> = {
+const HANDLE_METHOD: Record<string, { role: BoundaryRole; own?: boolean }> = table({
   connect: { role: 'connect' },
   async_connect: { role: 'connect', own: true },
   bind: { role: 'listen' },
@@ -144,7 +145,7 @@ const HANDLE_METHOD: Record<string, { role: BoundaryRole; own?: boolean }> = {
   async_write: { role: 'write' },
   put: { role: 'write' },
   open: { role: 'open' },
-};
+});
 
 /**
  * A library call at the program's edge, by where its arguments are: the address (`host` and `port`, or a `url`, a
@@ -173,7 +174,7 @@ interface LibCall {
  * Client and server libraries called as functions, by name as written (`grpc::CreateChannel`, or unqualified after a
  * `using`). Their address is found like a socket's: a literal, a constant, `getenv`, `argv`, a parameter.
  */
-const LIB_FN: Record<string, LibCall> = {
+const LIB_FN: Record<string, LibCall> = table({
   // RPC
   'grpc::CreateChannel': { role: 'connect', proto: 'grpc', url: 0 },
   'grpc::CreateCustomChannel': { role: 'connect', proto: 'grpc', url: 0 },
@@ -206,10 +207,10 @@ const LIB_FN: Record<string, LibCall> = {
   sqlite3_open_v2: { role: 'open', path: 0, mode: 'rw' },
   // SSH (libssh): the host and port are options of the session, `ssh_connect` connects (see `SSH_OPTION`)
   ssh_connect: { role: 'connect', proto: 'ssh' },
-};
+});
 
 /** `ssh_options_set(session, SSH_OPTIONS_HOST, host)`: an address part for the session's `ssh_connect`. */
-const SSH_OPTION: Record<string, 'host' | 'port'> = { SSH_OPTIONS_HOST: 'host', SSH_OPTIONS_PORT: 'port', SSH_OPTIONS_PORT_STR: 'port' };
+const SSH_OPTION: Record<string, 'host' | 'port'> = table({ SSH_OPTIONS_HOST: 'host', SSH_OPTIONS_PORT: 'port', SSH_OPTIONS_PORT_STR: 'port' });
 
 /** Copying or moving a file: its source read, its target written (`std::filesystem::copy`, C's `rename`). */
 const FILE_COPY = /^(?:(?:std::)?(?:filesystem|fs)::(?:copy|copy_file|rename)|rename)$/;
@@ -328,7 +329,7 @@ function asioFileArgs(args: Node[]): { path: Node; flags: Node } | undefined {
 const CONFIG_GETTER = /^(get|get[A-Z]\w*|value|lookup|read|opt|option|setting|param|at)$/;
 
 /** Address constants of the socket API: every address of the machine (`*`), or its loopback. */
-const WELL_KNOWN: Record<string, string> = {
+const WELL_KNOWN: Record<string, string> = table({
   INADDR_ANY: '*',
   in6addr_any: '*',
   INADDR_LOOPBACK: '127.0.0.1',
@@ -339,7 +340,7 @@ const WELL_KNOWN: Record<string, string> = {
   'QHostAddress::AnyIPv6': '*',
   'QHostAddress::LocalHost': '127.0.0.1',
   'QHostAddress::LocalHostIPv6': '::1',
-};
+});
 const wellKnown = (name: string): string | undefined => lookup(WELL_KNOWN, name);
 
 const FN_NODES = new Set(['function_definition']);

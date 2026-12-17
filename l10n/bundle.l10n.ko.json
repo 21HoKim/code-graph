@@ -52,5 +52,7 @@
   "Branch or tag (or press Escape to type a commit)": "브랜치 또는 태그(커밋을 직접 입력하려면 Esc)",
   "Commit, branch or tag to compare with": "비교할 커밋·브랜치·태그",
   "CodeGraph: no C, C++ or Python source files in {0}": "CodeGraph: {0}에 C, C++, Python 소스 파일이 없어요",
-  "CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.": "CodeGraph: {0}에는 소스 파일이 {1}개 있어서 codeGraph.maxFiles({2}개)를 넘어요. 안쪽 폴더를 골라 주세요."
+  "CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.": "CodeGraph: {0}에는 소스 파일이 {1}개 있어서 codeGraph.maxFiles({2}개)를 넘어요. 안쪽 폴더를 골라 주세요.",
+  "CodeGraph guessed some wires that a language server can tell exactly. Install {0} for more exact wires (optional).": "CodeGraph가 일부 연결선을 추측했습니다. {0}을(를) 설치하면 언어 서버가 정확히 알려 줍니다 (선택).",
+  "clangd reads C and C++ exactly with a compile_commands.json (CMake: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON; make: bear -- make). Without one, CodeGraph keeps its own reading where clangd has none.": "clangd는 compile_commands.json이 있어야 C와 C++를 정확히 읽습니다 (CMake: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON, make: bear -- make). 없으면 clangd가 답하지 못하는 곳은 CodeGraph 자체 판독을 유지합니다."
 }

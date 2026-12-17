@@ -8,14 +8,14 @@
 main.cpp cpp 42
 
 [entities] 8
-class Cart  {"def":{"endLine":30,"file":"main.cpp","line":12},"fields":[{"name":"items_","type":"std::vector<Item>"}],"lang":"cpp","name":"Cart","sub":"class"}
-class Item  {"def":{"endLine":10,"file":"main.cpp","line":6},"fields":[{"name":"name","type":"std::string"},{"name":"qty","type":"int"},{"name":"price","type":"double"}],"lang":"cpp","name":"Item","sub":"struct"}
-function Cart::add  in class Cart  {"def":{"endLine":14,"file":"main.cpp","line":14},"lang":"cpp","name":"add","params":[{"name":"name","type":"const std::string&"},{"name":"qty","type":"int"},{"name":"price","type":"double"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[14],"path":["items_"],"self":true}]}
-function Cart::lineTotal  in class Cart  {"def":{"endLine":27,"file":"main.cpp","line":27},"flags":["static"],"lang":"cpp","name":"lineTotal","params":[{"name":"it","type":"const Item&"},{"name":"discount","type":"double"}],"rets":[27],"returns":"double","sub":"method","uses":[{"lines":[27],"path":["qty"],"type":"Item"},{"lines":[27],"path":["price"],"type":"Item"}]}
-function Cart::total  in class Cart  {"def":{"endLine":23,"file":"main.cpp","line":16},"flags":["const"],"lang":"cpp","name":"total","params":[{"name":"discount","type":"double"}],"rets":[22],"returns":"double","sub":"method","uses":[{"lines":[18],"path":["items_"],"self":true}]}
-function Cart::valid  in class Cart  {"def":{"endLine":26,"file":"main.cpp","line":26},"flags":["static"],"lang":"cpp","name":"valid","params":[{"name":"it","type":"const Item&"}],"rets":[26],"returns":"bool","sub":"method","uses":[{"lines":[26],"path":["qty"],"type":"Item"},{"lines":[26],"path":["name"],"type":"Item"}]}
-function main  {"def":{"endLine":41,"file":"main.cpp","line":34},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[40],"returns":"int","sub":"function"}
-function withTax  {"def":{"endLine":32,"file":"main.cpp","line":32},"flags":["static"],"lang":"cpp","name":"withTax","params":[{"name":"amount","type":"double"}],"rets":[32],"returns":"double","sub":"function"}
+class Cart  {"def":{"col":0,"endLine":30,"file":"main.cpp","line":12},"fields":[{"name":"items_","type":"std::vector<Item>"}],"lang":"cpp","name":"Cart","sub":"class"}
+class Item  {"def":{"col":0,"endLine":10,"file":"main.cpp","line":6},"fields":[{"name":"name","type":"std::string"},{"name":"qty","type":"int"},{"name":"price","type":"double"}],"lang":"cpp","name":"Item","sub":"struct"}
+function Cart::add  in class Cart  {"def":{"col":2,"endLine":14,"file":"main.cpp","line":14},"lang":"cpp","name":"add","params":[{"name":"name","type":"const std::string&"},{"name":"qty","type":"int"},{"name":"price","type":"double"}],"rets":[],"returns":"void","sub":"method","uses":[{"lines":[14],"path":["items_"],"self":true}]}
+function Cart::lineTotal  in class Cart  {"def":{"col":2,"endLine":27,"file":"main.cpp","line":27},"flags":["static"],"lang":"cpp","name":"lineTotal","params":[{"name":"it","type":"const Item&"},{"name":"discount","type":"double"}],"rets":[27],"returns":"double","sub":"method","uses":[{"lines":[27],"path":["qty"],"type":"Item"},{"lines":[27],"path":["price"],"type":"Item"}]}
+function Cart::total  in class Cart  {"def":{"col":2,"endLine":23,"file":"main.cpp","line":16},"flags":["const"],"lang":"cpp","name":"total","params":[{"name":"discount","type":"double"}],"rets":[22],"returns":"double","sub":"method","uses":[{"lines":[18],"path":["items_"],"self":true}]}
+function Cart::valid  in class Cart  {"def":{"col":2,"endLine":26,"file":"main.cpp","line":26},"flags":["static"],"lang":"cpp","name":"valid","params":[{"name":"it","type":"const Item&"}],"rets":[26],"returns":"bool","sub":"method","uses":[{"lines":[26],"path":["qty"],"type":"Item"},{"lines":[26],"path":["name"],"type":"Item"}]}
+function main  {"def":{"col":0,"endLine":41,"file":"main.cpp","line":34},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[40],"returns":"int","sub":"function"}
+function withTax  {"def":{"col":0,"endLine":32,"file":"main.cpp","line":32},"flags":["static"],"lang":"cpp","name":"withTax","params":[{"name":"amount","type":"double"}],"rets":[32],"returns":"double","sub":"function"}
 
 [relations] 5
 call  function Cart::total  ->  function Cart::lineTotal  {"conf":"exact","count":1,"sites":[{"args":["it","discount"],"file":"main.cpp","into":"sum","line":20}]}

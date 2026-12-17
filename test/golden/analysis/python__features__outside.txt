@@ -8,14 +8,14 @@
 main.py python 55
 
 [entities] 9
-class main.Peer  in namespace main  {"def":{"endLine":20,"file":"main.py","line":14},"fields":[{"name":"sock"}],"lang":"python","name":"Peer","sub":"class"}
-function main.Peer.__init__  in class main.Peer  {"def":{"endLine":16,"file":"main.py","line":15},"lang":"python","name":"__init__","params":[{"name":"host"}],"rets":[],"sub":"ctor","uses":[{"lines":[16],"path":["sock"],"self":true,"write":true}]}
-function main.Peer.ask  in class main.Peer  {"def":{"endLine":20,"file":"main.py","line":18},"lang":"python","name":"ask","params":[{"name":"msg"}],"rets":[20],"sub":"method","uses":[{"lines":[19,20],"path":["sock"],"self":true}]}
-function main.fetch_items  in namespace main  {"def":{"endLine":24,"file":"main.py","line":23},"lang":"python","name":"fetch_items","params":[],"rets":[24],"sub":"function"}
-function main.handle  in namespace main  {"def":{"endLine":41,"file":"main.py","line":39},"lang":"python","name":"handle","params":[{"name":"conn"}],"rets":[],"sub":"function"}
-function main.main  in namespace main  {"def":{"endLine":50,"file":"main.py","line":44},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
-function main.save  in namespace main  {"def":{"endLine":29,"file":"main.py","line":27},"lang":"python","name":"save","params":[{"name":"items"},{"name":"path"}],"rets":[],"sub":"function"}
-function main.serve  in namespace main  {"def":{"endLine":36,"file":"main.py","line":32},"lang":"python","name":"serve","params":[{"name":"port"}],"rets":[],"sub":"function"}
+class main.Peer  in namespace main  {"def":{"col":0,"endLine":20,"file":"main.py","line":14},"fields":[{"name":"sock"}],"lang":"python","name":"Peer","sub":"class"}
+function main.Peer.__init__  in class main.Peer  {"def":{"col":4,"endLine":16,"file":"main.py","line":15},"lang":"python","name":"__init__","params":[{"name":"host"}],"rets":[],"sub":"ctor","uses":[{"lines":[16],"path":["sock"],"self":true,"write":true}]}
+function main.Peer.ask  in class main.Peer  {"def":{"col":4,"endLine":20,"file":"main.py","line":18},"lang":"python","name":"ask","params":[{"name":"msg"}],"rets":[20],"sub":"method","uses":[{"lines":[19,20],"path":["sock"],"self":true}]}
+function main.fetch_items  in namespace main  {"def":{"col":0,"endLine":24,"file":"main.py","line":23},"lang":"python","name":"fetch_items","params":[],"rets":[24],"sub":"function"}
+function main.handle  in namespace main  {"def":{"col":0,"endLine":41,"file":"main.py","line":39},"lang":"python","name":"handle","params":[{"name":"conn"}],"rets":[],"sub":"function"}
+function main.main  in namespace main  {"def":{"col":0,"endLine":50,"file":"main.py","line":44},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.save  in namespace main  {"def":{"col":0,"endLine":29,"file":"main.py","line":27},"lang":"python","name":"save","params":[{"name":"items"},{"name":"path"}],"rets":[],"sub":"function"}
+function main.serve  in namespace main  {"def":{"col":0,"endLine":36,"file":"main.py","line":32},"lang":"python","name":"serve","params":[{"name":"port"}],"rets":[],"sub":"function"}
 namespace main  {"def":{"endLine":55,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
 
 [relations] 15

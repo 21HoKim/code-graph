@@ -7,6 +7,7 @@
  * `shop::billing::Address` before `shop::Address` or `Address`), then, if nothing matches, as the one class
  * with that name. Two classes called `Address` in different namespaces stay apart.
  */
+import { lookup } from '../shared/table';
 import type { CodeGraph, Entity } from '../core/model';
 
 export interface TypeUse {
@@ -95,7 +96,7 @@ export class TypeIndex {
     if (table) {
       const parts = name.split(sep);
       for (let k = parts.length; k >= 1; k--) {
-        const id = table[parts.slice(0, k).join(sep)];
+        const id = lookup(table, parts.slice(0, k).join(sep));
         const e = id ? this.entities.get(id) : undefined;
         if (!e) continue;
         if (k === parts.length) return e.kind === 'class' ? e.id : undefined;

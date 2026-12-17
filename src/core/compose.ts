@@ -22,9 +22,12 @@
  * Node-only; no vscode import.
  */
 import { spawn } from 'child_process';
+import * as dgram from 'dgram';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as path from 'path';
 import type { ProjectConfig } from './config';
+import { endedByStop, signalName } from './ending';
 import { analyzeDockerfile, copiedBy, traceDockerfile, type DockerfileCopy } from './dockerfile';
 import { LiveTail, type LiveUpdate } from './live';
 import type { Parsers } from './extract';
@@ -67,6 +70,8 @@ export interface ComposeService {
   environment?: Record<string, string | null>;
   hostname?: string;
   container_name?: string;
+  /** The signal `docker stop` sends (default SIGTERM; an image's STOPSIGNAL otherwise). */
+  stop_signal?: string;
   ports?: { target?: number; published?: string | number; host_ip?: string; protocol?: string }[];
 }
 
@@ -97,6 +102,8 @@ export interface ServicePlan {
   wrap: boolean;
   /** [entrypoint…, command…] it runs, for wrapped services. */
   command?: string[];
+  /** The service's own `stop_signal`: the runtimes take it as a stop, like SIGTERM (see core/ending.ts). */
+  stopSignal?: string;
 }
 
 export interface SourceFile {
@@ -213,6 +220,7 @@ export function planServices(
       native: seen ? seen.some((f) => f.lang !== 'python') : true,
       python: seen ? seen.some((f) => f.lang === 'python') : true,
       wrap: true,
+      ...(s.stop_signal ? { stopSignal: s.stop_signal } : {}),
     });
   }
   return { plans, skipped };
@@ -254,6 +262,7 @@ export function composeOverride(
         CODE_GRAPH_SERVICE: p.name,
         CODE_GRAPH_PY_ROOTS: [...new Set(p.roots.map((r) => r.target))].join(':'),
         ...(p.prebuild ? { CODE_GRAPH_PREBUILD: p.prebuild } : {}),
+        ...(p.stopSignal ? { CODE_GRAPH_STOP_SIGNAL: p.stopSignal } : {}),
       },
     };
     if (p.wrap) {
@@ -322,6 +331,8 @@ export interface ServiceRun {
   exit: number | null;
   state: string;
   traces: number;
+  /** The signal `docker stop` sent it (its configuration's StopSignal: the service's or the image's). */
+  stopSignal?: string;
 }
 
 export interface ComposeRunResult {
@@ -393,11 +404,13 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   // the project is started again with tracing. Containers of another project holding its names or host ports
   // would make that fail halfway, so say so now
   const others = await runningContainers(docker, cwd, o.signal);
-  const clashes = conflictsWith(project, others);
+  const clashes = conflictsWith(project, others, await busyHostPorts(project, others));
   if (clashes.length) {
     for (const c of clashes) {
       notes.push(
-        `${c.service}: ${c.what} is taken by the running container ${c.container} (${c.project ? `Compose project ${c.project}` : 'not started by Compose'}) — stop it first (docker stop ${c.container}) or give this project another one; CodeGraph starts the project again with tracing, it cannot trace programs already running`,
+        c.container
+          ? `${c.service}: ${c.what} is taken by the running container ${c.container} (${c.project ? `Compose project ${c.project}` : 'not started by Compose'}) — stop it first (docker stop ${c.container}) or give this project another one; CodeGraph starts the project again with tracing, it cannot trace programs already running`
+          : `${c.service}: ${c.what} is taken by a program on this machine that is not a container — stop it first or give this project another port`,
       );
     }
     return result({});
@@ -621,11 +634,12 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
       const c = mine.find((s) => (s.id && host && s.id.startsWith(host)) || s.container === host) ?? (mine.length === 1 ? mine[0] : undefined);
       const label = mine.length > 1 && c?.container ? c.container.replace(new RegExp(`^${escapeRe(pname)}[-_]`), '') : p.name;
       for (const l of list) {
-        // the container's exit code is its main process's: PID 1, or its only traced program
-        // except when the run was stopped (Stop, time limit): docker stop's SIGTERM / SIGINT / SIGKILL (143, 130, 137) is
-        // that stop, not a failure of the program
-        const byStop = (timedOut || stoppedByYou) && (c?.exit === 143 || c?.exit === 130 || c?.exit === 137);
-        if (c && (l.trace.pid === 1 || list.length === 1)) l.trace.exit = { ...l.trace.exit, code: byStop ? null : c.exit };
+        // the container's exit code is its main process's: PID 1, or its only traced program; one that stands for the
+        // stop docker stop made (its stop signal, the SIGKILL after it) is that stop, not a failure (core/ending.ts)
+        if (c && (l.trace.pid === 1 || list.length === 1)) {
+          const exit = { ...l.trace.exit, code: c.exit, ...(c.stopSignal ? { stopSignal: signalName(c.stopSignal) ?? c.stopSignal } : {}) };
+          l.trace.exit = { ...exit, code: (timedOut || stoppedByYou) && endedByStop(exit) ? null : c.exit };
+        }
         parts.push({ name: list.length > 1 ? `${label}/${l.trace.exe ?? (l.trace.lang === 'python' ? 'python' : 'pid')}#${l.trace.pid ?? '?'}` : label, trace: l.trace });
       }
     }
@@ -735,8 +749,8 @@ async function runningContainers(docker: string, cwd: string, signal?: AbortSign
     try {
       const j = JSON.parse(line) as { Names?: string; Ports?: string; Labels?: string };
       const project = /(?:^|,)com\.docker\.compose\.project=([^,]*)/.exec(j.Labels ?? '')?.[1];
-      const ports = [...(j.Ports ?? '').matchAll(/:(\d+)->\d+\/(\w+)/g)].map((m) => `${m[1]}/${m[2]}`);
-      for (const name of (j.Names ?? '').split(',')) if (name) out.push({ name, project, ports: [...new Set(ports)] });
+      const ports = publishedPorts(j.Ports ?? '');
+      for (const name of (j.Names ?? '').split(',')) if (name) out.push({ name, project, ports });
     } catch {
       /* not a row */
     }
@@ -745,28 +759,105 @@ async function runningContainers(docker: string, cwd: string, signal?: AbortSign
 }
 
 /**
- * Containers of other projects (or started by hand) that hold a container name or a host port this project's
- * services need: `docker compose up` would stop halfway on them. Containers of the project itself are not in the
- * way (Compose recreates them).
+ * The host ports a container publishes, from `docker ps`'s Ports column, as `8080/tcp`: single ports and ranges
+ * (`0.0.0.0:8000-8002->8000-8002/tcp`), over IPv4 and IPv6.
  */
-export function conflictsWith(project: ComposeProject, containers: RunningContainer[]): { service: string; what: string; container: string; project?: string }[] {
-  const out: { service: string; what: string; container: string; project?: string }[] = [];
+export function publishedPorts(column: string): string[] {
+  const out = new Set<string>();
+  for (const m of column.matchAll(/:(\d+)(?:-(\d+))?->[\d-]+\/(\w+)/g)) {
+    const lo = Number(m[1]);
+    const hi = Math.min(Number(m[2] ?? m[1]), lo + 65535);
+    for (let port = lo; port <= hi; port++) out.add(`${port}/${m[3]}`);
+  }
+  return [...out];
+}
+
+/** A host port a service publishes: `8080/tcp`, and the address it is bound on, if the service names one. */
+interface WantedPort {
+  service: string;
+  port: number;
+  proto: string;
+  ip?: string;
+}
+
+function wantedPorts(project: ComposeProject): WantedPort[] {
+  const out: WantedPort[] = [];
+  for (const [service, svc] of Object.entries(project.services)) {
+    for (const p of svc.ports ?? []) {
+      const m = /^(\d+)(?:-(\d+))?$/.exec(String(p.published ?? ''));
+      if (!m) continue; // a port Docker picks
+      for (let port = Number(m[1]); port <= Number(m[2] ?? m[1]); port++) out.push({ service, port, proto: p.protocol ?? 'tcp', ip: p.host_ip || undefined });
+    }
+  }
+  return out;
+}
+
+/** What holds a name or a port the project needs: a container (`container`, its `project`), or a program on this machine. */
+export interface Clash {
+  service: string;
+  what: string;
+  container?: string;
+  project?: string;
+}
+
+/**
+ * What holds a container name or a host port this project's services need, so that `docker compose up` would stop
+ * halfway: containers of other projects or started by hand, and, in `hostBusy`, ports a program on this machine that is
+ * not a container listens on (see `busyHostPorts`). Containers of the project itself are not in the way (Compose
+ * recreates them).
+ */
+export function conflictsWith(project: ComposeProject, containers: RunningContainer[], hostBusy: ReadonlySet<string> = new Set()): Clash[] {
+  const out: Clash[] = [];
   const foreign = containers.filter((c) => c.project !== project.name);
   for (const [name, svc] of Object.entries(project.services)) {
     const cname = svc.container_name;
     const byName = cname ? foreign.find((c) => c.name === cname) : undefined;
     if (byName) out.push({ service: name, what: `the container name ${cname}`, container: byName.name, project: byName.project });
-    for (const p of svc.ports ?? []) {
-      const m = /^(\d+)(?:-(\d+))?$/.exec(String(p.published ?? ''));
-      if (!m) continue; // a port Docker picks
-      const proto = p.protocol ?? 'tcp';
-      for (let port = Number(m[1]); port <= Number(m[2] ?? m[1]); port++) {
-        const holder = foreign.find((c) => c.ports.includes(`${port}/${proto}`));
-        if (holder) out.push({ service: name, what: `host port ${port}/${proto}`, container: holder.name, project: holder.project });
-      }
-    }
+  }
+  for (const w of wantedPorts(project)) {
+    const key = `${w.port}/${w.proto}`;
+    const holder = foreign.find((c) => c.ports.includes(key));
+    if (holder) out.push({ service: w.service, what: `host port ${key}`, container: holder.name, project: holder.project });
+    else if (hostBusy.has(key)) out.push({ service: w.service, what: `host port ${key}` });
   }
   return out;
+}
+
+/**
+ * The host ports the project publishes that a program on this machine, not a container, already holds: each one no
+ * container lists is bound for a moment. Only where Docker runs on this machine (no `DOCKER_HOST` naming another one);
+ * a port the user may not bind (below 1024 without the right) is left to Compose.
+ */
+export async function busyHostPorts(project: ComposeProject, containers: RunningContainer[], env: NodeJS.ProcessEnv = process.env): Promise<Set<string>> {
+  const busy = new Set<string>();
+  const host = env.DOCKER_HOST ?? '';
+  if (host && !/^(unix|npipe):/.test(host)) return busy;
+  const byContainers = new Set(containers.flatMap((c) => c.ports));
+  for (const w of wantedPorts(project)) {
+    const key = `${w.port}/${w.proto}`;
+    if (byContainers.has(key) || busy.has(key)) continue;
+    if ((await portState(w.port, w.proto, w.ip)) === 'busy') busy.add(key);
+  }
+  return busy;
+}
+
+/** Whether a port can be bound now: `busy` when something holds it, `unknown` when binding is not allowed or fails otherwise. */
+function portState(port: number, proto: string, ip?: string): Promise<'free' | 'busy' | 'unknown'> {
+  const verdict = (e?: NodeJS.ErrnoException): 'free' | 'busy' | 'unknown' => (!e ? 'free' : e.code === 'EADDRINUSE' ? 'busy' : 'unknown');
+  return new Promise((resolve) => {
+    if (proto === 'udp') {
+      const sock = dgram.createSocket(ip?.includes(':') ? 'udp6' : 'udp4');
+      sock.once('error', (e) => {
+        sock.close();
+        resolve(verdict(e));
+      });
+      sock.bind({ port, address: ip, exclusive: true }, () => sock.close(() => resolve('free')));
+      return;
+    }
+    const srv = net.createServer();
+    srv.once('error', (e) => resolve(verdict(e)));
+    srv.listen({ port, host: ip, exclusive: true }, () => srv.close(() => resolve('free')));
+  });
 }
 
 async function serviceStates(docker: string, files: string[], cwd: string): Promise<ServiceRun[]> {
@@ -780,9 +871,20 @@ async function serviceStates(docker: string, files: string[], cwd: string): Prom
   } catch {
     return [];
   }
-  return rows
+  const out: ServiceRun[] = rows
     .filter((x) => x.Service)
     .map((x) => ({ name: x.Service!, container: x.Name, id: x.ID, exit: typeof x.ExitCode === 'number' ? x.ExitCode : null, state: x.State ?? '', traces: 0 }));
+  // the stop signal each container was configured with (compose stop_signal or the image's STOPSIGNAL)
+  const ids = out.flatMap((s) => s.id ?? []);
+  if (ids.length) {
+    const i = await run(docker, ['inspect', '--format', '{{.Id}} {{.Config.StopSignal}}', ...ids], { cwd, timeoutMs: 30_000 });
+    for (const l of i.code === 0 ? i.stdout.split('\n') : []) {
+      const [id, sig] = l.trim().split(/\s+/);
+      const s = id && sig ? out.find((x) => x.id && id.startsWith(x.id)) : undefined;
+      if (s) s.stopSignal = sig;
+    }
+  }
+  return out;
 }
 
 function safeList(dir: string): string[] {

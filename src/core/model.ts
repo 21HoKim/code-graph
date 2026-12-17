@@ -15,6 +15,9 @@
  *   View graph (abstraction level, aggregation, layout, flow)
  */
 
+import type { Question } from './langserver';
+import { table } from '../shared/table';
+
 export type Lang = 'c' | 'cpp' | 'python';
 export type EntityKind = 'namespace' | 'class' | 'function';
 /** `net`: data crossing the program's edge — from a function to an outside endpoint (connecting, sending,
@@ -28,6 +31,8 @@ export interface Loc {
   file: string;
   line: number;
   endLine: number;
+  /** 0-based column where it starts on `line`: tells apart several definitions on one line (`void a() {} void b() {}`). */
+  col?: number;
 }
 
 export interface Param {
@@ -157,6 +162,8 @@ export interface CodeGraph {
   warnings?: string[];
   /** Set when only part of the workspace was analyzed (more source files than the limit). */
   partial?: PartialInfo;
+  /** What the linker had to guess, for a language server to answer (core/langserver.ts). */
+  questions?: Question[];
 }
 
 /** Transport (`tcp`, `udp`, `unix`) or the protocol a library speaks over it: HTTP and WebSocket, RPC (`grpc`),
@@ -304,6 +311,8 @@ export interface RawEntity {
   parentKey?: string;
   line: number;
   endLine: number;
+  /** 0-based column of `line` where it starts (see `Loc.col`). */
+  col?: number;
   isDefinition: boolean;
   params?: Param[];
   returns?: string;
@@ -347,6 +356,13 @@ export interface RawCall {
   /** C/C++: full names the call's name may mean through `using ns::f;` or a `using namespace` inside the function,
    *  which the file's `usingNamespaces` do not cover; tried before the name is looked up elsewhere. */
   usingNames?: string[];
+  /**
+   * C++ `T x(a, f(b))`, which reads as a function declaration if every name in it is a type: the names the file could
+   * not tell (a member declared in a header, a global of another file). The linker keeps the call when one of them is
+   * not a type of the workspace (`exact` when it is a member or function it knows, `likely` otherwise) and drops it
+   * when all are; a language server's answer goes first (core/langserver.ts).
+   */
+  maybeTypes?: string[];
   /** C/C++ spawn through a bare library name the file never brings in (`thread(f)` with no `using namespace std;`):
    *  the name it is taken for (`std::thread`). The linker keeps it when an included header has that `using`. */
   assumed?: string;
@@ -526,6 +542,12 @@ export interface FileFacts {
   /** C/C++: `typedef struct buffer buffer_t;`, `typedef Foo Bar;`, `using Bar = Foo;` — other names of a class
    *  that may be defined in another file. */
   typedefs?: RawTypedef[];
+  /** C/C++: every type name the file declares (classes, enums, typedef and `using` aliases of any type): what makes
+   *  `T x(Name)` a declaration (see `RawCall.maybeTypes`). */
+  typeNames?: string[];
+  /** C/C++: values the file declares outside functions (variables, enumerators, macros): what makes `T x(Name)` an
+   *  object built from them. */
+  valueNames?: string[];
   /** Python: every name bound anywhere in the module (defs, assignments, params, imports, …). */
   boundNames?: string[];
   /** Calls at the program's edge (sockets, HTTP clients, served routes). */
@@ -541,7 +563,7 @@ export interface FileFacts {
   mainGuard?: boolean;
 }
 
-export const SOURCE_EXTENSIONS: Record<string, Lang | 'header'> = {
+export const SOURCE_EXTENSIONS: Record<string, Lang | 'header'> = table({
   '.c': 'c',
   '.h': 'header',
   '.cc': 'cpp',
@@ -556,7 +578,7 @@ export const SOURCE_EXTENSIONS: Record<string, Lang | 'header'> = {
   '.inl': 'cpp',
   '.py': 'python',
   '.pyi': 'python',
-};
+});
 
 export function langFamily(lang: Lang): 'cc' | 'py' {
   return lang === 'python' ? 'py' : 'cc';

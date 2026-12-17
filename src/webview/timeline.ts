@@ -6,6 +6,8 @@
 import { AXIS_H, axisColors, drawAxis } from './axis';
 import { timelineWheel } from './wheel';
 import type { TraceModel } from './traceview';
+import { endingOf } from '../core/ending';
+import { endingFlag } from './endflag';
 import { fmtNs, threadColor } from './traceview';
 
 export interface TimelineHost {
@@ -108,16 +110,7 @@ export class Timeline {
     const tr = this.m.tr;
     const exc = tr.exceptions.filter((x) => x.uncaught || tr.lang !== 'python').length;
     const ex = tr.exit;
-    const status =
-      ex.crash && ex.crash !== 'SIGTERM'
-        ? `<span class="flag bad">✕ ${esc(ex.crash)}</span>`
-        : ex.stopped
-          ? `<span class="flag warn">■ ${esc(t('stoppedByYou'))}</span>`
-          : ex.timedOut
-          ? `<span class="flag warn">⏱ ${esc(t('stopped'))}</span>`
-          : ex.code
-            ? `<span class="flag bad">${esc(t('exitCode', { n: ex.code }))}</span>`
-            : `<span class="flag good">✓ ${esc(t('exitOk'))}</span>`;
+    const status = endingFlag(endingOf(ex), t, true);
     this.head.innerHTML =
       `<button class="btn" data-a="play" title="Space">▶</button>` +
       `<button class="btn" data-a="prev" title="←">⏮</button><button class="btn" data-a="next" title="→">⏭</button>` +

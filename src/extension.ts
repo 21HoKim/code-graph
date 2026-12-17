@@ -16,6 +16,10 @@ let service: AnalysisService | undefined;
 export function activate(ctx: vscode.ExtensionContext): void {
   const svc = (service = new AnalysisService(ctx));
   ctx.subscriptions.push(svc);
+  // a graph linked again with a language server's answers replaces the one shown
+  ctx.subscriptions.push(
+    svc.servers.onDidRefine((g) => CircuitPanel.current?.post({ type: 'graph', graph: g, settings: viewSettings(), reason: 'update' })),
+  );
 
   const activeRel = (uri?: vscode.Uri): string | undefined => {
     const u = uri ?? vscode.window.activeTextEditor?.document.uri;

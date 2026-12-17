@@ -8,12 +8,12 @@
 main.py python 31
 
 [entities] 7
-function main.base  in namespace main  {"def":{"endLine":6,"file":"main.py","line":5},"lang":"python","name":"base","params":[{"name":"x"}],"rets":[6],"sub":"function"}
-function main.later  in namespace main  {"def":{"endLine":18,"file":"main.py","line":17},"flags":["async"],"lang":"python","name":"later","params":[{"name":"x"}],"rets":[18],"sub":"function"}
-function main.numbers  in namespace main  {"def":{"endLine":14,"file":"main.py","line":13},"lang":"python","name":"numbers","params":[{"name":"n"}],"rets":[14],"sub":"function"}
-function main.outer  in namespace main  {"def":{"endLine":25,"file":"main.py","line":21},"lang":"python","name":"outer","params":[{"name":"x"}],"rets":[],"sub":"function"}
-function main.outer.inner  in function main.outer  {"def":{"endLine":23,"file":"main.py","line":22},"lang":"python","name":"inner","params":[{"name":"y"}],"rets":[23],"sub":"function"}
-function main.pick  in namespace main  {"def":{"endLine":10,"file":"main.py","line":9},"lang":"python","name":"pick","params":[{"name":"x"}],"rets":[10],"sub":"function"}
+function main.base  in namespace main  {"def":{"col":0,"endLine":6,"file":"main.py","line":5},"lang":"python","name":"base","params":[{"name":"x"}],"rets":[6],"sub":"function"}
+function main.later  in namespace main  {"def":{"col":0,"endLine":18,"file":"main.py","line":17},"flags":["async"],"lang":"python","name":"later","params":[{"name":"x"}],"rets":[18],"sub":"function"}
+function main.numbers  in namespace main  {"def":{"col":0,"endLine":14,"file":"main.py","line":13},"lang":"python","name":"numbers","params":[{"name":"n"}],"rets":[14],"sub":"function"}
+function main.outer  in namespace main  {"def":{"col":0,"endLine":25,"file":"main.py","line":21},"lang":"python","name":"outer","params":[{"name":"x"}],"rets":[],"sub":"function"}
+function main.outer.inner  in function main.outer  {"def":{"col":4,"endLine":23,"file":"main.py","line":22},"lang":"python","name":"inner","params":[{"name":"y"}],"rets":[23],"sub":"function"}
+function main.pick  in namespace main  {"def":{"col":0,"endLine":10,"file":"main.py","line":9},"lang":"python","name":"pick","params":[{"name":"x"}],"rets":[10],"sub":"function"}
 namespace main  {"def":{"endLine":31,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
 
 [relations] 10

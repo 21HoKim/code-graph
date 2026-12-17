@@ -8,12 +8,12 @@
 main.cpp cpp 28
 
 [entities] 6
-function flush  {"def":{"endLine":20,"file":"main.cpp","line":20},"flags":["threadEntry"],"lang":"cpp","name":"flush","params":[],"rets":[],"returns":"void","sub":"function"}
-function handle  {"def":{"endLine":11,"file":"main.cpp","line":11},"lang":"cpp","name":"handle","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
-function main  {"def":{"endLine":27,"file":"main.cpp","line":22},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
-function parse  {"def":{"endLine":9,"file":"main.cpp","line":9},"lang":"cpp","name":"parse","params":[{"name":"i","type":"long"}],"rets":[9],"returns":"int","sub":"function"}
-function serve  {"def":{"endLine":18,"file":"main.cpp","line":13},"lang":"cpp","name":"serve","params":[{"name":"id","type":"int"}],"rets":[],"returns":"void","sub":"function"}
-function store  {"def":{"endLine":10,"file":"main.cpp","line":10},"lang":"cpp","name":"store","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+function flush  {"def":{"col":0,"endLine":20,"file":"main.cpp","line":20},"flags":["threadEntry"],"lang":"cpp","name":"flush","params":[],"rets":[],"returns":"void","sub":"function"}
+function handle  {"def":{"col":0,"endLine":11,"file":"main.cpp","line":11},"lang":"cpp","name":"handle","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
+function main  {"def":{"col":0,"endLine":27,"file":"main.cpp","line":22},"flags":["entry"],"lang":"cpp","name":"main","params":[],"rets":[],"returns":"int","sub":"function"}
+function parse  {"def":{"col":0,"endLine":9,"file":"main.cpp","line":9},"lang":"cpp","name":"parse","params":[{"name":"i","type":"long"}],"rets":[9],"returns":"int","sub":"function"}
+function serve  {"def":{"col":0,"endLine":18,"file":"main.cpp","line":13},"lang":"cpp","name":"serve","params":[{"name":"id","type":"int"}],"rets":[],"returns":"void","sub":"function"}
+function store  {"def":{"col":0,"endLine":10,"file":"main.cpp","line":10},"lang":"cpp","name":"store","params":[{"name":"i","type":"long"}],"rets":[],"returns":"void","sub":"function"}
 
 [relations] 5
 call  function flush  ->  function store  {"conf":"exact","count":1,"sites":[{"args":["-1"],"file":"main.cpp","line":20}]}

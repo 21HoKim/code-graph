@@ -3,6 +3,7 @@
  * so far, the threads alive, its calls per second around that moment, running or how it ended — with a marker on its
  * activity line. Before the replay starts (time 0, not playing) the cards show the whole run.
  */
+import { endingOf } from '../core/ending';
 import type { RunTrace } from '../core/trace';
 import type { ProcCard } from './procbar';
 import type { TraceModel } from './traceview';
@@ -79,11 +80,11 @@ export class ReplayCards {
 
   private ending(e: NonNullable<RunTrace['procs']>[number]['exit']): [ProcCard['state'], string] {
     const t = this.t;
-    const crash = e.crash && e.crash !== 'SIGTERM' && e.crash !== 'SIGINT' ? e.crash : undefined;
-    if (crash) return ['bad', `✕ ${crash}`];
-    if (e.code) return ['bad', t('exitCode', { n: e.code })];
-    if (e.stopped) return ['stop', t('stoppedByYou')];
-    if (e.timedOut || e.signal) return ['stop', t('stopped')];
+    const end = endingOf(e);
+    if (end.kind === 'crash') return ['bad', `✕ ${end.detail}`];
+    if (end.kind === 'failed') return ['bad', t('exitCode', { n: end.detail ?? '' })];
+    if (end.kind === 'stopped' && end.byYou) return ['stop', t('stoppedByYou')];
+    if (end.kind === 'stopped' || end.kind === 'timedOut' || e.signal) return ['stop', t('stopped')];
     return ['ok', t('exitOk')];
   }
 }

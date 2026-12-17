@@ -71,12 +71,23 @@
   - Replay: the arguments of that moment's call on the input pins, the value returned on the output pin, in the thread's colour
 - **Current**: arguments from caller to callee, return values back in amber; click a block for what travels on its wires (`(pkt, 100) ⟲ bool`)
 - **Threads, statically**: `std::thread`, `std::async`, `std::jthread`, `pthread_create`, `threading.Thread(target=…)`, `executor.submit`, `asyncio.create_task` and more as orange ⚡ wires
-- **Link confidence**: *exact*, *likely* (type inference), *guess* (name only, dashed)
+- **Link confidence**: *exact*, *likely* (type inference), *guess* (name only, dashed); a language server, when you have one, makes guesses exact ([Language servers](#language-servers))
+- **Read as C++ reads it**: `Router r(cfg_, make_port(port));` is an object built from its arguments when one of them is a value (a local, a member, a global, an enumerator, a macro, a function), a declaration of a function when every name in it is a type; names only another file declares looked up in the workspace
 - **Other**: circuit and network layouts, jump to source, follow the cursor, re-analysis of only what changed on save
 
 | Class level (C++) | Network layout (Python) |
 | --- | --- |
 | ![Class level of a C++ router: zones for folders, files and namespaces](images/circuit-cpp.png) | ![Python pipeline in network layout](images/network-python.png) |
+
+## Language servers
+
+- **Optional, never required**: CodeGraph reads the code itself; where it had to guess, it asks the language server you already have, and the wires become exact
+  - C/C++: clangd or Microsoft C/C++; Python: Pylance, Pyright or basedpyright; whichever is installed answers, through VS Code (nothing configured, nothing installed by CodeGraph)
+  - What it asks: whether a name is a value or a type (`T x(a)` in C++), and where a call goes when several functions could be meant (a name defined in two programs of the workspace, a call by name only)
+  - When: the circuit shown at once as the code reads; the answers arrive in the background and the wires are redrawn, asked again a few times while the server is still indexing
+  - Without one: the circuit as before, the guesses dashed; a notice once naming what to install
+  - clangd without `compile_commands.json`: a notice once (CMake: `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`; make: `bear -- make`), CodeGraph's own reading kept where clangd has none
+  - Off: `codeGraph.languageServer.enabled`; the command line never asks one
 
 ## Large workspaces
 
@@ -200,6 +211,7 @@
   - Block or wire click: kept selected through the updates, with only its activity (the threads in it, the calls along its wires, its call counts); Esc or a click on empty space: everything again
   - Duration: until the program ends or Stop (`run.timeoutSeconds` for a limit; 0, the default, none)
   - After Stop: everything recorded kept, replay right away
+- **How a run ended**, the same for C, C++ and Python, on this machine or in a container: **crashed** (a fault such as `SIGSEGV`, an uncaught exception), **failed** (an exit code other than 0), **stopped** (■ Stop, a cancel, `SIGTERM` / `SIGINT` / `SIGHUP`, a service's `stop_signal`), **timed out**, or ended normally
   - Long runs: first `run.maxEvents` calls in detail in the replay, the whole run in the live view
 - **Replay**
   - Thread swimlanes with play, scrub and step
@@ -228,6 +240,7 @@
 - **Where a run's time went**, measured rather than guessed: toolbar **♨ Heat** once a run is there
   - Every call timed, the tracer's own cost taken out: what it times of itself, and what a call costs beyond that (measured on your machine at the end of each run)
   - Calls still running at the end (a server stopped with ■ Stop or a time limit) count up to then
+  - A busy machine (a build, other programs): the tracer's cost grows with the time each thread waited for a CPU, so the shares stay those of the program (Linux)
 - **Shares of the run, at fixed levels**: a block glows by the share of the run it took — 1%, 3%, 10%, 25%, 50% and over; under 1%, nothing
   - Of the run without the tracer: tracing slows a program down (Python's much more than C's), so its cost is taken out of the run's length too
   - Not relative to the hottest function: the same colour means the same share in every run, and a run with no bottleneck shows no heat
@@ -245,7 +258,8 @@
   - One trace per traced process, merged on one clock, each container's threads as lanes
   - Workspace untouched: everything built from a traced copy, project taken down at the end
   - A project already running: a running program cannot be traced in place (its probes are compiled in, the tracer starts with it), so after asking, its containers are recreated with tracing and, when the trace is done, started again as they were (the services the trace started removed, the others keep their containers)
-  - Containers of another project, or started by hand, holding a container name or host port the project needs: said before anything is built, with the container to stop
+  - Containers of another project, or started by hand, holding a container name or host port the project needs (port ranges included), or a program on this machine listening on one of those ports: said before anything is built, with what to stop
+  - A service's own `stop_signal`: a stop like `SIGTERM`, not a crash
 - **Container cards**: one card per container on the right of the circuit, live and in the replay, when there are several
   - Contents: running or how it ended, calls per second over the last second (live), calls and threads, activity line
   - Replay: the same at the playhead (calls so far, threads alive, calls per second around that moment, a mark on the activity line); the whole run before it starts
@@ -353,6 +367,7 @@
 
 - Settings (`codeGraph.*`)
   - View: `defaultLevel`, `layout`, `flow.mode`, `flow.maxParticles`, `showGuessedLinks`, `followCursor`, `exclude`, `maxFiles`, `cpp.includePaths`, `analysis.workers`
+  - Language servers: `languageServer.enabled`
   - Compile check: `verify.mode` (`onOpenAndSave` · `onOpen` · `manual`), `verify.cc`, `verify.cxx`, `verify.python`, `verify.extraFlags`, `verify.useCompileCommands`, `verify.editorDiagnostics`, `verify.timeoutSeconds`
   - Run & Trace: `run.entry`, `run.args`, `run.cwd`, `run.env`, `run.buildFlags`, `run.linkFlags`, `run.useBuildSystem`, `run.target`, `run.timeoutSeconds`, `run.maxEvents`, `run.captureValues`, `run.captureIo`
   - Docker Compose: `run.compose.file`, `run.compose.services`, `run.compose.startTimeoutSeconds`, `run.compose.docker`
@@ -389,6 +404,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 | C/C++: thread names | ✓ | ✓ | `thread-N` |
 | Heat, computing or waiting: C/C++ | ✓ | — (said in the heat panel) | — (said in the heat panel) |
 | Heat, computing or waiting: Python | ✓ | ✓ | ✓ |
+| Heat on a busy machine: tracing's cost stretched by the time threads waited for a CPU | ✓ | — | — |
 | Outside confirmed by a run: C/C++ files and sockets | ✓ | — (said in the run's notes) | — (said in the run's notes) |
 | Outside confirmed by a run: Python's sockets and files | ✓ | ✓ | ✓ |
 | Outside confirmed by a run: sockets of Python's C extensions | ✓ (with a C compiler) | — | — |

@@ -59,6 +59,12 @@
   - A folder over the limit opened instead, to pick one inside it; **Show in Circuit View** on a file not analyzed yet: its folder analyzed first
   - Same for C, C++ and Python: includes and imports resolved by the same linker
   - Command line: `--only PATH` (repeatable); over `--max-files` without it, the paths only and a hint
+- Language servers: what the analysis had to guess asked of the language server already installed, and the wires made exact (optional, never required)
+  - C/C++: clangd or Microsoft C/C++; Python: Pylance, Pyright or basedpyright; whichever is installed answers, through VS Code
+  - What is asked: whether a name is a value or a type (C++ `T x(a)`), where a call goes when several functions could be meant
+  - The circuit shown at once as before, redrawn when the answers arrive; asked again a few times while a server is still indexing
+  - Without one: the circuit as before and a notice once naming what to install; clangd without `compile_commands.json`: a notice once on how to make one
+  - Off: `codeGraph.languageServer.enabled`; the command line never asks one
 
 ### Changed
 - Large workspaces
@@ -122,6 +128,17 @@
   - Cause: the tables of library calls were looked up by the name written in the code, built-in properties included
   - Now only the tables' own rows count, in every extractor
   - The same for class members: a C++ call on a receiver named like one (`toString.run()` in a method) stopped the whole analysis
+  - Every table keyed by names from the code the same way: class fields, imported names, the compose files' keys (a field or a variable named `constructor` or `__proto__` gave a wrong type)
+- C++: `T x(a)` read as the declaration of a function when its arguments were members of the class, variables of the file or of a header, enumerators or macros (`Router r(cfg_);` in a method), so the object built had no wire
+  - Now read with C++'s own rule: a declaration only when every name in it is a type; names declared in another file looked up in the workspace, those it does not declare asked of a language server
+- Run & Trace: how a run ended decided in one place, the same for C, C++ and Python, on this machine or in a container
+  - A cancelled run, a program ended by `SIGHUP` and a service with its own `stop_signal` showed as failed or crashed; now stopped
+  - Crashes (faults such as `SIGSEGV`) stay crashes whoever stopped the run
+- Heat on a busy machine (a build, other programs): short functions called very often showed hotter than they are, as the tracer's cost was measured on a CPU to itself while the program's calls waited their turn
+  - The cost now stretched by the time each thread waited for a CPU, from the scheduler's own account (Linux); the heat checks of the tests run on their own, without retries
+- Two definitions of the same name on one line: a run's calls given to the first one; now told apart by their column
+- Two programs of one workspace each defining the same function: a call to it shown as exact though one was picked; now likely, and asked of a language server
+- Docker Compose: a program on this machine listening on a port the project publishes, or another container's port range, let `docker compose up` fail after the build; now said before anything is built
 
 ## 0.6.0
 
