@@ -26,17 +26,18 @@ import * as dgram from 'dgram';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
-import type { ProjectConfig } from './config';
-import { endedByStop, signalName } from './ending';
+import type { ProjectConfig } from '../config';
+import { endedByStop, signalName } from '../runtime/ending';
 import { analyzeDockerfile, copiedBy, traceDockerfile, type DockerfileCopy } from './dockerfile';
-import { LiveTail, type LiveUpdate } from './live';
-import type { Parsers } from './extract';
-import { instrumentSources } from './instrument';
-import { mirrorWorkspace } from './mirror';
-import type { CodeGraph, Diagnostic } from './model';
-import { MOUNT, ownIoFunctions, writeCodegraphDir } from './shims';
-import { mergeTraces, parseTrace, traceDiagnostics, type RunTrace } from './trace';
-import { parseCompilerOutput, run } from './verify';
+import { LiveTail, type LiveUpdate } from '../runtime/live';
+import type { Parsers } from '../analysis/extract';
+import { instrumentSources } from '../runtime/instrument';
+import { mirrorWorkspace } from '../runtime/mirror';
+import type { CodeGraph, Diagnostic } from '../analysis/model';
+import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
+import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
+import { mergeTraces } from '../runtime/merge';
+import { parseCompilerOutput, run } from '../verify/verify';
 
 export { mirrorWorkspace };
 
@@ -102,7 +103,7 @@ export interface ServicePlan {
   wrap: boolean;
   /** [entrypoint…, command…] it runs, for wrapped services. */
   command?: string[];
-  /** The service's own `stop_signal`: the runtimes take it as a stop, like SIGTERM (see core/ending.ts). */
+  /** The service's own `stop_signal`: the runtimes take it as a stop, like SIGTERM (see core/runtime/ending.ts). */
   stopSignal?: string;
 }
 
@@ -635,7 +636,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
       const label = mine.length > 1 && c?.container ? c.container.replace(new RegExp(`^${escapeRe(pname)}[-_]`), '') : p.name;
       for (const l of list) {
         // the container's exit code is its main process's: PID 1, or its only traced program; one that stands for the
-        // stop docker stop made (its stop signal, the SIGKILL after it) is that stop, not a failure (core/ending.ts)
+        // stop docker stop made (its stop signal, the SIGKILL after it) is that stop, not a failure (core/runtime/ending.ts)
         if (c && (l.trace.pid === 1 || list.length === 1)) {
           const exit = { ...l.trace.exit, code: c.exit, ...(c.stopSignal ? { stopSignal: signalName(c.stopSignal) ?? c.stopSignal } : {}) };
           l.trace.exit = { ...exit, code: (timedOut || stoppedByYou) && endedByStop(exit) ? null : c.exit };

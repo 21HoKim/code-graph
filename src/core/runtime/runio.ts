@@ -6,7 +6,7 @@
  *                      role and address (a server: per process and port), with their calls and bytes per function
  *   runLinks(tr, eps)  across the processes of one run (a Compose project): a client's connection paired with the
  *                      server that took it, so a wire can go from the function that sent to the one that received
- *   overlayIo(g, tr)   the code's Outside endpoints (core/outside.ts) marked with what the run saw there, endpoints the
+ *   overlayIo(g, tr)   the code's Outside endpoints (core/analysis/outside.ts) marked with what the run saw there, endpoints the
  *                      code does not tell added as the run's own, and `net` relations (via 'runtime') for what ran
  *                      without one: function ↔ endpoint, and client function → server function across processes
  *   ioWires(g, tr)     on such a graph: every function ↔ endpoint (and function → function) pair the run used, with
@@ -15,7 +15,7 @@
  *
  * Pure functions, no Node modules: the extension host, the CLI and the viewer use them alike.
  */
-import type { CodeGraph, Endpoint, EndpointRun, NetProto, Relation } from './model';
+import type { CodeGraph, Endpoint, EndpointRun, NetProto, Relation } from '../analysis/model';
 import type { IoEndpoint, IoOp, RunTrace } from './trace';
 
 /** Files of the system and the C library (certificates, locales, name service) and CodeGraph's own: not shown. */

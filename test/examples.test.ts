@@ -5,13 +5,13 @@
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { loadParsers } from '../src/core/extract';
-import type { CodeGraph, Relation } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
-import { findEntries, runAndTrace } from '../src/core/runner';
-import type { RunTrace } from '../src/core/trace';
-import { detectToolchain } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { loadParsers } from '../src/core/analysis/extract';
+import type { CodeGraph, Relation } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
+import { findEntries, runAndTrace } from '../src/core/runtime/runner';
+import type { RunTrace } from '../src/core/runtime/trace';
+import { detectToolchain } from '../src/core/verify/verify';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 

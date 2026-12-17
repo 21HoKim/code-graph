@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { AnalysisSession } from './analyze';
 import type { ChangeSet, ChangedEntity, ChangedFile } from './impact';
-import { lookup } from '../shared/table';
+import { lookup } from '../../shared/table';
 import { SOURCE_EXTENSIONS, type CodeGraph, type Entity, type FileFacts, type Lang } from './model';
 import { isUnder } from './partial';
 import type { ParsePool } from './pool';
@@ -48,7 +48,7 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
 
   const pre = o.prefix ?? '';
   const files = (await changedFiles(git, sha)).map((f) => ({ ...f, path: pre + f.path, ...(f.from ? { from: pre + f.from } : {}) }));
-  // part of the workspace analyzed (core/partial.ts): the files known by their path alone are not compared
+  // part of the workspace analyzed (core/analysis/partial.ts): the files known by their path alone are not compared
   const inWorkspace = new Set(o.graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path));
   const part = o.graph.partial;
   const wasRead = (p: string) => !part || part.paths.some((q) => isUnder(p, q));

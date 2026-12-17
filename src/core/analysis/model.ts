@@ -16,13 +16,13 @@
  */
 
 import type { Question } from './langserver';
-import { table } from '../shared/table';
+import { table } from '../../shared/table';
 
 export type Lang = 'c' | 'cpp' | 'python';
 export type EntityKind = 'namespace' | 'class' | 'function';
 /** `net`: data crossing the program's edge — from a function to an outside endpoint (connecting, sending,
  *  requesting, writing a file) or from one to a function (listening, accepting, receiving, reading a file); see
- *  core/outside.ts. */
+ *  core/analysis/outside.ts. */
 export type RelationKind = 'call' | 'spawn' | 'instantiate' | 'inherit' | 'include' | 'import' | 'net';
 export type Confidence = 'exact' | 'likely' | 'guess';
 
@@ -59,7 +59,7 @@ export interface FileInfo {
 export type FileReading = 'dependency' | 'skipped';
 
 /**
- * A workspace with more source files than are analyzed at once: what was analyzed (see core/partial.ts). The folders
+ * A workspace with more source files than are analyzed at once: what was analyzed (see core/analysis/partial.ts). The folders
  * in `paths` are analyzed in full, with the files they include or import; every other file is known by its path.
  */
 export interface PartialInfo {
@@ -162,7 +162,7 @@ export interface CodeGraph {
   warnings?: string[];
   /** Set when only part of the workspace was analyzed (more source files than the limit). */
   partial?: PartialInfo;
-  /** What the linker had to guess, for a language server to answer (core/langserver.ts). */
+  /** What the linker had to guess, for a language server to answer (core/analysis/langserver.ts). */
   questions?: Question[];
 }
 
@@ -226,7 +226,7 @@ export interface Endpoint {
   /** known: written in the code (a literal, a constant) · likely: a default that the environment or arguments may
    *  change · unknown: decided at run time (an environment variable, a program argument, input) */
   conf: 'known' | 'likely' | 'unknown';
-  /** What a run did there (Run & Trace with a trace loaded; see core/runio.ts). */
+  /** What a run did there (Run & Trace with a trace loaded; see core/runtime/runio.ts). */
   run?: EndpointRun;
 }
 
@@ -360,7 +360,7 @@ export interface RawCall {
    * C++ `T x(a, f(b))`, which reads as a function declaration if every name in it is a type: the names the file could
    * not tell (a member declared in a header, a global of another file). The linker keeps the call when one of them is
    * not a type of the workspace (`exact` when it is a member or function it knows, `likely` otherwise) and drops it
-   * when all are; a language server's answer goes first (core/langserver.ts).
+   * when all are; a language server's answer goes first (core/analysis/langserver.ts).
    */
   maybeTypes?: string[];
   /** C/C++ spawn through a bare library name the file never brings in (`thread(f)` with no `using namespace std;`):
@@ -428,7 +428,7 @@ export interface AddrExpr {
 /**
  * A call at the program's edge: a socket API, an HTTP client, a server's route, a file opened, read or written.
  * Recorded with the socket or file it acts on, where its result goes and its address or path as far as the function
- * tells them; core/outside.ts makes the endpoints and `net` wires of them.
+ * tells them; core/analysis/outside.ts makes the endpoints and `net` wires of them.
  */
 export interface RawBoundary {
   /** RawEntity.key of the enclosing function; '' = file / module level code. */

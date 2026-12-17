@@ -12,8 +12,8 @@ import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { Diagnostic } from './model';
-import { commandDefines, configurationGuard, type ConfigurationGuard } from './preproc';
+import type { Diagnostic } from '../analysis/model';
+import { commandDefines, configurationGuard, type ConfigurationGuard } from '../analysis/preproc';
 
 export interface Toolchain {
   cc?: string;

@@ -3,10 +3,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { ParsePool } from '../src/core/pool';
-import { commandDefines, conditionalChains, configurationGuard, oneBranchText } from '../src/core/preproc';
-import { buildFileMacros, detectToolchain, verifyWorkspace, type CompileCommand } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { ParsePool } from '../src/core/analysis/pool';
+import { commandDefines, conditionalChains, configurationGuard, oneBranchText } from '../src/core/analysis/preproc';
+import { buildFileMacros, detectToolchain, verifyWorkspace, type CompileCommand } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const tc = detectToolchain();

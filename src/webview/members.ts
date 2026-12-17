@@ -9,7 +9,7 @@
  * Every step on the way is read; the last one is written when the code assigns to it, increments it or takes its
  * address.
  */
-import type { CodeGraph, Entity, MemberUse, Param } from '../core/model';
+import type { CodeGraph, Entity, MemberUse, Param } from '../core/analysis/model';
 import { TypeIndex, writerOf } from './usage';
 
 export interface MemberSite {

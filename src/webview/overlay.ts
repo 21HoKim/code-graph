@@ -7,10 +7,10 @@
  *                   how many changed blocks each container holds (`buildImpactOverlay`)
  *   heat            how much of a run's time each block, container and wire took (`buildHeatOverlay`)
  */
-import { heatLevel, type HeatMetric, type HeatModel } from '../core/heat';
-import type { Health } from '../core/health';
-import type { ChangeKind, Impact, ImpactLevel } from '../core/impact';
-import type { CodeGraph, Diagnostic } from '../core/model';
+import { heatLevel, type HeatMetric, type HeatModel } from '../core/runtime/heat';
+import type { Health } from '../core/verify/health';
+import type { ChangeKind, Impact, ImpactLevel } from '../core/analysis/impact';
+import type { CodeGraph, Diagnostic } from '../core/analysis/model';
 import type { Projection } from './projection';
 
 export type BlockState = 'broken' | 'affected' | 'unpowered' | 'changed' | ImpactLevel;

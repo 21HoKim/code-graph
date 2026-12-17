@@ -4,7 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseJsonc } from './config';
+import { parseJsonc } from '../config';
 
 export interface ThemeFile {
   colors?: Record<string, string>;

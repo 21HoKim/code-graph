@@ -1,5 +1,5 @@
-/** The flag that says how a run or one of its processes ended (see core/ending.ts), in the run's panels. */
-import type { Ending } from '../core/ending';
+/** The flag that says how a run or one of its processes ended (see core/runtime/ending.ts), in the run's panels. */
+import type { Ending } from '../core/runtime/ending';
 import { esc } from './render';
 
 type Tr = (key: 'stoppedByYou' | 'stopped' | 'exitCode' | 'exitOk', vars?: Record<string, string | number>) => string;

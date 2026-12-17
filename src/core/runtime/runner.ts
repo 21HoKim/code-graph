@@ -14,15 +14,15 @@ import * as crypto from 'node:crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type BuildTarget, type LibraryGuess } from './buildinfo';
+import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type BuildTarget, type LibraryGuess } from '../verify/buildinfo';
 import { LiveTail, type LiveUpdate } from './live';
-import type { Parsers } from './extract';
+import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from './instrument';
 import { mirrorWorkspace } from './mirror';
 import { dynamicList, ownIoFunctions, writeCodegraphDir } from './shims';
-import type { CodeGraph, Diagnostic, Entity } from './model';
+import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 import { parseTrace, traceDiagnostics, type RunTrace, type TraceFn } from './trace';
-import { diagFlags, parseCompilerOutput, parseLinkerErrors, run, type CompileCommand, type Toolchain } from './verify';
+import { diagFlags, parseCompilerOutput, parseLinkerErrors, run, type CompileCommand, type Toolchain } from '../verify/verify';
 
 export interface EntryPoint {
   kind: 'python' | 'native';
@@ -730,7 +730,7 @@ export function runProgram(
             stop();
           }, o.timeoutMs)
         : undefined;
-    // Stop (`finish`) and a cancel (`signal`) both end it on the user's word: a stop, not a failure (core/ending.ts)
+    // Stop (`finish`) and a cancel (`signal`) both end it on the user's word: a stop, not a failure (core/runtime/ending.ts)
     const finish = () => {
       stopped = true;
       stop();

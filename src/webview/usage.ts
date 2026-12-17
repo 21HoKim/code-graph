@@ -8,7 +8,7 @@
  * with that name. Two classes called `Address` in different namespaces stay apart.
  */
 import { lookup } from '../shared/table';
-import type { CodeGraph, Entity } from '../core/model';
+import type { CodeGraph, Entity } from '../core/analysis/model';
 
 export interface TypeUse {
   /** The class holding it, or the function taking / returning it. */

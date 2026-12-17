@@ -18,41 +18,50 @@
 | `host/project.ts` | run options from the VS Code settings and `.codegraph.json`, the *Create .codegraph.json* command |
 | `host/theme.ts` | the colour theme the editor shows, found among the installed extensions' themes, for the source preview's colours |
 
-**Core** (`src/core/`)
+**Core** (`src/core/`, by folder)
 
 | file | role |
 | --- | --- |
-| `pool.ts`, `parseWorker.ts` | file parsing on worker threads |
-| `extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP and server calls with what the function tells of their sockets and addresses; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
-| `link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess) |
-| `langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses |
-| `outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
-| `analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
-| `partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
-| `verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
-| `preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check, the branches kept when the parser rereads split `#ifdef` code |
-| `health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
-| `changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
-| `impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
-| `instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
-| `buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; libraries behind undefined symbols |
-| `runner.ts` | build (C/C++) or start (Python) of the program with a tracer, result collection |
-| `compose.ts` | Run & Trace with Docker Compose: services to trace, override file, trace collection |
-| `dockerfile.ts` | where a Dockerfile copies and builds workspace files; the traced Dockerfile |
-| `shims.ts`, `mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
+| **analysis/** | *reading the code: per-file facts, the linked graph, change impact* |
+| `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads |
+| `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
+| `analysis/link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess) |
+| `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses |
+| `analysis/outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
+| `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
+| `analysis/partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
+| `analysis/preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check, the branches kept when the parser rereads split `#ifdef` code |
+| `analysis/changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
+| `analysis/impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
+| `analysis/model.ts` | shared types |
+| **verify/** | *the compile check and what it breaks* |
+| `verify/verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
+| `verify/health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
+| `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; libraries behind undefined symbols |
+| **runtime/** | *Run & Trace: build, run, the trace and what it shows* |
+| `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
+| `runtime/runner.ts` | build (C/C++) or start (Python) of the program with a tracer, result collection |
+| `runtime/shims.ts`, `runtime/mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
+| `runtime/trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out) |
+| `runtime/merge.ts` | traces of several processes on one clock (`mergeTraces`), and one process's part of such a trace (`processTrace`) |
+| `runtime/live.ts` | a run followed while it runs: the latest stacks and counts the runtimes append every 200 ms |
+| `runtime/ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
+| `runtime/heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
+| `runtime/runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
+| **docker/** | *Docker Compose and Dockerfiles* |
+| `docker/compose.ts` | Run & Trace with Docker Compose: services to trace, override file, trace collection |
+| `docker/composeenv.ts` | the environment Compose gives each service (`environment:`, `env_file:`, `.env`), read without Docker |
+| `docker/dockerfile.ts` | where a Dockerfile copies and builds workspace files; the traced Dockerfile |
+| **source/** | *source text for the panels and the hover preview* |
+| `source/snippets.ts` | the details panel's code: the whole statement a call sits in, every `return` of a function (a light scanner, not a parser) |
+| `source/peek.ts` | the hover preview's lines: the comment above a definition, its header and the start of its body, or the line of a call |
+| `source/highlight.ts` | syntax colours for those lines in the user's colour theme (TextMate grammars + the theme JSON), HTML out; no VS Code API, the host hands the theme over |
+| `source/themefile.ts` | a VS Code colour theme file with its `include` chain merged, plus the user's token colour customizations |
+| `source/fallbacktheme.ts` | Dark+ / Light+ token colours for when the theme in use cannot be read (a theme installed on the other side of a remote) |
+| **(root)** | |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
-| `trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out); process merge |
-| `ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
-| `heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
-| `runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
-| `model.ts` | shared types |
-| `snippets.ts` | the details panel's code: the whole statement a call sits in, every `return` of a function (a light scanner, not a parser) |
-| `peek.ts` | the hover preview's lines: the comment above a definition, its header and the start of its body, or the line of a call |
-| `highlight.ts` | syntax colours for those lines in the user's colour theme (TextMate grammars + the theme JSON), HTML out; no VS Code API, the host hands the theme over |
-| `themefile.ts` | a VS Code colour theme file with its `include` chain merged, plus the user's token colour customizations |
-| `fallbacktheme.ts` | Dark+ / Light+ token colours for when the theme in use cannot be read (a theme installed on the other side of a remote) |
 
-**Runtime** (`runtime/`)
+**Runtime tracers** (`runtime/` at the repository root, shipped as source; not `src/core/runtime/`)
 - `python/cg_tracer.py`: standard library only
 - `python/sitecustomize.py`: tracer start in every Python process of a traced container
 - `c/cg_trace.h` + `c/cg_trace.c`: C99 and pthreads
@@ -78,7 +87,13 @@
 | `wheel.ts` | wheel and trackpad rules shared by the circuit and the timeline (Shift + wheel, Ctrl + wheel, sideways scrolls) |
 | `usage.ts` | type names → classes (scopes, imports, includes): where a class's objects live |
 | `members.ts` | where each member of a class is read and written, from the functions' member chains |
-| `main.ts` | state, toolbar, details / problems / run panels, replay loop |
+| `main.ts` | the `App`: state, host messages, the pipeline (project → layout → draw), toolbar and legend, view changes, the replay loop; the areas below are its methods, kept in files of their own and installed on its prototype (`this` is the App) |
+| `details.ts` | (App) selection and the details panel: functions, classes, member uses, calls inside, outside endpoints, problems, change impact, the code asked from the host |
+| `replay.ts` | (App) a run on the circuit: live view, container cards, swimlanes, replay (play, seek, step), threads and containers chosen, views of other containers kept in step, data trails |
+| `heatpanel.ts` | (App) heat on the circuit and in its panel, the run summary |
+| `tooltip.ts` | (App) hover tooltip with its source preview (asked from the host, cached), keyboard shortcuts |
+| `elk.ts` | the ELK layout engine: a worker from the bundled source, a CDN on the hosted demo, the main thread as a fallback |
+| `common.ts` | helpers the view's files share: the webview API, `h()`, wire colours from the theme, edge kind icons |
 | `i18n.ts` | the view's strings in English and Korean (`ko` typed by `en`, so a missing key fails the type check), `t()` |
 | `css.d.ts` | type declaration that lets `main.ts` import `style.css` (bundled by esbuild) |
 
@@ -512,7 +527,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - Webview: stacks lit, those calls pulsed, busy functions labelled
 - No time limit by default; Stop ends the run (`finish`, unlike `signal`, keeps the trace), replay follows
 
-**Several processes** (`mergeTraces`)
+**Several processes** (`mergeTraces` in `merge.ts`)
 - Each trace header: monotonic and wall clock at its time 0 (host clock shared by containers) → spans shifted onto one clock, re-sorted
 - Threads renumbered across processes, named `<service> · <thread>`
 - Object identities prefixed with the process name (same address in two processes ≠ one object)
@@ -589,7 +604,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 
 **Found per file** (`extract/net-cpp.ts`, `extract/net-python.ts`)
 - A second walk of the syntax tree the extractor parsed, looking only at calls by the APIs' names: the rest of the extraction untouched
-- APIs in tables at the top of each scanner (`SOCKET_API`, `ADDR_API`, `FILE_OPEN`, `HANDLE_IO`, `ASIO_FN`, `HANDLE_METHOD`, `FN_API`, `METHOD_API`), keyed by names from the code: made with `table()` and read with `lookup()` (*Tables keyed by names from the code*, § 10)
+- APIs in tables beside each scanner (`net-cpp-apis.ts`, `net-python-apis.ts`: `SOCKET_API`, `ADDR_API`, `FILE_OPEN`, `HANDLE_IO`, `ASIO_FN`, `HANDLE_METHOD`, `FN_API`, `METHOD_API`), keyed by names from the code: made with `table()` and read with `lookup()` (*Tables keyed by names from the code*, § 10)
   - Libraries by the same categories in every language (RPC, message queues, databases, HTTP, other protocols, file copies): a row each, no code of their own — C/C++ `LIB_FN` (functions) and `LIB_CLASSES` (a class: what constructing one does, what its methods do, whether it is a socket); Python `FN_API` (functions and classes) and `OBJECT_API` (methods of what a library function returns: `zmq.Context().socket`, an asyncio loop)
   - A library's protocol as `NetProto` (`grpc`, `zmq`, `mysql` …); its address as a host and port, a URL, a `host:port` target or a connection string (`parseUrl` in `outside.ts`, URL schemes and default ports in `SCHEMES`)
   - C/C++ socket calls checked by argument count: a program's own `connect(x)` is not one, nor `std::bind(f, a, b)`

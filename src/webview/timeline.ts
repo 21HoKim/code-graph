@@ -6,7 +6,7 @@
 import { AXIS_H, axisColors, drawAxis } from './axis';
 import { timelineWheel } from './wheel';
 import type { TraceModel } from './traceview';
-import { endingOf } from '../core/ending';
+import { endingOf } from '../core/runtime/ending';
 import { endingFlag } from './endflag';
 import { fmtNs, threadColor } from './traceview';
 

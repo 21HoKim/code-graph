@@ -1,6 +1,6 @@
 /**
  * What a run talks to outside itself: the runtime's "io" record (runtime/c/cg_io.c, runtime/python/cg_tracer.py), its
- * parsing and merging (core/trace.ts), and how the views show it (core/runio.ts) — with real loopback programs in C,
+ * parsing and merging (core/runtime/trace.ts), and how the views show it (core/runtime/runio.ts) — with real loopback programs in C,
  * C++ and Python where a toolchain is there.
  */
 import assert from 'node:assert/strict';
@@ -9,15 +9,16 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { loadParsers } from '../src/core/extract';
-import type { CodeGraph, Endpoint } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
-import { findEntries, ioCaptureNote, runAndTrace, type RunInput, type RunResult } from '../src/core/runner';
-import { ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runio';
-import { IO_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/shims';
-import { mergeTraces, parseTrace, processTrace, type RunTrace } from '../src/core/trace';
-import { detectToolchain } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { loadParsers } from '../src/core/analysis/extract';
+import type { CodeGraph, Endpoint } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
+import { findEntries, ioCaptureNote, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
+import { ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
+import { IO_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/runtime/shims';
+import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
+import { mergeTraces, processTrace } from '../src/core/runtime/merge';
+import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');

@@ -1,5 +1,5 @@
 /**
- * Asks the user's language servers what the analysis had to guess (core/langserver.ts), through VS Code's own
+ * Asks the user's language servers what the analysis had to guess (core/analysis/langserver.ts), through VS Code's own
  * commands: whichever server is installed for the language answers (clangd, Microsoft C/C++, Pylance, Pyright …), so
  * none is required and none is named in the code that asks.
  *
@@ -10,9 +10,9 @@
  */
 import * as fs from 'fs';
 import * as vscode from 'vscode';
-import { askAll, decodeTokens, typeAt, type LanguageOracle, type Position, type Question } from '../core/langserver';
-import type { CodeGraph, Lang } from '../core/model';
-import { loadCompileCommands } from '../core/verify';
+import { askAll, decodeTokens, typeAt, type LanguageOracle, type Position, type Question } from '../core/analysis/langserver';
+import type { CodeGraph, Lang } from '../core/analysis/model';
+import { loadCompileCommands } from '../core/verify/verify';
 
 /** Extensions that bring a language server for each language: only to tell the user, never to choose one. */
 const SERVERS: Record<'cpp' | 'python', { ids: string[]; suggest: string }> = {
@@ -32,7 +32,7 @@ export interface RefineHost {
   rel(uri: vscode.Uri): string | undefined;
   /** Link again with the answers so far; undefined when an analysis is running (it will use them). */
   relink(): CodeGraph | undefined;
-  readonly answers: import('../core/langserver').AnswerBook;
+  readonly answers: import('../core/analysis/langserver').AnswerBook;
   readonly log: vscode.OutputChannel;
 }
 

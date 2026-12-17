@@ -6,7 +6,7 @@
  *
  * Pure functions, no DOM: unit-tested in Node. layout.ts gives the wires their ports, render.ts draws the rows.
  */
-import type { CallSite, Entity, Lang, Param, RelationKind } from '../core/model';
+import type { CallSite, Entity, Lang, Param, RelationKind } from '../core/analysis/model';
 import { FONT_TITLE, tagWidth, truncate, type Measure } from './layout';
 import type { PNode, Projection } from './projection';
 

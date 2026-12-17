@@ -9,7 +9,7 @@
  *   --only     analyze only this folder or file (repeatable; the last ones win when they exceed --max-files),
  *              with the files it includes or imports; the other files are written by their path. A workspace with
  *              more source files than --max-files (default 5000) is analyzed this way, nothing but paths without
- *              --only (see src/core/partial.ts)
+ *              --only (see src/core/analysis/partial.ts)
  *
  *   node dist/cli.js trace <dir> [--entry FILE] [--target NAME] [-o run.json] [--timeout S] [--max-events N] [--no-values] [--no-io] [-- ARGS…]
  *   node dist/cli.js trace <dir> --compose [FILE…] [--profile P]… [--service NAME]… [-o run.json] [--timeout S]
@@ -32,18 +32,18 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AnalysisSession, LIST_LIMIT, walk, type FileEntry } from './core/analyze';
-import { ParsePool, defaultWorkerCount } from './core/pool';
-import { loadParsers } from './core/extract';
-import { compileCommandsOf, readBuildTargets, targetsFor } from './core/buildinfo';
-import { readChanges } from './core/changes';
-import { findComposeFiles, runComposeTrace } from './core/compose';
+import { AnalysisSession, LIST_LIMIT, walk, type FileEntry } from './core/analysis/analyze';
+import { ParsePool, defaultWorkerCount } from './core/analysis/pool';
+import { loadParsers } from './core/analysis/extract';
+import { compileCommandsOf, readBuildTargets, targetsFor } from './core/verify/buildinfo';
+import { readChanges } from './core/analysis/changes';
+import { findComposeFiles, runComposeTrace } from './core/docker/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
-import { ioSummary } from './core/runio';
-import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/heat';
-import { computeImpact, impactChain, impactCounts } from './core/impact';
-import { findEntries, runAndTrace, type RunResult } from './core/runner';
-import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify';
+import { ioSummary } from './core/runtime/runio';
+import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/runtime/heat';
+import { computeImpact, impactChain, impactCounts } from './core/analysis/impact';
+import { findEntries, runAndTrace, type RunResult } from './core/runtime/runner';
+import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify/verify';
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);

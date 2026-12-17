@@ -17,7 +17,7 @@
  * Pure functions, no DOM: unit-tested in Node.
  */
 import { lookup, table } from '../shared/table';
-import type { CodeGraph, Confidence, Endpoint, Entity, FileInfo, FileReading, Loc, Relation, RelationKind } from '../core/model';
+import type { CodeGraph, Confidence, Endpoint, Entity, FileInfo, FileReading, Loc, Relation, RelationKind } from '../core/analysis/model';
 
 export type ViewKind = 'dir' | 'file' | 'namespace' | 'class' | 'function';
 export type GroupMode = 'files' | 'symbols';

@@ -7,7 +7,7 @@
  */
 import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
-import type { CodeGraph } from './model';
+import type { CodeGraph } from '../analysis/model';
 import { EntityLocator, type TraceFn } from './trace';
 
 export interface LiveThread {

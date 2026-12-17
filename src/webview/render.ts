@@ -2,7 +2,7 @@
  * SVG renderer: zones (expanded containers), wires, blocks, data labels.
  * Built as strings and swapped in one go — fast for thousands of elements.
  */
-import { fmtBytes } from '../core/runio';
+import { fmtBytes } from '../core/runtime/runio';
 import type { HeatMark, HeatOverlay, Overlay } from './overlay';
 import { PIN_ROW, PIN_HEAD, inputText, outputText, rowParts, rowText, typeClass, type BlockPins, type PinGeometry } from './pins';
 import type { PEdge, PNode, Projection } from './projection';

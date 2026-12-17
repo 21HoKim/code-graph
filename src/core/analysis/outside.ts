@@ -22,9 +22,9 @@
  * stream, a string stream).
  */
 import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawPass, Relation, SockRef } from './model';
-import { cppHandleType } from './extract/net-cpp';
-import { pyHandleType } from './extract/net-python';
-import type { ComposeEnv } from './composeenv';
+import { cppHandleType } from './extract/net-cpp-apis';
+import { pyHandleType } from './extract/net-python-apis';
+import type { ComposeEnv } from '../docker/composeenv';
 import { lookup, table } from './extract/common';
 
 /** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `handleType`. */
@@ -47,7 +47,7 @@ export interface OutsideInput {
   entityOf(f: FileFacts, key: string): Entity | undefined;
   /** Resolved calls, to follow parameters back to their callers and sockets on to their callees. */
   calls: Relation[];
-  /** What the workspace's compose services set in the environment (core/composeenv.ts). */
+  /** What the workspace's compose services set in the environment (core/docker/composeenv.ts). */
   env?: ComposeEnv;
 }
 

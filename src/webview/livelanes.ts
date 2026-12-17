@@ -4,7 +4,7 @@
  * moves it with Shift + wheel; *Now* (or a double-click) follows again. The wheel rules are the replay timeline's.
  * A click on a thread's name follows that thread in the circuit.
  */
-import type { LiveUpdate } from '../core/live';
+import type { LiveUpdate } from '../core/runtime/live';
 import { threadColor } from './traceview';
 import { AXIS_H, axisColors, drawAxis } from './axis';
 import { timelineWheel } from './wheel';

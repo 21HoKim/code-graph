@@ -2,7 +2,7 @@ import type { Node } from 'web-tree-sitter';
 import type { RawAccess } from '../model';
 import { libraryPattern } from './cppnames';
 
-export { lookup, table } from '../../shared/table';
+export { lookup, table } from '../../../shared/table';
 
 /** Collapse whitespace and truncate for display ("data on the wire"). */
 export function clip(s: string, max = 40): string {

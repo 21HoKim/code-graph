@@ -7,7 +7,7 @@
  * a global particle budget, and the loop sleeps when nothing is visible or
  * the panel is hidden.
  */
-import type { RelationKind } from '../core/model';
+import type { RelationKind } from '../core/analysis/model';
 import type { Pt } from './layout';
 
 /** Must match render.ts BREAK_AT (kept local to avoid a render↔flow import cycle). */

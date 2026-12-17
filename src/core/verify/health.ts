@@ -12,7 +12,7 @@
  *
  * Pure functions over the CodeGraph: no Node or DOM dependencies (used by the webview and tests).
  */
-import type { CodeGraph, Diagnostic, Relation } from './model';
+import type { CodeGraph, Diagnostic, Relation } from '../analysis/model';
 
 export interface Affected {
   dist: number;

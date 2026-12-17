@@ -3,9 +3,9 @@
  * what was active at time t, which calls start/end in a time window (replay), and
  * where one object travelled (data tracking).
  */
-import type { CodeGraph, Relation } from '../core/model';
-import { ioWires, overlayIo } from '../core/runio';
-import type { ArgVal, RunTrace, Val } from '../core/trace';
+import type { CodeGraph, Relation } from '../core/analysis/model';
+import { ioWires, overlayIo } from '../core/runtime/runio';
+import type { ArgVal, RunTrace, Val } from '../core/runtime/trace';
 import type { Projection } from './projection';
 
 /** Distinct, readable on dark and light themes; thread 1 (main) gets the first. */
@@ -163,7 +163,7 @@ function upper(n: number, pred: (k: number) => boolean): number {
 /**
  * Calls the program made that the static analysis did not see (virtual dispatch, callbacks,
  * function pointers, dynamic Python), and threads it started that way: added as relations so they get wires of
- * their own. What it talked to outside itself goes on the Outside block (core/runio.ts overlayIo).
+ * their own. What it talked to outside itself goes on the Outside block (core/runtime/runio.ts overlayIo).
  */
 export function augmentGraph(g: CodeGraph, tr: RunTrace): CodeGraph {
   const kindOf = new Map(g.entities.map((e) => [e.id, e.kind]));
