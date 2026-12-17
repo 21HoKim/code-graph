@@ -108,12 +108,16 @@
 | file | role |
 | --- | --- |
 | `protocol.ts` | the messages between the extension host and the webview |
+| `graphpatch.ts` | a graph sent as what changed since the one the view holds (see "Opening the view") |
 | `table.ts` | tables keyed by names from the code (see the end of this document) |
 
 **Opening the view**
 
 1. `host/service.ts`: source file list, parsing on worker threads (`extract/`)
 2. `link.ts`: names resolved across files, endpoints outside the program (`outside.ts`) → `CodeGraph`, posted to the webview by the panel
+   - Each graph numbered; after the first, the panel sends what changed since the one the view holds (`diffGraph`: entities, relations and files as runs of the view's items kept and new items, everything else whole; relations numbered by place get their ids again), or the whole graph when most of it changed. A save in a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB
+   - The view rebuilds the graph from its own (`applyGraphPatch`), equal to the one sent; a patch of a graph it does not hold (reloaded in between) → `needGraph`, the whole graph again
+   - What only the host uses (the language servers' questions) is not sent
 3. Compile check (`verify.ts`) in the background → diagnostics posted; impact computed in the webview (`health.ts`), repaint
 4. Run & Trace (`host/run.ts` → `runner.ts`) → `RunTrace` posted, replayed by the webview on the same graph
 
@@ -294,6 +298,7 @@
   - Network: polylines drawn as Catmull-Rom curves
   - Hierarchical layout failure: per-container layout with straight wires
 - ELK in a web worker created from a blob (no workers from resource URLs in VS Code webviews)
+- The same picture asked again (a save that changes nothing on screen, the same level redrawn): ELK's last result for the same input reused, read again from text so that nothing done with one result reaches the next (`layoutOnce`)
 - SVG
   - Generated as strings, swapped in at once
   - Rearrangement of the same picture (block opened or closed, another level, focus): clicked block kept in place on screen, swap animated by `transition.ts`

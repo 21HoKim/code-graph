@@ -133,9 +133,24 @@ class OutsideFinder {
       }
     }
     // what types say: parameters and members that are sockets or files (`tcp::socket&`, `std::ofstream log_`)
+    const types = new Map<string, HandleType | undefined>();
+    const typeOf = (lang: Lang, type: string | undefined) => {
+      if (!type) return undefined;
+      const k = lang + ' ' + type;
+      if (!types.has(k)) types.set(k, handleType(lang, type));
+      return types.get(k);
+    };
     for (const e of i.entities.values()) {
-      if (e.kind === 'function') (e.params ?? []).forEach((p, n) => this.typed(`P|${e.id}|${n}`, handleType(e.lang, p.type)));
-      else if (e.kind === 'class') for (const f of e.fields ?? []) if (f.name) this.typed(`M|${e.id}|${f.name}`, handleType(e.lang, f.type));
+      if (e.kind === 'function')
+        (e.params ?? []).forEach((p, n) => {
+          const h = typeOf(e.lang, p.type);
+          if (h) this.typed(`P|${e.id}|${n}`, h);
+        });
+      else if (e.kind === 'class')
+        for (const f of e.fields ?? []) {
+          const h = f.name ? typeOf(e.lang, f.type) : undefined;
+          if (h) this.typed(`M|${e.id}|${f.name}`, h);
+        }
     }
     for (const r of i.calls) {
       if (r.kind === 'call' || r.kind === 'spawn') (this.callers.get(r.to) ?? this.callers.set(r.to, []).get(r.to)!).push(r);
@@ -370,6 +385,8 @@ class OutsideFinder {
    * module variable.
    */
   private argKeys(a: string, fn: Entity, f: FileFacts): string[] {
+    // a literal names nothing
+    if (/^["'\d]/.test(a)) return [];
     // casts and address-of around it: `(void *)(intptr_t)c`, `&conn`, `std::move(s)`; a connection accepted right
     // there (`std::thread(session, acceptor.accept())`) goes where the listening socket does
     a = a.replace(/^(\([^()]*\)\s*)+/, '').replace(/^[&*]\s*/, '').replace(/^std::move\((.*)\)$/, '$1').replace(/^([A-Za-z_]\w*)\.accept\(\)$/, '$1').trim();

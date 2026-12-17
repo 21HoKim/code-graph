@@ -7,6 +7,7 @@ import { attachDiagnostics, computeHealth, type Health } from '../core/verify/he
 import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact } from '../core/analysis/impact';
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
+import { applyGraphPatch } from '../shared/graphpatch';
 import type { DiagSet, HostMessage, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { setLang, t } from './i18n';
@@ -169,6 +170,8 @@ export class App {
   task?: { task: string; state: string; message?: string; done?: number; total?: number };
   /** Graph as analysed; `graph` adds the calls only a run revealed. */
   staticGraph?: CodeGraph;
+  /** The number the host gave `staticGraph`, which its next 'graphPatch' names (shared/graphpatch.ts). */
+  graphSeq?: number;
   trace?: TraceModel;
   rtmap?: RuntimeMap;
   /** Where the run's time went (per function), and on the circuit now. */
@@ -311,7 +314,26 @@ export class App {
       }
       case 'graph':
         this.setGraph(m.graph, m.settings, m.reason);
+        this.graphSeq = m.seq;
         break;
+      case 'graphPatch': {
+        // a change of a graph this view does not hold (it was reloaded in between): the whole one again
+        const base = this.staticGraph;
+        let g: CodeGraph | undefined;
+        try {
+          g = base && this.graphSeq === m.patch.base ? applyGraphPatch(base, m.patch) : undefined;
+        } catch {
+          g = undefined;
+        }
+        if (!g) {
+          this.graphSeq = undefined;
+          api.postMessage({ type: 'needGraph' });
+          break;
+        }
+        this.setGraph(g, m.settings, m.reason);
+        this.graphSeq = m.seq;
+        break;
+      }
       case 'cursor':
         this.onCursor(m.file, m.line);
         break;
@@ -379,6 +401,7 @@ export class App {
     this.state = { ...DEFAULT_STATE, style: this.state.style, flow: this.state.flow };
     this.graph = undefined;
     this.staticGraph = undefined;
+    this.graphSeq = undefined;
     this.partShown = undefined;
     this.diagSets.clear();
     this.fitPending = true;

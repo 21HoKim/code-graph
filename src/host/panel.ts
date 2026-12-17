@@ -6,6 +6,8 @@ import { returnStatements, statementAt } from '../core/source/snippets';
 import { processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { normalizePath } from '../core/analysis/partial';
+import { diffGraph } from '../shared/graphpatch';
+import type { CodeGraph } from '../core/analysis/model';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
 import { currentTheme } from './theme';
@@ -102,6 +104,10 @@ export class CircuitPanel implements vscode.Disposable {
   private disposables: vscode.Disposable[] = [];
   private ready = false;
   private queue: HostMessage[] = [];
+  /** The graph the view holds (as sent, numbered), which the next one is sent as a change of; the last graph sent. */
+  private held?: { seq: number; graph: CodeGraph };
+  private lastGraph?: Extract<HostMessage, { type: 'graph' }>;
+  private graphSeq = 0;
   private pendingFocus?: string;
   /** A folder to show once the first graph is there (picked in the explorer while the view opened). */
   private pendingReveal?: string;
@@ -264,7 +270,32 @@ export class CircuitPanel implements vscode.Disposable {
       this.queue.push(m);
       return;
     }
-    void this.panel.webview.postMessage(m);
+    this.send(m);
+  }
+
+  /** Post to the view; a graph goes as what changed since the one the view holds when that is smaller. */
+  private send(m: HostMessage): void {
+    if (m.type !== 'graph') {
+      void this.panel.webview.postMessage(m);
+      return;
+    }
+    this.lastGraph = m;
+    // what only the host uses (the language servers' questions) stays here
+    const { questions: _q, ...graph } = m.graph;
+    const seq = ++this.graphSeq;
+    const patch = this.held && diffGraph(this.held.graph, graph, this.held.seq);
+    const held = { seq, graph };
+    this.held = held;
+    const out: HostMessage = patch ? { type: 'graphPatch', patch, seq, settings: m.settings, reason: m.reason } : { ...m, graph, seq };
+    // not delivered (the view is being disposed): the next one goes whole
+    void this.panel.webview.postMessage(out).then(
+      (ok) => {
+        if (!ok && this.held === held) this.held = undefined;
+      },
+      () => {
+        if (this.held === held) this.held = undefined;
+      },
+    );
   }
 
   /** Remember a saved file so the next refresh re-checks only the units it affects. */
@@ -451,11 +482,13 @@ export class CircuitPanel implements vscode.Disposable {
     switch (m.type) {
       case 'ready': {
         this.ready = true;
+        // a view (re)loaded holds no graph
+        this.held = undefined;
         // grammars and theme ready before the first hover
         void warmPreview(this.note);
         const q = this.queue;
         this.queue = [];
-        for (const msg of q) void this.panel.webview.postMessage(msg);
+        for (const msg of q) this.send(msg);
         if (this.service.graph) {
           this.post({ type: 'graph', graph: this.service.graph, settings: viewSettings(), reason: 'initial' });
           if (this.pendingFocus) {
@@ -473,6 +506,10 @@ export class CircuitPanel implements vscode.Disposable {
         this.postEditorDiagnostics();
         break;
       }
+      case 'needGraph':
+        this.held = undefined;
+        if (this.lastGraph) this.send({ ...this.lastGraph, reason: 'update' });
+        break;
       case 'changes':
         // off: the view turned it off itself (perhaps for a what-if of its own), nothing to send back
         if (m.off) this.changeBase = undefined;

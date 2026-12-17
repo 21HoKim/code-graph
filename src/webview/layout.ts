@@ -372,6 +372,22 @@ function borderPoint(b: Box, to: Pt): Pt {
   return { x: c.x + dx * s, y: c.y + dy * s };
 }
 
+/**
+ * The last layout each ELK instance made, by its input: the same picture asked again (a file saved without changing
+ * what the view shows, the same level redrawn) is not laid out again. ELK is a function of its input, so the copy is
+ * what it would return; kept as text, so that nothing done with one result reaches the next.
+ */
+const lastLayout = new WeakMap<ElkLike, { input: string; output: string }>();
+
+async function layoutOnce(elk: ElkLike, g: ElkNode): Promise<ElkNode> {
+  const input = JSON.stringify(g);
+  const last = lastLayout.get(elk);
+  if (last?.input === input) return JSON.parse(last.output) as ElkNode;
+  const out = await elk.layout(g);
+  lastLayout.set(elk, { input, output: JSON.stringify(out) });
+  return out;
+}
+
 export async function runLayout(
   elk: ElkLike,
   p: Projection,
@@ -389,12 +405,12 @@ export async function runLayout(
   const separate = () => {
     const g = buildElkGraph(p, style, dir, measure, counts, 'SEPARATE_CHILDREN', pins);
     tuneFast(g);
-    return elk.layout(g);
+    return layoutOnce(elk, g);
   };
   if (fast) out = await separate();
   else {
     try {
-      out = await elk.layout(buildElkGraph(p, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
+      out = await layoutOnce(elk, buildElkGraph(p, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
     } catch (err) {
       console.warn('[CodeGraph] hierarchical layout failed, falling back', err);
       fallback = true;

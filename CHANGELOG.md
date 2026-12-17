@@ -81,6 +81,7 @@
   - Hovering a container lights its header instead of its outline, which redrew everything inside it on every move
   - Cut wires' sparks under the same particle budget as the other charges: a view with thousands of them (a workspace with many problems) took seconds a frame
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
+  - Saving a file: the view gets what changed instead of the whole graph (a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB, which was serialized, copied and read again on every save), and a picture that did not change is not laid out again (0.6–0.8 s at the file level of such a workspace); linking about 8% faster
 
 - Run & Trace with Docker Compose while the project was already running: after the trace the whole project was taken down, the stack that ran before gone; now the services that ran are started again as they were
   - Containers of another project, or started by hand, holding a container name or host port the project needs: `docker compose up` failed halfway after the build; now said before anything is built, with the container in the way

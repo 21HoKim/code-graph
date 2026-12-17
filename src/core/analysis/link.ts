@@ -859,16 +859,22 @@ class Linker {
   }
 
   private qnameCount?: Map<string, number>;
+  /** `hasTwin` per entity asked about (every call to it asks). */
+  private twin = new Map<Entity, boolean>();
 
   /** Another function or class of the workspace has the same language, qualified name and parameters (not an
    *  overload: a second definition of the same thing). */
   private hasTwin(e: Entity): boolean {
+    const known = this.twin.get(e);
+    if (known !== undefined) return known;
     const sig = (x: Entity) => `${x.lang}:${x.kind}:${x.qname}(${(x.params ?? []).map((p) => p.type ?? '').join(',')})`;
     if (!this.qnameCount) {
       this.qnameCount = new Map();
       for (const x of this.entities.values()) if (x.kind !== 'namespace') this.qnameCount.set(sig(x), (this.qnameCount.get(sig(x)) ?? 0) + 1);
     }
-    return (this.qnameCount.get(sig(e)) ?? 0) > 1;
+    const twin = (this.qnameCount.get(sig(e)) ?? 0) > 1;
+    this.twin.set(e, twin);
+    return twin;
   }
 
   private byFileLoc?: Map<string, Entity[]>;
