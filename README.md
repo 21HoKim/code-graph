@@ -192,3 +192,23 @@ completes and explains every key.
 ![Create .codegraph.json from the command palette: every key is commented out, the editor explains each one](docs/images/config.gif)
 
 [Guide](docs/GUIDE.md): every feature, setting and `.codegraph.json` key, the command line, and limitations.
+
+## Contributing
+
+CodeGraph is open source (MIT), and contributions are welcome: bug reports, examples, fixes and new features.
+
+1. **Fork and branch**: work on a branch of your fork and open a pull request into `main`.
+2. **Build and test**: `npm ci`, `npm run build`, then `npm run typecheck && npm test` before you push
+   ([Build from source](#build-from-source)).
+3. **Every language**: a feature or fix for one of C, C++ and Python is made for the others it applies to, or the
+   pull request says why not (C++ namespaces, for example, exist only in C++).
+4. **Changelog in both languages**: a user-visible change gets a line under `## Unreleased` in
+   [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG.ko.md](CHANGELOG.ko.md); screens and controls also in
+   [docs/GUIDE.md](docs/GUIDE.md) and [docs/GUIDE.ko.md](docs/GUIDE.ko.md).
+5. **Generic names only**: examples, tests and messages use made-up names (`Server`, `Customer`, `f`), never code
+   from private projects.
+6. **Checks**: every pull request needs `test` (type check, tests, golden snapshots, packaging), `ui` (the view in a
+   browser) and `visual` (screenshots compared with `main`). An intended change in the analysis is committed with
+   `UPDATE_GOLDEN=1 npm test`, an intended change in the look gets the `ui-change` label.
+
+Folder layout, releases, running every check locally: [CONTRIBUTING.md](CONTRIBUTING.md).

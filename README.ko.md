@@ -189,3 +189,23 @@ CodeGraph는 makefile, CMake, Dockerfile, Compose 파일을 스스로 읽어요.
 ![명령 팔레트에서 .codegraph.json 만들기: 모든 키가 주석으로 들어 있고 에디터가 키마다 설명을 보여 줌](docs/images/config.gif)
 
 [사용 설명서](docs/GUIDE.ko.md): 모든 기능·설정·`.codegraph.json` 키, 명령줄, 제한 사항.
+
+## 기여하기
+
+CodeGraph는 오픈소스(MIT)이고 기여를 환영해요. 버그 제보, 예제, 수정, 새 기능 모두 좋아요.
+
+1. **포크하고 브랜치 만들기**: 포크한 저장소의 브랜치에서 작업하고 `main`으로 풀 리퀘스트를 열어 주세요.
+2. **빌드하고 테스트하기**: `npm ci`, `npm run build` 다음에, 푸시하기 전에 `npm run typecheck && npm test`를
+   돌려 주세요([소스에서 빌드하기](#소스에서-빌드하기)).
+3. **모든 언어에 똑같이**: C, C++, Python 중 한 언어에 넣은 기능이나 수정은 해당되는 다른 언어에도 넣어 주세요.
+   넣지 않았다면 이유를 풀 리퀘스트에 적어 주세요(C++ 네임스페이스처럼 한 언어에만 있는 것도 있어요).
+4. **변경 기록은 두 언어로**: 사용자가 알아챌 변경은 [CHANGELOG.md](CHANGELOG.md)와 [CHANGELOG.ko.md](CHANGELOG.ko.md)의
+   `## Unreleased` 아래에 한 줄씩 적어 주세요. 화면이나 조작이 바뀌면 [docs/GUIDE.md](docs/GUIDE.md)와
+   [docs/GUIDE.ko.md](docs/GUIDE.ko.md)도 함께 고쳐 주세요.
+5. **일반적인 이름만**: 예제, 테스트, 메시지에는 지어낸 이름(`Server`, `Customer`, `f`)만 쓰고 비공개 프로젝트의 코드는
+   넣지 말아 주세요.
+6. **검사**: 모든 풀 리퀘스트는 `test`(타입 검사, 테스트, 골든 스냅샷, 패키징), `ui`(브라우저에서 회로도 동작),
+   `visual`(`main`과 스크린샷 비교)를 통과해야 해요. 분석 결과를 일부러 바꿨다면 `UPDATE_GOLDEN=1 npm test`로 만든
+   스냅샷을 함께 커밋하고, 모양을 일부러 바꿨다면 `ui-change` 라벨을 붙여 주세요.
+
+폴더 구성, 릴리스, 모든 검사를 로컬에서 돌리는 법: [CONTRIBUTING.md](CONTRIBUTING.md)(영문).
