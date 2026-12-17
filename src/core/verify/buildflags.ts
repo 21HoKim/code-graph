@@ -356,7 +356,7 @@ function compilerSearchDirs(compiler: string, lang: 'c' | 'c++'): string[] {
 }
 
 /** Include folders in compile arguments (-I, -isystem, -iquote, -idirafter), resolved from `cwd`. */
-function includeDirsOf(args: string[], cwd: string): string[] {
+export function includeDirsOf(args: string[], cwd: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];

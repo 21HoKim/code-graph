@@ -119,28 +119,40 @@ export function splitCommand(cmd: string): string[] {
   return out;
 }
 
-export function loadCompileCommands(root: string): CompileCommand[] | undefined {
+/**
+ * Every compile_commands.json of the workspace, in the order they count: the root, build/, out/, cmake-build-*.
+ * The one place that knows where they are and how their commands split into arguments.
+ */
+export function compileDatabases(root: string): CompileCommand[][] {
   const candidates = ['compile_commands.json', 'build/compile_commands.json', 'out/compile_commands.json'];
   try {
     for (const d of fs.readdirSync(root)) if (d.startsWith('cmake-build-')) candidates.push(`${d}/compile_commands.json`);
   } catch {
     /* ignore */
   }
+  const out: CompileCommand[][] = [];
   for (const c of candidates) {
     const p = path.join(root, c);
     if (!fs.existsSync(p)) continue;
     try {
       const db = JSON.parse(fs.readFileSync(p, 'utf8')) as { directory: string; file: string; command?: string; arguments?: string[] }[];
-      return db.map((e) => ({
-        directory: e.directory,
-        file: path.resolve(e.directory, e.file),
-        args: e.arguments ?? splitCommand(e.command ?? ''),
-      }));
+      out.push(
+        db.map((e) => ({
+          directory: e.directory,
+          file: path.resolve(e.directory, e.file),
+          args: e.arguments ?? splitCommand(e.command ?? ''),
+        })),
+      );
     } catch {
       /* malformed */
     }
   }
-  return undefined;
+  return out;
+}
+
+/** The workspace's compile commands: its first compile_commands.json that reads. */
+export function loadCompileCommands(root: string): CompileCommand[] | undefined {
+  return compileDatabases(root)[0];
 }
 
 /** Turn a real compile command into a syntax-only check. */
