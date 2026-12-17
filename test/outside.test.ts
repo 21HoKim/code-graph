@@ -968,3 +968,123 @@ describe('outside: names that are also built-in object properties', () => {
     for (const n of ['constructor', 'toString', 'valueOf', 'main']) assert.ok(names.has(n), n);
   });
 });
+
+describe('outside: addresses and paths built or handed over (every language)', () => {
+  it('C/C++: a path built from parts, an endpoint passed as a value, a temporary object’s constructor arguments', async () => {
+    const g = await analyze({
+      'paths.cpp': [
+        '#include <boost/asio.hpp>',
+        '#include <cstdio>',
+        '#include <cstdlib>',
+        '#include <cstring>',
+        '#include <filesystem>',
+        '#include <fstream>',
+        '#include <string>',
+        'using boost::asio::ip::tcp;',
+        'namespace fs = std::filesystem;',
+        'const std::string ROOT = "/srv/www";',
+        'const char *LOGS = "/var/log/app";',
+        'const std::string INI = ROOT + "/app.ini";',
+        'void ini() { std::ifstream in(INI); }',
+        'void page() { std::ifstream in(ROOT + "/index.html"); }',
+        'void conf() { fs::path p = fs::path(ROOT) / "conf" / "app.toml"; std::ifstream in(p); }',
+        'void cache() { const char *h = std::getenv("CACHE_DIR"); std::string p = h ? h : "/tmp/cache"; p += "/blob.bin"; std::ofstream out(p); }',
+        'void log(int day) { char p[256]; snprintf(p, sizeof p, "%s/day-%d.log", LOGS, day); FILE *f = fopen(p, "a"); }',
+        'void spool() { char p[256]; strcpy(p, LOGS); strcat(p, "/spool"); FILE *f = fopen(p, "w"); }',
+        'void user(const std::string &name) { std::ofstream out(std::string("/home/") + name + "/.cfg"); }',
+        'void users() { user("ada"); }',
+        'tcp::endpoint peer() { return tcp::endpoint(boost::asio::ip::make_address("10.0.0.5"), 7000); }',
+        'void dial(tcp::socket &s, const tcp::endpoint &ep) { s.connect(ep); }',
+        'void start(boost::asio::io_context &io) { tcp::socket s(io); dial(s, peer()); }',
+        'void direct(boost::asio::io_context &io) { tcp::socket s(io); s.connect(peer()); }',
+        'class Server {',
+        ' public:',
+        '  explicit Server(int port) : port_(port) {}',
+        '  void run() { boost::asio::io_context io; tcp::acceptor a(io, tcp::endpoint(tcp::v4(), port_)); }',
+        ' private:',
+        '  int port_;',
+        '};',
+        'int main() { Server(8080).run(); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      '*:8080 → Server::run (tcp::acceptor)',
+      '/srv/www/app.ini → ini (std::ifstream)',
+      '/srv/www/conf/app.toml → conf (std::ifstream)',
+      '/srv/www/index.html → page (std::ifstream)',
+      'cache → /tmp/cache/blob.bin (std::ofstream)',
+      'dial → 10.0.0.5:7000 (connect)',
+      'direct → 10.0.0.5:7000 (connect)',
+      'log → /var/log/app/day-{day}.log (fopen)',
+      'spool → /var/log/app/spool (fopen)',
+      'user → /home/ada/.cfg (std::ofstream)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client tcp 10.0.0.5:7000 known',
+      'file r /srv/www/app.ini known',
+      'file r /srv/www/conf/app.toml known',
+      'file r /srv/www/index.html known',
+      'file w /home/ada/.cfg known',
+      'file w /tmp/cache/blob.bin likely',
+      'file w /var/log/app/day-{day}.log unknown',
+      'file w /var/log/app/spool known',
+      'server tcp *:8080 known',
+    ]);
+  });
+
+  it('Python: the same', async () => {
+    const g = await analyze({
+      'paths.py': [
+        'import os, socket, socketserver',
+        'from pathlib import Path',
+        'ROOT = "/srv/www"',
+        'LOGS = "/var/log/app"',
+        'from settings import INI',
+        'def ini(): open(INI)',
+        'def page(): open(ROOT + "/index.html")',
+        'def conf(): open(Path(ROOT) / "conf" / "app.toml")',
+        'def cache():',
+        '    p = os.environ.get("CACHE_DIR") or "/tmp/cache"',
+        '    p += "/blob.bin"',
+        '    open(p, "w")',
+        'def log(day): open(f"{LOGS}/day-{day}.log", "a")',
+        'def spool(): open(os.path.join(LOGS, "spool"), "w")',
+        'def user(name): open("/home/" + name + "/.cfg", "w")',
+        'def users(): user("ada")',
+        'def peer(): return ("10.0.0.5", 7000)',
+        'def dial(addr): socket.create_connection(addr)',
+        'def start(): dial(peer())',
+        'def direct(): socket.create_connection(peer())',
+        'class Server:',
+        '    def __init__(self, port): self.port = port',
+        '    def run(self): socketserver.TCPServer(("0.0.0.0", self.port), None)',
+        'if __name__ == "__main__":',
+        '    Server(8080).run()',
+      ].join('\n'),
+      'settings.py': ['import os', 'ROOT = "/srv/www"', 'INI = os.path.join(ROOT, "app.ini")'].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      '*:8080 → paths.Server.run (socketserver.TCPServer)',
+      '/srv/www/app.ini → paths.ini (open)',
+      '/srv/www/conf/app.toml → paths.conf (open)',
+      '/srv/www/index.html → paths.page (open)',
+      'paths.cache → /tmp/cache/blob.bin (open)',
+      'paths.dial → 10.0.0.5:7000 (socket.create_connection)',
+      'paths.direct → 10.0.0.5:7000 (socket.create_connection)',
+      'paths.log → /var/log/app/day-{day}.log (open)',
+      'paths.spool → /var/log/app/spool (open)',
+      'paths.user → /home/ada/.cfg (open)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client tcp 10.0.0.5:7000 known',
+      'file r /srv/www/app.ini known',
+      'file r /srv/www/conf/app.toml known',
+      'file r /srv/www/index.html known',
+      'file w /home/ada/.cfg known',
+      'file w /tmp/cache/blob.bin likely',
+      'file w /var/log/app/day-{day}.log unknown',
+      'file w /var/log/app/spool known',
+      'server tcp *:8080 known',
+    ]);
+  });
+});

@@ -21,7 +21,7 @@
  * A read or a write goes to what its handle turns out to be: a file's endpoint, a socket's, or nothing (a standard
  * stream, a string stream).
  */
-import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawPass, Relation, SockRef } from './model';
+import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawPass, RawReturn, Relation, SockRef } from './model';
 import { cppHandleType } from './extract/net-cpp-apis';
 import { pyHandleType } from './extract/net-python-apis';
 import type { ComposeEnv } from '../docker/composeenv';
@@ -108,6 +108,8 @@ class OutsideFinder {
   private addressSite = new Map<string, Site>();
   /** entities by name, for handlers named by the code */
   private byName = new Map<string, Entity[]>();
+  /** function id → what it returns that may be an address or a path */
+  private returnsOf = new Map<string, { ret: RawReturn; f: FileFacts }>();
   /** what may pass a handle on, worked out once: see `passes` */
   private passCands?: { adopts: { from: string; to: string }[]; args: { cands: string[]; to: string }[] };
 
@@ -124,6 +126,12 @@ class OutsideFinder {
     for (const s of sites) if (s.b.role === 'address' && !this.addressSite.has(s.fn.id)) this.addressSite.set(s.fn.id, s);
     for (const f of i.facts) for (const c of f.constants ?? []) (this.constants.get(c.name) ?? this.constants.set(c.name, []).get(c.name)!).push({ c, f });
     for (const f of i.facts) for (const p of f.passes ?? []) this.argOrigins.set(`${f.path}|${p.line}|${p.arg}`, { p, f });
+    for (const f of i.facts) {
+      for (const ret of f.returns ?? []) {
+        const fn = i.entityOf(f, ret.caller);
+        if (fn && !this.returnsOf.has(fn.id)) this.returnsOf.set(fn.id, { ret, f });
+      }
+    }
     // what types say: parameters and members that are sockets or files (`tcp::socket&`, `std::ofstream log_`)
     for (const e of i.entities.values()) {
       if (e.kind === 'function') (e.params ?? []).forEach((p, n) => this.typed(`P|${e.id}|${n}`, handleType(e.lang, p.type)));
@@ -195,7 +203,7 @@ class OutsideFinder {
       }
       if (!b.host && !b.port && !b.url) continue;
       // `conn.request("GET", "/x")` on a connection: the connection's endpoint, not one of its own
-      if (b.method && !b.host && !b.port && !/:\/\//.test(b.url?.value ?? b.url?.fallback ?? '')) continue;
+      if (b.method && !b.host && !b.port && !/:\/\//.test(this.urlShape(b.url, s))) continue;
       const sock = b.into ? this.key(b.into, s) : b.on ? this.key(b.on, s) : undefined;
       const mine = new Set<string>();
       for (const ep of this.addressed(s, server ? 'server' : 'client', sock)) {
@@ -467,7 +475,8 @@ class OutsideFinder {
         for (const r of this.callers.get(id) ?? []) {
           if (seen.has(r.from)) continue;
           seen.add(r.from);
-          const site = this.addressSite.get(r.from);
+          // made by the caller, or by a function it calls (`dial(sock, peer())`)
+          const site = this.addressSite.get(r.from) ?? this.calledAddress(r.from, s.fn.id);
           if (site) return { site };
           next.push(r.from);
         }
@@ -485,22 +494,49 @@ class OutsideFinder {
     return s.b.scheme ?? (h ? this.sockScheme.get(h) : undefined);
   }
 
+  /** What a URL looks like, its parts joined (`f"http://{HOST}:8080/x"`): enough to tell a full URL from a path. */
+  private urlShape(x: AddrExpr | undefined, s: Site): string {
+    if (!x) return '';
+    if (x.value !== undefined || x.fallback !== undefined) return x.value ?? x.fallback!;
+    const info = this.addr(x, s);
+    return info.value ?? info.shown ?? '';
+  }
+
+  /** An address made by a function `fn` calls (not `except`, the function using it). */
+  private calledAddress(fn: string, except: string): Site | undefined {
+    for (const r of this.callsFrom.get(fn) ?? []) {
+      const site = r.to !== except ? this.addressSite.get(r.to) : undefined;
+      if (site) return site;
+    }
+    return undefined;
+  }
+
   /** The endpoints a connect / bind / request makes: one per address its callers give, at most a few. */
   private addressed(s: Site, role: Endpoint['role'], sock: string | undefined): Endpoint[] {
     const b = s.b;
-    const params = [b.host, b.port, b.url].some((x) => x?.param !== undefined);
+    const params = [b.host, b.port, b.url].some(usesParam);
     const variants: ((x: AddrExpr | undefined) => AddrInfo | undefined)[] = [];
+    const calls: ({ args?: string[]; file?: string; line?: number; from?: Entity } | undefined)[] = [];
     if (params) {
       for (const r of (this.callers.get(s.fn.id) ?? []).slice(0, MAX_SITES)) {
         const from = this.i.entities.get(r.from);
-        for (const site of (r.sites ?? []).slice(0, MAX_SITES)) variants.push((x) => (x ? this.addr(x, s, { args: site.args, file: site.file, line: site.line, from }) : undefined));
+        for (const site of (r.sites ?? []).slice(0, MAX_SITES)) {
+          const call = { args: site.args, file: site.file, line: site.line, from };
+          variants.push((x) => (x ? this.addr(x, s, call) : undefined));
+          calls.push(call);
+        }
       }
     }
-    if (!variants.length) variants.push((x) => (x ? this.addr(x, s) : undefined));
+    if (!variants.length) {
+      variants.push((x) => (x ? this.addr(x, s) : undefined));
+      calls.push(undefined);
+    }
     const out = new Map<string, Endpoint>();
-    for (const v of variants.slice(0, MAX_SITES)) {
-      const host = v(b.host);
-      const port = v(b.port);
+    for (const [n, v] of variants.slice(0, MAX_SITES).entries()) {
+      // an address handed over whole (a pair a function returns): its two parts
+      const whole = b.host && !b.port && !b.url ? this.wholeAddress(b.host, s, calls[n]) : undefined;
+      const host = whole ? whole.host : v(b.host);
+      const port = whole ? whole.port : v(b.port);
       let url = v(b.url);
       // a connection string given without a scheme, for the database the library was told to use
       const sch = this.schemeOf(s);
@@ -531,6 +567,24 @@ class OutsideFinder {
     const at = (kind: AddrStep['kind'], text = x.text): AddrStep => ({ text, kind, file: s.f.path, line: x.line });
     const dflt = (t: string) => `${t}${x.fallback !== undefined ? ` (default ${x.fallback})` : ''}`;
     if (x.value !== undefined) return { value: x.value, steps: [...here, at('literal')] };
+    if (x.parts && depth < 8) {
+      // built from parts: each followed like a whole; shown with what decides the parts not known
+      const infos = x.parts.map((p) => this.addr(p, s, call, depth + 1));
+      const known = infos.every((i) => i.value !== undefined);
+      const value = known ? joinParts(infos.map((i) => i.value!), x.join) : undefined;
+      // a part not known: what decides it (`$CACHE_DIR`, `argv[1]`, `{key}`), else the code giving it (`{day}`)
+      const token = (i: AddrInfo, p: AddrExpr) => i.shown ?? (partText(i, false) !== '?' ? partText(i, false) : `{${clipText(p.text)}}`);
+      const shown = known ? undefined : joinParts(infos.map((i, n) => i.value ?? token(i, x.parts![n])), x.join === 'add' ? 'concat' : x.join);
+      return { value, shown, steps: [...here, ...infos.flatMap((i) => i.steps)] };
+    }
+    if (x.ret && depth < 8) {
+      // what a function of the program returns: its return value, followed there
+      const r = this.returned(x.ret, s, x.line);
+      if (r?.ret.value) {
+        const inner = this.addr(r.ret.value, r.site, r.call, depth + 1);
+        return { ...inner, steps: [...here, at('expr', `${x.text} → ${r.site.fn.name}`), ...inner.steps] };
+      }
+    }
     if (x.env) return this.fromEnv(x.env, x.fallback, [...here, at('env', dflt(`$${x.env}`))]);
     if (x.argv !== undefined) return { steps: [...here, at('argv', `argv[${x.argv}]`)] };
     if (x.option) return { value: x.fallback, steps: [...here, at('argv', dflt(x.option))] };
@@ -548,7 +602,7 @@ class OutsideFinder {
         const inner = this.addr(known.p.expr, { b: s.b, f: known.f, fn: caller }, undefined, depth + 1);
         return { value: inner.value, steps: [...here, step, ...inner.steps] };
       }
-      const c = this.constant(a, call.file);
+      const c = this.constant(a, call.file, s, depth);
       if (c) return { value: c.value, steps: [...here, step, ...c.steps] };
       const m = call.from && this.memberOrigin(call.from, a, depth + 1);
       if (m) return { value: m.value, steps: [...here, step, ...m.steps] };
@@ -556,7 +610,7 @@ class OutsideFinder {
     }
     if (x.param !== undefined) return { steps: [...here, at('param', `${s.fn.params?.[x.param]?.name ?? 'parameter'} (from its callers)`)] };
     if (x.name) {
-      const c = this.constant(x.name, s.f.path);
+      const c = this.constant(x.name, s.f.path, s, depth);
       if (c) return { value: c.value, steps: [...here, ...c.steps] };
     }
     if (x.self) {
@@ -565,6 +619,51 @@ class OutsideFinder {
       return { steps: [...here, at('member', x.self.join('.'))] };
     }
     return { steps: [...here, at('expr')] };
+  }
+
+  /**
+   * The function a call names (`peer()`, `self.peer()`, `cfg::data_dir()`) and what it returns: among the calls the
+   * function makes, else the one function of that name returning something. With the call's arguments, for a
+   * return value built from the function's parameters.
+   */
+  private returned(name: string, s: Site, line: number): { ret: RawReturn; site: Site; call?: { args?: string[]; file?: string; line?: number; from?: Entity } } | undefined {
+    const last = name.split(/::|\.|->/).pop()!.trim();
+    for (const r of this.callsFrom.get(s.fn.id) ?? []) {
+      const fn = this.i.entities.get(r.to);
+      const got = fn?.name === last ? this.returnsOf.get(r.to) : undefined;
+      if (!fn || !got) continue;
+      const c = r.sites?.find((x) => x.line === line) ?? r.sites?.[0];
+      return { ret: got.ret, site: { b: s.b, f: got.f, fn }, call: c && { args: c.args, file: c.file, line: c.line, from: s.fn } };
+    }
+    const named = (this.byName.get(last) ?? []).filter((e) => e.kind === 'function' && this.returnsOf.has(e.id) && (e.lang === 'python') === (s.f.lang === 'python'));
+    if (named.length !== 1) return undefined;
+    const got = this.returnsOf.get(named[0].id)!;
+    return { ret: got.ret, site: { b: s.b, f: got.f, fn: named[0] } };
+  }
+
+  /**
+   * An address handed over whole as one value (`socket.create_connection(peer())`, `dial(peer())` with
+   * `def dial(addr): socket.create_connection(addr)`): the host and port of what the function returns.
+   */
+  private wholeAddress(x: AddrExpr, s: Site, call?: { args?: string[]; file?: string; line?: number; from?: Entity }, depth = 0): { host?: AddrInfo; port?: AddrInfo } | undefined {
+    if (depth > 4) return undefined;
+    let name = x.ret;
+    let at: Site = s;
+    let line = x.line;
+    if (!name && x.param !== undefined && call?.from) {
+      // the argument the caller gave: a call there, or a local of the caller holding what one returned
+      const known = this.argOrigins.get(`${call.file}|${call.line}|${x.param}`);
+      const caller = call.from;
+      const callerFacts = this.factsOf(caller);
+      if (!callerFacts) return undefined;
+      at = { b: s.b, f: callerFacts, fn: caller };
+      line = call.line ?? line;
+      name = known?.p.expr.ret ?? /^([A-Za-z_][\w.:>-]*)\s*\(.*\)$/s.exec(call.args?.[x.param]?.trim() ?? '')?.[1];
+    }
+    if (!name) return undefined;
+    const r = this.returned(name, at, line);
+    if (!r?.ret.host && !r?.ret.port) return undefined;
+    return { host: r.ret.host && this.addr(r.ret.host, r.site, r.call, depth + 1), port: r.ret.port && this.addr(r.ret.port, r.site, r.call, depth + 1) };
   }
 
   /** A member of `fn`'s class set from a parameter (`ip_(ip)`, `self.host = host`): that parameter where the object
@@ -599,7 +698,7 @@ class OutsideFinder {
   }
 
   /** A constant by name: the file's own first, then the one of that name elsewhere. */
-  private constant(name: string, file?: string): AddrInfo | undefined {
+  private constant(name: string, file?: string, s?: Site, depth = 0): AddrInfo | undefined {
     const list = this.constants.get(name);
     if (!list?.length) return undefined;
     const { c, f } = list.find((x) => x.f.path === file) ?? list[0];
@@ -610,6 +709,11 @@ class OutsideFinder {
     if (c.expr?.argv !== undefined) return { steps: [step, { text: `argv[${c.expr.argv}]`, kind: 'argv', file: f.path, line: c.line }] };
     if (c.expr?.option) return { value: c.expr.fallback, steps: [step, { text: `${c.expr.option}${c.expr.fallback !== undefined ? ` (default ${c.expr.fallback})` : ''}`, kind: 'argv', file: f.path, line: c.line }] };
     if (c.expr?.config) return { value: c.expr.fallback, steps: [step, { text: `{${c.expr.config}}${c.expr.fallback !== undefined ? ` (default ${c.expr.fallback})` : ''}`, kind: 'config', file: f.path, line: c.line }] };
+    // built from parts, another constant, what a function returns: followed like any address, in its file
+    if (c.expr && s && depth < 8 && (c.expr.parts || c.expr.ret || (c.expr.name && c.expr.name !== name))) {
+      const inner = this.addr(c.expr, { b: s.b, f, fn: s.fn }, undefined, depth + 1);
+      return { value: inner.value, shown: inner.shown, steps: [step, ...inner.steps] };
+    }
     return { steps: [step] };
   }
 
@@ -621,10 +725,10 @@ class OutsideFinder {
     if (b.method && (!handle || !this.files.has(handle))) return;
     const mode = b.mode ?? (handle ? this.files.get(handle) : undefined) ?? 'rw';
     const variants: (AddrInfo | undefined)[] = [];
-    if (b.path?.param !== undefined) {
+    if (usesParam(b.path)) {
       for (const r of (this.callers.get(s.fn.id) ?? []).slice(0, MAX_SITES)) {
         const from = this.i.entities.get(r.from);
-        for (const site of (r.sites ?? []).slice(0, MAX_SITES)) variants.push(this.addr(b.path, s, { args: site.args, file: site.file, line: site.line, from }));
+        for (const site of (r.sites ?? []).slice(0, MAX_SITES)) variants.push(this.addr(b.path!, s, { args: site.args, file: site.file, line: site.line, from }));
       }
     }
     if (!variants.length) variants.push(b.path && this.addr(b.path, s));
@@ -658,7 +762,9 @@ class OutsideFinder {
 
   /** One endpoint per role, protocol and address (or per socket, when nothing tells the address). */
   private endpoint(role: Endpoint['role'], proto: NetProto | undefined, host?: AddrInfo, port?: AddrInfo, url?: AddrInfo, sock?: string): Endpoint {
-    const u = url?.value ? parseUrl(url.value) : undefined;
+    // a URL known in part (`f"https://api.example.com/{path}"`): its host and port, when those parts are known
+    const fromShown = url?.value === undefined && url?.shown ? parseUrl(url.shown) : undefined;
+    const u = url?.value ? parseUrl(url.value) : fromShown && !/[?{}$]/.test(fromShown.host + fromShown.port) ? fromShown : undefined;
     // the URL's scheme says more than the library's protocol: `https://` on an HTTP client
     if (u?.proto && (!proto || (proto === 'http' && u.proto === 'https') || (proto === 'ws' && u.proto === 'wss'))) proto = u.proto;
     const hostText = u ? (/^(?:0\.0\.0\.0|::|\[::\]|\*)?$/.test(u.host) ? '*' : u.host) : partText(host, true);
@@ -699,6 +805,7 @@ class OutsideFinder {
 function partText(a: AddrInfo | undefined, host: boolean): string {
   if (!a) return host ? '?' : '';
   if (a.value !== undefined) return host && (a.value === '' || a.value === '0.0.0.0' || a.value === '::') ? '*' : a.value;
+  if (a.shown !== undefined) return a.shown;
   const last = a.steps[a.steps.length - 1];
   if (last?.kind === 'env' || last?.kind === 'argv' || last?.kind === 'config') return last.text.split(' ')[0];
   return '?';
@@ -709,6 +816,26 @@ function literal(a: string): string | undefined {
   if (m) return m[2];
   if (/^\d+$/.test(a)) return a;
   return undefined;
+}
+
+/** Code shown in a label, short. */
+function clipText(t: string): string {
+  const s = t.replace(/\s+/g, ' ').trim();
+  return s.length > 24 ? s.slice(0, 23) + '…' : s;
+}
+
+/** An address or a path depending on a parameter of its function, itself or in a part: one per caller. */
+function usesParam(x: AddrExpr | undefined): boolean {
+  return !!x && (x.param !== undefined || !!x.parts?.some(usesParam));
+}
+
+/** Parts of a value joined as the code joins them (see `AddrExpr.join`). */
+function joinParts(values: string[], join: AddrExpr['join']): string {
+  if (join === 'add' && values.length && values.every((v) => /^-?\d+$/.test(v))) return String(values.reduce((a, v) => a + Number(v), 0));
+  if (join !== 'path') return values.join('');
+  let out = '';
+  for (const v of values) out = v.startsWith('/') || !out ? v : `${out.replace(/\/+$/, '')}/${v.replace(/^\/+/, '')}`;
+  return out;
 }
 
 function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {

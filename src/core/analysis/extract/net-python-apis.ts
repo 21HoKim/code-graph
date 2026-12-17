@@ -185,6 +185,9 @@ export const PATH_METHODS: Record<string, FileMode | undefined> = table({ read_t
 
 export const PATH_TYPES = new Set(['pathlib.Path', 'pathlib.PurePath', 'pathlib.PosixPath', 'pathlib.WindowsPath']);
 
+/** Functions joining path parts (an absolute part starts over). */
+export const PATH_JOIN = new Set(['os.path.join', 'posixpath.join', 'ntpath.join']);
+
 /** Methods, on an object that must turn out to be a socket, connection, session or web app. */
 export const METHOD_API: Record<string, Api> = table({
   // `(host, port)`, or a host and a port (paho's and paramiko's `connect(host, port)`), or a URL (ZeroMQ)

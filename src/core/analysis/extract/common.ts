@@ -1,5 +1,5 @@
 import type { Node } from 'web-tree-sitter';
-import type { RawAccess } from '../model';
+import type { AddrExpr, RawAccess } from '../model';
 import { libraryPattern } from './cppnames';
 
 export { lookup, table } from '../../../shared/table';
@@ -246,4 +246,42 @@ export function elemCppType(raw: string): string | undefined {
   if (SEQ_CONTAINERS.test(outer)) return normCppType(args[0]);
   if (MAP_CONTAINERS.test(outer) && args[1]) return normCppType(args[1]);
   return undefined;
+}
+
+/**
+ * A format string's pieces: the text written as it is, and where each argument goes — C's `printf` (`"%s/day-%d.log"`;
+ * `%%` a percent sign) or the `{}` of C++'s `std::format` and Python's `str.format` (`{}`, `{0}`, `{name}`; `{{` a
+ * brace). An argument is its index among the arguments after the format, or its name.
+ */
+export function formatPieces(fmt: string, style: 'printf' | 'brace'): ({ lit: string } | { arg: number | string })[] {
+  const out: ({ lit: string } | { arg: number | string })[] = [];
+  const re = style === 'printf' ? /%(?:%|[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t)?[diouxXeEfFgGcsp])/g : /\{\{|\}\}|\{([^{}]*)\}/g;
+  let next = 0;
+  let at = 0;
+  const lit = (t: string) => {
+    if (!t) return;
+    const last = out[out.length - 1];
+    if (last && 'lit' in last) last.lit += t;
+    else out.push({ lit: t });
+  };
+  for (const m of fmt.matchAll(re)) {
+    lit(fmt.slice(at, m.index));
+    at = m.index! + m[0].length;
+    if (m[0] === '%%') lit('%');
+    else if (m[0] === '{{') lit('{');
+    else if (m[0] === '}}') lit('}');
+    else if (style === 'printf') out.push({ arg: next++ });
+    else {
+      const field = (m[1] ?? '').split(/[:!]/)[0].trim();
+      out.push({ arg: field === '' ? next++ : /^\d+$/.test(field) ? Number(field) : field });
+    }
+  }
+  lit(fmt.slice(at));
+  return out;
+}
+
+/** What an address or a path can come from: a value, the environment, an argument, an option, a setting, a constant,
+ *  a parameter, a member, parts of these, or what a function returns. */
+export function informative(e: AddrExpr): boolean {
+  return e.value !== undefined || !!e.env || e.argv !== undefined || !!e.option || !!e.config || !!e.name || e.param !== undefined || !!e.self?.length || !!e.parts || !!e.ret;
 }

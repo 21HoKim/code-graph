@@ -25,6 +25,7 @@
   - Sockets and files followed through variables, members, call and thread arguments and accepted connections, and known by their declared types (`tcp::socket&`, `std::ofstream`, `FILE *`); a read or a write goes to what its handle turns out to be (`std::cout`, `stderr` and string streams left out)
   - Files read, written or both, their paths followed like addresses
   - Addresses followed through literals, constants, environment variables, command-line arguments and options, configuration keys, parameters and members; each step linked to the code in an endpoint's details
+  - Addresses and paths built from parts (`root + "/index.html"`, `os.path.join`, `fs::path(root) / "x"`, `snprintf`, f-strings), each part followed, and what a function of the program returns (`open(data_dir() + "/x")`, `dial(peer())`)
   - How sure: an address in the code, a default the environment or arguments may change, or an address decided at run time
   - C/C++: POSIX sockets, libcurl, Boost.Asio and Asio (sockets, acceptors, resolvers, endpoints, their `async_` calls, files), Beast (`tcp_stream`, `websocket::stream`, `http::read` / `http::write`); files through `fopen` / `open` and C++ file streams
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn; files through `open`, `pathlib.Path`, and `json` / `pickle` / `yaml` / `csv` on a file

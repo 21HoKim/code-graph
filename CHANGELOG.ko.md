@@ -25,6 +25,7 @@
   - 변수, 멤버, 호출·스레드의 인자, 수락한 연결을 따라간 소켓·파일 추적, 선언한 타입(`tcp::socket&`, `std::ofstream`, `FILE *`)으로도 판별, 읽기·쓰기는 그 핸들이 실제로 무엇인지에 따라 연결(`std::cout`, `stderr`, 문자열 스트림 제외)
   - 파일은 읽기·쓰기·둘 다 구분, 경로는 주소처럼 추적
   - 리터럴, 상수, 환경 변수, 명령줄 인자·옵션, 설정 키, 매개변수, 멤버를 따라간 주소 추적, 외부 대상 블록 상세에 단계별 코드 링크
+  - 여러 조각으로 만든 주소·경로(`root + "/index.html"`, `os.path.join`, `fs::path(root) / "x"`, `snprintf`, f-string)의 조각별 추적, 프로그램의 함수가 반환하는 값(`open(data_dir() + "/x")`, `dial(peer())`) 추적
   - 확실한 정도: 코드에 적힌 주소, 환경 변수·인자로 바뀔 수 있는 기본값, 실행할 때 정해지는 주소
   - C/C++: POSIX 소켓, libcurl, Boost.Asio·Asio(소켓, 억셉터, 리졸버, 엔드포인트, `async_` 호출, 파일), Beast(`tcp_stream`, `websocket::stream`, `http::read`·`http::write`), `fopen`·`open`과 C++ 파일 스트림으로 다루는 파일
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn, `open`·`pathlib.Path`와 파일에 쓰는 `json`·`pickle`·`yaml`·`csv`로 다루는 파일

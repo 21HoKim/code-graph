@@ -624,7 +624,8 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 - `RawBoundary` per call
   - Role: `socket`, `connect`, `listen`, `accept`, `send`, `recv`, `request`, `route`, `address`, `adopt` (a member set from a parameter), `open` (a file, with its `path` and `mode`), `read` / `write` (through a handle that may be a file or a socket)
   - The socket it acts on and the one it makes (`SockRef`: a parameter, a local, a member path, a file variable), the protocol when the call tells it
-  - Host, port or URL as an `AddrExpr`: the value when written; otherwise what decides it — an environment variable and its default, `argv[i]`, an option (`argparse`) and its default, a configuration key and its default, a parameter, a member, a constant's name — followed back through the function's own assignments (`via`)
+  - Host, port or URL as an `AddrExpr`: the value when written; otherwise what decides it — an environment variable and its default, `argv[i]`, an option (`argparse`) and its default, a configuration key and its default, a parameter, a member, a constant's name — followed back through the function's own assignments (`via`), each the last one before the use by position; a value built from `parts` (`join`: as written, as a path, or `+` of unknown types) or what a program function returns (`ret`), resolved once linked
+- `RawReturn`: what a function returns when it can be an address or a path (a value, or a pair's host and port), for the functions using it
 - `RawConstant`: file-level constants (`#define`, `const`, module assignments), looked up by name across files
 - `RawPass`: arguments whose origin the function tells (an address handed on may end in a `connect` elsewhere)
 
