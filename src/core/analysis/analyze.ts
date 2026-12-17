@@ -6,6 +6,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { readComposeEnv } from '../docker/composeenv';
 import { composeFilesOf, loadProjectConfig } from '../config';
+import { includeDirsOf } from '../verify/buildflags';
+import { compileDatabases } from '../verify/verify';
 import { languageOf } from './extract';
 import { AnswerBook } from './langserver';
 import { fileDependencies, link, type LinkOptions } from './link';
@@ -76,38 +78,15 @@ export function walk(root: string, opts: { excludeDirs?: string[]; maxFiles?: nu
   return { files, truncated: false };
 }
 
-/** Include directories (workspace-relative) from compile_commands.json, if present. */
+/** Include directories (workspace-relative) from every compile_commands.json, as the compile check reads them, and conventional layouts. */
 export function includeDirsFromCompileCommands(root: string): string[] {
-  const candidates = ['compile_commands.json', 'build/compile_commands.json', 'out/compile_commands.json'];
-  try {
-    for (const d of fs.readdirSync(root)) if (d.startsWith('cmake-build-')) candidates.push(`${d}/compile_commands.json`);
-  } catch {
-    /* ignore */
-  }
   const dirs = new Set<string>();
-  for (const c of candidates) {
-    const p = path.join(root, c);
-    if (!fs.existsSync(p)) continue;
-    try {
-      const db = JSON.parse(fs.readFileSync(p, 'utf8')) as { directory: string; command?: string; arguments?: string[] }[];
-      for (const entry of db.slice(0, 5000)) {
-        const args = entry.arguments ?? (entry.command ?? '').match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-        for (let i = 0; i < args.length; i++) {
-          let a = args[i].replace(/^["']|["']$/g, '');
-          let dir: string | undefined;
-          if (a === '-I' || a === '-isystem' || a === '-iquote') dir = args[++i];
-          else if (a.startsWith('-I')) dir = a.slice(2);
-          else if (a.startsWith('-isystem')) dir = a.slice(8);
-          if (!dir) continue;
-          a = path.resolve(entry.directory ?? root, dir.replace(/^["']|["']$/g, ''));
-          const rel = path.relative(root, a);
-          if (!rel.startsWith('..') && !path.isAbsolute(rel)) dirs.add(toPosix(rel));
-        }
+  for (const db of compileDatabases(root))
+    for (const c of db.slice(0, 5000))
+      for (const abs of includeDirsOf(c.args, c.directory || root)) {
+        const rel = path.relative(root, abs);
+        if (!rel.startsWith('..') && !path.isAbsolute(rel)) dirs.add(toPosix(rel));
       }
-    } catch {
-      /* malformed: ignore */
-    }
-  }
   // conventional layouts
   for (const d of ['include', 'inc', 'src']) if (fs.existsSync(path.join(root, d))) dirs.add(d);
   return [...dirs];
