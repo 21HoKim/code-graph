@@ -25,7 +25,8 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
 import { writeCodegraphDir } from '../src/core/runtime/shims';
-import { mergeTraces, parseTrace, type IoRow, type RunTrace } from '../src/core/runtime/trace';
+import { parseTrace, type IoRow, type RunTrace } from '../src/core/runtime/trace';
+import { mergeTraces } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');

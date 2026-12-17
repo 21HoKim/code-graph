@@ -35,7 +35,8 @@ import { instrumentSources } from '../runtime/instrument';
 import { mirrorWorkspace } from '../runtime/mirror';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
 import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
-import { mergeTraces, parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
+import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
+import { mergeTraces } from '../runtime/merge';
 import { parseCompilerOutput, run } from '../verify/verify';
 
 export { mirrorWorkspace };

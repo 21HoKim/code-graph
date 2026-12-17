@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { peekLines, type Peek } from '../core/source/peek';
 import { returnStatements, statementAt } from '../core/source/snippets';
-import { processTrace } from '../core/runtime/trace';
+import { processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { normalizePath } from '../core/analysis/partial';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';

@@ -16,7 +16,8 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, ioCaptureNote, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
 import { ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
 import { IO_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/runtime/shims';
-import { mergeTraces, parseTrace, processTrace, type RunTrace } from '../src/core/runtime/trace';
+import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
+import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');

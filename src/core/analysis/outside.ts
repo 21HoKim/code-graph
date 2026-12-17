@@ -22,8 +22,8 @@
  * stream, a string stream).
  */
 import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawPass, Relation, SockRef } from './model';
-import { cppHandleType } from './extract/net-cpp';
-import { pyHandleType } from './extract/net-python';
+import { cppHandleType } from './extract/net-cpp-apis';
+import { pyHandleType } from './extract/net-python-apis';
 import type { ComposeEnv } from '../docker/composeenv';
 import { lookup, table } from './extract/common';
 

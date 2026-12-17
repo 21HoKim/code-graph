@@ -11,7 +11,8 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { libraryDirs, readMakeTargets } from '../src/core/verify/buildinfo';
 import { findEntries, runAndTrace, selectUnits, type RunInput, type RunResult } from '../src/core/runtime/runner';
-import { mergeTraces, parseTrace, processTrace } from '../src/core/runtime/trace';
+import { parseTrace } from '../src/core/runtime/trace';
+import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
