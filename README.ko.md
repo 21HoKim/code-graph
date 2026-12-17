@@ -1,9 +1,27 @@
-# CodeGraph
+[![English](https://img.shields.io/badge/Language-English-blue?style=for-the-badge)](README.md)
+[![한국어](https://img.shields.io/badge/Language-한국어-red?style=for-the-badge)](README.ko.md)
 
-**C, C++, Python 코드를 살아 있는 회로도로 봅니다.** 폴더·클래스·함수는 블록, 호출과 스레드는 전선이에요.
-깨진 곳은 빨갛게 보이고, 실행하면 스레드마다 자기 경로가 실제 값을 싣고 빛나요.
+<p align="center"><img src="media/icon.png" alt="CodeGraph" width="112"></p>
 
-[English](README.md) · [사용 설명서](docs/GUIDE.ko.md) · [GitHub](https://github.com/21HoKim/code-graph)
+<h1 align="center">CodeGraph</h1>
+
+<p align="center"><b>C, C++, Python 코드를 살아 있는 회로도로 봅니다.</b><br/>
+폴더·클래스·함수는 블록, 호출과 스레드는 전선이에요. 깨진 곳은 빨갛게 보이고,
+실행하면 스레드마다 자기 경로가 실제 값을 싣고 빛나요.</p>
+
+<p align="center">
+  <a href="https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode"><img src="https://img.shields.io/badge/VS%20Code-마켓플레이스-007ACC?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="VS Code Marketplace"></a>
+  <a href="https://open-vsx.org/extension/21HoKim/code-graph-vscode"><img src="https://img.shields.io/open-vsx/v/21HoKim/code-graph-vscode?style=for-the-badge&label=Open%20VSX&color=C160EF" alt="Open VSX"></a>
+  <a href="https://github.com/21HoKim/code-graph/releases"><img src="https://img.shields.io/github/v/release/21HoKim/code-graph?style=for-the-badge&label=release&color=brightgreen" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/21HoKim/code-graph?style=for-the-badge&color=blue" alt="License: MIT"></a>
+  <br/>
+  <img src="https://img.shields.io/badge/C-A8B9CC?style=for-the-badge&logo=c&logoColor=black" alt="C">
+  <img src="https://img.shields.io/badge/C%2B%2B-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++">
+  <img src="https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.8+">
+  <img src="https://img.shields.io/badge/Docker%20Compose-v2-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Compose v2">
+</p>
+
+<p align="center"><a href="docs/GUIDE.ko.md">사용 설명서</a> · <a href="examples/README.ko.md">예시</a> · <a href="CHANGELOG.ko.md">변경 기록</a> · <a href="CONTRIBUTING.md">기여하기</a></p>
 
 ![액티비티 바의 CodeGraph를 눌러 회로도를 열면 호출을 따라 전류가 흐름](docs/images/start.gif)
 
@@ -23,9 +41,29 @@
 리눅스 커널·LLVM 같은 아주 큰 코드도 가볍게 볼 수 있어요: 소스 파일이 3,000개를 넘으면 폴더 구조 전체를 보여 주고,
 더블클릭한 폴더만 그 폴더가 쓰는 헤더·모듈과 함께 분석해요.
 
-필요한 것: 코드를 실행·검사하려면 `gcc`/`clang` 또는 Python 3.8+, 컨테이너는 Docker(Compose v2)가 필요해요.
-회로도만 볼 때는 아무것도 필요 없어요. 실행 & 추적의 일부 기능은 Linux(또는 Linux 컨테이너)에서만 동작해요:
-[플랫폼별 지원](docs/GUIDE.ko.md#플랫폼별-지원)을 참고하세요.
+## 지원 언어와 플랫폼
+
+| 언어 | 회로도 | 컴파일 검사 | 실행 & 추적 | 외부 통신 (네트워크, 파일) |
+| --- | :---: | :---: | :---: | :---: |
+| **C** | ✓ | ✓ `gcc` / `clang` | ✓ | ✓ |
+| **C++** | ✓ | ✓ `gcc` / `clang` | ✓ | ✓ |
+| **Python** 3.8+ | ✓ | ✓ | ✓ | ✓ |
+
+| | Linux | macOS | Windows |
+| --- | :---: | :---: | :---: |
+| 회로도, 컴파일 검사, 변경 영향, 명령줄 | ✓ | ✓ | ✓ |
+| 실행 & 추적: Python | ✓ | ✓ | ✓ |
+| 실행 & 추적: C / C++ | ✓ | ✓ | MinGW, 미검증 |
+| C / C++ 발열(계산·대기 구분), 실행 중 파일·소켓 확인 | ✓ | — | — |
+| Docker Compose (Linux 컨테이너) | ✓ | ✓ Docker Desktop | ✓ Docker Desktop |
+
+- **에디터**: VS Code 1.85+([마켓플레이스](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)),
+  Cursor·VSCodium·Windsurf·Theia는 [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)에서 설치해요
+- **스스로 읽는 빌드**: makefile, CMake, Dockerfile, Compose 파일. 그 밖의 빌드는
+  [`.codegraph.json`](#환경이-특이하다면-codegraphjson에-적어-주세요)에 적어요
+- **필요한 것**: 코드를 실행·검사하려면 `gcc`/`clang` 또는 Python 3.8+, 컨테이너는 Docker(Compose v2)가 필요해요.
+  회로도만 볼 때는 아무것도 필요 없어요.
+- 시스템별 자세한 내용: [플랫폼별 지원](docs/GUIDE.ko.md#플랫폼별-지원)
 
 ## 예시
 

@@ -1,10 +1,27 @@
-# CodeGraph
+[![English](https://img.shields.io/badge/Language-English-blue?style=for-the-badge)](README.md)
+[![한국어](https://img.shields.io/badge/Language-한국어-red?style=for-the-badge)](README.ko.md)
 
-**See your C, C++ and Python code as a live circuit.** Blocks are your folders, classes and functions; wires are
-calls and threads. Break something and it turns red; run it and every thread lights up its own path, carrying real
-values.
+<p align="center"><img src="media/icon.png" alt="CodeGraph" width="112"></p>
 
-[한국어](README.ko.md) · [Guide](docs/GUIDE.md) · [GitHub](https://github.com/21HoKim/code-graph)
+<h1 align="center">CodeGraph</h1>
+
+<p align="center"><b>See your C, C++ and Python code as a live circuit.</b><br/>
+Blocks are your folders, classes and functions; wires are calls and threads. Break something and it turns red;
+run it and every thread lights up its own path, carrying real values.</p>
+
+<p align="center">
+  <a href="https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode"><img src="https://img.shields.io/badge/VS%20Code-Marketplace-007ACC?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="VS Code Marketplace"></a>
+  <a href="https://open-vsx.org/extension/21HoKim/code-graph-vscode"><img src="https://img.shields.io/open-vsx/v/21HoKim/code-graph-vscode?style=for-the-badge&label=Open%20VSX&color=C160EF" alt="Open VSX"></a>
+  <a href="https://github.com/21HoKim/code-graph/releases"><img src="https://img.shields.io/github/v/release/21HoKim/code-graph?style=for-the-badge&label=release&color=brightgreen" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/21HoKim/code-graph?style=for-the-badge&color=blue" alt="License: MIT"></a>
+  <br/>
+  <img src="https://img.shields.io/badge/C-A8B9CC?style=for-the-badge&logo=c&logoColor=black" alt="C">
+  <img src="https://img.shields.io/badge/C%2B%2B-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++">
+  <img src="https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.8+">
+  <img src="https://img.shields.io/badge/Docker%20Compose-v2-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Compose v2">
+</p>
+
+<p align="center"><a href="docs/GUIDE.md">Guide</a> · <a href="examples/README.md">Examples</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 
 ![Click CodeGraph in the activity bar, open the circuit view, current runs along the calls](docs/images/start.gif)
 
@@ -26,9 +43,29 @@ values.
 Very large code bases (the Linux kernel, LLVM) stay light: past 3,000 source files CodeGraph shows every folder and
 analyzes the ones you double-click, together with the headers and modules they use.
 
-Requirements: `gcc` or `clang` and/or Python 3.8+ for running and checking code, Docker with Compose v2 for
-containers. The circuit view itself needs nothing. A few parts of Run & Trace work on Linux only (or in Linux
-containers): see [Platforms](docs/GUIDE.md#platforms).
+## Supported languages and platforms
+
+| Language | Circuit view | Compile check | Run & Trace | Outside (network, files) |
+| --- | :---: | :---: | :---: | :---: |
+| **C** | ✓ | ✓ `gcc` / `clang` | ✓ | ✓ |
+| **C++** | ✓ | ✓ `gcc` / `clang` | ✓ | ✓ |
+| **Python** 3.8+ | ✓ | ✓ | ✓ | ✓ |
+
+| | Linux | macOS | Windows |
+| --- | :---: | :---: | :---: |
+| Circuit view, compile check, change impact, command line | ✓ | ✓ | ✓ |
+| Run & Trace: Python | ✓ | ✓ | ✓ |
+| Run & Trace: C / C++ | ✓ | ✓ | MinGW, untested |
+| Heat (CPU or waiting) for C / C++, files and sockets seen at run time | ✓ | — | — |
+| Docker Compose (Linux containers) | ✓ | ✓ Docker Desktop | ✓ Docker Desktop |
+
+- **Editors**: VS Code 1.85+ ([Marketplace](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)); Cursor,
+  VSCodium, Windsurf and Theia through [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)
+- **Builds read by themselves**: makefiles, CMake, Dockerfiles, compose files; anything else through
+  [`.codegraph.json`](#unusual-setup-tell-codegraph-in-codegraphjson)
+- **Requirements**: `gcc` or `clang` and/or Python 3.8+ for running and checking code, Docker with Compose v2 for
+  containers. The circuit view itself needs nothing.
+- Every detail per system: [Platforms](docs/GUIDE.md#platforms)
 
 ## Examples
 
