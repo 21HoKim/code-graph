@@ -5,6 +5,7 @@
  * Both use INCLUDE_CHILDREN so wires are routed across nesting levels.
  */
 import type { PinGeometry } from './pins';
+import { Obstacles, routeAround } from './route';
 import type { PEdge, PNode, Projection } from './projection';
 
 export type LayoutStyle = 'circuit' | 'network';
@@ -422,6 +423,7 @@ export async function runLayout(
   collect(out, boxes, routes);
   if (fast || fallback) routes.clear();
   else for (const e of p.edges) if (fromOutside(p, e)) routes.get(e.id)?.reverse();
+  let obstacles: Obstacles | undefined;
   for (const e of p.edges) {
     if (routes.has(e.id)) continue;
     const a = boxes.get(e.src);
@@ -430,7 +432,11 @@ export async function runLayout(
     const out = pins?.get(e.src)?.ports.get(e.id);
     const into = pins?.get(e.dst)?.entryY;
     if (out !== undefined || into !== undefined) routes.set(e.id, pinElbow(a, b, out, into));
-    else routes.set(e.id, style === 'circuit' ? elbow(a, b, dir) : [borderPoint(a, center(b)), borderPoint(b, center(a))]);
+    else if (style === 'circuit') {
+      // around the blocks in the way (route.ts): the blocks of the picture, not the containers wires go in and out of
+      obstacles ??= new Obstacles([...boxes].filter(([id]) => !p.nodes.get(id)?.container));
+      routes.set(e.id, routeAround(a, b, elbow(a, b, dir), obstacles, new Set([e.src, e.dst])));
+    } else routes.set(e.id, [borderPoint(a, center(b)), borderPoint(b, center(a))]);
   }
   return { boxes, routes, width: out.width ?? 0, height: out.height ?? 0, ms: performance.now() - t0, fallback, fast };
 }

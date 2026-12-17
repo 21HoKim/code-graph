@@ -79,6 +79,7 @@
   - Moving charges drawn more sparsely while a view full of wires makes them slow, so panning and clicks stay smooth; charges off screen not drawn; small views look the same
   - Panning and zooming smooth on large views: the picture already drawn is moved and scaled while the movement lasts, and drawn again sharp once it pauses (a moment of blur while zooming); about 8 → 40 frames a second panning and 3 → 50 zooming a view of 600 blocks and 3,000 wires
   - Hovering a container lights its header instead of its outline, which redrew everything inside it on every move
+  - Compact wiring of large views: wires go around the blocks in their way instead of straight across them, where a simple path does (wires passing a block: 81% → 4% at Redis's file level, 83% → 22% at Django's)
   - Cut wires' sparks under the same particle budget as the other charges: a view with thousands of them (a workspace with many problems) took seconds a frame
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
   - Saving a file: the view gets what changed instead of the whole graph (a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB, which was serialized, copied and read again on every save), and a picture that did not change is not laid out again (0.6–0.8 s at the file level of such a workspace); linking about 8% faster

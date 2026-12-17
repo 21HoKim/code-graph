@@ -243,7 +243,10 @@ test.describe('replay timeline', () => {
 });
 
 test.describe('wires pass under blocks', () => {
-  /** The compact wiring of large views runs wires straight across blocks: a wire segment through a block's middle. */
+  /**
+   * A wire segment through a block's middle. The compact wiring of large views goes around blocks where a simple path
+   * does (route.ts), not always: where none is found here, one wire is made to run across a block.
+   */
   async function crossing(page: Page) {
     await page.evaluate(() => ((window as unknown as { CODE_GRAPH_ROUTING: string }).CODE_GRAPH_ROUTING = 'fast'));
     const fn = page.locator('[data-level="function"]');
@@ -269,13 +272,18 @@ test.describe('wires pass under blocks', () => {
           }
         }
       }
-      return null;
+      // none: the first wire runs straight across a block that is not one of its ends, and the picture is drawn again
+      const e = app.proj.edges[0];
+      const [id, bx] = [...boxes].find(([id]) => !app.proj.nodes.get(id)?.container && id !== e.src && id !== e.dst)!;
+      const y = bx.y + bx.h / 2;
+      routes.set(e.id, [{ x: bx.x - 60, y }, { x: bx.x + bx.w + 60, y }]);
+      (app as unknown as { paint(): void }).paint();
+      return { edge: e.id, from: e.src, block: id, x: bx.x + bx.w / 2, y };
     });
   }
 
   test('a wire across a block does not show through it, even dimmed', async ({ page }) => {
     const c = await crossing(page);
-    expect(c, 'the compact wiring has a wire across a block').not.toBeNull();
     // the wire's caller selected: the wire lit, the block it crosses dimmed (see-through)
     await page.evaluate((id) => (window as unknown as { codeGraph: { select(id: string): void } }).codeGraph.select(id), c!.from);
     await expect(page.locator(`svg .n[data-id="${c!.block}"]`)).not.toHaveClass(/\bhl\b/);
