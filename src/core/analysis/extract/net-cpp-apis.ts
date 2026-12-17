@@ -162,6 +162,15 @@ export interface LibCall {
   arity?: number[];
   /** a method name only this library uses: recognised on an object whose type the function does not tell (a member) */
   own?: boolean;
+  /** the argument naming the database to use (`soci::postgresql`, `"MySQL"`, `"QPSQL"`): the scheme of its address */
+  backend?: number;
+  /** only when that argument names a database this knows: a class name others use too (`session` after a `using`) */
+  needsBackend?: boolean;
+  /** the scheme of its address when written without one (`pqxx::connection("host=db")`: PostgreSQL's) */
+  scheme?: string;
+  /** a method setting a part of its object's address for a later connect (Qt's `db.setHostName(h)`; `name`: the
+   *  database's name, its file for a database kept in one) */
+  part?: 'host' | 'port' | 'name';
 }
 
 /**
@@ -201,7 +210,15 @@ export const LIB_FN: Record<string, LibCall> = table({
   sqlite3_open_v2: { role: 'open', path: 0, mode: 'rw' },
   // SSH (libssh): the host and port are options of the session, `ssh_connect` connects (see `SSH_OPTION`)
   ssh_connect: { role: 'connect', proto: 'ssh' },
+  // Qt SQL: a connection made for a driver (`"QPSQL"`), its address set by its methods, then opened (`QSqlDatabase`)
+  'QSqlDatabase::addDatabase': { role: 'socket', backend: 0, into: true },
+  // MySQL Connector/C++ (X DevAPI)
+  'mysqlx::getSession': { role: 'connect', proto: 'mysql', url: 0, into: true, arity: [1] },
 });
+
+/** A database connection made from a connection string, the database named before it or by its URL (soci, POCO). */
+const dbSession = (needsBackend?: boolean) => (n: number): LibCall | undefined =>
+  n === 2 ? { role: 'connect', backend: 0, url: 1, needsBackend } : n === 1 && !needsBackend ? { role: 'connect', url: 0 } : undefined;
 
 /** `ssh_options_set(session, SSH_OPTIONS_HOST, host)`: an address part for the session's `ssh_connect`. */
 export const SSH_OPTION: Record<string, 'host' | 'port'> = table({ SSH_OPTIONS_HOST: 'host', SSH_OPTIONS_PORT: 'port', SSH_OPTIONS_PORT_STR: 'port' });
@@ -214,7 +231,32 @@ export const FILE_COPY = /^(?:(?:std::)?(?:filesystem|fs)::(?:copy|copy_file|ren
  * object declared of that type (`builder.AddListeningPort("0.0.0.0:50051", …)`). `ctor` may depend on how many
  * arguments are given. `handle`: also a socket (its protocol) for reads, writes and sockets passed on.
  */
-export const LIB_CLASSES: { type: RegExp; handle?: NetProto; ctor?: (argc: number) => LibCall | undefined; methods?: Record<string, LibCall> }[] = [
+export const LIB_CLASSES: { type: RegExp; handle?: NetProto; ctor?: (argc: number) => LibCall | undefined; methods?: Record<string, LibCall | LibCall[]> }[] = [
+  // databases: soci, POCO Data (a database by name and a connection string, or a URL naming it), libpqxx, MySQL
+  // Connector/C++, redis-plus-plus, mongocxx, Qt SQL. `session` and `Session` alone (after a `using`) only with a
+  // database named before the connection string
+  {
+    type: /\bsoci::session\b/,
+    ctor: dbSession(),
+    methods: { open: [{ role: 'connect', backend: 0, url: 1, arity: [2] }, { role: 'connect', url: 0, arity: [1] }] },
+  },
+  { type: /^session$/, ctor: dbSession(true), methods: { open: { role: 'connect', backend: 0, url: 1, arity: [2], needsBackend: true } } },
+  { type: /\bPoco::Data::Session\b/, ctor: dbSession() },
+  { type: /^Session$/, ctor: dbSession(true) },
+  { type: /\bpqxx::(?:connection|lazyconnection|asyncconnection)\b/, ctor: (n) => (n ? { role: 'connect', proto: 'postgres', scheme: 'postgresql', url: 0 } : undefined) },
+  { type: /\bmysqlx::Session\b/, ctor: (n) => (n === 1 ? { role: 'connect', proto: 'mysql', scheme: 'mysqlx', url: 0 } : n >= 2 ? { role: 'connect', proto: 'mysql', host: 0, port: 1 } : undefined) },
+  { type: /\bsql::(?:mysql::MySQL_)?Driver\b/, methods: { connect: { role: 'connect', proto: 'mysql', url: 0, arity: [3] } } },
+  { type: /\bsw::redis::Redis(?:Cluster)?\b/, ctor: (n) => (n ? { role: 'connect', proto: 'redis', url: 0 } : undefined) },
+  { type: /\bmongocxx::client\b/, ctor: (n) => (n ? { role: 'connect', proto: 'mongodb', url: 0 } : undefined) },
+  {
+    type: /\bQSqlDatabase\b/,
+    methods: {
+      setHostName: { role: 'connect', part: 'host' },
+      setPort: { role: 'connect', part: 'port' },
+      setDatabaseName: { role: 'connect', part: 'name' },
+      open: { role: 'connect' },
+    },
+  },
   // gRPC
   { type: /\b(?:grpc::)?ServerBuilder\b/, methods: { AddListeningPort: { role: 'listen', proto: 'grpc', url: 0, own: true } } },
   // ZeroMQ (cppzmq)
@@ -266,7 +308,7 @@ export function libClass(type: string | undefined): (typeof LIB_CLASSES)[number]
 
 /** A method of a library class: by the object's type when the function tells it, else by a name only one uses. */
 export function libMethod(type: string | undefined, name: string, argc: number): LibCall | undefined {
-  const fits = (m: LibCall | undefined) => (m && (!m.arity || m.arity.includes(argc)) ? m : undefined);
+  const fits = (m: LibCall | LibCall[] | undefined) => (Array.isArray(m) ? m : m ? [m] : []).find((x) => !x.arity || x.arity.includes(argc));
   if (type !== undefined) {
     const c = libClass(type);
     return c?.methods ? fits(lookup(c.methods, name)) : undefined;

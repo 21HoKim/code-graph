@@ -169,13 +169,13 @@
     | --- | --- | --- |
     | RPC | gRPC(`CreateChannel`, `ServerBuilder::AddListeningPort`) | gRPC(`insecure_channel`, `secure_channel`, `server.add_insecure_port`) |
     | 메시지 큐 | ZeroMQ(`zmq_connect`·`zmq_bind`, cppzmq `socket_t`), MQTT(Mosquitto, Paho), AMQP(rabbitmq-c) | ZeroMQ(`Context().socket`), MQTT(paho), AMQP(pika, aio-pika) |
-    | 데이터베이스 | MySQL·MariaDB, PostgreSQL(`PQconnectdb`), Redis(hiredis), MongoDB, SQLite(파일) | redis, psycopg2·psycopg·asyncpg, PyMySQL·MySQLdb·mysql-connector, pymongo·motor, sqlite3(파일) |
+    | 데이터베이스 | MySQL·MariaDB, PostgreSQL(`PQconnectdb`), Redis(hiredis), MongoDB, SQLite(파일), soci·POCO Data(이 데이터베이스들을 이름으로 지정), libpqxx, MySQL Connector/C++, redis-plus-plus, mongocxx, Qt SQL(`QSqlDatabase`) | redis, psycopg2·psycopg·asyncpg, PyMySQL·MySQLdb·mysql-connector, pymongo·motor, sqlite3(파일), SQLAlchemy·databases·dataset·records(이 데이터베이스들을 URL로 지정), peewee |
     | HTTP·WebSocket | libcurl(모든 URL 스킴), cpp-httplib, cpprestsdk, POCO(`HTTPClientSession`), Qt(`QNetworkAccessManager`, `QWebSocket`) | urllib3, websocket-client 추가 |
     | 다른 라이브러리의 소켓 | POCO(`StreamSocket`, `ServerSocket`), Qt(`QTcpSocket`, `QUdpSocket`, `QLocalSocket`, `QTcpServer`) | `asyncio` 이벤트 루프(`create_connection`, `create_server`, `create_datagram_endpoint`, `create_unix_connection`) |
     | 기타 프로토콜 | SSH(libssh), libcurl URL의 SMTP·FTP | SMTP(`smtplib`), FTP(`ftplib`), SSH(paramiko, asyncssh) |
     | 파일 | `std::filesystem::copy`, `copy_file`, `rename` | `shutil`, `os.rename`, `os.replace` |
 
-  - 라이브러리가 쓰는 주소 형식: 위 스킴의 URL과 기본 포트(`redis://cache`, `mongodb://db`), `host:port` 대상(`grpc.example:50051`), 연결 문자열(`host=db port=5432`)
+  - 라이브러리가 쓰는 주소 형식: 위 스킴의 URL과 기본 포트(`redis://cache`, `mongodb://db`), `host:port` 대상(`grpc.example:50051`), 연결 문자열(`host=db port=5432`, `host=db;port=3306`), 앞에 이름으로 지정한 데이터베이스(`soci::postgresql`, `"MySQL"`, `"QPSQL"`)나 드라이버를 붙인 URL(`postgresql+asyncpg://`), 파일에 저장하는 데이터베이스는 그 파일로 표시(`sqlite:///state.db`, `soci::sqlite3`, `QSQLITE`)
 - **Docker Compose에서**: 환경 변수에서 읽는 주소·경로는 워크스페이스 compose 서비스가 주는 값으로 표시(`environment:`의 맵·목록 형식, `env_file:`, 프로젝트 `.env`로 채운 `${VAR:-default}`)
   - 서비스마다의 값은 외부 대상 블록 상세의 단계로, compose 파일 링크 포함, 서비스마다 값이 다르면 코드의 기본값 유지와 각 값 나열
   - compose 파일은 `docker compose`가 읽는 것, 또는 `.codegraph.json`의 `compose.files`

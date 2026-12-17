@@ -683,6 +683,96 @@ describe('outside: libraries (every language)', () => {
     ]);
   });
 
+  it('C++ database libraries: the database named by a backend or by the URL, a file database as a file', async () => {
+    const g = await analyze({
+      'db.cpp': [
+        '#include <soci/soci.h>',
+        '#include <Poco/Data/Session.h>',
+        '#include <pqxx/pqxx>',
+        '#include <sw/redis++/redis++.h>',
+        '#include <mysqlx/xdevapi.h>',
+        '#include <QSqlDatabase>',
+        '#include <cstdlib>',
+        'using namespace soci;',
+        'const char *ORDERS = "host=orders.internal port=3307 dbname=orders";',
+        'void orders() { session sql(mysql, ORDERS); }',
+        'void accounts() { soci::session sql("postgresql://dbname=app host=pg.internal port=5433"); }',
+        'void local() { soci::session sql(soci::sqlite3, "db=state.db timeout=2"); }',
+        'void later() { soci::session sql; const char *h = std::getenv("AUDIT_DB"); sql.open(soci::postgresql, h ? h : "host=audit.internal"); }',
+        'void reports() { Poco::Data::Session s("MySQL", "host=reports.internal;port=3308;db=r"); }',
+        'void ledger() { pqxx::connection c{"postgresql://app@ledger.internal/ledger"}; }',
+        'void cache() { sw::redis::Redis r("tcp://cache.internal:6380"); }',
+        'void docs() { mysqlx::Session s("mysqlx://app@docs.internal:33060/docs"); }',
+        'void qt() { QSqlDatabase db = QSqlDatabase::addDatabase("QPSQL"); db.setHostName("qt.internal"); db.setPort(5434); db.open(); }',
+        'void qtlocal() { QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE"); db.setDatabaseName("cache.sqlite"); db.open(); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      'accounts → pg.internal:5433 (soci::session)',
+      'cache → cache.internal:6380 (sw::redis::Redis)',
+      'cache.sqlite → qtlocal (open)',
+      'docs → docs.internal:33060 (mysqlx::Session)',
+      'later → audit.internal:5432 (open)',
+      'ledger → ledger.internal:5432 (pqxx::connection)',
+      'local → state.db (soci::session)',
+      'orders → orders.internal:3307 (session)',
+      'qt → qt.internal:5434 (open)',
+      'qtlocal → cache.sqlite (open)',
+      'reports → reports.internal:3308 (Poco::Data::Session)',
+      'state.db → local (soci::session)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client mysql docs.internal:33060 known',
+      'client mysql orders.internal:3307 known',
+      'client mysql reports.internal:3308 known',
+      'client postgres audit.internal:5432 likely',
+      'client postgres ledger.internal:5432 known',
+      'client postgres pg.internal:5433 known',
+      'client postgres qt.internal:5434 known',
+      'client redis cache.internal:6380 known',
+      'file rw cache.sqlite known',
+      'file rw state.db known',
+    ]);
+  });
+
+  it('Python database libraries: the same, by URL (SQLAlchemy and the others taking one)', async () => {
+    const g = await analyze({
+      'db.py': [
+        'import os, sqlalchemy, databases, dataset, peewee',
+        'from sqlalchemy import create_engine',
+        'from sqlalchemy.ext.asyncio import create_async_engine',
+        'ORDERS = "mysql+pymysql://app@orders.internal:3307/orders"',
+        'def orders(): create_engine(ORDERS)',
+        'def accounts(): create_async_engine("postgresql+asyncpg://app@pg.internal:5433/app")',
+        'def local(): sqlalchemy.create_engine("sqlite:///state.db")',
+        'def audit(): databases.Database(os.environ.get("AUDIT_DB", "postgresql://audit.internal/audit"))',
+        'def reports(): dataset.connect("mysql://reports.internal:3308/r")',
+        'def ledger(): peewee.PostgresqlDatabase("ledger", host="ledger.internal")',
+        'def qtlocal(): peewee.SqliteDatabase("cache.sqlite")',
+      ].join('\n'),
+    });
+    assert.deepEqual(summary(g).wires, [
+      'cache.sqlite → db.qtlocal (peewee.SqliteDatabase)',
+      'db.accounts → pg.internal:5433 (sqlalchemy.ext.asyncio.create_async_engine)',
+      'db.audit → audit.internal:5432 (databases.Database)',
+      'db.ledger → ledger.internal:5432 (peewee.PostgresqlDatabase)',
+      'db.local → state.db (sqlalchemy.create_engine)',
+      'db.orders → orders.internal:3307 (sqlalchemy.create_engine)',
+      'db.qtlocal → cache.sqlite (peewee.SqliteDatabase)',
+      'db.reports → reports.internal:3308 (dataset.connect)',
+      'state.db → db.local (sqlalchemy.create_engine)',
+    ]);
+    assert.deepEqual(summary(g).ends, [
+      'client mysql orders.internal:3307 known',
+      'client mysql reports.internal:3308 known',
+      'client postgres audit.internal:5432 likely',
+      'client postgres ledger.internal:5432 known',
+      'client postgres pg.internal:5433 known',
+      'file rw cache.sqlite known',
+      'file rw state.db known',
+    ]);
+  });
+
   it('a default behind a variable read from the environment (C: `h ? h : "…"`) and a Unix socket’s path', async () => {
     const g = await analyze({
       'dial.c': [

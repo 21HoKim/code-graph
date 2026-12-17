@@ -25,7 +25,7 @@ import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMod
 import { cppHandleType } from './extract/net-cpp-apis';
 import { pyHandleType } from './extract/net-python-apis';
 import type { ComposeEnv } from '../docker/composeenv';
-import { lookup, table } from './extract/common';
+import { dbFilePath, isFileScheme, parseUrl, schemeProto, withScheme } from './urls';
 
 /** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `handleType`. */
 export interface HandleType {
@@ -88,6 +88,8 @@ class OutsideFinder {
   /** socket identity → endpoint ids */
   private sockEnds = new Map<string, Set<string>>();
   private sockProto = new Map<string, NetProto>();
+  /** handles made for a database the code names: the scheme of its addresses */
+  private sockScheme = new Map<string, string>();
   /** identities known to be sockets, connections, sessions or web apps */
   private sockets = new Set<string>();
   /** identities known to be files (opened, or typed as file streams), with how they are opened when known */
@@ -143,7 +145,10 @@ class OutsideFinder {
       if (into && b.role === 'open') this.typed(into, { kind: 'file', mode: b.mode });
       else if (into) {
         this.sockets.add(into);
-        if (b.proto) this.sockProto.set(into, b.proto);
+        // a connection made for a database named by the code (`QSqlDatabase::addDatabase("QPSQL")`): its protocol
+        if (b.scheme) this.sockScheme.set(into, b.scheme);
+        const proto = b.proto ?? (b.scheme ? schemeProto(`${b.scheme}://`) : undefined);
+        if (proto) this.sockProto.set(into, proto);
       }
       // a call naming its handle tells what it is; a method only counts on what is known, a read or a write on either
       const on = b.on && !b.method && b.role !== 'adopt' && b.role !== 'read' && b.role !== 'write' ? this.key(b.on, s) : undefined;
@@ -181,6 +186,13 @@ class OutsideFinder {
           continue;
         }
       }
+      // a database kept in a file, opened by its name (Qt's `QSQLITE` and `setDatabaseName(path)`)
+      if (b.role === 'connect' && b.path && !b.url && isFileScheme(this.schemeOf(s))) {
+        const opened: Site = { ...s, b: { ...b, role: 'open', mode: 'rw' } };
+        this.openFile(opened);
+        this.made.set(s, this.made.get(opened) ?? new Set());
+        continue;
+      }
       if (!b.host && !b.port && !b.url) continue;
       // `conn.request("GET", "/x")` on a connection: the connection's endpoint, not one of its own
       if (b.method && !b.host && !b.port && !/:\/\//.test(b.url?.value ?? b.url?.fallback ?? '')) continue;
@@ -188,7 +200,9 @@ class OutsideFinder {
       const mine = new Set<string>();
       for (const ep of this.addressed(s, server ? 'server' : 'client', sock)) {
         if (sock) this.tie(sock, ep.id);
-        this.wire(s, ep.id, server ? 'in' : 'out');
+        // a database file the connection opens: read and written
+        if (ep.role === 'file') for (const dir of ['in', 'out'] as const) this.wire(s, ep.id, dir);
+        else this.wire(s, ep.id, server ? 'in' : 'out');
         mine.add(ep.id);
       }
       this.made.set(s, mine);
@@ -465,6 +479,12 @@ class OutsideFinder {
     return own.length === 1 ? { site: own[0] } : undefined;
   }
 
+  /** The database a call was told to use: its own, or the one its handle was made for. */
+  private schemeOf(s: Site): string | undefined {
+    const h = s.b.on ? this.key(s.b.on, s) : s.b.into ? this.key(s.b.into, s) : undefined;
+    return s.b.scheme ?? (h ? this.sockScheme.get(h) : undefined);
+  }
+
   /** The endpoints a connect / bind / request makes: one per address its callers give, at most a few. */
   private addressed(s: Site, role: Endpoint['role'], sock: string | undefined): Endpoint[] {
     const b = s.b;
@@ -481,7 +501,18 @@ class OutsideFinder {
     for (const v of variants.slice(0, MAX_SITES)) {
       const host = v(b.host);
       const port = v(b.port);
-      const url = v(b.url);
+      let url = v(b.url);
+      // a connection string given without a scheme, for the database the library was told to use
+      const sch = this.schemeOf(s);
+      if (url?.value !== undefined && sch) url = { ...url, value: withScheme(url.value, sch) };
+      // a database kept in a file (`sqlite:///state.db`): that file; one in memory: nothing outside
+      const db = url?.value !== undefined ? dbFilePath(url.value) : undefined;
+      if (db === null) continue;
+      if (db !== undefined) {
+        const ep = this.fileEndpoint({ value: db, steps: url!.steps });
+        out.set(ep.id, ep);
+        continue;
+      }
       const proto = b.proto ?? (sock ? this.sockProto.get(sock) : undefined) ?? (url?.value ? schemeProto(url.value) : undefined);
       const ep = this.endpoint(role, proto, host, port, url);
       out.set(ep.id, ep);
@@ -677,58 +708,6 @@ function literal(a: string): string | undefined {
   const m = /^(?:b|f|r|u)?(["'])(.*)\1$/s.exec(a);
   if (m) return m[2];
   if (/^\d+$/.test(a)) return a;
-  return undefined;
-}
-
-/** URL schemes and the protocol each names, with its default port. */
-const SCHEMES: Record<string, { proto: NetProto; port: string }> = table({
-  http: { proto: 'http', port: '80' },
-  https: { proto: 'https', port: '443' },
-  ws: { proto: 'ws', port: '80' },
-  wss: { proto: 'wss', port: '443' },
-  grpc: { proto: 'grpc', port: '' },
-  amqp: { proto: 'amqp', port: '5672' },
-  amqps: { proto: 'amqp', port: '5671' },
-  mqtt: { proto: 'mqtt', port: '1883' },
-  mqtts: { proto: 'mqtt', port: '8883' },
-  mysql: { proto: 'mysql', port: '3306' },
-  postgres: { proto: 'postgres', port: '5432' },
-  postgresql: { proto: 'postgres', port: '5432' },
-  redis: { proto: 'redis', port: '6379' },
-  rediss: { proto: 'redis', port: '6379' },
-  mongodb: { proto: 'mongodb', port: '27017' },
-  'mongodb+srv': { proto: 'mongodb', port: '' },
-  smtp: { proto: 'smtp', port: '25' },
-  smtps: { proto: 'smtp', port: '465' },
-  ftp: { proto: 'ftp', port: '21' },
-  ssh: { proto: 'ssh', port: '22' },
-  sftp: { proto: 'ssh', port: '22' },
-});
-
-function scheme(u: string): { proto: NetProto; port: string } | undefined {
-  const m = /^([\w+.-]+):\/\//.exec(u);
-  return m ? lookup(SCHEMES, m[1].toLowerCase()) : undefined;
-}
-
-function schemeProto(u: string): NetProto | undefined {
-  return scheme(u)?.proto;
-}
-
-/**
- * Where an address string points: a URL (`https://api.example.com:8443/x`, `redis://cache:6379/0`, `tcp://*:5555`;
- * the scheme's default port when none is written, credentials skipped), a bare `host:port` (`grpc.example:50051`,
- * `[::1]:7000`), or a database connection string (`host=db port=5432 dbname=app`).
- */
-function parseUrl(u: string): { proto?: NetProto; host: string; port: string } | undefined {
-  const m = /^[\w+.-]+:\/\/(?:[^@/?#]*@)?(\[[^\]]+\]|[^/:?#,]+)(?::(\d+|\{[^}]*\}))?/.exec(u);
-  if (m) {
-    const sc = scheme(u);
-    return { proto: sc?.proto, host: m[1], port: m[2] ?? sc?.port ?? '' };
-  }
-  const bare = /^(\[[^\]]+\]|[A-Za-z0-9_.*-]+):(\d+|\{[^}]*\})$/.exec(u.trim());
-  if (bare) return { host: bare[1], port: bare[2] };
-  const host = /(?:^|\s)host\s*=\s*'?([^\s']+)/.exec(u);
-  if (host) return { host: host[1], port: /(?:^|\s)port\s*=\s*'?(\d+)/.exec(u)?.[1] ?? '' };
   return undefined;
 }
 

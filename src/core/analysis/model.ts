@@ -452,6 +452,9 @@ export interface RawBoundary {
   mode?: FileMode;
   /** a handler serving what comes in: a function or class name (`start_server(handle, …)`, `TCPServer(…, Handler)`) */
   handler?: string;
+  /** the database a library was told to use, as a URL scheme (`soci::session(soci::postgresql, "host=db")`): the
+   *  scheme of `url` when its value is written without one */
+  scheme?: string;
 }
 
 /** A call argument whose value or origin its function tells (see `FileFacts.passes`). */

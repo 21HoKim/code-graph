@@ -169,13 +169,13 @@
     | --- | --- | --- |
     | RPC | gRPC (`CreateChannel`, `ServerBuilder::AddListeningPort`) | gRPC (`insecure_channel`, `secure_channel`, `server.add_insecure_port`) |
     | Message queues | ZeroMQ (`zmq_connect` / `zmq_bind`, cppzmq `socket_t`), MQTT (Mosquitto, Paho), AMQP (rabbitmq-c) | ZeroMQ (`Context().socket`), MQTT (paho), AMQP (pika, aio-pika) |
-    | Databases | MySQL / MariaDB, PostgreSQL (`PQconnectdb`), Redis (hiredis), MongoDB, SQLite (a file) | redis, psycopg2 / psycopg / asyncpg, PyMySQL / MySQLdb / mysql-connector, pymongo / motor, sqlite3 (a file) |
+    | Databases | MySQL / MariaDB, PostgreSQL (`PQconnectdb`), Redis (hiredis), MongoDB, SQLite (a file); soci and POCO Data (any of these by name), libpqxx, MySQL Connector/C++, redis-plus-plus, mongocxx, Qt SQL (`QSqlDatabase`) | redis, psycopg2 / psycopg / asyncpg, PyMySQL / MySQLdb / mysql-connector, pymongo / motor, sqlite3 (a file); SQLAlchemy, databases, dataset, records (any of these by URL), peewee |
     | HTTP and WebSocket | libcurl (any URL scheme), cpp-httplib, cpprestsdk, POCO (`HTTPClientSession`), Qt (`QNetworkAccessManager`, `QWebSocket`) | also urllib3, websocket-client |
     | Sockets of other libraries | POCO (`StreamSocket`, `ServerSocket`), Qt (`QTcpSocket`, `QUdpSocket`, `QLocalSocket`, `QTcpServer`) | `asyncio` event loops (`create_connection`, `create_server`, `create_datagram_endpoint`, `create_unix_connection`) |
     | Other protocols | SSH (libssh); SMTP and FTP through libcurl URLs | SMTP (`smtplib`), FTP (`ftplib`), SSH (paramiko, asyncssh) |
     | Files | `std::filesystem::copy`, `copy_file`, `rename` | `shutil`, `os.rename`, `os.replace` |
 
-  - Addresses as these libraries write them: URLs of every scheme above with their default ports (`redis://cache`, `mongodb://db`), a `host:port` target (`grpc.example:50051`), a connection string (`host=db port=5432`)
+  - Addresses as these libraries write them: URLs of every scheme above with their default ports (`redis://cache`, `mongodb://db`), a `host:port` target (`grpc.example:50051`), a connection string (`host=db port=5432`, `host=db;port=3306`), the database named before it (`soci::postgresql`, `"MySQL"`, `"QPSQL"`) or by a URL with its driver (`postgresql+asyncpg://`); a database kept in a file shown as that file (`sqlite:///state.db`, `soci::sqlite3`, `QSQLITE`)
 - **Under Docker Compose**: an address or a path read from the environment takes the value the workspace's compose services give it (`environment:` as a mapping or a list, `env_file:`, `${VAR:-default}` from the project's `.env`)
   - Every service's value as a step of the endpoint's details, linked to the compose file; services giving different values: the code's default kept, each value listed
   - Compose files as `docker compose` reads them, or the ones `.codegraph.json` names (`compose.files`)

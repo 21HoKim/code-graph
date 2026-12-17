@@ -29,7 +29,8 @@
   - C/C++: POSIX 소켓, libcurl, Boost.Asio·Asio(소켓, 억셉터, 리졸버, 엔드포인트, `async_` 호출, 파일), Beast(`tcp_stream`, `websocket::stream`, `http::read`·`http::write`), `fopen`·`open`과 C++ 파일 스트림으로 다루는 파일
   - Python: `socket`, `socketserver`, `http.server`, `http.client`, `urllib.request`, `asyncio`, `requests`, `httpx`, `aiohttp`, `websockets`, Flask, FastAPI, uvicorn, `open`·`pathlib.Path`와 파일에 쓰는 `json`·`pickle`·`yaml`·`csv`로 다루는 파일
   - 모든 언어에서 같은 범주의 라이브러리 인식, 외부 대상 블록에 프로토콜 표시: RPC(gRPC), 메시지 큐(ZeroMQ, MQTT, AMQP), 데이터베이스(MySQL·MariaDB, PostgreSQL, Redis, MongoDB, SQLite), HTTP(cpp-httplib, cpprestsdk, POCO, Qt, urllib3), 기타 프로토콜(SMTP, FTP, SSH), Qt·POCO 소켓, asyncio 이벤트 루프, 파일 복사·이동
-  - 라이브러리가 쓰는 주소 형식: 스킴별 URL과 기본 포트, `host:port` 대상, 연결 문자열(`host=db port=5432`)
+  - 라이브러리가 쓰는 주소 형식: 스킴별 URL과 기본 포트, `host:port` 대상, 연결 문자열(`host=db port=5432`, `host=db;port=3306`)
+  - 라이브러리에 이름이나 URL로 지정한 데이터베이스, 모든 언어에서 인식: C++의 soci, POCO Data, libpqxx, MySQL Connector/C++, redis-plus-plus, mongocxx, Qt SQL, Python의 SQLAlchemy, databases, dataset, records, peewee, 파일에 저장하는 데이터베이스는 그 파일로 표시(`sqlite:///state.db`, `soci::sqlite3`, `QSQLITE`)
   - Docker Compose에서: 환경 변수에서 읽는 주소·경로에 compose 서비스가 주는 값 표시(`environment:`, `env_file:`, `.env`), 상세에 서비스별 값과 링크
   - 환경 변수를 담은 변수 뒤의 기본값(`h ? h : "10.0.0.7"`, `os.environ.get("X") or "…"`), 주소에 복사한 Unix 소켓 경로
 - 외부 통신, 실행으로 확인: 실행이 쓴 파일과 소켓을 코드에서 찾은 외부 대상 위에 표시(`codeGraph.run.captureIo`, 기본 켬, 명령줄은 `--no-io`로 끔)

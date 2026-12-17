@@ -15,6 +15,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, BoundaryRole, NetProto, RawBoundary, RawConstant, RawEntity, RawPass, SockRef } from '../model';
 import { clip, lineOf, lookup, named } from './common';
+import { backendScheme } from '../urls';
 import { SOCKET_API, ADDR_API, CONVERT, ASIO_ADDRESS, FILE_OPEN, HANDLE_IO, ASIO_FN, ASIO_SCOPE, ASIO_ONLY, HANDLE_METHOD, type LibCall, LIB_FN, SSH_OPTION, FILE_COPY, libClass, libMethod, ASIO_SOCKET, ASIO_RESOLVER, ASIO_QUERY, ASIO_ENDPOINT, FILE_STREAM, ASIO_FILE, cppHandleType, fopenMode, flagsMode, CONFIG_GETTER, wellKnown, STD_STREAMS } from './net-cpp-apis';
 
 /** An Asio file opened by its constructor: `(executor, path, stream_file::read_only)`, its path and flags. */
@@ -58,8 +59,8 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     return s;
   };
   // address parts per function, to give to its connect / bind / sendto
-  const parts = new Map<FnScope, { host: AddrExpr[]; port: AddrExpr[] }>();
-  const partsOf = (s: FnScope) => parts.get(s) ?? parts.set(s, { host: [], port: [] }).get(s)!;
+  const parts = new Map<FnScope, { host: AddrExpr[]; port: AddrExpr[]; name: AddrExpr[] }>();
+  const partsOf = (s: FnScope) => parts.get(s) ?? parts.set(s, { host: [], port: [], name: [] }).get(s)!;
   // Asio endpoints a declaration or an initializer binds to directly: not address parts of their function too
   const bound = new Set<number>();
 
@@ -167,8 +168,18 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
   /** A call of a library at the program's edge (`LIB_FN`, `LIB_CLASSES`): its address or path from its arguments. */
   const libCall = (n: Node | null, lib: LibCall, api: string, args: Node[], s: FnScope, line: number, handle?: { on?: SockRef; into?: SockRef }) => {
     const at = (i?: number) => (i !== undefined && args[i] ? resolve(args[i], s, line, 0) : undefined);
+    // a method setting a part of its object's address: for the connect after it in the function
+    if (lib.part) {
+      const part = at(0);
+      if (part) partsOf(s)[lib.part].push(part);
+      return;
+    }
+    const named = lib.backend !== undefined && args[lib.backend] ? backendScheme(args[lib.backend].text) : undefined;
+    if (lib.needsBackend && !named) return;
     const b: RawBoundary = { caller: s.key, line, api, role: lib.role };
     if (lib.proto) b.proto = lib.proto;
+    const sch = named ?? lib.scheme;
+    if (sch) b.scheme = sch;
     if (lib.role === 'open') {
       b.path = at(lib.path);
       if (lib.mode) b.mode = lib.mode;
@@ -600,6 +611,9 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     const pick = (list: AddrExpr[]) => [...list].filter((x) => x.line <= b.line).pop() ?? list[0];
     b.host = pick(p.host);
     b.port = pick(p.port);
+    // the database's name: its file, for a database kept in one
+    const name = pick(p.name);
+    if (name) b.path = name;
   }
   // a function making an address for its callers (`sockaddr_in endpoint(ip, port)`)
   for (const [s, p] of parts) {
