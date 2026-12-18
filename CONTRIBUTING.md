@@ -47,7 +47,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
 | `docs/` | [GUIDE](docs/GUIDE.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [VERSIONING](docs/VERSIONING.md), [ROADMAP](docs/ROADMAP.md) (English and Korean where users read them), `images/` for the README | |
-| `.github/` | `workflows/ci.yml` (`test`, `ui`) and `workflows/visual.yml` (`visual`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS and Windows; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
+| `.github/` | `workflows/ci.yml` (`test`, `ui`) and `workflows/visual.yml` (`visual`), `workflows/perf.yml` (`perf`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS and Windows; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
 
 - Docker Compose tests: real containers, skipped unless `CODE_GRAPH_DOCKER_TEST=1` and Docker running (set in CI) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
 - Tests that time things (`*.timing.test.ts`, the heat checks): run by `npm test` after the others, one at a time (`scripts/test.mjs`), so the other tests are not their load
@@ -79,14 +79,16 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
     - `behavior.spec.ts`: levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
     - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample (no wire round the picture, no two wires on one line); work the view skips (a picture seen before not laid out again, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block
   - `visual` (`visual.yml`): screenshots of the view on the base branch and on the pull request, same data and browser, compared pixel by pixel
+  - `perf` (`perf.yml`): the view's speed on the base branch and on the pull request, same data, browser and machine, taking turns (`test/ui/perf.mjs`): the main thread's busy share while idle, hovered, panned, zoomed and replaying, and the time to pick levels and open blocks; slower than the base past the tolerance fails
 - Also run, not required: `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
 - Branch up to date with `main` before merging (strict checks): **Update branch** on the pull request, then the checks again
 - Merge method: a merge commit or a rebase to keep each commit, squash for a single change
-- Repository settings behind it, once by an admin, after `ci.yml` and `visual.yml` are on `main` (a required check has to exist before it can be required)
+- Repository settings behind it, once by an admin, after `ci.yml`, `visual.yml` and `perf.yml` are on `main` (a required check has to exist before it can be required)
 
 ```bash
 gh api -X PUT repos/21HoKim/code-graph/actions/permissions/workflow -F can_approve_pull_request_reviews=true  # Publish opens the changelog pull request
 gh label create ui-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how the circuit view looks"
+gh label create perf-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how quick the circuit view is"
 gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.json                          # the protection of main
 ```
 
@@ -99,6 +101,9 @@ gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.j
 - Look changed (`visual`)
   - The run's summary: the scenarios that differ; the `visual-report` artifact: before, after and difference for each
   - Meant: the `ui-change` label on the pull request → `visual` runs again and passes, the differences still listed
+- Slower (`perf`)
+  - The run's summary: each scenario on the base and on the pull request; the `perf-report` artifact: the same as JSON
+  - Meant (a feature that costs time): the `perf-change` label on the pull request → `perf` runs again and passes, the numbers still listed
 - Behavior changed (`ui`)
   - The test in `test/ui/` updated with the change, in the same pull request — a test removed only with the feature it checks
 
@@ -120,6 +125,7 @@ node test/ui/build-page.mjs . out/visual/after.html
 node test/ui/visual.mjs shoot out/visual/before.html out/visual/before
 node test/ui/visual.mjs shoot out/visual/after.html out/visual/after
 node test/ui/visual.mjs compare out/visual/before out/visual/after out/visual/report   # → out/visual/report/index.html
+(cd test/ui && node perf.mjs ../../out/visual/before.html ../../out/visual/after.html ../../out/perf)   # perf: the same two pages
 ```
 
 ### Contents
