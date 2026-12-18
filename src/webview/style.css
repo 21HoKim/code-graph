@@ -343,6 +343,9 @@ button, input { font: inherit; color: inherit; }
 .details[hidden] { display: none; }
 .details h2 { font-size: 14px; margin: 2px 0 2px; display: flex; gap: 8px; align-items: center; word-break: break-all; }
 .details .close { margin-left: auto; border: 0; background: transparent; cursor: pointer; color: var(--cc-muted); font-size: 16px; }
+.details .back { border: 0; background: transparent; cursor: pointer; color: var(--cc-muted); font-size: 16px; padding: 0 2px; }
+.details .back:hover, .details .close:hover { color: var(--cc-fg); }
+.toolbar .btn.back:disabled { opacity: 0.35; cursor: default; }
 .details .qn { font-family: var(--cc-mono); font-size: 11px; color: var(--cc-muted); word-break: break-all; }
 .details h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--cc-muted); margin: 14px 0 6px; }
 .details .row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }

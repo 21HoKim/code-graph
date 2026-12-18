@@ -145,7 +145,13 @@ export function gotPeek(this: App, req: number, peek: Peek | null, final = true)
 
 export function onKey(this: App, e: KeyboardEvent): void {
   const tag = (e.target as Element)?.tagName;
-  if (tag === 'INPUT' || tag === 'SELECT') return;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  // Back, as in a browser and the editor: Alt+← (or Backspace)
+  if ((e.altKey && e.key === 'ArrowLeft') || (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+    e.preventDefault();
+    void this.goBack();
+    return;
+  }
   if (this.trace && (e.key === ' ' || e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
     e.preventDefault();
     if (e.key === ' ') this.togglePlay();

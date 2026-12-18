@@ -338,6 +338,13 @@
   - Global particle budget scaling the spacing, off-screen wires culled, loop stopped while the document is hidden
   - Charges erased over the same boxes after each frame (`destination-out`): they go under blocks like their wires
   - `FlowLayer.pulse(edgeId, colour)`: single charges — the hook for trace replay
+- **The way back** (`viewhistory.ts`, `history.ts`): one mechanism for every view, no Back button of a mode's own
+  - `VIEW_CHANGES`: the App methods that change the view, wrapped once on the prototype (`installHistory`); the outermost call compares the view before and after it (`snapshotView`, the camera aside) and keeps the view before when they differ
+  - `SELECTIONS` (`select`, `selectEdge`): kept only when they leave a panel other than a block's or a wire's, so clicks do not fill the history
+  - A snapshot: the change impact lens (what-if block, or the comparison with git, which the host is asked to resume), the folder shown alone, level, grouping, style, open and folded blocks, focus, selection, heat, the panel (`panelShown(kind, ref)`, called by every panel once drawn), the thread chosen, the camera
+  - `goBack` restores one under `restoring`, so what it calls keeps nothing; at most 50 views, cleared with a new workspace or sample
+  - A new mode: its method in `VIEW_CHANGES`, its panel in `PanelKind` / `showPanel`
+  - After a new picture `reselect` lights the selection again and draws its details only when they are the panel open, so a redraw never replaces another panel
 
 ## 5. Problems: compile check and impact
 

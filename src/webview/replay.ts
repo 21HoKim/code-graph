@@ -735,6 +735,7 @@ export function setFollow(this: App, id: string | null): void {
   this.details.innerHTML = html;
   this.details.hidden = false;
   this.wireDetails(null);
+  this.panelShown('trail', id);
 }
 
 export function threadChip(this: App, th: number): string {

@@ -78,6 +78,10 @@
   - Wires to code elsewhere not drawn; a function's details still list its callers and callees outside the folder
   - **✕** beside the folder, or a file outside it shown from the editor: the whole workspace again
   - Same for every language; search, levels and the run on what is drawn
+- **Back** (**←** in the toolbar and at the head of the details panel, beside **Hide** in the changes panel, `Alt`+`←`, `Backspace`, the mouse's back button): the view before the last change of view, as it was
+  - A change of view: a what-if and its **Hide**, a comparison with git, one folder alone, a level, the grouping, the layout style, a focus, a jump to another block from a link or the search, the problems, heat or run panel, a data trail, a thread chosen
+  - Brought back: the change impact shown, the folder, the level, grouping and style, the blocks open, the focus, the selected block or wire, the panel, the thread, the camera
+  - A click on another block is not a change of view; leaving another panel for a block's details is
 - **Other**: circuit and network layouts, jump to source, follow the cursor, re-analysis of only what changed on save
 
 | Class level (C++) | Network layout (Python) |
@@ -393,6 +397,7 @@
 | hover a block / wire | source in your colour theme: the definition's first lines · the line of the call |
 | `Ctrl`+click (`⌘`+click) · `F12` / `Enter` | jump to the code: a block's definition · a wire's call |
 | `1`…`5` · `/` · `F` · `P` · `Esc` | levels · search · fit · pins of the selected function · clear |
+| `Alt`+`←` · `Backspace` | back to the view before ([Back](#the-circuit-view)) |
 | `Space` · `←` `→` | (with a trace) play / pause · previous / next call |
 
 - Settings (`codeGraph.*`)

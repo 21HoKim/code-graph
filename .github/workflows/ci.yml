@@ -4,7 +4,8 @@ name: CI
 #   test — type check, unit tests, golden snapshots of every example's analysis and of the deterministic runs
 #          (test/golden/), Run & Trace with Docker Compose, packaging
 #   ui   — the circuit view in a browser: what people click, drag and read still works (test/ui/behavior.spec.ts), and
-#          the picture stays the same, quick and readable with or without a run (test/ui/view.spec.ts)
+#          the picture stays the same, quick and readable with or without a run (test/ui/view.spec.ts), and every
+#          change of view has a way back (test/ui/back.spec.ts)
 # How the view looks compared with the base branch is the third required check, `visual` (visual.yml).
 on:
   pull_request:

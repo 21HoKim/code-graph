@@ -18,6 +18,7 @@ import { MemberIndex } from './members';
 import { TypeIndex, typeUsages } from './usage';
 import { api, KIND_ICON, epRoleText } from './common';
 import type { App } from './main';
+import { backAction } from './viewhistory';
 
 /** A place in the details panel waiting for code from the host. */
 interface CodeSlot {
@@ -123,9 +124,10 @@ export function select(this: App, id: string | null, showPanel = true): void {
     this.lit = null;
     this.renderer.highlight(null);
     this.flow.setFocus(null);
-    this.details.hidden = true;
+    // `showPanel` false: only the light goes, another panel open stays
+    if (showPanel) this.details.hidden = true;
     this.timeline?.setHighlight(new Set());
-    if (this.follow) this.setFollow(null);
+    if (this.follow && showPanel) this.setFollow(null);
     this.restoreRunFocus();
     return;
   }
@@ -167,7 +169,7 @@ export function select(this: App, id: string | null, showPanel = true): void {
   if (showPanel) this.renderNodeDetails(p.nodes.get(id)!, touching);
 }
 
-export function selectEdge(this: App, id: string): void {
+export function selectEdge(this: App, id: string, showPanel = true): void {
   const p = this.proj;
   const e = p?.edges.find((x) => x.id === id);
   if (!p || !e) return;
@@ -176,7 +178,7 @@ export function selectEdge(this: App, id: string): void {
   this.renderer.highlight({ nodes: this.lit.nodes, edges: this.lit.edges });
   this.renderer.dataLabels([{ edge: e, text: this.wireText(e) }], this.measure);
   this.flow.setFocus(new Set([id]));
-  this.renderEdgeDetails(e);
+  if (showPanel) this.renderEdgeDetails(e);
 }
 
 export function ancestorsVisible(this: App, id: string): string[] {
@@ -385,13 +387,13 @@ export function showChanges(this: App): void {
   }
   html += '<div class="row">';
   if (this.settings?.host !== false) html += `<button class="btn" data-act="rebase">${esc(t('compareWith'))}</button>`;
-  html += `<button class="btn" data-act="hide">${esc(t('hideChanges'))}</button></div>`;
+  html += `${backAction()}<button class="btn" data-act="hide">${esc(t('hideChanges'))}</button></div>`;
   this.details.innerHTML = html;
   this.details.hidden = false;
   this.details.querySelector<HTMLElement>('[data-act=rebase]')?.addEventListener('click', () => api.postMessage({ type: 'changes', pick: true }));
   this.details.querySelector<HTMLElement>('[data-act=hide]')?.addEventListener('click', () => this.clearChanges());
   this.wireDetails(null);
-  this.details.dataset.panel = 'changes';
+  this.panelShown('changes');
 }
 
 /** Entity / file ids represented by a visible node (itself and everything collapsed into it). */
@@ -442,6 +444,7 @@ export function showProblems(this: App): void {
   this.details.hidden = false;
   this.details.querySelector<HTMLElement>('[data-act=verify]')?.addEventListener('click', () => api.postMessage({ type: 'verify' }));
   this.wireDetails(null);
+  this.panelShown('problems');
 }
 
 export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void {
@@ -531,6 +534,7 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
   d.innerHTML = html;
   d.hidden = false;
   this.wireDetails(n.id, tn);
+  this.panelShown('node', n.id);
   this.bindHookSection();
   if (e?.kind === 'class') this.wireMemberUses(n.id, e);
   if (asks.length) this.askCode(n.id, asks);
@@ -793,6 +797,7 @@ export function renderEdgeDetails(this: App, e: PEdge): void {
   this.details.innerHTML = html;
   this.details.hidden = false;
   this.wireDetails(null);
+  this.panelShown('edge', e.id);
   this.bindWireHooks();
 }
 
