@@ -6,7 +6,7 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import { runLayout, type Box, type Measure, type Pt } from '../src/webview/layout';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
-import { Obstacles, routeAround, searchAround, separateWires, WIRE_GAP } from '../src/webview/route';
+import { Obstacles, routeAround, searchAround } from '../src/webview/route';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -153,40 +153,6 @@ describe('wires around blocks: the shortest way when no simple shape passes', ()
       ['w', box(200, -1000, 40, 2000)],
     ]);
     assert.equal(searchAround(a, b, ob, new Set(['a', 'b']), { x: -10, y: -100, w: 500, h: 200 }), undefined);
-  });
-});
-
-describe('wires on one line are moved apart', () => {
-  it('inner segments of different wires sharing a stretch, WIRE_GAP apart; the ends stay', () => {
-    const one = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 100 }, { x: 210, y: 100 }];
-    const two = [{ x: 0, y: 20 }, { x: 30, y: 20 }, { x: 30, y: 50 }, { x: 180, y: 50 }, { x: 180, y: 0 }, { x: 210, y: 0 }];
-    const routes = new Map([
-      ['one', one.map((p) => ({ ...p }))],
-      ['two', two.map((p) => ({ ...p }))],
-    ]);
-    separateWires(routes);
-    const r1 = routes.get('one')!;
-    const r2 = routes.get('two')!;
-    assert.equal(Math.abs(r1[2].y - r2[2].y), WIRE_GAP, 'the shared row split in two lanes');
-    assert.equal(r1[2].y, r1[3].y, 'still a straight segment');
-    for (const [r, was] of [
-      [r1, one],
-      [r2, two],
-    ] as const) {
-      assert.deepEqual([r[0], r[1], r[r.length - 2], r[r.length - 1]], [was[0], was[1], was[was.length - 2], was[was.length - 1]], 'its ends where they were');
-    }
-  });
-
-  it('wires leaving one block together stay one cable', () => {
-    const a = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 100 }, { x: 210, y: 100 }];
-    const b = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 150, y: 50 }, { x: 150, y: 80 }, { x: 160, y: 80 }];
-    const routes = new Map([
-      ['a', a.map((p) => ({ ...p }))],
-      ['b', b.map((p) => ({ ...p }))],
-    ]);
-    separateWires(routes);
-    assert.deepEqual(routes.get('a'), a);
-    assert.deepEqual(routes.get('b'), b);
   });
 });
 

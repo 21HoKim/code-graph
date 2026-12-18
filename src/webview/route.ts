@@ -120,6 +120,28 @@ export class Obstacles {
     return out;
   }
 
+  /** The blocks that reach into the rectangle x0..x1 × y0..y1, apart from those named in `skip`. */
+  near(x0: number, y0: number, x1: number, y1: number, skip: ReadonlySet<string>): Box[] {
+    const out: Box[] = [];
+    if (!this.boxes.length) return out;
+    const q = ++this.query;
+    if (q === 0xffffffff) {
+      this.seen.fill(0);
+      this.query = 1;
+    }
+    const [c0, c1] = this.span(x0, x1, this.x0, this.cols);
+    const [r0, r1] = this.span(y0, y1, this.y0, this.rows);
+    for (let row = r0; row <= r1; row++)
+      for (let col = c0; col <= c1; col++)
+        for (const i of this.cells[row * this.cols + col]) {
+          if (this.seen[i] === this.query) continue;
+          this.seen[i] = this.query;
+          const b = this.boxes[i];
+          if (b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0 && !skip.has(this.ids[i])) out.push(b);
+        }
+    return out;
+  }
+
   /** The blocks the segment p–r passes through, apart from those named in `skip`. */
   hits(p: Pt, r: Pt, skip: ReadonlySet<string>): Box[] {
     const out: Box[] = [];
@@ -263,86 +285,6 @@ export function routeAround(a: Box, b: Box, first: Pt[], obstacles: Obstacles, s
   return pick(one.simple()) ?? pick(two.simple()) ?? pick(one.around()) ?? pick(two.around()) ?? best;
 }
 
-/** Room between two wires that run side by side (ELK's own `elk.spacing.edgeEdge`, layout.ts). */
-export const WIRE_GAP = 6;
-/** Lanes a shared stretch is split into at most: more wires than that share them, as a cable (a huge view). */
-const MAX_LANES = 8;
-
-/**
- * Wires that share a stretch of the same line are moved apart, WIRE_GAP from each other, so that every wire can be
- * followed on its own. Wires drawn by different routers (ELK's, and those drawn around the blocks afterwards) meet on
- * the same rows; ELK keeps its own apart but not from the others.
- *
- * Only the inner segments of a wire move — never the first or the last, which hold its ends on the blocks — and a
- * segment moved stays orthogonal, since the segments before and after it are perpendicular to it and just grow or
- * shrink. Wires leaving one block side by side (the same first point) are left together: they are one cable there.
- * A wire is not moved where it would then pass through a block (`clear`, when given, says whether it does).
- * Every orientation and language goes through here alike; `routes` is changed in place.
- */
-export function separateWires(routes: Map<string, Pt[]>, clear?: (id: string, pts: readonly Pt[]) => boolean): void {
-  type Seg = { id: string; k: number; lo: number; hi: number; dest: number };
-  const rows = new Map<string, Seg[]>();
-  for (const [id, pts] of routes) {
-    for (let k = 1; k < pts.length - 2; k++) {
-      const p = pts[k];
-      const r = pts[k + 1];
-      const flat = Math.abs(p.y - r.y) < 0.01;
-      const tall = Math.abs(p.x - r.x) < 0.01;
-      if (flat === tall) continue; // a point, or not orthogonal (a curve of the network style)
-      const at = flat ? p.y : p.x;
-      const key = `${flat ? 'h' : 'v'}${Math.round(at)}`;
-      const end = pts[pts.length - 1];
-      const seg = { id, k, lo: Math.min(flat ? p.x : p.y, flat ? r.x : r.y), hi: Math.max(flat ? p.x : p.y, flat ? r.x : r.y), dest: flat ? end.y : end.x };
-      const list = rows.get(key);
-      if (list) list.push(seg);
-      else rows.set(key, [seg]);
-    }
-  }
-  for (const [key, segs] of rows) {
-    if (segs.length < 2) continue;
-    segs.sort((a, b) => a.lo - b.lo);
-    // groups of segments overlapping one another along the line
-    let group: Seg[] = [];
-    let reach = -Infinity;
-    const flush = () => {
-      spread(group, key[0] === 'h');
-      group = [];
-    };
-    for (const s of segs) {
-      if (group.length && s.lo >= reach - 1) flush();
-      group.push(s);
-      reach = group.length === 1 ? s.hi : Math.max(reach, s.hi);
-    }
-    flush();
-  }
-
-  function spread(group: Seg[], flat: boolean): void {
-    // one wire per place: a wire passing twice, or several wires of one cable, take one
-    const byWire = new Map<string, Seg[]>();
-    for (const s of group) {
-      const start = routes.get(s.id)![0];
-      const cable = `${start.x.toFixed(1)},${start.y.toFixed(1)}`;
-      const list = byWire.get(cable);
-      if (list) list.push(s);
-      else byWire.set(cable, [s]);
-    }
-    if (byWire.size < 2) return;
-    // in the order of where they go next, so that they do not cross each other leaving the shared stretch
-    const lanes = [...byWire.values()].sort((a, b) => a[0].dest - b[0].dest || (a[0].id < b[0].id ? -1 : 1));
-    const n = Math.min(MAX_LANES, lanes.length);
-    lanes.forEach((lane, i) => {
-      const off = ((Math.floor((i * n) / lanes.length)) - (n - 1) / 2) * WIRE_GAP;
-      if (!off) return;
-      for (const s of lane) {
-        const pts = routes.get(s.id)!;
-        const was = [pts[s.k], pts[s.k + 1]];
-        for (const j of [s.k, s.k + 1]) pts[j] = flat ? { x: pts[j].x, y: pts[j].y + off } : { x: pts[j].x + off, y: pts[j].y };
-        if (clear && !clear(s.id, pts)) [pts[s.k], pts[s.k + 1]] = was;
-      }
-    });
-  }
-}
-
 /** What a turn costs in a searched path, in length: a wire with fewer turns is easier to follow. */
 const TURN_COST = 60;
 /** Room around the two ends searched first; the whole picture next. */
@@ -390,8 +332,31 @@ export function searchAround(
   return undefined;
 }
 
+/**
+ * The blocks not inside another of them: what is inside a block the wire goes around is out of its way already, and
+ * would only add lines to the search grid (the blocks of a closed-off container, its title bar).
+ */
+function outermost(blocks: Box[]): Box[] {
+  const big = [...blocks].sort((a, b) => b.w * b.h - a.w * a.h);
+  const out: Box[] = [];
+  for (const b of big) if (!out.some((o) => b.x >= o.x && b.y >= o.y && b.x + b.w <= o.x + o.w && b.y + b.h <= o.y + o.h)) out.push(b);
+  return out;
+}
+
+/** The first index of the sorted `list` whose value is past `v` (or at it, when `orAt`). */
+function firstPast(list: readonly number[], v: number, orAt = false): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid] > v || (orAt && list[mid] === v)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
 function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: ReadonlySet<string>): Pt[] | undefined {
-  const blocks = obstacles.within(area.x, area.y, area.x + area.w, area.y + area.h);
+  const blocks = outermost(obstacles.near(area.x, area.y, area.x + area.w, area.y + area.h, skip));
   const xs = new Set([from.x, to.x, area.x, area.x + area.w]);
   const ys = new Set([from.y, to.y, area.y, area.y + area.h]);
   for (const b of blocks) {
@@ -404,11 +369,35 @@ function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: Readonl
   const Y = [...ys].filter((y) => y >= area.y && y <= area.y + area.h).sort((p, q) => p - q);
   if (X.length > SEARCH_LINES || Y.length > SEARCH_LINES) return undefined;
   const nx = X.length;
+  const ny = Y.length;
   const start = Y.indexOf(from.y) * nx + X.indexOf(from.x);
   const goal = Y.indexOf(to.y) * nx + X.indexOf(to.x);
   if (start < 0 || goal < 0) return undefined;
+  // the steps that pass through a block (its inside, as `through` says): across, from (i, j) to (i + 1, j); up or
+  // down, from (i, j) to (i, j + 1)
+  const acrossShut = new Uint8Array(nx * ny);
+  const downShut = new Uint8Array(nx * ny);
+  const e = 0.5;
+  for (const b of blocks) {
+    const lx = b.x + e;
+    const hx = b.x + b.w - e;
+    const ly = b.y + e;
+    const hy = b.y + b.h - e;
+    // rows strictly inside the block, and the steps across them that reach into it
+    const r0 = firstPast(Y, ly);
+    const r1 = firstPast(Y, hy, true) - 1;
+    const a0 = Math.max(0, firstPast(X, lx) - 1);
+    const a1 = Math.min(nx - 2, firstPast(X, hx, true) - 1);
+    for (let j = r0; j <= r1; j++) for (let i = a0; i <= a1; i++) acrossShut[j * nx + i] = 1;
+    // columns strictly inside it, and the steps up or down them that reach into it
+    const c0 = firstPast(X, lx);
+    const c1 = firstPast(X, hx, true) - 1;
+    const d0 = Math.max(0, firstPast(Y, ly) - 1);
+    const d1 = Math.min(ny - 2, firstPast(Y, hy, true) - 1);
+    for (let j = d0; j <= d1; j++) for (let i = c0; i <= c1; i++) downShut[j * nx + i] = 1;
+  }
   // a state is a grid point and the way the wire runs through it (0 across, 1 up / down)
-  const n = nx * Y.length;
+  const n = nx * ny;
   const cost = new Float64Array(2 * n).fill(Infinity);
   const prev = new Int32Array(2 * n).fill(-1);
   const heap = new Heap();
@@ -416,19 +405,15 @@ function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: Readonl
   // the wire leaves its block sideways
   cost[2 * start] = 0;
   heap.push(2 * start, h(start));
-  const open = new Map<number, boolean>();
-  const free = (i: number, j: number): boolean => {
-    const key = i < j ? i * n + j : j * n + i;
-    let ok = open.get(key);
-    if (ok === undefined) {
-      const p = { x: X[i % nx], y: Y[Math.floor(i / nx)] };
-      const r = { x: X[j % nx], y: Y[Math.floor(j / nx)] };
-      ok = obstacles.crossings([p, r], skip, 0) === 0;
-      open.set(key, ok);
-    }
-    return ok;
-  };
   let end = -1;
+  const step = (st: number, c: number, way: number, j: number, w: number, len: number) => {
+    const next = 2 * j + w;
+    const nc = c + len + (w !== way ? TURN_COST : 0);
+    if (nc >= cost[next]) return;
+    cost[next] = nc;
+    prev[next] = st;
+    heap.push(next, nc + h(j));
+  };
   while (heap.size) {
     const st = heap.pop();
     const i = st >> 1;
@@ -439,22 +424,11 @@ function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: Readonl
     }
     const c = cost[st];
     const ix = i % nx;
-    const iy = Math.floor(i / nx);
-    const steps: [number, number][] = [];
-    if (ix > 0) steps.push([i - 1, 0]);
-    if (ix < nx - 1) steps.push([i + 1, 0]);
-    if (iy > 0) steps.push([i - nx, 1]);
-    if (iy < Y.length - 1) steps.push([i + nx, 1]);
-    for (const [j, w] of steps) {
-      if (!free(i, j)) continue;
-      const len = Math.abs(X[j % nx] - X[ix]) + Math.abs(Y[Math.floor(j / nx)] - Y[iy]);
-      const next = 2 * j + w;
-      const nc = c + len + (w !== way ? TURN_COST : 0);
-      if (nc >= cost[next]) continue;
-      cost[next] = nc;
-      prev[next] = st;
-      heap.push(next, nc + h(j));
-    }
+    const iy = (i - ix) / nx;
+    if (ix > 0 && !acrossShut[i - 1]) step(st, c, way, i - 1, 0, X[ix] - X[ix - 1]);
+    if (ix < nx - 1 && !acrossShut[i]) step(st, c, way, i + 1, 0, X[ix + 1] - X[ix]);
+    if (iy > 0 && !downShut[i - nx]) step(st, c, way, i - nx, 1, Y[iy] - Y[iy - 1]);
+    if (iy < ny - 1 && !downShut[i]) step(st, c, way, i + nx, 1, Y[iy + 1] - Y[iy]);
   }
   if (end < 0) return undefined;
   const out: Pt[] = [];
