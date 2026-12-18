@@ -180,6 +180,11 @@ export class FlowLayer {
     this.kick();
   }
 
+  /** The mode charges are drawn in now, for tests. */
+  get currentMode(): FlowMode {
+    return this.mode;
+  }
+
   /** Charges only on these wires (a run's call stacks now), or on every wire (null). */
   setRunning(ids: ReadonlySet<string> | null): void {
     const same = ids === this.running || (!!ids && !!this.running && ids.size === this.running.size && [...ids].every((id) => this.running!.has(id)));

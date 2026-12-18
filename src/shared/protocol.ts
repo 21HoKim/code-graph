@@ -15,7 +15,7 @@ export type LevelSetting = 'auto' | 'dir' | 'file' | 'namespace' | 'class' | 'fu
 export interface ViewSettings {
   defaultLevel: LevelSetting;
   layout: 'circuit' | 'network';
-  flow: 'all' | 'focus' | 'off';
+  flow: 'run' | 'all' | 'focus' | 'off';
   maxParticles: number;
   showGuesses: boolean;
   /** Files view: a C/C++ source goes inside the header it implements. */

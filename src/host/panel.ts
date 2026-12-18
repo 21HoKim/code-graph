@@ -83,7 +83,7 @@ export function viewSettings(): ViewSettings {
   return {
     defaultLevel: c.get<LevelSetting>('defaultLevel', 'auto'),
     layout: c.get<'circuit' | 'network'>('layout', 'circuit'),
-    flow: c.get<'all' | 'focus' | 'off'>('flow.mode', 'all'),
+    flow: c.get<'run' | 'all' | 'focus' | 'off'>('flow.mode', 'run'),
     maxParticles: c.get<number>('flow.maxParticles', 2500),
     showGuesses: c.get<boolean>('showGuessedLinks', true),
     headerWrapsSource: c.get<boolean>('headerWrapsSource', true),

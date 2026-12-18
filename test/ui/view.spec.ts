@@ -30,7 +30,8 @@ interface AppLike {
   vp: { x: number; y: number; k: number };
   trace?: { tr: { spans: { t: number[] } } };
   replay: { t: number; playing: boolean };
-  flow: { runningWires: ReadonlySet<string> | null };
+  flow: { runningWires: ReadonlySet<string> | null; currentMode: string };
+  state: { flow: string };
   elk: Promise<{ layout(g: unknown): Promise<unknown> }>;
   toggle(id: string): void;
   rate(): number;
@@ -193,6 +194,40 @@ test.describe('wiring at every level of every sample', () => {
 });
 
 test.describe('charges of a run', () => {
+  test('the code alone stays still: charges flow only while a run is replayed or followed live', async ({ page }) => {
+    const mode = () => page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.currentMode);
+    expect(await page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.state.flow)).toBe('run');
+    expect(await mode(), 'a replay').toBe('all');
+    await page.click('.tl-head [data-a=close]');
+    await settle(page);
+    expect(await mode(), 'the code alone').toBe('off');
+    // nothing is drawn while nothing changes
+    const frames = await page.evaluate(
+      () =>
+        new Promise<number>((done) => {
+          const canvas = document.querySelector('.stage > canvas') as HTMLCanvasElement;
+          const ctx = canvas.getContext('2d')!;
+          let n = 0;
+          const clear = ctx.clearRect.bind(ctx);
+          ctx.clearRect = (...a: [number, number, number, number]) => {
+            n++;
+            clear(...a);
+          };
+          setTimeout(() => done(n), 600);
+        }),
+    );
+    expect(frames, 'frames drawn in 0.6 s of the code alone').toBe(0);
+    await page.evaluate(() => window.postMessage({ type: 'live', update: { elapsedMs: 100, threads: [{ id: 1, name: 'main' }], stacks: [], edges: [], hot: [], calls: 0 } }, '*'));
+    await page.waitForSelector('.live-bar');
+    expect(await mode(), 'a live run').toBe('all');
+    await page.evaluate(() => window.postMessage({ type: 'live', state: 'end' }, '*'));
+    await page.waitForSelector('.live-bar', { state: 'detached' });
+    expect(await mode(), 'the run over, no trace').toBe('off');
+    // the Flow button still turns them on for the code alone
+    await page.click('[data-role=flow]');
+    expect(await mode(), 'Flow: all').toBe('all');
+  });
+
   test('a replay under way and a live run carry charges along the call stacks only, whatever the Flow button says', async ({ page }) => {
     await level(page, 'function');
     expect(await page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.runningWires), 'before the replay starts: every wire of the run').toBeNull();
