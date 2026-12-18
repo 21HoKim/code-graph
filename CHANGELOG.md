@@ -78,6 +78,7 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
+- Charges on the wires are drawn in a web worker on an OffscreenCanvas: with charges flowing, the page's thread does no drawing for them (idle 0%, hovering and panning as light as without them) and they keep flowing at the display's frame rate during a pan or zoom. Where no worker can draw, they are drawn on the page as before
 - Charges on the wires flow only while a run is followed live or replayed (`codeGraph.flow.mode` `run`, the new default; the Flow button and `all` keep them on for the code alone). The code alone stays still and the view does no work while nothing changes: before, the charges alone kept a quarter to half of the main thread busy, and hovering cost up to three times as much
 - The circuit the same with or without a run, live or replayed
   - Calls and blocks only a run found (a call the analysis missed, an address the program used) no longer move the circuit: the blocks stand where the code alone puts them, the wires a run found are drawn around them, and what it talked to outside stands beside the circuit
