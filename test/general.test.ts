@@ -239,8 +239,8 @@ describe('a stop asked by file, as on Windows: the run ends as stopped, its trac
     it(lang, { skip: !can && `no ${lang} toolchain` }, async () => {
       const dir = project({ [p.file]: p.src });
       const { g, session } = await open(dir);
+      // stopped once it is busy: the first update of the live view that counts calls (a slow start or build is no stop)
       const stop = new AbortController();
-      setTimeout(() => stop.abort(), 1500);
       const r = await runAndTrace({
         root: dir,
         graph: g,
@@ -259,6 +259,9 @@ describe('a stop asked by file, as on Windows: the run ends as stopped, its trac
         values: true,
         finish: stop.signal,
         stopBy: 'file',
+        live: (u) => {
+          if (u.calls > 0) stop.abort();
+        },
       });
       const tr = r.trace;
       assert.ok(tr, `${r.notes.join('\n')}\n${r.output}`);
