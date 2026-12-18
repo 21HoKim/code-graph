@@ -3,7 +3,7 @@
  * what their threads do from the events files beside it, and says which threads are stopped where, with their
  * arguments, call stacks and (Python) local variables.
  *
- *   ev-<process>.jsonl   one per traced process: {"k":"hello",tok,pid,lang,svc?,root?} once, then
+ *   ev-<process>.jsonl   one per traced process: {"k":"hello",tok,pid,lang,exe?,path?,svc?,root?} once, then
  *                        {"k":"pause",id,th,tid,name,why,at,fid,hook?,stack,args?,frames?,fns?} and {"k":"go",id,step?}
  *
  * While a hook or a step holds a thread, every process is told to stop (`hold`): their threads stop at their next
@@ -28,6 +28,8 @@ export interface Pause {
   /** The process (container service) when the run has several. */
   proc?: string;
   pid: number;
+  /** C/C++: the process's program file, its full path, when the system tells it (a debugger attaching is given it). */
+  exe?: string;
   /** The OS thread id, when known (a debugger names threads by it). */
   tid?: number;
   /** The runtime's thread number and name. */
@@ -66,6 +68,7 @@ interface Proc {
   tok: string;
   pid: number;
   lang: Pause['lang'];
+  exe?: string;
   proc?: string;
   map?: (file: string) => string;
   /** Python: fid → entity. */
@@ -246,7 +249,8 @@ export class PauseSession {
       const tok = String(r.tok ?? '');
       file.tok = tok;
       const lang = r.lang === 'python' ? 'python' : r.lang === 'cpp' ? 'cpp' : 'c';
-      this.procs.set(tok, { tok, pid: Number(r.pid ?? 0), lang, proc: typeof r.svc === 'string' && r.svc ? r.svc : undefined, map: this.o.mapFile?.(r), py: new Map() });
+      const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+      this.procs.set(tok, { tok, pid: Number(r.pid ?? 0), lang, exe: str(r.path), proc: str(r.svc), map: this.o.mapFile?.(r), py: new Map() });
       return false;
     }
     const proc = file.tok ? this.procs.get(file.tok) : undefined;
@@ -282,6 +286,7 @@ export class PauseSession {
       key,
       proc: proc.proc,
       pid: proc.pid,
+      exe: proc.exe,
       tid: typeof r.tid === 'number' && r.tid > 0 ? r.tid : undefined,
       th: Number(r.th ?? 0),
       thread: String(r.name ?? `thread-${String(r.th)}`),
@@ -315,7 +320,8 @@ export class PauseSession {
 
   private write(): void {
     if (!this.dir) return;
-    const stopped = [...this.paused.values()].some((p) => p.why !== 'hold') || this.stepping.size > 0;
+    // a pause let go (and not yet seen going) stops nothing: the threads holding for it would stop again at once
+    const stopped = [...this.paused].some(([k, p]) => p.why !== 'hold' && this.go.get(k) !== false) || this.stepping.size > 0;
     const go = [...this.go].map(([key, step]) => {
       const i = key.lastIndexOf('.');
       return { tok: key.slice(0, i), id: Number(key.slice(i + 1)), step };

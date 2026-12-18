@@ -131,7 +131,7 @@ services:
 | --- | :---: | :---: | :---: |
 | 회로도, 컴파일 검사, 변경 영향, 명령줄 | ✓ | ✓ | ✓ |
 | 실행 & 추적: Python | ✓ | ✓ | ✓ |
-| 실행 & 추적: C / C++ | ✓ | ✓ | MinGW, 미검증 |
+| 실행 & 추적: C / C++ | ✓ | ✓ | ✓ MinGW-w64 |
 | C / C++ 발열(계산·대기 구분), 실행 중 파일·소켓 확인 | ✓ | — | — |
 | Docker Compose (Linux 컨테이너) | ✓ | ✓ Docker Desktop | ✓ Docker Desktop |
 

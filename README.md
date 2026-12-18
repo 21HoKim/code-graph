@@ -132,7 +132,7 @@ turn orange, and blocks that can only be reached through it get no current.
 | --- | :---: | :---: | :---: |
 | Circuit view, compile check, change impact, command line | ✓ | ✓ | ✓ |
 | Run & Trace: Python | ✓ | ✓ | ✓ |
-| Run & Trace: C / C++ | ✓ | ✓ | MinGW, untested |
+| Run & Trace: C / C++ | ✓ | ✓ | ✓ MinGW-w64 |
 | Heat (CPU or waiting) for C / C++, files and sockets seen at run time | ✓ | — | — |
 | Docker Compose (Linux containers) | ✓ | ✓ Docker Desktop | ✓ Docker Desktop |
 

@@ -39,7 +39,7 @@
 | **verify/** | *the compile check and what it breaks* |
 | `verify/verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `verify/health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
-| `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; libraries behind undefined symbols |
+| `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake (its link scripts, Ninja's `-t compdb`, or a dry run of its makefiles, which keep the links in their rules on Windows); response files (`@file`), `.exe` names, Windows paths; libraries behind undefined symbols |
 | `verify/buildflags.ts` | include folders and flags the build gives a file without a build command: flag queries (`pkg-config`, `*-config`), build files, headers looked up on this machine |
 | **runtime/** | *Run & Trace: build, run, the trace and what it shows* |
 | `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
@@ -65,6 +65,7 @@
 | `source/fallbacktheme.ts` | Dark+ / Light+ token colours for when the theme in use cannot be read (a theme installed on the other side of a remote) |
 | **(root)** | |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
+| `paths.ts` | a path as the workspace spells it (`spelledUnder`): tools print paths resolved through links (macOS's `/var` → `/private/var`, a workspace opened through a link) or with `/` on Windows, matched back to the workspace's files |
 
 **Runtime tracers** (`runtime/` at the repository root, shipped as source; not `src/core/runtime/`)
 - `python/cg_tracer.py`: standard library only
@@ -438,6 +439,8 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
   - Whole lines appended to the trace under one mutex (a full buffer keeps the line being written)
   - On `SIGSEGV`/`SIGABRT`/…: every thread's stack written before re-raising
+  - Windows: faults come as exceptions, seen on every thread by a filter for the whole process (`cgt_on_fault`, after the program's own handlers): the C library's `SIGSEGV`, `SIGILL` and `SIGFPE` handlers belong to the thread that set them there; the process then ends with the exception's code, as it would untraced
+  - Addresses written `0x…` on every system (`CGT_PTR`; `%p` writes none with MinGW), so identities read the same
 - `cg_trace_cxx.cpp`: type and `what()` of an uncaught exception
 - `pthread_create` defined by the runtime
   - Weak, exported with `--dynamic-list`, real one via `dlsym(RTLD_NEXT)` (`-ldl` on Linux)
@@ -552,6 +555,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - `liveForProc`: one process cut out for a view per container, fed by the host during the run
 - Webview: stacks lit, those calls pulsed, busy functions labelled
 - No time limit by default; Stop ends the run (`finish`, unlike `signal`, keeps the trace), replay follows
+  - How a stop reaches the program (`stopWay`): `SIGTERM`; on Windows, where a process is ended before it can write anything, `CODE_GRAPH_STOP_FILE`, which both runtimes check every 50 ms on a thread of their own and then end as `SIGTERM` would (trace closed, calibration run); killed if still running 2.5 s later
 
 **Hooks** (`hooks.ts`, `pauses.ts`; `cg_hook.c`, `cg_tracer.py` `_Control`)
 - A folder shared with every traced process (`CODE_GRAPH_CONTROL`, in Compose the mounted `/codegraph/control`)
@@ -572,6 +576,7 @@ end
   - `hold`: every other thread stops at its next call or return; a stopped thread writes its stack, arguments and (Python) frames
   - The clock stands still while threads are stopped (C: `cgt_now` frozen, time 0 moved on; Python: `_T0` and open frames moved on; `libcg_io.so` told with `cgio_shift`) → time stopped in no call's time; the end record counts it (`held`)
   - One step: that thread goes, stops at its next call (`why: step`); the others stay
+  - Whether the process is stopped is decided from the pauses waiting and the control file in force, not from the threads still in them: a pause let go stops no one from then on, before its thread wakes (or the threads let go with it stop again at their next probe); one let go for a step keeps the others stopped. The viewer's `hold` leaves out pauses it let go the same way
   - The control file removed (the run ends, the view closes): every thread goes
 - `PauseSession` (extension host): hooks placed on the run's functions (`placeHooks`; unplaced ones listed), events read every 50 ms into `PauseState`; `runningTimer`: the time limit counts only time running
 - Linux: `PR_SET_PTRACER_ANY` at the first stop, so a debugger the editor starts may attach
@@ -701,7 +706,8 @@ end
 4. `extract/net-<lang>.ts`: the language's socket, HTTP, server and file APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), its handle types (`HandleType`), cases in `test/outside.test.ts`
 5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
 6. Run & Trace: a tracer writing the trace format of § 7, its files and sockets as the `io` record (same endpoint fields and operations as `cg_io.c` and `_Io`), so a run confirms Outside the same way; cases in `test/runio.test.ts`
-   - Stop signals: the list of `STOP_SIGNALS` (`ending.ts`) plus `CODE_GRAPH_STOP_SIGNAL`, handled as a stop and recorded (§ 7 *How a run ended*); cases in `test/general.test.ts`
+   - Stop signals: the list of `STOP_SIGNALS` (`ending.ts`) plus `CODE_GRAPH_STOP_SIGNAL`, handled as a stop and recorded (§ 7 *How a run ended*); `CODE_GRAPH_STOP_FILE` watched every 50 ms and handled as `SIGTERM` (Windows); cases in `test/general.test.ts`
+   - Hooks: the process stopped while a pause not let go (or let go for a step) waits, decided from the control file in force (§ 7 *Hooks*); the same cases in `test/hooks.test.ts`
    - Heat: each thread's scheduler time (run, wait) at its start and end in the thread rows, so `busyStretch` applies (§ 8)
 7. Language server: the extension ids of the language's servers in `SERVERS` (`host/langserver.ts`), only to tell the user what to install; the questions and answers need nothing new
 

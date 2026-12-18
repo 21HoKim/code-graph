@@ -20,6 +20,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { spelledUnder } from '../paths';
 import { expandFlagQueries } from './buildflags';
 import { run, type CompileCommand } from './verify';
 
@@ -49,6 +50,9 @@ const ARCHIVE = /\.a$/;
 const SHARED = /\.(so(\.\d+)*|dylib)$/;
 const COMPILER = /^(.*-)?(g\+\+|gcc|cc|c\+\+|clang|clang\+\+|icpx|icx)(-\d+(\.\d+)*)?(\.exe)?$/;
 const WRAPPERS = new Set(['ccache', 'sccache', 'distcc', 'icecc']);
+/** A tool by its file name, without Windows' `.exe`: `C:\\mingw64\\bin\\ar.exe` is `ar`. */
+const toolOf = (cmd: string | undefined): string => path.basename(cmd ?? '').replace(/\.exe$/i, '');
+const isArchiver = (tool: string): boolean => tool === 'ar' || /-ar$/.test(tool);
 /** Options followed by a separate value. */
 const WITH_VALUE = new Set(['-o', '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros', '-D', '-U', '-x', '-MF', '-MT', '-MQ', '-L', '-l', '-Xlinker', '-T', '-isysroot', '-arch', '-target', '-framework', '-Xclang']);
 
@@ -56,7 +60,13 @@ const WITH_VALUE = new Set(['-o', '-I', '-isystem', '-iquote', '-idirafter', '-i
 // shell words
 // ---------------------------------------------------------------------------
 
-/** Splits one shell command line into commands (on && || ; |) and words (quotes and backslashes honoured). */
+/**
+ * Splits one shell command line into commands (on && || ; |) and words (quotes and backslashes honoured). A command
+ * a shell runs for the build (`cmd.exe /C "…"`, `sh -c "…"`, as CMake writes on Windows) is the commands inside it.
+ */
+/** What follows a backslash in a Windows path, where a POSIX shell would drop the backslash for nothing. */
+const PATH_CHAR = /[A-Za-z0-9_.+~-]/;
+
 export function shellCommands(line: string): string[][] {
   const out: string[][] = [];
   let words: string[] = [];
@@ -85,7 +95,9 @@ export function shellCommands(line: string): string[][] {
       q = c;
       has = true;
     } else if (c === '\\' && i + 1 < line.length) {
-      cur += line[++i];
+      // `\x` is x to a POSIX shell; before a letter, digit or `.` it is a Windows path's separator (C:\mingw64\bin)
+      if (PATH_CHAR.test(line[i + 1])) cur += c;
+      else cur += line[++i];
       has = true;
     } else if (c === ' ' || c === '\t') word();
     else if (c === ';' || c === '|' || (c === '&' && line[i + 1] === '&')) {
@@ -99,15 +111,21 @@ export function shellCommands(line: string): string[][] {
     }
   }
   cmd();
-  return out;
+  // a shell run for the build: the commands it runs (`sh -c script [args]`: the script)
+  return out.flatMap((w) => {
+    const t = toolOf(w[0]).toLowerCase();
+    const script = t === 'cmd' && /^\/c$/i.test(w[1] ?? '') ? w.slice(2).join(' ') : (t === 'sh' || t === 'bash') && w[1] === '-c' ? w[2] : undefined;
+    return script ? shellCommands(script) : [w];
+  });
 }
 
 /**
  * Compiler / archiver commands in `make -nw` output, each with the directory it runs in
- * ("Entering directory" lines and `cd dir &&` prefixes).
+ * ("Entering directory" lines and `cd dir &&` prefixes), spelled as `startDir` is (see core/paths.ts).
  */
 export function parseMakeDryRun(text: string, startDir: string, expand?: (line: string, cwd: string) => string): Invocation[] {
   const out: Invocation[] = [];
+  const spell = spelledUnder(startDir);
   const dirs: string[] = [startDir];
   const logical = text.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
   for (const raw of logical) {
@@ -115,7 +133,7 @@ export function parseMakeDryRun(text: string, startDir: string, expand?: (line: 
     if (!line) continue;
     const enter = /^\S*make(\[\d+\])?: Entering directory [`'‘"](.+?)['’"]$/.exec(line);
     if (enter) {
-      dirs.push(enter[2]);
+      dirs.push(spell(enter[2]));
       continue;
     }
     if (/^\S*make(\[\d+\])?: Leaving directory/.test(line)) {
@@ -127,13 +145,15 @@ export function parseMakeDryRun(text: string, startDir: string, expand?: (line: 
     // `pkg-config --cflags x` / `$(mysql_config --cflags)` in a recipe: make leaves them to the shell
     for (const words of shellCommands(expand && /[`$]/.test(line) ? expand(line, cwd) : line)) {
       if (words[0] === 'cd' && words[1]) {
-        cwd = path.resolve(cwd, words[1]);
+        // cmd.exe's `cd /d <dir>` (CMake's MinGW Makefiles) changes the drive too
+        const to = /^\/d$/i.test(words[1]) && words[2] ? words[2] : words[1];
+        cwd = spell(path.resolve(cwd, to));
         continue;
       }
       let argv = words;
-      while (argv.length > 1 && (/^[A-Za-z_]\w*=/.test(argv[0]) || WRAPPERS.has(path.basename(argv[0])))) argv = argv.slice(1); // VAR=x ccache g++ …
-      const tool = path.basename(argv[0] ?? '');
-      if (COMPILER.test(tool) || tool === 'ar' || /-ar$/.test(tool)) out.push({ cwd, argv });
+      while (argv.length > 1 && (/^[A-Za-z_]\w*=/.test(argv[0]) || WRAPPERS.has(toolOf(argv[0])))) argv = argv.slice(1); // VAR=x ccache g++ …
+      const tool = toolOf(argv[0]);
+      if (COMPILER.test(tool) || isArchiver(tool)) out.push({ cwd, argv });
     }
   }
   return out;
@@ -211,6 +231,27 @@ function parseCompiler(inv: Invocation): Parsed | undefined {
   return p;
 }
 
+/**
+ * Arguments with each `@file` replaced by the words in it, as gcc, ar and ld read them (CMake writes the objects and
+ * libraries of a link there on Windows); a file that cannot be read is left as the argument it is.
+ */
+export function expandResponseFiles(argv: string[], cwd: string): string[] {
+  if (!argv.some((a) => a.length > 1 && a.startsWith('@'))) return argv;
+  const out: string[] = [];
+  for (const a of argv) {
+    if (a.length > 1 && a.startsWith('@')) {
+      try {
+        out.push(...shellCommands(fs.readFileSync(path.resolve(cwd, a.slice(1)), 'utf8').replace(/\r?\n/g, ' ')).flat());
+        continue;
+      } catch {
+        // not a file here: an argument like any other
+      }
+    }
+    out.push(a);
+  }
+  return out;
+}
+
 /** Groups compile, archive and link commands into runnable programs. */
 export function collectTargets(invs: Invocation[], from: BuildTarget['from']): BuildTarget[] {
   const unitOf = new Map<string, CompileCommand>(); // object → its compile command
@@ -219,9 +260,10 @@ export function collectTargets(invs: Invocation[], from: BuildTarget['from']): B
   const libs = new Map<string, Parsed>(); // shared library built here → its link
   const unit = (p: Parsed, src: string): CompileCommand => ({ file: src, directory: p.inv.cwd, args: [p.inv.argv[0], ...p.compileFlags, src] });
 
-  for (const inv of invs) {
-    const tool = path.basename(inv.argv[0]);
-    if (tool === 'ar' || /-ar$/.test(tool)) {
+  for (const given of invs) {
+    const inv = { cwd: given.cwd, argv: expandResponseFiles(given.argv, given.cwd) };
+    const tool = toolOf(inv.argv[0]);
+    if (isArchiver(tool)) {
       // ar rcs libx.a a.o b.o   (CMake: ar qc libx.a …)
       const rest = inv.argv.slice(1).filter((x) => !x.startsWith('-'));
       const lib = rest.find((x) => ARCHIVE.test(x));
@@ -306,7 +348,8 @@ export function collectTargets(invs: Invocation[], from: BuildTarget['from']): B
       linkFlags.push(f);
     }
     if (!units.size) continue;
-    out.push({ name: path.basename(l.output!), from, dir: l.inv.cwd, output: l.output!, linker: l.inv.argv[0], units: [...units.values()], linkFlags });
+    // named without Windows' `.exe`, as on every system (run.target, the program's name in notes)
+    out.push({ name: path.basename(l.output!).replace(/\.exe$/i, ''), from, dir: l.inv.cwd, output: l.output!, linker: l.inv.argv[0], units: [...units.values()], linkFlags });
   }
   return out;
 }
@@ -335,9 +378,9 @@ async function makeDryRun(dir: string, o: { make?: string; timeoutMs?: number; s
   };
 }
 
-/** Programs CMake links: CMakeFiles/<target>.dir/link.txt under the build directory, compile steps from compile_commands.json. */
-export function readCMakeTargets(buildDir: string, compileCommands: CompileCommand[]): BuildTarget[] {
-  const invs: Invocation[] = compileCommands.map((c) => ({ cwd: c.directory, argv: c.args }));
+/** Link steps CMake's makefiles keep in link scripts (CMakeFiles/<target>.dir/link.txt), run in the target's binary directory. */
+function cmakeLinkScripts(buildDir: string): Invocation[] {
+  const invs: Invocation[] = [];
   const stack = [buildDir];
   let budget = 4000;
   while (stack.length && budget-- > 0) {
@@ -361,37 +404,50 @@ export function readCMakeTargets(buildDir: string, compileCommands: CompileComma
       } else if (!e.name.startsWith('.') && e.name !== 'Testing') stack.push(sub);
     }
   }
-  return collectTargets(invs, 'cmake');
+  return invs;
 }
 
 /**
- * Commands of a configured CMake build folder that exported no compile_commands.json, as its generator gives them:
- * Ninja `-t compdb` (compile and link steps), or the compile steps a dry run of the generated makefiles prints (their
- * links are in link.txt, which readCMakeTargets reads).
+ * Compile, archive and link steps of a configured CMake build folder, as its generator gives them: Ninja `-t compdb`
+ * (every rule), or a dry run of the generated makefiles (their links are in link scripts, except in the makefiles
+ * CMake writes on Windows, which keep them in their rules).
  */
-export async function cmakeBuildCommands(buildDir: string, o: { make?: string; signal?: AbortSignal } = {}): Promise<CompileCommand[]> {
+async function cmakeGeneratorSteps(buildDir: string, o: { make?: string; signal?: AbortSignal; root?: string }): Promise<Invocation[]> {
   if (fs.existsSync(path.join(buildDir, 'build.ninja'))) {
     const r = await run('ninja', ['-C', buildDir, '-t', 'compdb'], { cwd: buildDir, timeoutMs: 20_000, signal: o.signal });
     if (r.error || r.code !== 0) return [];
+    const spell = spelledUnder(o.root ?? buildDir);
     try {
-      const db = JSON.parse(r.stdout) as { directory: string; file: string; command?: string; arguments?: string[] }[];
-      // compile and link steps alike (Ninja writes no link.txt): the compiler command of each (`: && c++ … && :`)
-      return db
-        .map((e) => ({ directory: e.directory, file: path.resolve(e.directory, e.file), args: e.arguments ?? shellCommands(e.command ?? '').find((w) => COMPILER.test(path.basename(w[0] ?? ''))) ?? [] }))
-        .filter((c) => c.args.length);
+      const db = JSON.parse(r.stdout) as { directory: string; command?: string; arguments?: string[] }[];
+      // a rule's command may chain several (`: && c++ … && :`, `cmd.exe /C "cd . && ar qc … && cd ."`)
+      return db.flatMap((e) =>
+        (e.arguments ? [e.arguments] : shellCommands(e.command ?? ''))
+          .filter((w) => w.length && (COMPILER.test(toolOf(w[0])) || isArchiver(toolOf(w[0]))))
+          .map((argv) => ({ cwd: spell(e.directory), argv })),
+      );
     } catch {
       return [];
     }
   }
   if (!MAKEFILES.some((f) => fs.existsSync(path.join(buildDir, f)))) return [];
-  const r = await makeDryRun(buildDir, o);
-  const out: CompileCommand[] = [];
-  for (const inv of r.invocations) {
-    const p = COMPILER.test(path.basename(inv.argv[0])) ? parseCompiler(inv) : undefined;
-    if (!p?.compileOnly) continue;
-    for (const s of p.sources) out.push({ file: s, directory: inv.cwd, args: inv.argv });
-  }
-  return out;
+  return (await makeDryRun(buildDir, o)).invocations;
+}
+
+/**
+ * Programs of a configured CMake build folder: compile steps from its compile_commands.json when there is one, links
+ * from the link scripts of its makefiles; what these leave out (no compile_commands.json; no link scripts: Ninja, or
+ * makefiles written on Windows) from the generator itself.
+ */
+export async function readCMakeTargets(
+  buildDir: string,
+  compileCommands: CompileCommand[] | undefined,
+  o: { make?: string; signal?: AbortSignal; root?: string } = {},
+): Promise<BuildTarget[]> {
+  const given: Invocation[] = (compileCommands ?? []).map((c) => ({ cwd: c.directory, argv: c.args }));
+  const links = cmakeLinkScripts(buildDir);
+  const generated = given.length && links.length ? [] : await cmakeGeneratorSteps(buildDir, o);
+  // compile_commands.json after the generator's steps: its command for a file is the one kept
+  return collectTargets([...generated, ...given, ...links], 'cmake');
 }
 
 /** Configured CMake build folders of the workspace (with a CMakeCache.txt), at most two levels down. */
@@ -435,13 +491,13 @@ export async function readBuildTargets(
 ): Promise<{ targets: BuildTarget[]; from?: BuildTarget['from']; error?: string }> {
   const buildDir = o.compileCommands?.length ? cmakeBuildDir(o.compileCommands) : undefined;
   if (buildDir) {
-    const targets = readCMakeTargets(buildDir, o.compileCommands!);
+    const targets = await readCMakeTargets(buildDir, o.compileCommands, { ...o, root });
     if (targets.length) return { targets, from: 'cmake' };
   }
   if (!o.compileCommands?.length) {
     // configured without CMAKE_EXPORT_COMPILE_COMMANDS: the commands from the generator
     const targets: BuildTarget[] = [];
-    for (const dir of cmakeBuildDirs(root)) targets.push(...readCMakeTargets(dir, await cmakeBuildCommands(dir, o)));
+    for (const dir of cmakeBuildDirs(root)) targets.push(...(await readCMakeTargets(dir, undefined, { ...o, root })));
     if (targets.length) return { targets, from: 'cmake' };
   }
   const m = await readMakeTargets(root, o);
@@ -585,24 +641,28 @@ export function libraryFlags(guesses: LibraryGuess[], existing: string[]): strin
  * library found there at link time may load others from the same folder (Boost.JSON → Boost.Container),
  * which a RUNPATH — what `-Wl,-rpath` writes on most distributions — does not cover for it. System
  * folders and folders that do not exist are left out; `$ORIGIN` is the folder the program is linked to.
+ * `-L` names one folder; an rpath a list of them (`:` between, the system's path delimiter).
  */
 export function libraryDirs(flags: string[], origin?: string): string[] {
   const out: string[] = [];
+  const one = (dir: string) => {
+    let d = dir.trim();
+    if (origin) d = d.replace(/\$(\{ORIGIN\}|ORIGIN)/g, origin);
+    if (!d || !path.isAbsolute(d) || d.includes('$')) return;
+    d = path.normalize(d);
+    // no separator at the end, but for a root (`/`, `C:\`)
+    while (d.length > path.parse(d).root.length && /[\\/]$/.test(d)) d = d.slice(0, -1);
+    if (/^\/(usr\/)?lib(32|64)?(\/[^/]+-linux-[^/]+)?$/.test(d)) return;
+    if (!out.includes(d) && fs.existsSync(d)) out.push(d);
+  };
   const add = (list: string | undefined) => {
-    for (let d of (list ?? '').split(':')) {
-      d = d.trim();
-      if (origin) d = d.replace(/\$(\{ORIGIN\}|ORIGIN)/g, origin);
-      if (!d || !path.isAbsolute(d) || d.includes('$')) continue;
-      d = path.normalize(d).replace(/\/+$/, '') || '/';
-      if (/^\/(usr\/)?lib(32|64)?(\/[^/]+-linux-[^/]+)?$/.test(d)) continue;
-      if (!out.includes(d) && fs.existsSync(d)) out.push(d);
-    }
+    for (const d of (list ?? '').split(path.delimiter)) one(d);
   };
   let pending = false; // -Wl,-rpath -Wl,/dir
   for (let i = 0; i < flags.length; i++) {
     const f = flags[i];
-    if (f === '-L') add(flags[++i]);
-    else if (f.startsWith('-L')) add(f.slice(2));
+    if (f === '-L') one(flags[++i] ?? '');
+    else if (f.startsWith('-L')) one(f.slice(2));
     else if (f === '-Xlinker') {
       const v = flags[++i] ?? '';
       if (pending) (add(v), (pending = false));

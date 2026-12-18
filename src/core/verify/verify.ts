@@ -15,6 +15,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { Diagnostic } from '../analysis/model';
 import { commandDefines, configurationGuard, type ConfigurationGuard } from '../analysis/preproc';
+import { spelledUnder } from '../paths';
 import { buildFileFlags, compileFindingHeaders, isMissingHeaderMessage, packagesIn, readBuildFiles, type BuildFile } from './buildflags';
 
 export interface Toolchain {
@@ -91,7 +92,10 @@ export function detectToolchain(pref: { cc?: string; cxx?: string; python?: stri
   return { cc: cc?.cmd, ccKind: cc?.kind, cxx: cxx?.cmd, cxxKind: cxx?.kind, python };
 }
 
-/** Split a shell command line (compile_commands "command") into arguments. */
+/**
+ * Split a shell command line (compile_commands "command") into arguments: POSIX quoting, and Windows paths, whose
+ * backslashes stay (see buildinfo.ts shellCommands).
+ */
 export function splitCommand(cmd: string): string[] {
   const out: string[] = [];
   let cur = '';
@@ -101,13 +105,15 @@ export function splitCommand(cmd: string): string[] {
     const ch = cmd[i];
     if (quote) {
       if (ch === quote) quote = null;
-      else if (ch === '\\' && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
+      else if (ch === '\\' && quote === '"' && i + 1 < cmd.length && '"\\$`'.includes(cmd[i + 1])) cur += cmd[++i];
       else cur += ch;
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       has = true;
     } else if (ch === '\\' && i + 1 < cmd.length) {
-      cur += cmd[++i];
+      // `\x` is x to a POSIX shell; before a letter, digit or `.` it is a Windows path's separator (C:\mingw64\bin)
+      if (/[A-Za-z0-9_.+~-]/.test(cmd[i + 1])) cur += ch;
+      else cur += cmd[++i];
       has = true;
     } else if (/\s/.test(ch)) {
       if (has || cur) out.push(cur);
@@ -131,6 +137,8 @@ export function compileDatabases(root: string): CompileCommand[][] {
     /* ignore */
   }
   const out: CompileCommand[][] = [];
+  // the folders as the workspace spells them (CMake may write them resolved, see core/paths.ts)
+  const spell = spelledUnder(root);
   for (const c of candidates) {
     const p = path.join(root, c);
     if (!fs.existsSync(p)) continue;
@@ -138,8 +146,8 @@ export function compileDatabases(root: string): CompileCommand[][] {
       const db = JSON.parse(fs.readFileSync(p, 'utf8')) as { directory: string; file: string; command?: string; arguments?: string[] }[];
       out.push(
         db.map((e) => ({
-          directory: e.directory,
-          file: path.resolve(e.directory, e.file),
+          directory: spell(e.directory),
+          file: spell(path.resolve(e.directory, e.file)),
           args: e.arguments ?? splitCommand(e.command ?? ''),
         })),
       );

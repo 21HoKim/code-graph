@@ -914,7 +914,11 @@ class _Control:
         self.stepgen = 1
         self.hooks = []  # (id, callee key, caller key or None, postfix condition)
         self.rel = {}  # pause → let go for one step
-        self.npaused = self.norigin = self.nstep = 0
+        self.nstep = 0
+        # the pauses threads wait in now → made by a hook or a step (the others hold for it). Whether the process is
+        # stopped is decided from them and the pauses let go (`rel`), not from the threads still waiting: a pause the
+        # viewer let go stops nothing from that moment on, before its thread wakes
+        self.waiting = {}
         self.steps = {}  # thread → the step generation it goes by
         self.known = {}  # fid → (file, first line, name, qualified name)
         self.callers = []  # per hook: the fids its caller key matches
@@ -964,7 +968,7 @@ class _Control:
     def _read(self, first=False):
         """Reads the control file when it changed; False once it is gone (it was there before)."""
         try:
-            with open(os.path.join(self.dir, "control"), "rb") as f:
+            with _open(os.path.join(self.dir, "control"), "rb") as f:
                 text = f.read(256 * 1024).decode("utf-8", "replace")
         except FileNotFoundError:
             return first or self.seq is None
@@ -1036,11 +1040,22 @@ class _Control:
 
     # -- stopping ------------------------------------------------------------------------------------------------
     def _update(self):
-        """Under the lock: stopped while a hook or a step holds a thread, or the viewer says so; the clock stands
-        still while a thread waits and none is stepping."""
-        stop = self.on and (self.hold_ext or self.norigin > 0 or self.nstep > 0)
+        """Under the lock: stopped while a hook or a step holds a thread, a thread steps (or is let go to step), or
+        the viewer says so, and the threads holding for it go once it is not; the clock stands still while a thread
+        waits and none is stepping."""
+        held = origins = steps = 0
+        for pid, origin in self.waiting.items():
+            r = self.rel.get(pid)
+            if r is None:
+                held += 1
+                origins += origin
+            elif r:
+                steps += 1
+        stop = self.on and (self.hold_ext or origins > 0 or self.nstep + steps > 0)
+        if self.tr.halt and not stop:
+            self.cond.notify_all()
         self.tr.halt = stop
-        want = self.npaused > 0 and self.nstep == 0
+        want = held > 0 and self.nstep + steps == 0
         if want and self.frz is None:
             self.frz = _now()
         elif not want and self.frz is not None:
@@ -1066,7 +1081,7 @@ class _Control:
     def _ev(self, obj):
         try:
             if self.ev is None:
-                self.ev = open(os.path.join(self.dir, "ev-%s.jsonl" % self.tok), "a", encoding="utf-8")
+                self.ev = _open(os.path.join(self.dir, "ev-%s.jsonl" % self.tok), "a", encoding="utf-8")
                 self.ev.write(json.dumps({"k": "hello", "tok": self.tok, "pid": os.getpid(), "lang": "python",
                                           "root": self.tr.root[:-1] or "/", "svc": os.environ.get("CODE_GRAPH_SERVICE", "")},
                                          separators=(",", ":")) + "\n")
@@ -1096,9 +1111,7 @@ class _Control:
                 self.nstep -= 1
             self.pseq += 1
             pid = rec["id"] = self.pseq
-            self.npaused += 1
-            if why != "hold":
-                self.norigin += 1
+            self.waiting[pid] = why != "hold"
             self._update()
             rec["t"] = (self.frz if self.frz is not None else _now()) - _T0
             self._ev(rec)
@@ -1111,9 +1124,7 @@ class _Control:
                 if not self.on or tr.done or (why == "hold" and not tr.halt):
                     break
                 self.cond.wait(0.2)
-            self.npaused -= 1
-            if why != "hold":
-                self.norigin -= 1
+            del self.waiting[pid]
             if step and self.on:
                 self.steps[t] = self.stepgen
                 self.nstep += 1
@@ -1955,6 +1966,7 @@ def main():
     tracer.start_control()
 
     _stop_on_signals(tracer, only_default=False)
+    _stop_on_request(tracer)
 
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
@@ -1990,10 +2002,10 @@ def main():
 
 def _sched(native_id):
     """(time on a CPU, time waiting for one) of a thread, ns, from Linux's schedstat; None elsewhere."""
-    if native_id is None:
+    if native_id is None or not sys.platform.startswith("linux"):
         return None
     try:
-        with open("/proc/self/task/%d/schedstat" % native_id) as f:
+        with _open("/proc/self/task/%d/schedstat" % native_id) as f:
             run, wait = f.read().split()[:2]
         return int(run), int(wait)
     except (OSError, ValueError):
@@ -2045,6 +2057,24 @@ def _stop_on_signals(tracer, only_default):
             pass
 
 
+def _stop_on_request(tracer):
+    """CODE_GRAPH_STOP_FILE: where the viewer cannot send a stop signal (Windows, where a kill ends a process at once
+    and its trace unfinished), it asks by creating this file. The run ends as SIGTERM would end it (core/runtime/runner.ts
+    runProgram; the C/C++ runtime watches the same file)."""
+    path = os.environ.get("CODE_GRAPH_STOP_FILE")
+    if not path:
+        return
+
+    def watch():
+        while not os.path.exists(path):
+            time.sleep(0.05)
+        code = 128 + 15  # SIGTERM's number on every system, as a shell reports a program it ended
+        tracer.finish(code, stopped="SIGTERM")
+        os._exit(code)
+
+    _thread.start_new_thread(watch, ())
+
+
 def start_auto():
     """Traces this whole process (however it was started) with the settings from the environment."""
     env = os.environ
@@ -2084,6 +2114,7 @@ def start_auto():
     atexit.register(lambda: tracer.finish(tracer.exit_code))
     # the program's own handlers stay: only signals left at their default action
     _stop_on_signals(tracer, only_default=True)
+    _stop_on_request(tracer)
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
     tracer.start_live()

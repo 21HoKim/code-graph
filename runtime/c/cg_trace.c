@@ -60,10 +60,22 @@
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #ifndef CGT_NFN
 #define CGT_NFN 1
 #endif
+
+/* an address, as every system's trace writes it: 0x and lowercase hex, 0x0 for NULL (printf's %p is "(nil)" for
+   NULL on Linux and "000000000062FE1C" on Windows), so that the viewer tells objects apart the same way everywhere */
+#define CGT_PTR "0x%llx"
+#define CGT_P(p) ((unsigned long long)(uintptr_t)(const void *)(p))
 
 /* what the program talks to outside itself: cg_io.c (Linux, where the program can stand in for the C library) */
 #if defined(CGT_INTERPOSE) && defined(__linux__)
@@ -338,20 +350,37 @@ static void cgt_thread_exit(void *p) {
 static void cgt_finish(void);
 static void cgt_finish_impl(int lock);
 static void cgt_on_signal(int sig);
+#ifdef _WIN32
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter;
+static LONG WINAPI cgt_on_fault(EXCEPTION_POINTERS *e);
+#endif
 static int cgt_is_stop(int sig);
 static int cgt_signum(const char *s);
 /* a stop signal besides SIGTERM, SIGINT and SIGHUP: CODE_GRAPH_STOP_SIGNAL (a Compose service's stop_signal) */
 static int g_stop_sig;
 static char g_main_name[64];
 static void *cgt_live_loop(void *arg);
+/* CODE_GRAPH_STOP_FILE: where the viewer cannot send a stop signal (Windows, where a kill ends a process at once and
+   its trace unfinished), it asks by creating this file; the run ends as SIGTERM would end it (runner.ts runProgram) */
+static char g_stop_file[1024];
+static volatile int g_stop_asked;
+static void *cgt_stop_loop(void *arg);
+#ifdef __linux__
+/* reads the threads' CPU clocks every 5 ms: where a thread's clock can be read by another (pthread_getcpuclockid) */
 static void *cgt_cpu_loop(void *arg);
+#endif
 
 /* CODE_GRAPH_TRACE with "{pid}" and "{host}" (the container's name, by default) replaced */
 static void cgt_trace_path(const char *in, char *out, size_t cap) {
   size_t n = 0;
   char host[128] = "host";
+#ifdef _WIN32
+  const char *h = getenv("COMPUTERNAME");
+  if (h && *h) snprintf(host, sizeof host, "%s", h);
+#else
   if (gethostname(host, sizeof host - 1) != 0) strcpy(host, "host");
   host[sizeof host - 1] = 0;
+#endif
   char *dot = strchr(host, '.');
   if (dot) *dot = 0;
   for (const char *p = in; *p && n + 1 < cap;) {
@@ -381,21 +410,36 @@ static FILE *cgt_open_new(const char *path) {
   return fopen(path, "w");
 }
 
+/* the program's file, its full path ("" when unknown): what a debugger attaching to the process is given */
+static void cgt_exe_path(char *out, size_t cap) {
+  out[0] = 0;
+#if defined(__linux__)
+  ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+  out[n > 0 ? n : 0] = 0;
+#elif defined(_WIN32)
+  char *p = 0;
+  if (_get_pgmptr(&p) == 0 && p && strlen(p) < cap) strcpy(out, p);
+#elif defined(__APPLE__)
+  char raw[4096];
+  uint32_t size = sizeof raw;
+  if (_NSGetExecutablePath(raw, &size) != 0) return;
+  char full[4096];
+  const char *p = realpath(raw, full) ? full : raw;
+  if (strlen(p) < cap) strcpy(out, p);
+#endif
+}
+
 /* program file name, for telling processes apart ("" when unknown) */
 static void cgt_exe_name(char *out, size_t cap) {
-  out[0] = 0;
-#ifdef __linux__
-  char buf[512];
-  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-  if (n <= 0) return;
-  buf[n] = 0;
-  const char *base = strrchr(buf, '/');
-  base = base ? base + 1 : buf;
+  char buf[1024];
+  cgt_exe_path(buf, sizeof buf);
+  const char *base = buf;
+  for (const char *p = buf; *p; p++)
+    if (*p == '/' || *p == '\\') base = p + 1;
   size_t k = 0;
   for (; *base && k + 1 < cap; base++)
     if ((*base >= 'a' && *base <= 'z') || (*base >= 'A' && *base <= 'Z') || (*base >= '0' && *base <= '9') || strchr("._+-", *base)) out[k++] = *base;
   out[k] = 0;
-#endif
 }
 
 static cgt_ts *cgt_thread(void);
@@ -522,17 +566,38 @@ static void cgt_init(void) {
   /* faults are crashes; SIGTERM, SIGINT, SIGHUP and CODE_GRAPH_STOP_SIGNAL are stops (src/core/runtime/ending.ts, the same
      list as the Python tracer) */
   g_stop_sig = cgt_signum(getenv("CODE_GRAPH_STOP_SIGNAL"));
-  int sigs[] = {SIGSEGV, SIGFPE, SIGILL, SIGABRT, SIGTERM, SIGINT, SIGHUP,
+  int sigs[] = {
+#ifdef _WIN32
+      /* faults come to cgt_on_fault, from every thread */
+#else
+      SIGSEGV, SIGFPE, SIGILL,
+#endif
+      SIGABRT, SIGTERM, SIGINT,
+#ifdef SIGHUP
+      SIGHUP,
+#endif
 #ifdef SIGBUS
-                SIGBUS,
+      SIGBUS,
 #endif
   };
   for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) signal(sigs[i], cgt_on_signal);
-  if (g_stop_sig > 0 && g_stop_sig != SIGKILL && g_stop_sig != SIGSTOP) signal(g_stop_sig, cgt_on_signal);
+#ifdef _WIN32
+  g_prev_filter = SetUnhandledExceptionFilter(cgt_on_fault);
+#endif
+#ifdef SIGKILL
+  if (g_stop_sig == SIGKILL || g_stop_sig == SIGSTOP) g_stop_sig = 0; /* not caught */
+#endif
+  if (g_stop_sig > 0) signal(g_stop_sig, cgt_on_signal);
   const char *live = getenv("CODE_GRAPH_LIVE");
   g_live = live && *live && *live != '0';
   g_on = 1;
   cgt_ctl_start();
+  const char *stop = getenv("CODE_GRAPH_STOP_FILE");
+  if (stop && *stop && strlen(stop) < sizeof g_stop_file) {
+    snprintf(g_stop_file, sizeof g_stop_file, "%s", stop);
+    pthread_t th;
+    if (cgt_create_thread(&th, cgt_stop_loop) == 0) pthread_detach(th); /* not through the trampoline */
+  }
   if (g_live) {
     pthread_t th;
     if (cgt_create_thread(&th, cgt_live_loop) == 0) pthread_detach(th); /* not through the trampoline */
@@ -657,7 +722,7 @@ void cgt_enter(unsigned fid, const void *self) {
     int logged = mine ? cgt_take_event() : 1;
     if (logged) {
       if (self)
-        cgt_putf(ts, "[\"c\",%llu,%d,%u,\"%p\",[", (unsigned long long)a, ts->id, fid, self);
+        cgt_putf(ts, "[\"c\",%llu,%d,%u,\"" CGT_PTR "\",[", (unsigned long long)a, ts->id, fid, CGT_P(self));
       else
         cgt_putf(ts, "[\"c\",%llu,%d,%u,null,[", (unsigned long long)a, ts->id, fid);
       ts->open = 1;
@@ -852,7 +917,7 @@ void cgt_arg_s(const char *name, const char *s) {
     } else {
       cgt_put(ts, "\"s\",", 4);
       cgt_put_str(ts, s, 48);
-      cgt_putf(ts, ",\"%p\"]", (const void *)s);
+      cgt_putf(ts, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
     }
   }
   cgt_av *a = cgt_keep(ts, name, null ? 'n' : 's');
@@ -873,7 +938,7 @@ void cgt_arg_p(const char *name, const void *p) {
     if (!p)
       cgt_put(ts, "\"n\",\"null\"]", 11);
     else
-      cgt_putf(ts, "\"o\",\"%p\",\"%p\"]", p, p);
+      cgt_putf(ts, "\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P(p), CGT_P(p));
   }
   cgt_av *a = cgt_keep(ts, name, p ? 'p' : 'n');
   if (a) a->p = p;
@@ -883,7 +948,7 @@ void cgt_arg_c(const char *name, const void *p, unsigned long long size) {
   int w;
   cgt_ts *ts = cgt_arg_begin(name, &w);
   if (!ts) return;
-  if (w) cgt_putf(ts, "\"c\",\"size %llu\",\"%p\",%llu]", size, p, size);
+  if (w) cgt_putf(ts, "\"c\",\"size %llu\",\"" CGT_PTR "\",%llu]", size, CGT_P(p), size);
   cgt_av *a = cgt_keep(ts, name, 'c');
   if (a) a->p = p, a->size = size;
   cgt_arg_end(ts);
@@ -971,7 +1036,7 @@ void cgt_ret_s(const char *s) {
   size_t o = 5;
   memcpy(t, "[\"s\",", 5);
   o += cgt_str(t + o, sizeof t - o - 32, s, 48);
-  o += (size_t)snprintf(t + o, sizeof t - o, ",\"%p\"]", (const void *)s);
+  o += (size_t)snprintf(t + o, sizeof t - o, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
   cgt_ret_end(ts, a, t, (int)o);
 }
 void cgt_ret_p(const void *p) {
@@ -982,7 +1047,7 @@ void cgt_ret_p(const void *p) {
   if (!p)
     cgt_ret_end(ts, a, "[\"n\",\"null\"]", (int)strlen("[\"n\",\"null\"]"));
   else
-    cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"o\",\"%p\",\"%p\"]", p, p));
+    cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P(p), CGT_P(p)));
 }
 void cgt_ret_o(void) {
   uint64_t a;
@@ -996,7 +1061,7 @@ void cgt_ret_c(const void *p, unsigned long long size) {
   cgt_ts *ts = cgt_ret_begin(&a);
   if (!ts) return;
   char t[96];
-  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"c\",\"size %llu\",\"%p\",%llu]", size, p, size));
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"c\",\"size %llu\",\"" CGT_PTR "\",%llu]", size, CGT_P(p), size));
 }
 
 void cgt_note_exception(const char *what) {
@@ -1106,6 +1171,7 @@ static void cgt_sample_cpu(void) {
   }
 }
 
+#ifdef __linux__
 static void *cgt_cpu_loop(void *arg) {
   (void)arg;
   struct timespec pause = {0, 5 * 1000 * 1000};
@@ -1116,6 +1182,7 @@ static void *cgt_cpu_loop(void *arg) {
   }
   return 0;
 }
+#endif
 
 /*
  * Calibration, once at the end: what a traced call costs beyond the part the probes time of themselves (calling
@@ -1319,9 +1386,12 @@ static const struct {
   const char *name;
   int sig;
 } cgt_signals[] = {
-    {"SIGHUP", SIGHUP},   {"SIGINT", SIGINT},   {"SIGQUIT", SIGQUIT}, {"SIGILL", SIGILL},   {"SIGTRAP", SIGTRAP},
-    {"SIGABRT", SIGABRT}, {"SIGFPE", SIGFPE},   {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1}, {"SIGSEGV", SIGSEGV},
-    {"SIGUSR2", SIGUSR2}, {"SIGPIPE", SIGPIPE}, {"SIGALRM", SIGALRM}, {"SIGTERM", SIGTERM}, {"SIGSTOP", SIGSTOP},
+    /* the C standard's, on every system */
+    {"SIGINT", SIGINT}, {"SIGILL", SIGILL}, {"SIGABRT", SIGABRT}, {"SIGFPE", SIGFPE}, {"SIGSEGV", SIGSEGV}, {"SIGTERM", SIGTERM},
+#ifdef SIGHUP /* POSIX (not Windows) */
+    {"SIGHUP", SIGHUP},   {"SIGQUIT", SIGQUIT}, {"SIGTRAP", SIGTRAP}, {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1},
+    {"SIGUSR2", SIGUSR2}, {"SIGPIPE", SIGPIPE}, {"SIGALRM", SIGALRM}, {"SIGSTOP", SIGSTOP},
+#endif
 #ifdef SIGBUS
     {"SIGBUS", SIGBUS},
 #endif
@@ -1348,7 +1418,12 @@ static int cgt_signum(const char *s) {
 }
 
 /* A request to end (src/core/runtime/ending.ts STOP_SIGNALS, and the service's own stop signal), not a fault. */
-static int cgt_is_stop(int sig) { return sig == SIGTERM || sig == SIGINT || sig == SIGHUP || (g_stop_sig > 0 && sig == g_stop_sig); }
+static int cgt_is_stop(int sig) {
+#ifdef SIGHUP
+  if (sig == SIGHUP) return 1;
+#endif
+  return sig == SIGTERM || sig == SIGINT || (g_stop_sig > 0 && sig == g_stop_sig);
+}
 
 static const char *cgt_sigtext(int sig) {
   switch (sig) {
@@ -1366,16 +1441,16 @@ static const char *cgt_sigtext(int sig) {
 }
 
 /*
- * Crash / stop: record which function every thread was in, flush, then let the
- * default action happen. Not async-signal-safe in theory; good enough for a
- * diagnostic run whose process is about to die anyway.
+ * Crash / stop: record which function every thread was in and, on `me` (the thread the signal or fault landed on, or
+ * none), the fault itself; then close the trace. Not async-signal-safe in theory; good enough for a diagnostic run
+ * whose process is about to die anyway.
  */
-static void cgt_on_signal(int sig) {
-  signal(sig, SIG_DFL);
+static void cgt_end_by(int sig, cgt_ts *me) {
   if (g_on && g_out) {
-    int locked = pthread_mutex_trylock(&g_mu) == 0;
+    /* a signal may have stopped the thread that holds the lock: take it only if free; a stop asked by file runs on a
+       thread of its own, which waits for it and keeps it until the process ends (the trace file closes before) */
+    int locked = (g_stop_asked ? pthread_mutex_lock(&g_mu) : pthread_mutex_trylock(&g_mu)) == 0;
     uint64_t t = cgt_now();
-    cgt_ts *me = t_ts;
     int n = g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS;
     for (int i = 0; i < n; i++) {
       cgt_ts *ts = g_threads[i];
@@ -1412,12 +1487,71 @@ static void cgt_on_signal(int sig) {
     g_ended = t;
     if (cgt_is_stop(sig)) cgt_calibrate();
     cgt_finish_impl(0);
-    if (locked) pthread_mutex_unlock(&g_mu);
+    if (locked && !g_stop_asked) pthread_mutex_unlock(&g_mu);
   }
-  /* PID 1 (a container's main process) ignores signals left at their default action:
-     end the way a shell would report it instead of waiting to be killed */
-  if (getpid() == 1 && cgt_is_stop(sig)) _exit(128 + sig);
+}
+
+static void cgt_on_signal(int sig) {
+  signal(sig, SIG_DFL);
+  cgt_end_by(sig, g_stop_asked ? 0 : t_ts); /* the thread the signal landed on (a stop asked by file landed on none) */
+  /* PID 1 (a container's main process) ignores signals left at their default action, and a stop asked by file came
+     with no signal: end the way a shell would report it */
+  if ((getpid() == 1 || g_stop_asked) && cgt_is_stop(sig)) _exit(128 + sig);
   raise(sig);
+}
+
+#ifdef _WIN32
+/*
+ * Windows reports a fault as an exception. The C library turns it into SIGSEGV, SIGILL or SIGFPE only on a thread that
+ * set a handler for it itself (those three are kept per thread there), so a fault on any other thread would go
+ * unrecorded: a filter for the whole process sees every unhandled one, after the program's own handlers (the filter
+ * installed before, which also runs signal() handlers) declined it. The process then ends with the exception's code,
+ * as it would untraced (src/core/runtime/ending.ts reads it).
+ */
+/* the signal a POSIX system would send for a fault; 0 for an exception that is no fault (a C++ throw, a breakpoint) */
+static int cgt_fault_signal(DWORD code) {
+  switch (code) {
+  case EXCEPTION_ACCESS_VIOLATION:
+  case EXCEPTION_STACK_OVERFLOW:
+  case EXCEPTION_IN_PAGE_ERROR:
+  case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+  case EXCEPTION_DATATYPE_MISALIGNMENT:
+  case EXCEPTION_GUARD_PAGE: return SIGSEGV;
+  case EXCEPTION_ILLEGAL_INSTRUCTION:
+  case EXCEPTION_PRIV_INSTRUCTION: return SIGILL;
+  case EXCEPTION_INT_DIVIDE_BY_ZERO:
+  case EXCEPTION_INT_OVERFLOW:
+  case EXCEPTION_FLT_DIVIDE_BY_ZERO:
+  case EXCEPTION_FLT_INVALID_OPERATION:
+  case EXCEPTION_FLT_OVERFLOW:
+  case EXCEPTION_FLT_UNDERFLOW:
+  case EXCEPTION_FLT_INEXACT_RESULT:
+  case EXCEPTION_FLT_DENORMAL_OPERAND:
+  case EXCEPTION_FLT_STACK_CHECK: return SIGFPE;
+  default: return 0;
+  }
+}
+
+static LONG WINAPI cgt_on_fault(EXCEPTION_POINTERS *e) {
+  LONG r = g_prev_filter ? g_prev_filter(e) : EXCEPTION_CONTINUE_SEARCH;
+  if (r == EXCEPTION_CONTINUE_EXECUTION) return r; /* handled by the program */
+  int sig = cgt_fault_signal(e->ExceptionRecord->ExceptionCode);
+  if (sig) cgt_end_by(sig, t_ts);
+  return r;
+}
+#endif
+
+static void *cgt_stop_loop(void *arg) {
+  (void)arg;
+  struct timespec pause = {0, 50 * 1000 * 1000};
+  while (g_on && access(g_stop_file, F_OK) != 0) nanosleep(&pause, 0);
+  if (!g_on) return 0;
+  g_stop_asked = 1;
+  /* this thread runs none of the program's code: a state of its own, never in the trace, lets the stop calibrate the
+     tracing cost as a program thread a signal lands on does */
+  t_ts = (cgt_ts *)calloc(1, sizeof(cgt_ts));
+  cgt_on_signal(SIGTERM);
+  return 0;
 }
 
 #ifdef CGT_IO

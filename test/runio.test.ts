@@ -798,7 +798,7 @@ describe('datagrams and Unix sockets, the same in every language', () => {
     check(r.trace!, g);
   });
 
-  it('Python, its sockets counted by the tracer itself (no C compiler)', { skip: !tc.python || process.platform === 'win32' }, async () => {
+  it('Python, its sockets counted by the tracer itself (no C compiler)', { skip: (!tc.python || process.platform === 'win32') && 'needs Python with Unix sockets (not on Windows)' }, async () => {
     const cacheDir = tmp('ipc-py-pure-cache');
     const { r, g } = await traced('ipc-py-pure', 'main.py', PY_IPC, { cacheDir, toolchain: { ...tc, cc: undefined, cxx: undefined } });
     assert.ok(!preloaded(cacheDir));

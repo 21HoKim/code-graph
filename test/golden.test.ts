@@ -151,7 +151,8 @@ function check(file: string, actual: string): void {
   }
   const shown = path.relative(ROOT, file);
   assert.ok(fs.existsSync(file), `${shown} is missing — run UPDATE_GOLDEN=1 npm test and commit it`);
-  const expected = fs.readFileSync(file, 'utf8');
+  // a checkout may turn the snapshots' line ends into CRLF (git on Windows): the lines are what is compared
+  const expected = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   if (expected === actual) return;
   const want = new Set(expected.split('\n'));
   const got = new Set(actual.split('\n'));

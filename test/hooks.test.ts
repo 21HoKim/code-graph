@@ -16,6 +16,7 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { controlText, evalCondition, newHookId, parseCondition, pct, placeHooks, unpct, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession, runningTimer, type Pause, type PauseState } from '../src/core/runtime/pauses';
 import { findEntries, runAndTrace, type RunResult } from '../src/core/runtime/runner';
+import { runEndpoints } from '../src/core/runtime/runio';
 import type { ArgVal } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
 
@@ -248,8 +249,8 @@ if __name__ == "__main__":
 `;
 
 const LANGS: { lang: string; file: string; text: string; ok: boolean }[] = [
-  { lang: 'C', file: 'prog.c', text: C_PROGRAM, ok: !!tc.cc && process.platform !== 'win32' },
-  { lang: 'C++', file: 'prog.cpp', text: CPP_PROGRAM, ok: !!tc.cxx && process.platform !== 'win32' },
+  { lang: 'C', file: 'prog.c', text: C_PROGRAM, ok: !!tc.cc },
+  { lang: 'C++', file: 'prog.cpp', text: CPP_PROGRAM, ok: !!tc.cxx },
   { lang: 'Python', file: 'prog.py', text: PY_PROGRAM, ok: !!tc.python },
 ];
 
@@ -283,14 +284,16 @@ async function runWith(
   threads = 2,
   finish?: AbortSignal,
   values = true,
-): Promise<{ seen: Pause[][]; r: RunResult; g: CodeGraph }> {
+): Promise<{ seen: Pause[][]; all: Pause[]; r: RunResult; g: CodeGraph }> {
   const { dir, g, session, files } = await analyzed(name, lang.file, lang.text);
   const seen: Pause[][] = [];
+  const all = new Map<string, Pause>(); // every pause, in the order they came
   let acted = 0;
   const pauses: PauseSession = new PauseSession({
     graph: g,
     hooks: hooks(g),
     onChange: (st) => {
+      for (const p of st.paused) if (!all.has(p.key)) all.set(p.key, p);
       // act once all the process's threads stopped (the ticker stops at its next call)
       const origin = st.paused.filter((p) => p.why !== 'hold');
       if (!origin.length || origin.length + st.paused.filter((p) => p.why === 'hold').length < threads) return;
@@ -323,7 +326,7 @@ async function runWith(
     finish,
   });
   assert.ok(r.ok, `${lang.file} ran: ${r.notes.join('; ')}\n${r.output}`);
-  return { seen, r, g };
+  return { seen, all: [...all.values()], r, g };
 }
 
 for (const L of LANGS) {
@@ -350,6 +353,8 @@ for (const L of LANGS) {
       assert.match(argText(hook, 'name') ?? '', /item7/);
       assert.deepEqual(hook.stack.slice(-2), [fnId(g, 'main'), fnId(g, 'work')]);
       assert.equal(hook.from, fnId(g, 'main'));
+      // what the C/C++ extension's debugger is given to attach
+      if (L.lang !== 'Python') assert.ok(hook.exe && path.isAbsolute(hook.exe) && fs.existsSync(hook.exe), `the program's file: ${hook.exe}`);
       const held = first.filter((p) => p.why === 'hold');
       assert.equal(held.length, 1, 'the ticker thread stopped too');
       assert.ok(held[0].stack.includes(fnId(g, 'ticker')) || held[0].fn === fnId(g, 'tick'), `held in the ticker: ${held[0].stack.join(' > ')} at ${held[0].fn}`);
@@ -365,6 +370,9 @@ for (const L of LANGS) {
       }
       // the 600 ms stopped are in no call's time
       const tr = r.trace!;
+      // the hooks' own files are the tracer's, not files the program uses
+      const own = runEndpoints(tr).filter((e) => /(^|[\\/])(control|ev-[^\\/]*\.jsonl)$/.test(e.label));
+      assert.deepEqual(own.map((e) => e.label), []);
       assert.ok(tr.durationNs < 500e6, `run without the time stopped: ${tr.durationNs / 1e6} ms`);
       assert.ok(r.notes.some((n) => /stopped by hooks 2×/.test(n)), r.notes.join('; '));
     });
@@ -389,14 +397,17 @@ for (const L of LANGS) {
     });
 
     it('at one call (a wire) only, from the caller it names', async () => {
-      const { seen, r, g } = await runWith(
+      const { seen, all, r, g } = await runWith(
         `wire-${L.lang}`,
         L,
         (g) => [{ id: 'w', fn: fnId(g, 'work'), from: fnId(g, 'other') }],
         (s) => s.resume(),
       );
       assert.match(r.output, /sum 151/);
-      assert.equal(seen.length, 1);
+      const show = (ps: Pause[]) => JSON.stringify(ps.map((p) => [p.why, p.th, p.at, p.fn, p.from]));
+      assert.equal(seen.length, 1, JSON.stringify(seen.map(show)));
+      // a pause let go holds no one: the threads that waited for it do not stop again on their way
+      assert.equal(all.length, seen[0].length, show(all));
       const hook = seen[0].find((p) => p.why === 'hook')!;
       assert.equal(hook.from, fnId(g, 'other'));
       assert.equal(argText(hook, 'n'), '3');
@@ -499,28 +510,42 @@ for (const L of LANGS) {
   });
 }
 
-const gdb = spawnSync('gdb', ['--version']).status === 0;
+/**
+ * The debuggers "Debug" attaches with (src/host/hooks.ts: CodeLLDB, or the C/C++ extension with gdb on Linux and lldb
+ * on macOS), here from their command lines, each asked for every thread's stack.
+ */
+/** Debuggers attached by hand: every thread's stack, the command read from a file (a command line's quoting differs by system). */
+const DEBUGGERS: { name: string; on: NodeJS.Platform[]; command: string; stacks: (pid: number, script: string) => string[] }[] = [
+  { name: 'gdb', on: ['linux', 'win32'], command: 'thread apply all bt', stacks: (pid, script) => ['-p', String(pid), '-batch', '-nx', '-x', script] },
+  { name: 'lldb', on: ['linux', 'darwin', 'win32'], command: 'thread backtrace all', stacks: (pid, script) => ['-p', String(pid), '--batch', '-s', script] },
+];
 
-for (const L of LANGS.filter((x) => x.lang !== 'Python')) {
-  describe(`a debugger attaches to a stopped ${L.lang} program`, { skip: (!L.ok || !gdb || process.platform !== 'linux') && 'needs gdb on Linux' }, () => {
-    it('sees the thread where the hook stopped it', async () => {
-      let bt = '';
-      const { seen, r } = await runWith(
-        `gdb-${L.lang}`,
-        L,
-        (g) => [{ id: 'h', fn: fnId(g, 'other') }],
-        (s, st) => {
-          const p = st.paused.find((x) => x.why === 'hook')!;
-          const out = spawnSync('gdb', ['-p', String(p.pid), '-batch', '-nx', '-ex', 'thread apply all bt'], { encoding: 'utf8', timeout: 60000 });
-          bt = out.stdout + out.stderr;
-          s.resume();
-        },
-      );
-      assert.equal(seen.length, 1);
-      assert.match(bt, /\bother\b/, bt);
-      assert.match(r.output, /sum 151/);
+for (const D of DEBUGGERS) {
+  const usable = D.on.includes(process.platform) && spawnSync(D.name, ['--version']).status === 0;
+  for (const L of LANGS.filter((x) => x.lang !== 'Python')) {
+    const why = !D.on.includes(process.platform) ? `${D.name} attaches here on ${D.on.join(', ')}` : !usable ? `${D.name} does not run here` : !L.ok && `no ${L.lang} compiler`;
+    describe(`${D.name} attaches to a stopped ${L.lang} program`, { skip: why }, () => {
+      it('sees the thread where the hook stopped it', async () => {
+        let bt = '';
+        const { seen, r } = await runWith(
+          `${D.name}-${L.lang}`,
+          L,
+          (g) => [{ id: 'h', fn: fnId(g, 'other') }],
+          (s, st) => {
+            const p = st.paused.find((x) => x.why === 'hook')!;
+            const script = path.join(tmp(`${D.name}-${L.lang}-script`), 'stacks');
+            fs.writeFileSync(script, `${D.command}\n`);
+            const out = spawnSync(D.name, D.stacks(p.pid, script), { encoding: 'utf8', timeout: 60000 });
+            bt = out.stdout + out.stderr;
+            s.resume();
+          },
+        );
+        assert.equal(seen.length, 1);
+        assert.match(bt, /\bother\b/, bt);
+        assert.match(r.output, /sum 151/);
+      });
     });
-  });
+  }
 }
 
 describe('hooks: placing and the time limit', () => {
