@@ -1,0 +1,330 @@
+/* CodeGraph sidebar (home.ts): VS Code's own colours, so it reads as part of the side bar in every theme. */
+:root {
+  --h-fg: var(--vscode-sideBar-foreground, var(--vscode-foreground, #cccccc));
+  --h-muted: var(--vscode-descriptionForeground, color-mix(in srgb, var(--h-fg) 65%, transparent));
+  --h-border: var(--vscode-widget-border, color-mix(in srgb, var(--h-fg) 14%, transparent));
+  --h-card: color-mix(in srgb, var(--h-fg) 4%, transparent);
+  --h-hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--h-fg) 8%, transparent));
+  --h-active: var(--vscode-list-activeSelectionBackground, #04395e);
+  --h-active-fg: var(--vscode-list-activeSelectionForeground, #ffffff);
+  --h-accent: var(--vscode-focusBorder, #007fd4);
+  --h-link: var(--vscode-textLink-foreground, #3794ff);
+  --h-error: var(--vscode-errorForeground, #f48771);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 10px 14px 14px;
+  color: var(--h-fg);
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  line-height: 1.4;
+  /* Korean breaks between words, as it is written */
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  background: transparent;
+}
+
+#home {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+p {
+  margin: 0;
+}
+
+.icon {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* ── buttons ─────────────────────────────────────────── */
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font: inherit;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus {
+  outline: 1px solid var(--h-accent);
+  outline-offset: -1px;
+}
+
+button.primary {
+  color: var(--vscode-button-foreground, #ffffff);
+  background: var(--vscode-button-background, #0e639c);
+}
+
+button.primary:hover {
+  background: var(--vscode-button-hoverBackground, #1177bb);
+}
+
+button.secondary {
+  color: var(--vscode-button-secondaryForeground, #ffffff);
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+}
+
+button.secondary:hover {
+  background: var(--vscode-button-secondaryHoverBackground, #45494e);
+}
+
+button.wide {
+  width: 100%;
+  padding: 7px 10px;
+}
+
+button.ghost:hover {
+  background: var(--h-hover);
+}
+
+button.square {
+  padding: 4px;
+}
+
+button.link {
+  padding: 2px 0;
+  color: var(--h-link);
+}
+
+button.link:hover {
+  text-decoration: underline;
+}
+
+/* ── sections ────────────────────────────────────────── */
+.hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tagline {
+  color: var(--h-muted);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--h-border);
+  border-radius: 6px;
+  background: var(--h-card);
+}
+
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.hint {
+  color: var(--h-muted);
+  font-size: 12px;
+}
+
+/* ── folder box ──────────────────────────────────────── */
+.box {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--vscode-input-border, var(--h-border));
+  border-radius: 4px;
+  background: var(--vscode-input-background, #3c3c3c);
+}
+
+.box:focus-within {
+  border-color: var(--h-accent);
+}
+
+.box input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  color: var(--vscode-input-foreground, inherit);
+  background: transparent;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+}
+
+.box input:focus {
+  outline: none;
+}
+
+.box input::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--h-muted));
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+}
+
+.go {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.note:empty {
+  display: none;
+}
+
+.note {
+  font-size: 12px;
+  color: var(--h-muted);
+}
+
+.note.error {
+  color: var(--h-error);
+}
+
+.list-title {
+  margin-top: 2px;
+  color: var(--h-muted);
+  font-size: 11px;
+}
+
+.list-title:empty {
+  display: none;
+}
+
+.folders {
+  max-height: 260px;
+  margin: 0 -4px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.folders:empty {
+  display: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 1px 2px 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.row:hover {
+  background: var(--h-hover);
+}
+
+.row.active {
+  color: var(--h-active-fg);
+  background: var(--h-active);
+}
+
+.row .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--h-muted);
+}
+
+.row.active .icon,
+.row.active .parent,
+.row.active .count {
+  color: inherit;
+}
+
+.row .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .parent {
+  color: var(--h-muted);
+}
+
+.row.up .name {
+  color: var(--h-muted);
+}
+
+.count {
+  padding: 0 6px;
+  border-radius: 9px;
+  color: var(--vscode-badge-foreground, #ffffff);
+  background: var(--vscode-badge-background, #4d4d4d);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.row .show {
+  visibility: hidden;
+}
+
+.row:hover .show,
+.row.active .show {
+  visibility: visible;
+}
+
+/* ── check and run ───────────────────────────────────── */
+button.action {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  column-gap: 8px;
+  justify-content: stretch;
+  padding: 6px 8px;
+  text-align: left;
+  border-color: var(--h-border);
+}
+
+button.action:hover {
+  background: var(--h-hover);
+}
+
+button.action .icon {
+  grid-row: span 2;
+  align-self: center;
+  color: var(--h-link);
+}
+
+button.action .label {
+  font-weight: 600;
+}
+
+button.action .sub {
+  color: var(--h-muted);
+  font-size: 12px;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+footer .dot {
+  color: var(--h-muted);
+}

@@ -54,6 +54,8 @@ const builds = [
   { ...common, ...node, entryPoints: ['src/core/analysis/parseWorker.ts'], outfile: 'dist/parseWorker.js' },
   { ...common, ...node, entryPoints: ['src/cli.ts'], outfile: 'dist/cli.js' },
   { ...common, entryPoints: { main: 'src/webview/main.ts' }, outdir: 'dist/webview', platform: 'browser', format: 'iife', plugins: [inlineWorker] },
+  // the sidebar's page (src/host/home.ts)
+  { ...common, entryPoints: { home: 'src/webview/home.ts' }, outdir: 'dist/webview', platform: 'browser', format: 'iife' },
 ];
 if (tests) {
   const entries = fs.readdirSync('test').filter((f) => f.endsWith('.test.ts')).map((f) => path.join('test', f));

@@ -73,7 +73,7 @@
 - **Threads, statically**: `std::thread`, `std::async`, `std::jthread`, `pthread_create`, `threading.Thread(target=…)`, `executor.submit`, `asyncio.create_task` and more as orange ⚡ wires
 - **Link confidence**: *exact*, *likely* (type inference), *guess* (name only, dashed); a language server, when you have one, makes guesses exact ([Language servers](#language-servers))
 - **Read as C++ reads it**: `Router r(cfg_, make_port(port));` is an object built from its arguments when one of them is a value (a local, a member, a global, an enumerator, a macro, a function), a declaration of a function when every name in it is a type; names only another file declares looked up in the workspace
-- **One folder alone**: the toolbar's **📁 Whole workspace ▾** (a list of the workspace's folders, typed to narrow), **📁 Show only this folder** in a folder's details, or **Show Folder in CodeGraph** on a folder in the explorer
+- **One folder alone**: the sidebar's **Show one folder** box (type a path, or walk the folders listed under it), the toolbar's **📁 Whole workspace ▾** (a list of the workspace's folders, typed to narrow), **📁 Show only this folder** in a folder's details, or **Show Folder in CodeGraph** on a folder in the explorer
   - The folder drawn as if it were the workspace: its files, the classes and functions defined there, the namespaces, classes and packages holding them, the wires between them, the Outside endpoints its code reaches
   - Wires to code elsewhere not drawn; a function's details still list its callers and callees outside the folder
   - **✕** beside the folder, or a file outside it shown from the editor: the whole workspace again

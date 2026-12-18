@@ -371,15 +371,30 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
     return this.running;
   }
 
+  /** Every source file of the workspace, `codeGraph.exclude` left out (found, not analyzed). */
+  private findSources(): Thenable<vscode.Uri[]> {
+    const exclude = vscode.workspace.getConfiguration('codeGraph').get<string[]>('exclude', DEFAULT_EXCLUDE_DIRS.map((d) => `**/${d}/**`));
+    return vscode.workspace.findFiles(SOURCE_GLOB, exclude.length ? `{${exclude.join(',')}}` : null, LIST_LIMIT);
+  }
+
+  /** Workspace paths of every source file on disk now, analyzed or not (the sidebar's folder list). */
+  async sourcePaths(): Promise<string[]> {
+    const out: string[] = [];
+    for (const u of await this.findSources()) {
+      const rel = u.scheme === 'file' ? this.computeRel(u) : undefined;
+      if (rel) out.push(rel);
+    }
+    return out;
+  }
+
   private async run(events?: AnalysisEvents): Promise<CodeGraph> {
     const t0 = Date.now();
     const folders = vscode.workspace.workspaceFolders ?? [];
     const root = folders[0]?.uri.fsPath ?? process.cwd();
     const cfg = vscode.workspace.getConfiguration('codeGraph');
     const max = this.maxFiles;
-    const exclude = cfg.get<string[]>('exclude', DEFAULT_EXCLUDE_DIRS.map((d) => `**/${d}/**`));
     // every source file, so that a workspace over the limit can be shown whole (most of it by path) and analyzed in part
-    const uris = await vscode.workspace.findFiles(SOURCE_GLOB, exclude.length ? `{${exclude.join(',')}}` : null, LIST_LIMIT);
+    const uris = await this.findSources();
     const listed: FileRef[] = [];
     this.absOf.clear();
     this.relOf.clear();
