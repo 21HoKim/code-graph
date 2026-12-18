@@ -108,6 +108,12 @@
         "icon": "$(circuit-board)"
       },
       {
+        "command": "codeGraph.showFolder",
+        "title": "%cmd.showFolder%",
+        "category": "CodeGraph",
+        "icon": "$(circuit-board)"
+      },
+      {
         "command": "codeGraph.reanalyze",
         "title": "%cmd.reanalyze%",
         "category": "CodeGraph",
@@ -272,7 +278,7 @@
           "group": "navigation@90"
         },
         {
-          "command": "codeGraph.analyzeFolder",
+          "command": "codeGraph.showFolder",
           "when": "explorerResourceIsFolder",
           "group": "navigation@90"
         }

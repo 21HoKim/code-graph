@@ -63,6 +63,8 @@ export type HostMessage =
   | { type: 'focusFile'; file: string }
   /** Show a folder or file of the workspace (a folder picked to analyze that already is). */
   | { type: 'revealPath'; path: string }
+  /** Draw only this workspace folder ('' : the whole workspace again). */
+  | { type: 'showFolder'; path: string }
   | { type: 'diagnostics'; set: DiagSet; diagnostics: Diagnostic[]; info?: VerifyInfo }
   | { type: 'task'; task: 'verify' | 'build' | 'run'; state: 'start' | 'progress' | 'done' | 'error'; message?: string; done?: number; total?: number }
   /** `scope`: a view of one process (container) of a trace of several. */

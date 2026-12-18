@@ -163,6 +163,15 @@ button, input { font: inherit; color: inherit; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 .pop label { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; white-space: nowrap; }
+.folder-pick { display: inline-flex; gap: 2px; }
+.folder-pick > .btn:first-child { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-pick.on > .btn { border-color: var(--cc-call); color: var(--cc-call); }
+.pop.folders { width: 340px; display: flex; flex-direction: column; gap: 6px; }
+.pop.folders input { font: inherit; padding: 3px 6px; color: inherit; background: var(--vscode-input-background, transparent); border: 1px solid var(--cc-border); border-radius: 5px; }
+.pop.folders .list { max-height: 320px; overflow: auto; }
+.pop.folders .r { display: flex; gap: 8px; justify-content: space-between; align-items: baseline; padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+.pop.folders .r:hover, .pop.folders .r.active { background: var(--vscode-list-hoverBackground, var(--cc-faint)); }
+.pop.folders .q { color: var(--cc-muted); font-size: 10.5px; white-space: nowrap; }
 .sw { display: inline-block; width: 18px; height: 3px; border-radius: 2px; }
 .chip {
   display: inline-flex;

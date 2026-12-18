@@ -4,6 +4,7 @@
   "cmd.open": "회로도 열기",
   "cmd.showFile": "회로도에서 보기",
   "cmd.analyzeFolder": "회로도에서 이 폴더 분석",
+  "cmd.showFolder": "CodeGraph에서 이 폴더 보기",
   "cmd.reanalyze": "워크스페이스 다시 분석",
   "cmd.export": "그래프를 JSON으로 내보내기",
   "cfg.defaultLevel": "처음 보여 줄 추상화 단계입니다. `auto`는 읽을 수 있는 범위에서 가장 세밀한 단계를 고릅니다.",

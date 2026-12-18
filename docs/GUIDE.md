@@ -73,6 +73,11 @@
 - **Threads, statically**: `std::thread`, `std::async`, `std::jthread`, `pthread_create`, `threading.Thread(target=…)`, `executor.submit`, `asyncio.create_task` and more as orange ⚡ wires
 - **Link confidence**: *exact*, *likely* (type inference), *guess* (name only, dashed); a language server, when you have one, makes guesses exact ([Language servers](#language-servers))
 - **Read as C++ reads it**: `Router r(cfg_, make_port(port));` is an object built from its arguments when one of them is a value (a local, a member, a global, an enumerator, a macro, a function), a declaration of a function when every name in it is a type; names only another file declares looked up in the workspace
+- **One folder alone**: the toolbar's **📁 Whole workspace ▾** (a list of the workspace's folders, typed to narrow), **📁 Show only this folder** in a folder's details, or **Show Folder in CodeGraph** on a folder in the explorer
+  - The folder drawn as if it were the workspace: its files, the classes and functions defined there, the namespaces, classes and packages holding them, the wires between them, the Outside endpoints its code reaches
+  - Wires to code elsewhere not drawn; a function's details still list its callers and callees outside the folder
+  - **✕** beside the folder, or a file outside it shown from the editor: the whole workspace again
+  - Same for every language; search, levels and the run on what is drawn
 - **Other**: circuit and network layouts, jump to source, follow the cursor, re-analysis of only what changed on save
 
 | Class level (C++) | Network layout (Python) |
@@ -93,7 +98,8 @@
 
 - **More source files than `codeGraph.maxFiles`** (3,000 by default; the Linux kernel, LLVM): every folder shown, the folders picked analyzed
   - At first: the top folders as blocks (`5,231 files · not analyzed`), nothing parsed, a notice on how to start
-  - Double-click a folder, **Analyze this folder** in its details, or **Analyze Folder in Circuit View** on a folder in the explorer: that folder analyzed, then opened and framed
+  - Double-click a folder, or **Analyze this folder** in its details: that folder analyzed, then opened and framed
+  - **Show Folder in CodeGraph** on a folder in the explorer (or **📁** in the toolbar): that folder analyzed when it fits under the limit, and drawn alone ([The circuit view](#the-circuit-view))
   - Headers and modules it includes or imports: read for what they declare (dashed blocks, `dependency`), calls into them resolved as in a whole analysis; what they include or import in turn not read
   - In a folder holding something read: its folders and files with nothing read gathered in one block (**12 more folders**)
   - Several folders together while they fit under the limit: the one analyzed last open, the others folded; the oldest left out when a new one does not fit, named in a notice
@@ -371,7 +377,8 @@
 | --- | --- |
 | `CodeGraph: Open Circuit View` | workspace analyzed, view opened (compile check included) |
 | `CodeGraph: Show in Circuit View` | focus on the current file (explorer / editor context menu, status bar) |
-| `CodeGraph: Analyze Folder in Circuit View` | a workspace over `codeGraph.maxFiles`: the folder analyzed next (explorer context menu on a folder; from the palette, the folder of the current file) |
+| `CodeGraph: Show Folder in CodeGraph` | only that folder drawn (explorer context menu on a folder; from the palette, the folder of the current file); a workspace over `codeGraph.maxFiles`: the folder analyzed too |
+| `CodeGraph: Analyze Folder in Circuit View` | a workspace over `codeGraph.maxFiles`: the folder analyzed next and opened in the whole picture (from the palette: the folder of the current file) |
 | `CodeGraph: Verify (compile check)` | check again now (toolbar **✓ Verify**) |
 | `CodeGraph: Change Impact` | what changed against a git version, and what it reaches (toolbar **Δ Changes**) |
 | `CodeGraph: Run & Trace` | build, run and replay (toolbar **▶ Run**) |

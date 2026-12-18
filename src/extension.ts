@@ -45,6 +45,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const p = CircuitPanel.show(ctx, svc);
       await p.analyzePath(rel, true);
     }),
+    // one folder drawn alone, as if it were the workspace (webview/folderscope.ts)
+    vscode.commands.registerCommand('codeGraph.showFolder', (uri?: vscode.Uri) => {
+      // the explorer gives the folder; from the command palette, the folder of the file being edited
+      const editing = vscode.window.activeTextEditor?.document.uri;
+      const target = uri ?? (editing && editing.scheme === 'file' ? vscode.Uri.joinPath(editing, '..') : undefined);
+      const rel = target?.scheme === 'file' ? svc.rel(target) : undefined;
+      if (rel === undefined) return;
+      CircuitPanel.show(ctx, svc).showFolder(rel);
+    }),
     vscode.commands.registerCommand('codeGraph.reanalyze', async () => {
       const p = CircuitPanel.show(ctx, svc);
       await p.refresh('update', true);

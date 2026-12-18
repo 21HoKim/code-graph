@@ -80,6 +80,7 @@
 | file | role |
 | --- | --- |
 | `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires; open containers folded to keep a picture under the view limit |
+| `folderscope.ts` | the view of one folder: the part of the graph living in a workspace folder (files, symbols defined there and what holds them, relations between them, outside endpoints they reach), the folders to pick from |
 | `layout.ts` | ELK layered layout in a web worker |
 | `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |
 | `traceview.ts` | trace → what ran in the current view, time queries, data trails |
@@ -99,6 +100,7 @@
 | `replay.ts` | (App) a run on the circuit: live view, container cards, swimlanes, replay (play, seek, step), threads and containers chosen, views of other containers kept in step, data trails |
 | `heatpanel.ts` | (App) heat on the circuit and in its panel, the run summary |
 | `hookpanel.ts` | (App) hooks set from a function's or a wire's details, their dots on the circuit, the bar of a stopped run (threads, arguments, stacks, Python locals; resume, one step, debugger) |
+| `folderview.ts` | (App) the folder shown alone: the toolbar's folder picker, leaving it, a folder over the analysis limit analyzed when picked |
 | `tooltip.ts` | (App) hover tooltip with its source preview (asked from the host, cached), keyboard shortcuts |
 | `elk.ts` | the ELK layout engine: a worker from the bundled source, a CDN on the hosted demo, the main thread as a fallback |
 | `common.ts` | helpers the view's files share: the webview API, `h()`, wire colours from the theme, edge kind icons |
@@ -252,7 +254,7 @@
   - Those dependencies parsed too, the most used first, up to the limit; what they include or import not followed
   - Linked with every other file as path-only facts: a file node for each, `FileInfo.partial` = `dependency` / `skipped`
   - Problems: only those of the files analyzed; no "declared but never defined" check (the definition may be in a file not read)
-- Host: the folders analyzed in the workspace state; `analyzePath` from the view or the explorer command, refused over the limit
+- Host: the folders analyzed in the workspace state; `analyzePath` from the view or the palette command, refused over the limit; a folder shown alone (Folder view, §3) with nothing analyzed in it analyzed when it fits
 - View (`main.ts`): the folder analyzed last revealed (its ancestors open, the other parts folded, a level re-picked unless one was chosen); double-click or **Analyze** on a `skipped` block → `analyzePath`
 - Same for every language: include resolution for C/C++, import resolution for Python, through the same linker
 
@@ -277,6 +279,11 @@
   - Both endpoints in the same block → the block's *internal* count (↻ badge)
   - Parallel relations of the same kind between two blocks → one wire with `count`, best confidence, the underlying relations (details panel)
   - `#include` / `import` wires: between blocks only, not containers
+- *Folder view* (`state.folder`, `folderscope.ts`): the tree built from `folderGraph(graph, folder)` instead of the whole graph, so levels, search, layout and the run's overlay see only that folder
+  - A file by its path; a symbol by the file of its definition (else its declaration); a namespace, class, package or module that holds a kept symbol kept around it; relations with both ends kept; Outside endpoints a kept relation reaches
+  - Only the tree is cut: `App.graph` stays whole (details list callers and callees outside the folder; problems, change impact, runs read every file)
+  - Left for the whole workspace when the folder holds no source file any more, when a file or path outside it is asked for (`focusFile`, `revealPath`, a part analyzed elsewhere)
+  - From the host: the explorer command `codeGraph.showFolder` → `showFolder` message (held until the first graph)
 - *Focus*: k-hop neighbourhood of a node plus ancestors; *hide guesses*: confidence filter before lifting
 - View limit (`VIEW_LIMIT`: 3,000 blocks, 10,000 wires; measured, a bigger picture stalls the view for seconds)
   - `foldToFit`: open containers holding no open container folded, the most blocks and wire ends first, as many per round as the excess needs; those apart from the block just opened first, never it or its ancestors

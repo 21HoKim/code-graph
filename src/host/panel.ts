@@ -112,6 +112,8 @@ export class CircuitPanel implements vscode.Disposable {
   private pendingFocus?: string;
   /** A folder to show once the first graph is there (picked in the explorer while the view opened). */
   private pendingReveal?: string;
+  /** A folder to draw alone (`showFolder`), once the view has its first graph. */
+  private pendingFolder?: string;
   private saved = new Set<string>();
   /** Change impact on: the git version it compares with (recomputed after every analysis). */
   private changeBase?: { base: string; mergeBase: boolean };
@@ -419,6 +421,17 @@ export class CircuitPanel implements vscode.Disposable {
   }
 
   /**
+   * Draw only one folder of the workspace (the explorer's "Show Folder in CodeGraph"). The view analyzes it first
+   * when the workspace is analyzed in part and nothing in it is yet (core/analysis/partial.ts), as it does for a
+   * folder picked inside it.
+   */
+  showFolder(path: string): void {
+    const rel = normalizePath(path);
+    if (this.service.graph) this.post({ type: 'showFolder', path: rel });
+    else this.pendingFolder = rel;
+  }
+
+  /**
    * Analyze a folder or file next, in a workspace analyzed in part (double-clicked in the view, or picked in the
    * explorer); the view then opens it with the other parts folded. In a workspace analyzed whole it is only shown.
    * `explorer`: asked from outside the view, so a refusal is said in a message box too.
@@ -464,6 +477,10 @@ export class CircuitPanel implements vscode.Disposable {
           }),
       );
       this.post({ type: 'graph', graph: g, settings: viewSettings(), reason });
+      if (this.pendingFolder !== undefined) {
+        this.post({ type: 'showFolder', path: this.pendingFolder });
+        this.pendingFolder = undefined;
+      }
       if (this.changeBase) void this.postChanges();
       if (this.pendingFocus) {
         this.post({ type: 'focusFile', file: this.pendingFocus });
