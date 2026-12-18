@@ -69,7 +69,16 @@ static unsigned long long g_ctl_seq = ~0ull;
 static int g_hold_ext;       /* the viewer: another process is stopped */
 static long long g_runs = -1; /* resumes so far (the control file's "run") */
 static unsigned g_pseq;      /* pauses so far */
-static int g_npaused, g_norigin, g_nstep; /* threads stopped now; of them stopped by a hook or a step; stepping now */
+static int g_npaused, g_nstep; /* threads stopped now; stepping now */
+/* The pauses threads wait in now (under g_pmu). Whether the process is stopped is decided from them and the control
+   file in force, not from the threads still waiting: a pause the viewer let go stops nothing from that moment on, before
+   its thread wakes (or a thread let go with it would stop again at its next probe). */
+typedef struct {
+  unsigned id;
+  int origin; /* a hook's or a step's: the others hold for it */
+} cgt_waiting;
+static cgt_waiting g_wait[CGT_MAX_THREADS];
+static int g_nwait, g_wait_over; /* in the table; past it (their pauses count as never let go) */
 static unsigned g_stepgen = 1; /* a resume ends the steps of an older generation */
 static FILE *g_ev;
 static unsigned long long g_held_ns; /* time stopped, taken out of the clock */
@@ -85,9 +94,27 @@ static uint64_t cgt_raw_now(void) {
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+static int cgt_released(unsigned id);
+
+/* under g_pmu: of the pauses waiting, those not let go, those of them a hook or a step made, and those let go for a step */
+static void cgt_waits(int *held, int *origins, int *steps) {
+  *held = *origins = g_wait_over;
+  *steps = 0;
+  for (int i = 0; i < g_nwait; i++) {
+    int r = cgt_released(g_wait[i].id);
+    if (r == 0) {
+      ++*held;
+      if (g_wait[i].origin) ++*origins;
+    } else if (r == 2)
+      ++*steps;
+  }
+}
+
 /* under g_pmu: stopped while a thread waits and none is stepping; the clock stands still, then goes on from there */
 static void cgt_freeze_update(void) {
-  int want = g_npaused > 0 && g_nstep == 0;
+  int held, origins, steps;
+  cgt_waits(&held, &origins, &steps);
+  int want = held > 0 && g_nstep + steps == 0;
   if (want && !__atomic_load_n(&g_frz, __ATOMIC_RELAXED)) {
     g_frz_raw = cgt_raw_now();
     g_frz_at = g_frz_raw - __atomic_load_n(&g_t0, __ATOMIC_RELAXED);
@@ -101,8 +128,15 @@ static void cgt_freeze_update(void) {
   }
 }
 
-/* under g_pmu: the process is stopped while a hook or a step holds one of its threads, or the viewer says so */
-static void cgt_stop_update(void) { g_stop = g_ctl && (g_hold_ext || g_norigin > 0 || g_nstep > 0); }
+/* under g_pmu: the process is stopped while a hook or a step holds one of its threads, a thread steps (or is let go to
+   step), or the viewer says so; the threads holding for it go once it is not */
+static void cgt_stop_update(void) {
+  int held, origins, steps;
+  cgt_waits(&held, &origins, &steps);
+  int was = g_stop;
+  g_stop = g_ctl && (g_hold_ext || origins > 0 || g_nstep + steps > 0);
+  if (was && !g_stop) pthread_cond_broadcast(&g_pcv);
+}
 
 /* -- the events file ------------------------------------------------------------------------------------------- */
 
@@ -470,7 +504,7 @@ static void cgt_ctl_child(void) {
   g_stop = 0;
   g_ctlv = 0;
   g_ev = 0;
-  g_npaused = g_norigin = g_nstep = 0;
+  g_npaused = g_nstep = g_nwait = g_wait_over = 0;
   memset((void *)g_hooked, 0, sizeof g_hooked);
   __atomic_store_n(&g_frz, 0, __ATOMIC_RELEASE);
 }
@@ -521,7 +555,11 @@ static void cgt_pause(cgt_ts *ts, int why, const char *hook, unsigned fid, int a
   ts->step = 0;
   unsigned id = ++g_pseq;
   g_npaused++;
-  if (why != CGT_WHY_HOLD) g_norigin++;
+  if (g_nwait < CGT_MAX_THREADS) {
+    g_wait[g_nwait].id = id;
+    g_wait[g_nwait++].origin = why != CGT_WHY_HOLD;
+  } else
+    g_wait_over++;
   cgt_stop_update();
   cgt_freeze_update();
   /* the arguments of a call it stopped at, recorded values or not (kept for the stop, see cgt_keep) */
@@ -548,7 +586,14 @@ static void cgt_pause(cgt_ts *ts, int why, const char *hook, unsigned fid, int a
     pthread_cond_timedwait(&g_pcv, &g_pmu, &until);
   }
   g_npaused--;
-  if (why != CGT_WHY_HOLD) g_norigin--;
+  int listed = 0;
+  for (int i = 0; i < g_nwait; i++)
+    if (g_wait[i].id == id) {
+      g_wait[i] = g_wait[--g_nwait];
+      listed = 1;
+      break;
+    }
+  if (!listed) g_wait_over--;
   if (step && g_ctl) {
     ts->step = g_stepgen;
     g_nstep++;

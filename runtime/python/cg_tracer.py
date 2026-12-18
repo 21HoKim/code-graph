@@ -914,7 +914,11 @@ class _Control:
         self.stepgen = 1
         self.hooks = []  # (id, callee key, caller key or None, postfix condition)
         self.rel = {}  # pause → let go for one step
-        self.npaused = self.norigin = self.nstep = 0
+        self.nstep = 0
+        # the pauses threads wait in now → made by a hook or a step (the others hold for it). Whether the process is
+        # stopped is decided from them and the pauses let go (`rel`), not from the threads still waiting: a pause the
+        # viewer let go stops nothing from that moment on, before its thread wakes
+        self.waiting = {}
         self.steps = {}  # thread → the step generation it goes by
         self.known = {}  # fid → (file, first line, name, qualified name)
         self.callers = []  # per hook: the fids its caller key matches
@@ -1036,11 +1040,22 @@ class _Control:
 
     # -- stopping ------------------------------------------------------------------------------------------------
     def _update(self):
-        """Under the lock: stopped while a hook or a step holds a thread, or the viewer says so; the clock stands
-        still while a thread waits and none is stepping."""
-        stop = self.on and (self.hold_ext or self.norigin > 0 or self.nstep > 0)
+        """Under the lock: stopped while a hook or a step holds a thread, a thread steps (or is let go to step), or
+        the viewer says so, and the threads holding for it go once it is not; the clock stands still while a thread
+        waits and none is stepping."""
+        held = origins = steps = 0
+        for pid, origin in self.waiting.items():
+            r = self.rel.get(pid)
+            if r is None:
+                held += 1
+                origins += origin
+            elif r:
+                steps += 1
+        stop = self.on and (self.hold_ext or origins > 0 or self.nstep + steps > 0)
+        if self.tr.halt and not stop:
+            self.cond.notify_all()
         self.tr.halt = stop
-        want = self.npaused > 0 and self.nstep == 0
+        want = held > 0 and self.nstep + steps == 0
         if want and self.frz is None:
             self.frz = _now()
         elif not want and self.frz is not None:
@@ -1096,9 +1111,7 @@ class _Control:
                 self.nstep -= 1
             self.pseq += 1
             pid = rec["id"] = self.pseq
-            self.npaused += 1
-            if why != "hold":
-                self.norigin += 1
+            self.waiting[pid] = why != "hold"
             self._update()
             rec["t"] = (self.frz if self.frz is not None else _now()) - _T0
             self._ev(rec)
@@ -1111,9 +1124,7 @@ class _Control:
                 if not self.on or tr.done or (why == "hold" and not tr.halt):
                     break
                 self.cond.wait(0.2)
-            self.npaused -= 1
-            if why != "hold":
-                self.norigin -= 1
+            del self.waiting[pid]
             if step and self.on:
                 self.steps[t] = self.stepgen
                 self.nstep += 1

@@ -284,14 +284,16 @@ async function runWith(
   threads = 2,
   finish?: AbortSignal,
   values = true,
-): Promise<{ seen: Pause[][]; r: RunResult; g: CodeGraph }> {
+): Promise<{ seen: Pause[][]; all: Pause[]; r: RunResult; g: CodeGraph }> {
   const { dir, g, session, files } = await analyzed(name, lang.file, lang.text);
   const seen: Pause[][] = [];
+  const all = new Map<string, Pause>(); // every pause, in the order they came
   let acted = 0;
   const pauses: PauseSession = new PauseSession({
     graph: g,
     hooks: hooks(g),
     onChange: (st) => {
+      for (const p of st.paused) if (!all.has(p.key)) all.set(p.key, p);
       // act once all the process's threads stopped (the ticker stops at its next call)
       const origin = st.paused.filter((p) => p.why !== 'hold');
       if (!origin.length || origin.length + st.paused.filter((p) => p.why === 'hold').length < threads) return;
@@ -324,7 +326,7 @@ async function runWith(
     finish,
   });
   assert.ok(r.ok, `${lang.file} ran: ${r.notes.join('; ')}\n${r.output}`);
-  return { seen, r, g };
+  return { seen, all: [...all.values()], r, g };
 }
 
 for (const L of LANGS) {
@@ -395,14 +397,17 @@ for (const L of LANGS) {
     });
 
     it('at one call (a wire) only, from the caller it names', async () => {
-      const { seen, r, g } = await runWith(
+      const { seen, all, r, g } = await runWith(
         `wire-${L.lang}`,
         L,
         (g) => [{ id: 'w', fn: fnId(g, 'work'), from: fnId(g, 'other') }],
         (s) => s.resume(),
       );
       assert.match(r.output, /sum 151/);
-      assert.equal(seen.length, 1, JSON.stringify(seen.map((ps) => ps.map((p) => [p.why, p.th, p.at, p.fn, p.from]))));
+      const show = (ps: Pause[]) => JSON.stringify(ps.map((p) => [p.why, p.th, p.at, p.fn, p.from]));
+      assert.equal(seen.length, 1, JSON.stringify(seen.map(show)));
+      // a pause let go holds no one: the threads that waited for it do not stop again on their way
+      assert.equal(all.length, seen[0].length, show(all));
       const hook = seen[0].find((p) => p.why === 'hook')!;
       assert.equal(hook.from, fnId(g, 'other'));
       assert.equal(argText(hook, 'n'), '3');

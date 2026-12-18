@@ -166,6 +166,8 @@
   - Not on this machine at all and asked for by a library's header: a warning on the workspace's `#include` line, not a broken file; with the build's own command, an error on that line
   - Errors in a library's headers shown on the workspace line that includes them, instead of line 1 (compile check, Run & Trace, Docker Compose builds)
 - Run & Trace (C/C++, Linux): a shared library the build makes of the workspace's code crashed a program that loads it without the tracer (a tool the build runs, a plugin host) on its first traced call; now it runs untraced there
+- Hooks: after **Resume**, the threads that had stopped with the hooked one stopped again at their next call or return, until the view saw the hooked thread go (C, C++, Python): the panel showed them stopped once more, and they went on up to 0.2 s later
+  - Now a pause let go holds no one from that moment, in the runtimes and in the view; one step still keeps the other threads stopped
 - Hooks (Python): the hooks' own files (the control file, the events) listed among the files the program used
 - CMake built with Ninja and a `compile_commands.json` (`CMAKE_EXPORT_COMPILE_COMMANDS`): no program found in the build, so Run & Trace could not use it
   - The links now read wherever the generator writes them: link scripts, Ninja's commands, the makefiles' own rules (CMake on Windows)

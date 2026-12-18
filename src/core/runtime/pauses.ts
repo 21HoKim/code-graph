@@ -320,7 +320,8 @@ export class PauseSession {
 
   private write(): void {
     if (!this.dir) return;
-    const stopped = [...this.paused.values()].some((p) => p.why !== 'hold') || this.stepping.size > 0;
+    // a pause let go (and not yet seen going) stops nothing: the threads holding for it would stop again at once
+    const stopped = [...this.paused].some(([k, p]) => p.why !== 'hold' && this.go.get(k) !== false) || this.stepping.size > 0;
     const go = [...this.go].map(([key, step]) => {
       const i = key.lastIndexOf('.');
       return { tok: key.slice(0, i), id: Number(key.slice(i + 1)), step };
