@@ -74,7 +74,8 @@ interface UIState {
   collapse: string[];
   kinds: RelationKind[];
   minConf: Confidence;
-  flow: FlowMode;
+  /** Charges on the wires: `run` only while a run is followed live or replayed, else as FlowLayer's modes. */
+  flow: FlowMode | 'run';
   focus: { id: string; hops: number } | null;
   selected: string | null;
   /** Show the problems overlay (red / orange / grey). */
@@ -99,7 +100,7 @@ const DEFAULT_STATE: UIState = {
   collapse: [],
   kinds: [...ALL_KINDS],
   minConf: 'guess',
-  flow: 'all',
+  flow: 'run',
   focus: null,
   selected: null,
   health: true,
@@ -305,7 +306,7 @@ export class App {
     this.buildToolbar();
     this.buildLegend();
     this.initPauseBar();
-    this.flow.setMode(this.state.flow);
+    this.applyFlowMode();
     this.flow.resize();
     api.postMessage({ type: 'ready' });
   }
@@ -454,7 +455,7 @@ export class App {
       this.state.style = settings.layout;
       this.state.flow = settings.flow;
       this.state.minConf = settings.showGuesses ? 'guess' : 'likely';
-      this.flow.setMode(this.state.flow);
+      this.applyFlowMode();
     }
     this.rebuildTree();
     this.recomputeHealth();
@@ -944,9 +945,9 @@ export class App {
 
     const flowBtn = h('button', { class: 'btn', 'data-role': 'flow' });
     flowBtn.onclick = () => {
-      const order: FlowMode[] = ['all', 'focus', 'off'];
+      const order: UIState['flow'][] = ['run', 'all', 'focus', 'off'];
       this.state.flow = order[(order.indexOf(this.state.flow) + 1) % order.length];
-      this.flow.setMode(this.state.flow);
+      this.applyFlowMode();
       this.save();
       this.updateToolbarState();
     };
@@ -1007,6 +1008,15 @@ export class App {
     return l;
   }
 
+  /**
+   * Charges as the Flow button says. `run`: while a run is followed live or replayed, on its wires; the code alone
+   * stays still, with nothing drawn while nothing changes.
+   */
+  applyFlowMode(): void {
+    const f = this.state.flow;
+    this.flow.setMode(f !== 'run' ? f : this.trace || this.liveBar ? 'all' : 'off');
+  }
+
   updateToolbarState(): void {
     const s = this.state;
     const eff = this.tree ? effectiveLevel(this.tree, s.level) : s.level;
@@ -1017,7 +1027,7 @@ export class App {
     for (const b of this.toolbar.querySelectorAll<HTMLButtonElement>('[data-style]')) b.classList.toggle('on', b.dataset.style === s.style);
     const fb = this.toolbar.querySelector<HTMLButtonElement>('[data-role=flow]');
     if (fb) {
-      fb.textContent = '⚡ ' + t(s.flow === 'all' ? 'flowAll' : s.flow === 'focus' ? 'flowFocus' : 'flowOff');
+      fb.textContent = '⚡ ' + t(s.flow === 'run' ? 'flowRun' : s.flow === 'all' ? 'flowAll' : s.flow === 'focus' ? 'flowFocus' : 'flowOff');
       fb.classList.toggle('on', s.flow !== 'off');
     }
     const hb = this.toolbar.querySelector<HTMLButtonElement>('[data-role=health]');

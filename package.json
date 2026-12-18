@@ -344,11 +344,12 @@
         "codeGraph.flow.mode": {
           "type": "string",
           "enum": [
+            "run",
             "all",
             "focus",
             "off"
           ],
-          "default": "all",
+          "default": "run",
           "markdownDescription": "%cfg.flowMode%"
         },
         "codeGraph.flow.maxParticles": {

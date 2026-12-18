@@ -13,7 +13,7 @@ const graphs = inputs.map((arg) => {
 const js = fs.readFileSync('dist/webview/main.js', 'utf8');
 const css = fs.readFileSync('dist/webview/main.css', 'utf8');
 const elk = cdn ? '' : fs.readFileSync('dist/webview/elk-worker.js', 'utf8');
-const settings = { defaultLevel: 'auto', layout: 'circuit', flow: 'all', maxParticles: 2500, showGuesses: true, lang, host: false };
+const settings = { defaultLevel: 'auto', layout: 'circuit', flow: 'run', maxParticles: 2500, showGuesses: true, lang, host: false };
 const safe = (s) => s.replace(/<\/script/gi, '<\\/script');
 const options = graphs.map((g, i) => `<option value="${i}">${g.label}</option>`).join('');
 const html = `<!DOCTYPE html>

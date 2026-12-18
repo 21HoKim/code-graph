@@ -30,6 +30,7 @@ export function clearTraceState(this: App): void {
   this.timeline = undefined;
   this.trace = undefined;
   this.rtmap = undefined;
+  this.applyFlowMode();
   this.heat = undefined;
   this.heatOverlay = undefined;
   this.follow = null;
@@ -48,6 +49,7 @@ export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void 
   if (tr) {
     this.trace = new TraceModel(tr);
     this.fnOfEntity = new Map(tr.fns.flatMap((f, i) => (f.id ? [[f.id, i] as [string, number]] : [])));
+    this.applyFlowMode();
     this.heat = buildHeat(tr);
     this.timeline = new Timeline(this.trace, {
       seek: (x) => this.seek(x),
@@ -169,6 +171,7 @@ export function applyLive(this: App, u: LiveUpdate): void {
     this.liveThreads = '';
     this.root.insertBefore(this.liveBar, this.status);
     this.buildLegend(); // what a run's blocks show
+    this.applyFlowMode();
   }
   const prev = this.lastLive;
   this.lastLive = u;
@@ -407,7 +410,7 @@ export function endLive(this: App): void {
   this.renderer.setActive(new Map());
   this.renderer.highlight(null);
   this.renderer.liveLabels([], this.measure);
-  this.flow.setMode(this.state.flow);
+  this.applyFlowMode();
   this.buildLegend();
 }
 
