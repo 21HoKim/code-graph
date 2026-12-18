@@ -8,6 +8,7 @@ import { PIN_ROW, PIN_HEAD, inputText, outputText, rowParts, rowText, typeClass,
 import type { PEdge, PNode, Projection } from './projection';
 import { threadColor, type RuntimeOverlay } from './traceview';
 import { applyFit, play, type Fit } from './transition';
+import { Obstacles } from './route';
 import {
   clipLabel,
   HEADER_H,
@@ -26,6 +27,9 @@ import {
 } from './layout';
 
 const NS = 'http://www.w3.org/2000/svg';
+/** Height of a value label over a block (replay, live run), and how far a return value rises as it fades. */
+const LABEL_H = 15;
+const LABEL_RISE = 8;
 /** Badge of a changed block: rewritten, new parameters or return type, new, removed (a what-if). */
 const CHANGE_BADGE = { body: 'Δ', signature: 'Δ ( )', added: 'Δ +', removed: 'Δ −' } as const;
 
@@ -62,6 +66,20 @@ export interface PinValues {
   args: ReadonlyMap<string, string>;
   ret?: string;
   color: string;
+}
+
+/** Thinnest and thickest wire (px at 1:1). */
+export const WIRE_MIN = 1.2;
+export const WIRE_MAX = 2.6;
+
+/**
+ * Width of a wire that carried `v` (calls, call sites or bytes) when the busiest wire in view carried `top`: on a log
+ * scale between WIRE_MIN and WIRE_MAX, so a run's thousands of calls draw no thicker than the code's few call sites,
+ * and the picture keeps its look from the code to a live run to its replay.
+ */
+export function wireWidth(v: number, top: number): number {
+  const span = Math.log1p(Math.max(top, 16));
+  return WIRE_MIN + (WIRE_MAX - WIRE_MIN) * Math.min(1, Math.log1p(Math.max(0, v)) / span);
 }
 
 export function edgePath(pts: Pt[], style: LayoutStyle): string {
@@ -116,7 +134,8 @@ export class Renderer {
   private els = new Map<string, Element[]>();
   /** Set by `transitionFrom`: the next `draw` animates from this picture. */
   private pending?: { boxes: Map<string, Box>; parent: (id: string) => string | null | undefined; world: Fit; maxMove: number };
-  private activeIds: string[] = [];
+  /** Blocks lit by `setActive`, with what they were lit with (`color|top`). */
+  private activeIds = new Map<string, string>();
   private current?: { proj: Projection; layout: LayoutResult; style: LayoutStyle };
 
   constructor(stage: HTMLElement) {
@@ -221,8 +240,9 @@ export class Renderer {
     const oldEls = tr ? new Map(this.els) : undefined;
     for (const g of this.gGhosts.querySelectorAll('.ghost')) g.remove();
     this.current = { proj, layout, style };
-    this.activeIds = [];
+    this.activeIds = new Map();
     this.gLive.innerHTML = '';
+    this.labelsShown = false;
     this.gMarks.innerHTML = '';
     const zones: string[] = [];
     const nodes: string[] = [];
@@ -236,15 +256,26 @@ export class Renderer {
     const edges: string[] = [];
     const hits: string[] = [];
     const breaks: string[] = [];
+    // how much went along each wire: its calls in the run (bytes for a wire to the outside), else its call sites
+    const amount = (e: PEdge): { v: number; bytes: boolean } => {
+      const rw = runtime?.wires.get(e.id);
+      return rw ? (rw.bytes ? { v: rw.bytes, bytes: true } : { v: rw.n, bytes: false }) : { v: e.count, bytes: false };
+    };
+    let topCalls = 0;
+    let topBytes = 0;
+    for (const e of proj.edges) {
+      const a = amount(e);
+      if (a.bytes) topBytes = Math.max(topBytes, a.v);
+      else topCalls = Math.max(topCalls, a.v);
+    }
     for (const e of proj.edges) {
       const pts = layout.routes.get(e.id);
       if (!pts || pts.length < 2) continue;
       const d = edgePath(pts, style);
       const rw = runtime?.wires.get(e.id);
-      // a wire that ran: as thick as its calls, or for one to the outside as the bytes that went that way
-      const w = rw
-        ? Math.min(6, rw.bytes ? 1.6 + Math.log10(1 + rw.bytes) * 0.75 : 1.6 + Math.log2(1 + rw.n) * 0.6)
-        : Math.min(4.5, 1.25 + Math.log2(1 + e.count) * 0.55);
+      // as thick as what went along it, against the most on any wire in view: the same range with or without a run
+      const a = amount(e);
+      const w = wireWidth(a.v, a.bytes ? topBytes : topCalls);
       const st = overlay?.wires.get(e.id);
       let extra = extraClass?.(e) ?? '';
       if (runtime) extra += rw ? (rw.observed ? ' ran observed' : ' ran') : ' cold';
@@ -495,17 +526,26 @@ export class Renderer {
 
   /** Replay: blocks on some thread's call stack glow in that thread's colour (top of stack brightest). */
   setActive(active: Map<string, { color: string; top: boolean }>): void {
-    for (const id of this.activeIds) for (const el of this.els.get(id) ?? []) el.classList.remove('live', 'live-top');
-    this.activeIds = [];
+    // only the blocks that change: a replay calls this every frame, and touching every lit block each time makes the
+    // browser restyle them all
+    const was = this.activeIds;
+    for (const [id] of was) {
+      if (active.has(id)) continue;
+      for (const el of this.els.get(id) ?? []) el.classList.remove('live', 'live-top');
+    }
+    const now = new Map<string, string>();
     for (const [id, a] of active) {
+      const key = `${a.color}|${a.top ? 1 : 0}`;
+      now.set(id, key);
+      if (was.get(id) === key) continue;
       for (const el of this.els.get(id) ?? []) {
         if (!el.classList.contains('n')) continue;
         el.classList.add('live');
-        if (a.top) el.classList.add('live-top');
+        el.classList.toggle('live-top', a.top);
         (el as SVGElement).style.setProperty('--live', a.color);
-        this.activeIds.push(id);
       }
     }
+    this.activeIds = now;
   }
 
   /**
@@ -526,8 +566,11 @@ export class Renderer {
   /** Replay: values riding into blocks (arguments in, return values out). */
   liveLabels(items: { node: string; text: string; color: string; age: number; up?: boolean }[], measure: Measure): void {
     if (!this.current) return;
+    if (!items.length && !this.labelsShown) return;
+    this.labelsShown = items.length > 0;
     const out: string[] = [];
     const stack = new Map<string, number>();
+    const taken: Box[] = [];
     // newest first, a few per block: values are read, not counted
     for (const it of [...items].reverse()) {
       if (out.length >= 10) break;
@@ -538,16 +581,63 @@ export class Renderer {
       if (k > 1) continue;
       const shown = clipLabel(it.text);
       const w = Math.ceil(measure(shown, '10px var(--cc-mono)')) + 12;
-      const x = b.x + b.w / 2 - w / 2;
-      const y = b.y - 20 - k * 17 - (it.up ? it.age * 8 : 0);
+      const rise = it.up ? it.age * LABEL_RISE : 0;
+      const spot = this.labelSpot(b, w, k, taken);
+      if (!spot) continue;
+      const { x, y } = spot;
+      taken.push({ x, y: y - LABEL_RISE, w, h: LABEL_H + LABEL_RISE });
       out.push(
-        `<g class="lv" style="opacity:${Math.max(0, 1 - it.age).toFixed(2)}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})">` +
+        `<g class="lv" style="opacity:${Math.max(0, 1 - it.age).toFixed(2)}" transform="translate(${x.toFixed(1)},${(y - rise).toFixed(1)})">` +
           (shown !== it.text ? `<title>${esc(it.text)}</title>` : '') +
-          `<rect width="${w}" height="15" rx="7.5" style="stroke:${it.color}"/><text x="${w / 2}" y="10.8" text-anchor="middle">${esc(shown)}</text></g>`,
+          `<rect width="${w}" height="${LABEL_H}" rx="7.5" style="stroke:${it.color}"/><text x="${w / 2}" y="10.8" text-anchor="middle">${esc(shown)}</text></g>`,
       );
     }
     this.gLive.innerHTML = out.join('');
   }
+
+  /** Values are on screen (`liveLabels`): an empty list clears them once, then costs nothing. */
+  private labelsShown = false;
+
+  /**
+   * Where a value label of block `b` goes: above it (the `k`-th one higher up), else below it, else beside it, a row
+   * further out each round — the first place covering no other block, no container title and no label placed before
+   * (`taken`), with room for the label to rise as it fades. Undefined when there is none near the block: the value
+   * is not shown rather than drawn over the circuit (the details panel and the pins keep it).
+   */
+  private labelSpot(b: Box, w: number, k: number, taken: readonly Box[]): { x: number; y: number } | undefined {
+    const cx = b.x + b.w / 2 - w / 2;
+    const step = LABEL_H + 2;
+    const cover = this.coverOf();
+    const clear = (x: number, y: number) => {
+      const r = { x, y: y - LABEL_RISE, w, h: LABEL_H + LABEL_RISE };
+      return (
+        !taken.some((t) => r.x < t.x + t.w && t.x < r.x + r.w && r.y < t.y + t.h && t.y < r.y + r.h) &&
+        !cover.within(r.x, r.y, r.x + r.w, r.y + r.h).some((o) => o !== b)
+      );
+    };
+    for (let row = k; row < k + 4; row++) {
+      const spots = [
+        { x: cx, y: b.y - 20 - row * step },
+        { x: cx, y: b.y + b.h + 5 + LABEL_RISE + row * step },
+        { x: b.x + b.w + 6, y: b.y + (b.h - LABEL_H) / 2 + row * step },
+        { x: b.x - w - 6, y: b.y + (b.h - LABEL_H) / 2 + row * step },
+      ];
+      const spot = spots.find((p) => clear(p.x, p.y));
+      if (spot) return spot;
+    }
+    return undefined;
+  }
+
+  /** The blocks and container titles of the picture on screen, for placing labels (made once per picture). */
+  private coverOf(): Obstacles {
+    const cur = this.current!;
+    if (this.cover_?.layout !== cur.layout) {
+      const boxes = coverBoxes(cur.proj, cur.layout);
+      this.cover_ = { layout: cur.layout, ob: new Obstacles(boxes.map((bx, i) => [String(i), bx] as [string, Box])) };
+    }
+    return this.cover_.ob;
+  }
+  private cover_?: { layout: LayoutResult; ob: Obstacles };
 
   /** Replay: the values on the pins of blocks with pins (blocks not in `values` are cleared); a new value flashes. */
   pinValues(values: ReadonlyMap<string, PinValues>): void {
@@ -559,11 +649,8 @@ export class Renderer {
         if (ts.textContent === text) continue;
         ts.textContent = text;
         ts.style.setProperty('--pv', v?.color ?? '');
-        ts.classList.remove('pv-new');
-        if (text) {
-          void ts.getBoundingClientRect(); // restart the flash
-          ts.classList.add('pv-new');
-        }
+        // a new value flashes (an animation of its own: restarting a CSS one would make the browser lay out the page)
+        if (text) ts.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 600, easing: 'ease-out' });
       }
     }
   }

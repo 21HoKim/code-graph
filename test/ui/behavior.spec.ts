@@ -695,7 +695,9 @@ test.describe('a file saved: the graph comes as what changed', () => {
 
 test.describe('hooks: set on the circuit, a run stopped at one', () => {
   type Posted = { type: string; [k: string]: unknown };
-  const posted = (page: Page) => page.evaluate(() => (window as unknown as { __posted: Posted[] }).__posted.filter((m) => m.type !== 'ready' && m.type !== 'code'));
+  // what the panel asks the host for on its own (a source preview once the pointer rests on a block, its code) is left out
+  const posted = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __posted: Posted[] }).__posted.filter((m) => m.type !== 'ready' && m.type !== 'code' && m.type !== 'peek'));
   const post = (page: Page, m: unknown) => page.evaluate((x) => window.postMessage(x, '*'), m);
   // the C++ router sample: lookup(dst) is called by route() and calls matches()
   const LOOKUP = 'cc:net::RouteTable::lookup';

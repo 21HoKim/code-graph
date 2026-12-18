@@ -184,6 +184,8 @@ button, input { font: inherit; color: inherit; }
    its edges too (the stage clips), so a pan shows what was just outside rather than an empty strip */
 .stage svg.cc-svg { transform-origin: 0 0; will-change: transform; overflow: visible; }
 .stage canvas { pointer-events: none; }
+/* the flow canvas follows a pan or zoom as the svg does (flow.ts setTransform) */
+.stage > canvas { transform-origin: 0 0; }
 
 .grid-dot { fill: color-mix(in srgb, var(--cc-fg) 9%, transparent); }
 
@@ -798,8 +800,6 @@ body.vscode-light .n .pi.ty-list { stroke: #9a6700; }
 body.vscode-light .n .pi.ty-obj { stroke: #0969da; }
 /* replay values on the pins, in the colour of the thread that made the call; a new one flashes */
 .n .pv { fill: var(--pv, var(--cc-accent)); font-weight: 600; }
-.n .pv.pv-new { animation: cc-pv 0.6s ease-out; }
-@keyframes cc-pv { from { opacity: 0.2; } to { opacity: 1; } }
 .far .n .pl, .far .n .pr, .far .n .pmore, .far .n .pdiv { display: none; }
 .n .pr .prun { fill: var(--cc-muted); font-style: italic; }
 

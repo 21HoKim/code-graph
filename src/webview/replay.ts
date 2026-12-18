@@ -5,7 +5,7 @@
  * Methods of the view's `App` (main.ts), installed on its prototype: `this` is the App.
  */
 import { t } from './i18n';
-import type { PNode } from './projection';
+import type { PNode, Projection } from './projection';
 import { esc, type PinValues } from './render';
 import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
@@ -17,6 +17,9 @@ import type { RunTrace } from '../core/runtime/trace';
 import { buildHeat } from '../core/runtime/heat';
 import { api, readPalette, h } from './common';
 import type { App } from './main';
+
+/** Replay time shown before the first call when a replay starts before it (ms on screen). */
+const LEAD_MS = 300;
 
 /** A container card's calls per second: over this much of the run. */
 const RATE_WINDOW_MS = 1000;
@@ -35,6 +38,7 @@ export function clearTraceState(this: App): void {
   this.replayCards = undefined;
   this.live = [];
   this.replay.t = 0;
+  this.flow.setRunning(null);
 }
 
 export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void {
@@ -84,8 +88,10 @@ export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void 
   this.memberIndex = undefined;
   this.buildToolbar();
   this.buildLegend();
-  // the dock takes room from the stage: fit the circuit again
-  this.fitPending = true;
+  // the picture keeps its place on screen: a run, its replay and the code alone show the same circuit (the wires only
+  // a run found take no part in placing the blocks, layout.ts runOnly), so the view does not jump when the run
+  // starts, ends or is closed; only a view with nothing drawn yet is fitted
+  this.fitPending ||= !this.proj;
   void this.refresh();
 }
 
@@ -112,9 +118,12 @@ export function togglePlay(this: App): void {
 export function startPlay(this: App): void {
   if (!this.trace) return;
   if (this.replay.t >= this.trace.duration) this.replay.t = 0;
+  // from before the first call: straight to a moment before it (a slowed-down replay of an interpreter's start-up
+  // would show nothing for seconds)
+  const first = this.trace.tr.spans.t[0];
+  if (first !== undefined && this.replay.t < first) this.replay.t = Math.max(this.replay.t, first - LEAD_MS * this.rate());
   this.replay.playing = true;
   this.replay.wall = performance.now();
-  this.flow.setMode('off');
   this.timeline?.setPlaying(true);
   this.replay.raf = requestAnimationFrame(this.tick);
   this.shareReplay();
@@ -126,7 +135,6 @@ export function stopPlay(this: App): void {
   this.replay.playing = false;
   this.paintReplayCards(this.replay.t > 0); // the moment it stopped at, not the last throttled one
   this.timeline?.setPlaying(false);
-  this.flow.setMode(this.state.flow);
   this.shareReplay();
 }
 
@@ -138,7 +146,6 @@ export function applyLive(this: App, u: LiveUpdate): void {
   if (!this.liveBar) {
     if (this.trace) this.setTrace(null, []);
     this.stopPlay();
-    this.flow.setMode('off');
     // built once (updates only change its text: a click on Stop must not land on a replaced button);
     // Stop first, since notifications cover the right end of the panel
     this.liveBar = h('div', { class: 'timeline ui live-bar', title: t('liveHint') });
@@ -209,6 +216,19 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
     }
   }
   if (focused) for (const n of active.keys()) this.liveLit.nodes.add(n);
+  // charges flow along the shown threads' call stacks, as in a replay
+  if (this.liveEnds?.proj !== proj) this.liveEnds = { proj, map: wireMap(proj) };
+  const running = new Set<string>();
+  for (const st of u.stacks) {
+    if (!shows(st.th)) continue;
+    for (let i = 1; i < st.fns.length; i++) {
+      const a = proj.repOf(st.fns[i - 1]);
+      const b = proj.repOf(st.fns[i]);
+      const edge = a && b && a !== b ? this.liveEnds.map.get(a + '\u0001' + b) : undefined;
+      if (edge) running.add(edge);
+    }
+  }
+  this.flow.setRunning(running);
   // something selected: only the threads in what it lights up
   if (lit) for (const n of [...active.keys()]) if (!lit.nodes.has(n)) active.delete(n);
   this.renderer.setActive(active);
@@ -217,11 +237,6 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
     return;
   }
   // calls since the last update, along their wires
-  if (this.liveEnds?.proj !== proj) {
-    const map = new Map<string, string>();
-    for (const e of proj.edges) if (!map.has(e.src + '\u0001' + e.dst) || e.kind === 'call') map.set(e.src + '\u0001' + e.dst, e.id);
-    this.liveEnds = { proj, map };
-  }
   const pal = readPalette();
   let fired = 0;
   for (const [a, b, , p] of u.edges) {
@@ -388,6 +403,7 @@ export function endLive(this: App): void {
   this.procThreads = null;
   this.dropProcBar();
   this.live = [];
+  this.flow.setRunning(null);
   this.renderer.setActive(new Map());
   this.renderer.highlight(null);
   this.renderer.liveLabels([], this.measure);
@@ -497,6 +513,8 @@ export function applyReplay(this: App): void {
   const s = m.tr.spans;
   const active = new Map<string, { color: string; top: boolean }>();
   const showStacks = this.replay.playing || this.replay.t > 0;
+  // once the replay is under way, charges flow along the threads' call stacks at the playhead (as in a live run)
+  const running = showStacks ? new Set<string>() : null;
   if (showStacks) {
     for (const [th, span] of m.activeAt(this.replay.t)) {
       if (!this.showsThread(th)) continue;
@@ -506,9 +524,13 @@ export function applyReplay(this: App): void {
         const node = rt.fnNode[s.fn[i]];
         if (node && !active.has(node) && (!this.lit || this.lit.nodes.has(node))) active.set(node, { color, top });
         top = false;
+        const p = s.parent[i];
+        const edge = p >= 0 ? rt.edgeOf(s.fn[p], s.fn[i]) : undefined;
+        if (edge) running!.add(edge);
       }
     }
   }
+  this.flow.setRunning(running);
   this.renderer.setActive(active);
   this.renderer.pinValues(showStacks ? this.pinReplayValues(m, this.replay.t) : new Map());
   this.paintReplayCards(showStacks);
@@ -771,4 +793,11 @@ export function runtimeSection(this: App, n: PNode): string {
     html += '</ul>';
   }
   return html;
+}
+
+/** The wire between two blocks, by `from\u0001to` (a call wire where there are several kinds). */
+function wireMap(proj: Projection): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const e of proj.edges) if (!map.has(e.src + '\u0001' + e.dst) || e.kind === 'call') map.set(e.src + '\u0001' + e.dst, e.id);
+  return map;
 }

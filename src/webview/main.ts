@@ -148,6 +148,8 @@ export class App {
   flow: FlowLayer;
   vp: Viewport;
   fileCounts = new Map<string, number>();
+  /** Blocks of the code alone (no run), when a run added some of its own (rebuildTree). */
+  codeIds?: Set<string>;
   /** Level and open / closed blocks of the picture on screen (put back when a change would not fit, see refresh). */
   drawn?: { level: ViewKind; expand: string[]; collapse: string[] };
   /** A workspace analyzed in part: the part revealed last (the most recently analyzed path). */
@@ -280,7 +282,7 @@ export class App {
     this.vp = new Viewport(this.stage, {
       onChange: () => {
         this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k, true);
-        this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k);
+        this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k, true);
       },
       onTap: (target, ev) => this.onTap(target, ev),
       onDoubleTap: (target, ev) => {
@@ -559,7 +561,10 @@ export class App {
   rebuildTree(): void {
     if (!this.graph) return;
     if (this.state.mode === 'symbols' && !hasSymbolsMode(this.graph)) this.state.mode = 'files';
-    this.tree = buildTree(this.graph, this.state.mode, { pairSources: this.settings?.headerWrapsSource !== false });
+    const opts = { pairSources: this.settings?.headerWrapsSource !== false };
+    this.tree = buildTree(this.graph, this.state.mode, opts);
+    // with a run: the blocks the code alone has, so that those only the run found are kept apart (refresh)
+    this.codeIds = this.staticGraph && this.graph !== this.staticGraph ? new Set(buildTree(this.staticGraph, this.state.mode, opts).nodes.keys()) : undefined;
     const out = this.tree.nodes.get(OUTSIDE);
     if (out) out.label = t('outside');
     for (const n of this.tree.nodes.values()) {
@@ -661,7 +666,10 @@ export class App {
     try {
       const routing = (window as unknown as { CODE_GRAPH_ROUTING?: 'auto' | 'full' | 'fast' }).CODE_GRAPH_ROUTING ?? 'auto';
       const geo = new Map([...pinned].map(([id, pb]) => [id, pb.geo]));
-      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, routing, geo);
+      // top-level blocks only the run found: beside the circuit, which stays where the code alone puts it
+      const codeIds = this.codeIds;
+      const aside = codeIds ? new Set(proj.roots.filter((r) => !codeIds.has(r))) : undefined;
+      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, routing, geo, aside);
     } catch (err) {
       clearTimeout(busyTimer);
       this.busy.hidden = true;
@@ -694,6 +702,7 @@ export class App {
     this.paint();
     if (this.renderer.transitionMs) this.flow.fadeIn(this.renderer.transitionMs);
     this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
+    this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k);
     if (this.selectedEdge && proj.edges.some((e) => e.id === this.selectedEdge)) this.selectEdge(this.selectedEdge);
     else this.select(s.selected && proj.nodes.has(s.selected) ? s.selected : null, !this.details.hidden);
     // the notice about folding (above) stays: it says more than how the picture is drawn; with no wires (folders not

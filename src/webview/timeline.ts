@@ -56,6 +56,11 @@ export class Timeline {
   private bar: HTMLElement;
   private thumb: HTMLElement;
   private barKey = '';
+  /**
+   * Width of the scrollbar's track, kept by a ResizeObserver: reading it from the element in `draw` (every frame of a
+   * replay) would make the browser lay the page out again after each frame's changes to the circuit.
+   */
+  private barW = 0;
   private v0 = 0;
   private v1: number;
   private now = 0;
@@ -99,6 +104,11 @@ export class Timeline {
     this.buildHead();
     this.body.style.height = `${Math.min(6, this.threads.length) * LANE + 18}px`;
     new ResizeObserver(() => this.resize()).observe(this.body);
+    new ResizeObserver((es) => {
+      this.barW = es[es.length - 1].contentRect.width;
+      this.barKey = '';
+      this.syncBar();
+    }).observe(this.bar);
     // the axis stays on top of the lanes in view
     this.body.addEventListener('scroll', () => this.draw(), { passive: true });
     this.bind();
@@ -450,7 +460,7 @@ export class Timeline {
 
   /** Thumb position and length from the view; the bar keeps its place (hidden) when the whole run is in view. */
   private syncBar(): void {
-    const track = this.bar.clientWidth;
+    const track = this.barW;
     const th = scrollThumb(this.v0, this.v1, this.m.duration, track);
     const key = th ? `${th.x.toFixed(1)}|${th.w.toFixed(1)}` : '-';
     if (key === this.barKey) return;
