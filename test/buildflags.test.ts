@@ -15,7 +15,7 @@ import {
 } from '../src/core/verify/buildflags';
 import { includeDirsFromCompileCommands } from '../src/core/analysis/analyze';
 import { cmakeBuildDirs, parseMakeDryRun, readBuildTargets, shellCommands } from '../src/core/verify/buildinfo';
-import { detectToolchain, parseCompilerOutput, verifyWorkspace, type CompileCommand } from '../src/core/verify/verify';
+import { detectToolchain, loadCompileCommands, parseCompilerOutput, verifyWorkspace, type CompileCommand } from '../src/core/verify/verify';
 
 const tc = detectToolchain();
 const has = (cmd: string) => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status === 0;
@@ -255,6 +255,23 @@ describe('build info: a CMake build folder without compile_commands.json', { ski
       const app = bt.targets.find((t) => t.name === 'app');
       assert.ok(app, bt.targets.map((t) => t.name).join(','));
       assert.ok(app.units[0].args.includes('-DFROM_CMAKE=1'));
+      fs.rmSync(build, { recursive: true, force: true });
+    });
+
+    it(`finds the programs beside an exported compile_commands.json (${gen})`, { skip: gen === 'Ninja' && !has('ninja') && 'no ninja' }, async () => {
+      // links are in link scripts (makefiles on Linux and macOS), in the makefiles' rules (on Windows) or in build.ninja
+      const build = path.join(dir, 'build');
+      const r = spawnSync('cmake', ['-S', dir, '-B', build, '-G', gen, '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      const compileCommands = loadCompileCommands(dir);
+      assert.ok(compileCommands?.length);
+      const bt = await readBuildTargets(dir, { compileCommands });
+      assert.equal(bt.from, 'cmake');
+      assert.deepEqual(
+        bt.targets.map((t) => t.name),
+        ['app'],
+      );
+      assert.ok(bt.targets[0].units[0].args.includes('-DFROM_CMAKE=1'));
       fs.rmSync(build, { recursive: true, force: true });
     });
   }

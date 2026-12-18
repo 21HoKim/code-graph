@@ -51,6 +51,25 @@ describe('build info: what CMake writes on Windows', () => {
     assert.deepEqual(t.units.map((u) => u.file), [src]);
     assert.ok(t.units[0].args.includes('-DX=1'));
   });
+
+  it('takes the links its makefiles keep in their rules (no link scripts there)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-rules-'));
+    const build = path.join(dir, 'build');
+    fs.mkdirSync(path.join(build, 'CMakeFiles', 'app.dir'), { recursive: true });
+    fs.writeFileSync(path.join(build, 'CMakeFiles', 'app.dir', 'objects1.rsp'), 'CMakeFiles/app.dir/src/app.cpp.obj\n');
+    const src = path.join(dir, 'src', 'app.cpp');
+    // what `make -nBwk` prints there (cmake.exe steps left out)
+    const printed = [
+      `make[2]: Entering directory '${build.replace(/\\/g, '/')}'`,
+      `C:/mingw64/bin/c++.exe -DFROM_CMAKE=1   -MD -MT CMakeFiles/app.dir/src/app.cpp.obj -MF CMakeFiles/app.dir/src/app.cpp.obj.d -o CMakeFiles/app.dir/src/app.cpp.obj -c "${src.replace(/\\/g, '/')}"`,
+      'C:/mingw64/bin/ar.exe qc CMakeFiles/app.dir/objects.a @CMakeFiles/app.dir/objects1.rsp',
+      'C:/mingw64/bin/c++.exe -Wl,--whole-archive CMakeFiles/app.dir/objects.a -Wl,--no-whole-archive -o app.exe -Wl,--out-implib,libapp.dll.a @CMakeFiles/app.dir/linkLibs.rsp',
+      `make[2]: Leaving directory '${build.replace(/\\/g, '/')}'`,
+    ].join('\n');
+    const [t] = collectTargets(parseMakeDryRun(printed, build), 'cmake');
+    assert.equal(t?.name, 'app');
+    assert.deepEqual(t.units.map((u) => u.file), [path.resolve(src)]);
+  });
 });
 
 describe('build info: make dry run', () => {

@@ -378,9 +378,9 @@ async function makeDryRun(dir: string, o: { make?: string; timeoutMs?: number; s
   };
 }
 
-/** Programs CMake links: CMakeFiles/<target>.dir/link.txt under the build directory, compile steps from compile_commands.json. */
-export function readCMakeTargets(buildDir: string, compileCommands: CompileCommand[]): BuildTarget[] {
-  const invs: Invocation[] = compileCommands.map((c) => ({ cwd: c.directory, argv: c.args }));
+/** Link steps CMake's makefiles keep in link scripts (CMakeFiles/<target>.dir/link.txt), run in the target's binary directory. */
+function cmakeLinkScripts(buildDir: string): Invocation[] {
+  const invs: Invocation[] = [];
   const stack = [buildDir];
   let budget = 4000;
   while (stack.length && budget-- > 0) {
@@ -404,38 +404,50 @@ export function readCMakeTargets(buildDir: string, compileCommands: CompileComma
       } else if (!e.name.startsWith('.') && e.name !== 'Testing') stack.push(sub);
     }
   }
-  return collectTargets(invs, 'cmake');
+  return invs;
 }
 
 /**
- * Commands of a configured CMake build folder that exported no compile_commands.json, as its generator gives them:
- * Ninja `-t compdb` (compile and link steps), or the compile steps a dry run of the generated makefiles prints (their
- * links are in link.txt, which readCMakeTargets reads).
+ * Compile, archive and link steps of a configured CMake build folder, as its generator gives them: Ninja `-t compdb`
+ * (every rule), or a dry run of the generated makefiles (their links are in link scripts, except in the makefiles
+ * CMake writes on Windows, which keep them in their rules).
  */
-export async function cmakeBuildCommands(buildDir: string, o: { make?: string; signal?: AbortSignal; root?: string } = {}): Promise<CompileCommand[]> {
-  const spell = spelledUnder(o.root ?? buildDir);
+async function cmakeGeneratorSteps(buildDir: string, o: { make?: string; signal?: AbortSignal; root?: string }): Promise<Invocation[]> {
   if (fs.existsSync(path.join(buildDir, 'build.ninja'))) {
     const r = await run('ninja', ['-C', buildDir, '-t', 'compdb'], { cwd: buildDir, timeoutMs: 20_000, signal: o.signal });
     if (r.error || r.code !== 0) return [];
+    const spell = spelledUnder(o.root ?? buildDir);
     try {
-      const db = JSON.parse(r.stdout) as { directory: string; file: string; command?: string; arguments?: string[] }[];
-      // compile and link steps alike (Ninja writes no link.txt): the compiler command of each (`: && c++ … && :`)
-      return db
-        .map((e) => ({ directory: spell(e.directory), file: spell(path.resolve(e.directory, e.file)), args: e.arguments ?? shellCommands(e.command ?? '').find((w) => COMPILER.test(toolOf(w[0]))) ?? [] }))
-        .filter((c) => c.args.length);
+      const db = JSON.parse(r.stdout) as { directory: string; command?: string; arguments?: string[] }[];
+      // a rule's command may chain several (`: && c++ … && :`, `cmd.exe /C "cd . && ar qc … && cd ."`)
+      return db.flatMap((e) =>
+        (e.arguments ? [e.arguments] : shellCommands(e.command ?? ''))
+          .filter((w) => w.length && (COMPILER.test(toolOf(w[0])) || isArchiver(toolOf(w[0]))))
+          .map((argv) => ({ cwd: spell(e.directory), argv })),
+      );
     } catch {
       return [];
     }
   }
   if (!MAKEFILES.some((f) => fs.existsSync(path.join(buildDir, f)))) return [];
-  const r = await makeDryRun(buildDir, o);
-  const out: CompileCommand[] = [];
-  for (const inv of r.invocations) {
-    const p = COMPILER.test(toolOf(inv.argv[0])) ? parseCompiler(inv) : undefined;
-    if (!p?.compileOnly) continue;
-    for (const s of p.sources) out.push({ file: spell(s), directory: inv.cwd, args: inv.argv });
-  }
-  return out;
+  return (await makeDryRun(buildDir, o)).invocations;
+}
+
+/**
+ * Programs of a configured CMake build folder: compile steps from its compile_commands.json when there is one, links
+ * from the link scripts of its makefiles; what these leave out (no compile_commands.json; no link scripts: Ninja, or
+ * makefiles written on Windows) from the generator itself.
+ */
+export async function readCMakeTargets(
+  buildDir: string,
+  compileCommands: CompileCommand[] | undefined,
+  o: { make?: string; signal?: AbortSignal; root?: string } = {},
+): Promise<BuildTarget[]> {
+  const given: Invocation[] = (compileCommands ?? []).map((c) => ({ cwd: c.directory, argv: c.args }));
+  const links = cmakeLinkScripts(buildDir);
+  const generated = given.length && links.length ? [] : await cmakeGeneratorSteps(buildDir, o);
+  // compile_commands.json after the generator's steps: its command for a file is the one kept
+  return collectTargets([...generated, ...given, ...links], 'cmake');
 }
 
 /** Configured CMake build folders of the workspace (with a CMakeCache.txt), at most two levels down. */
@@ -479,13 +491,13 @@ export async function readBuildTargets(
 ): Promise<{ targets: BuildTarget[]; from?: BuildTarget['from']; error?: string }> {
   const buildDir = o.compileCommands?.length ? cmakeBuildDir(o.compileCommands) : undefined;
   if (buildDir) {
-    const targets = readCMakeTargets(buildDir, o.compileCommands!);
+    const targets = await readCMakeTargets(buildDir, o.compileCommands, { ...o, root });
     if (targets.length) return { targets, from: 'cmake' };
   }
   if (!o.compileCommands?.length) {
     // configured without CMAKE_EXPORT_COMPILE_COMMANDS: the commands from the generator
     const targets: BuildTarget[] = [];
-    for (const dir of cmakeBuildDirs(root)) targets.push(...readCMakeTargets(dir, await cmakeBuildCommands(dir, { ...o, root })));
+    for (const dir of cmakeBuildDirs(root)) targets.push(...(await readCMakeTargets(dir, undefined, { ...o, root })));
     if (targets.length) return { targets, from: 'cmake' };
   }
   const m = await readMakeTargets(root, o);

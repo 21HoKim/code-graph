@@ -167,12 +167,14 @@
   - Errors in a library's headers shown on the workspace line that includes them, instead of line 1 (compile check, Run & Trace, Docker Compose builds)
 - Run & Trace (C/C++, Linux): a shared library the build makes of the workspace's code crashed a program that loads it without the tracer (a tool the build runs, a plugin host) on its first traced call; now it runs untraced there
 - Hooks (Python): the hooks' own files (the control file, the events) listed among the files the program used
+- CMake built with Ninja and a `compile_commands.json` (`CMAKE_EXPORT_COMPILE_COMMANDS`): no program found in the build, so Run & Trace could not use it
+  - The links now read wherever the generator writes them: link scripts, Ninja's commands, the makefiles' own rules (CMake on Windows)
 - Paths a tool prints resolved through a link (a workspace opened through a symbolic link, macOS's `/var` → `/private/var`): the files the build compiles and the files a Python run used not matched to the workspace's
 - Docker Compose on macOS and Windows: a host port another program holds on one address not seen before `docker compose up`
 - Windows (MinGW-w64)
   - A C/C++ crash on any thread but the first not recorded: the C library's fault handlers belong to one thread there; now seen on every thread
   - Objects not followed from call to call: addresses written without `0x` there
-  - CMake builds: no program found (objects and libraries in response files, `.exe` names, `cd /d`); compile commands with `\` in their paths split as escapes
+  - CMake builds: no program found (objects and libraries in response files, `.exe` names, links in the makefiles' rules, `cd /d`); compile commands with `\` in their paths split as escapes
   - A link's library folders (`-LC:\lib`) cut at the drive's colon
   - The C/C++ tracer did not compile (POSIX signals, `gethostname`)
 - macOS and Windows: C/C++ processes without their program's name (a run of several processes, a debugger attaching); the C/C++ extension's debugger now given the program's path, which it requires

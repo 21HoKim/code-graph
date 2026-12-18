@@ -39,7 +39,7 @@
 | **verify/** | *the compile check and what it breaks* |
 | `verify/verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
 | `verify/health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
-| `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake link files; response files (`@file`), `.exe` names, Windows paths; libraries behind undefined symbols |
+| `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake (its link scripts, Ninja's `-t compdb`, or a dry run of its makefiles, which keep the links in their rules on Windows); response files (`@file`), `.exe` names, Windows paths; libraries behind undefined symbols |
 | `verify/buildflags.ts` | include folders and flags the build gives a file without a build command: flag queries (`pkg-config`, `*-config`), build files, headers looked up on this machine |
 | **runtime/** | *Run & Trace: build, run, the trace and what it shows* |
 | `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
