@@ -6,7 +6,7 @@
  *   - one range of wire widths, and charges that mean the same in a live run and in its replay
  *   - wires that pass through no block but those holding their ends, neither go round the whole picture nor lie on
  *     top of each other, at every level of every sample, with the full and the compact wiring
- *   - no work the view can skip: a picture seen before is not laid out again, a pan or zoom does not redraw charges
+ *   - no work the view can skip: a picture seen before is not laid out again, charges drawn off the page’s thread (or, without a worker, not redrawn during a pan or zoom)
  *   - values of a replay that cover no block
  */
 import { expect, test, type Page } from '@playwright/test';
@@ -30,7 +30,7 @@ interface AppLike {
   vp: { x: number; y: number; k: number };
   trace?: { tr: { spans: { t: number[] } } };
   replay: { t: number; playing: boolean };
-  flow: { runningWires: ReadonlySet<string> | null; currentMode: string };
+  flow: { runningWires: ReadonlySet<string> | null; currentMode: string; inWorker: boolean; frames(): Promise<number> };
   state: { flow: string };
   elk: Promise<{ layout(g: unknown): Promise<unknown> }>;
   toggle(id: string): void;
@@ -202,21 +202,10 @@ test.describe('charges of a run', () => {
     await settle(page);
     expect(await mode(), 'the code alone').toBe('off');
     // nothing is drawn while nothing changes
-    const frames = await page.evaluate(
-      () =>
-        new Promise<number>((done) => {
-          const canvas = document.querySelector('.stage > canvas') as HTMLCanvasElement;
-          const ctx = canvas.getContext('2d')!;
-          let n = 0;
-          const clear = ctx.clearRect.bind(ctx);
-          ctx.clearRect = (...a: [number, number, number, number]) => {
-            n++;
-            clear(...a);
-          };
-          setTimeout(() => done(n), 600);
-        }),
-    );
-    expect(frames, 'frames drawn in 0.6 s of the code alone').toBe(0);
+    const frames = () => page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.frames());
+    const before = await frames();
+    await page.waitForTimeout(600);
+    expect((await frames()) - before, 'frames drawn in 0.6 s of the code alone').toBe(0);
     await page.evaluate(() => window.postMessage({ type: 'live', update: { elapsedMs: 100, threads: [{ id: 1, name: 'main' }], stacks: [], edges: [], hot: [], calls: 0 } }, '*'));
     await page.waitForSelector('.live-bar');
     expect(await mode(), 'a live run').toBe('all');
@@ -316,7 +305,30 @@ test.describe('no work the view can skip', () => {
     expect(await page.evaluate(() => (window as unknown as { __layouts: number }).__layouts), 'ELK runs: the first opening only').toBe(1);
   });
 
-  test('a pan or zoom moves the charges drawn last, and draws them again once it pauses', async ({ page }) => {
+  test('charges are drawn in a worker, and keep flowing while the view is panned or zoomed', async ({ page }) => {
+    const flow = () => page.evaluate(async () => {
+      const f = (window as unknown as { codeGraph: AppLike }).codeGraph.flow;
+      return { inWorker: f.inWorker, frames: await f.frames() };
+    });
+    expect((await flow()).inWorker, 'drawn off the page’s thread').toBe(true);
+    const canvas = page.locator('.stage > canvas');
+    const box = (await page.locator('.stage').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+    const before = (await flow()).frames;
+    for (let k = 0; k < 8; k++) {
+      await page.mouse.wheel(0, k < 4 ? -60 : 60);
+      await page.waitForTimeout(30);
+    }
+    expect((await flow()).frames - before, 'frames drawn during the zoom').toBeGreaterThan(3);
+    expect(await canvas.evaluate((c) => (c as HTMLElement).style.transform), 'drawn in place, not moved').toBe('');
+  });
+
+  test('without a worker: a pan or zoom moves the charges drawn last, and draws them again once it pauses', async ({ page }) => {
+    await page.addInitScript(() => ((window as unknown as { CODE_GRAPH_FLOW_ON_PAGE: boolean }).CODE_GRAPH_FLOW_ON_PAGE = true));
+    await page.reload();
+    await page.waitForFunction(() => !!(window as unknown as { codeGraph?: unknown }).codeGraph);
+    await settle(page);
+    expect(await page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.inWorker)).toBe(false);
     const canvas = page.locator('.stage > canvas');
     const box = (await page.locator('.stage').boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);

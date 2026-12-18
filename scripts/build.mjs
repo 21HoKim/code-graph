@@ -34,11 +34,26 @@ function copyAssets() {
 const common = { bundle: true, sourcemap: !prod, minify: prod, logLevel: 'warning', target: 'es2022', legalComments: 'linked' };
 // web-tree-sitter's ESM build relies on import.meta.url; bundle its CJS build for Node targets.
 const node = { platform: 'node', format: 'cjs', alias: { 'web-tree-sitter': './node_modules/web-tree-sitter/web-tree-sitter.cjs' } };
+/**
+ * `import source from './x?worker'`: x bundled on its own (a web worker's code) and imported as its source text, so
+ * the webview starts the worker from a blob without another file to serve (see src/webview/worker.d.ts).
+ */
+const inlineWorker = {
+  name: 'inline-worker',
+  setup(build) {
+    build.onResolve({ filter: /\?worker$/ }, (a) => ({ path: path.resolve(a.resolveDir, a.path.replace(/\?worker$/, '')), namespace: 'inline-worker' }));
+    build.onLoad({ filter: /.*/, namespace: 'inline-worker' }, async (a) => {
+      const file = ['', '.ts', '.js'].map((x) => a.path + x).find((f) => fs.existsSync(f) && fs.statSync(f).isFile());
+      const r = await esbuild.build({ entryPoints: [file], bundle: true, write: false, metafile: true, format: 'iife', platform: 'browser', target: common.target, minify: prod, logLevel: 'warning' });
+      return { contents: r.outputFiles[0].text, loader: 'text', watchFiles: Object.keys(r.metafile.inputs).map((f) => path.resolve(f)) };
+    });
+  },
+};
 const builds = [
   { ...common, ...node, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.js', external: ['vscode'] },
   { ...common, ...node, entryPoints: ['src/core/analysis/parseWorker.ts'], outfile: 'dist/parseWorker.js' },
   { ...common, ...node, entryPoints: ['src/cli.ts'], outfile: 'dist/cli.js' },
-  { ...common, entryPoints: { main: 'src/webview/main.ts' }, outdir: 'dist/webview', platform: 'browser', format: 'iife' },
+  { ...common, entryPoints: { main: 'src/webview/main.ts' }, outdir: 'dist/webview', platform: 'browser', format: 'iife', plugins: [inlineWorker] },
 ];
 if (tests) {
   const entries = fs.readdirSync('test').filter((f) => f.endsWith('.test.ts')).map((f) => path.join('test', f));

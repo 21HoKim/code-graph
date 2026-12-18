@@ -347,14 +347,16 @@ test.describe('wires pass under blocks', () => {
   test('no charge is drawn over a block', async ({ page }) => {
     await crossing(page);
     await page.waitForTimeout(400);
-    const r = await page.evaluate(() => {
+    const r = await page.evaluate(async () => {
       type B = { x: number; y: number; w: number; h: number };
-      const app = (window as unknown as { codeGraph: { layout: { boxes: Map<string, B> }; proj: { nodes: Map<string, { container: boolean }> } } }).codeGraph;
-      const canvas = [...document.querySelectorAll('canvas')].find((c) => c.width > 300)!;
-      const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+      type Px = { width: number; height: number; data: Uint8ClampedArray };
+      const app = (window as unknown as { codeGraph: { layout: { boxes: Map<string, B> }; proj: { nodes: Map<string, { container: boolean }> }; flow: { pixels(): Promise<Px> } } }).codeGraph;
+      const canvas = document.querySelector('.stage > canvas')!;
+      // what the charges' canvas holds (drawn in a worker: asked from it)
+      const { data, width, height } = await app.flow.pixels();
       const m = (document.querySelector('svg .world') as SVGGraphicsElement).getScreenCTM()!;
       const cr = canvas.getBoundingClientRect();
-      const sx = canvas.width / cr.width;
+      const sx = width / cr.width;
       let drawn = 0;
       let over = 0;
       for (let i = 3; i < data.length; i += 4) if (data[i]) drawn++;
@@ -364,8 +366,8 @@ test.describe('wires pass under blocks', () => {
         const y0 = Math.ceil((m.d * b.y + m.f - cr.top) * sx) + 2;
         const x1 = Math.floor((m.a * (b.x + b.w) + m.e - cr.left) * sx) - 2;
         const y1 = Math.floor((m.d * (b.y + b.h) + m.f - cr.top) * sx) - 2;
-        for (let y = Math.max(0, y0); y < Math.min(canvas.height, y1); y++)
-          for (let x = Math.max(0, x0); x < Math.min(canvas.width, x1); x++) if (data[(y * canvas.width + x) * 4 + 3]) over++;
+        for (let y = Math.max(0, y0); y < Math.min(height, y1); y++)
+          for (let x = Math.max(0, x0); x < Math.min(width, x1); x++) if (data[(y * width + x) * 4 + 3]) over++;
       }
       return { drawn, over };
     });
