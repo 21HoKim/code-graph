@@ -10,7 +10,8 @@
 
 | file | role |
 | --- | --- |
-| `extension.ts` | commands, activity bar panel (welcome buttons from `package.json`), file watcher, cursor follow, status bar |
+| `extension.ts` | commands, file watcher, cursor follow, status bar |
+| `host/home.ts` | the activity bar sidebar (page: `webview/home.ts`): the main actions, the folders holding source code for the folder box, what the page may run |
 | `host/service.ts` | file discovery, analysis and compile check runs, latest results; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
 | `host/panel.ts` | webview panel: content security policy, messages, verify on open and on save |
 | `host/run.ts` | Run & Trace: entry point choice, check, build, run, trace sent to the view |
@@ -31,6 +32,7 @@
 | `analysis/outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analysis/urls.ts` | addresses as libraries write them: URLs and schemes, `host:port`, connection strings, databases named by a library, file databases |
 | `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
+| `analysis/folders.ts` | the folders holding source code with their file counts, the folders inside one, folders matching what is typed, a typed path made a workspace path |
 | `analysis/partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
 | `analysis/preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check, the branches kept when the parser rereads split `#ifdef` code |
 | `analysis/changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
@@ -80,6 +82,7 @@
 | file | role |
 | --- | --- |
 | `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires; open containers folded to keep a picture under the view limit |
+| `home.ts`, `home.css` | the sidebar page: open the view, a folder box (type a path, walk the folders inside it, show one alone), Verify and Run & Trace |
 | `folderscope.ts` | the view of one folder: the part of the graph living in a workspace folder (files, symbols defined there and what holds them, relations between them, outside endpoints they reach), the folders to pick from |
 | `layout.ts` | ELK layered layout in a web worker |
 | `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |

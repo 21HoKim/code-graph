@@ -204,40 +204,11 @@
       "codeGraph": [
         {
           "id": "codeGraph.home",
-          "name": "CodeGraph"
+          "name": "CodeGraph",
+          "type": "webview"
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.open%"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.check%",
-        "when": "isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.compose%",
-        "when": "codeGraph.hasCompose && isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.config%",
-        "when": "isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.untrusted%",
-        "when": "!isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.more%"
-      }
-    ],
     "menus": {
       "view/title": [
         {
@@ -261,14 +232,19 @@
           "group": "2_tools@1"
         },
         {
-          "command": "codeGraph.clearTrace",
+          "command": "codeGraph.loadTrace",
           "when": "view == codeGraph.home",
           "group": "2_tools@2"
         },
         {
-          "command": "codeGraph.createConfig",
+          "command": "codeGraph.clearTrace",
           "when": "view == codeGraph.home",
           "group": "2_tools@3"
+        },
+        {
+          "command": "codeGraph.createConfig",
+          "when": "view == codeGraph.home",
+          "group": "2_tools@4"
         }
       ],
       "explorer/context": [

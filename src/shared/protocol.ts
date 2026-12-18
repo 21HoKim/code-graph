@@ -120,3 +120,32 @@ export type WebviewMessage =
   | { type: 'resume' }
   | { type: 'step'; key: string }
   | { type: 'debugPause'; key: string };
+
+/** What the sidebar's actions do; the host maps each to its command (src/host/home.ts), nothing else runs. */
+export type HomeAction = 'open' | 'verify' | 'runTrace' | 'runCompose' | 'settings' | 'guide' | 'trust';
+
+/** The sidebar's state: what the workspace allows and has. */
+export interface HomeState {
+  lang: string;
+  /** Workspace trust: compile checks and runs start tools, so they need a trusted workspace. */
+  trusted: boolean;
+  /** The workspace has a Compose file (or one set in the settings). */
+  compose: boolean;
+  /** Folders holding source code; null while they are being listed. */
+  folders: { path: string; files: number }[] | null;
+}
+
+/** Messages from the extension host to the sidebar (src/webview/home.ts). */
+export type HomeHostMessage =
+  | ({ type: 'state' } & HomeState)
+  /** A folder picked in the system's folder dialog, as a workspace path (undefined: outside the workspace). */
+  | { type: 'picked'; path?: string };
+
+/** Messages from the sidebar to the extension host. */
+export type HomeMessage =
+  | { type: 'ready' }
+  | { type: 'action'; action: HomeAction }
+  /** Show this folder alone in the circuit view ('' = the whole workspace). */
+  | { type: 'showFolder'; path: string }
+  /** Pick a folder with the system's folder dialog. */
+  | { type: 'browse' };

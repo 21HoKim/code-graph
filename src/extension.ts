@@ -8,6 +8,7 @@ import { COMPOSE_FILES } from './core/docker/compose';
 import { CONFIG_FILE } from './core/config';
 import { createConfigCommand, options } from './host/project';
 import { clearTraceCommand, finishRun, loadTraceCommand, runComposeCommand, runTraceCommand, splitTraceCommand, stopRun } from './host/run';
+import { HOME_VIEW, HomeView } from './host/home';
 import { initHooks, removeHooks, resumeRun } from './host/hooks';
 import { AnalysisService } from './host/service';
 import { onThemeChange } from './host/theme';
@@ -28,6 +29,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return u && svc.isSupported(u) ? svc.rel(u) : undefined;
   };
 
+  const home = new HomeView(ctx, svc, (rel) => CircuitPanel.show(ctx, svc).showFolder(rel));
   ctx.subscriptions.push(
     vscode.commands.registerCommand('codeGraph.open', () => CircuitPanel.show(ctx, svc)),
     vscode.commands.registerCommand('codeGraph.showFile', async (uri?: vscode.Uri) => {
@@ -89,12 +91,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
       deserializeWebviewPanel: async (panel) => CircuitPanel.revive(panel, ctx, svc),
     }),
-    // activity bar panel: its buttons and guide are the view's welcome content (package.json viewsWelcome),
-    // which VS Code shows while the tree is empty
-    vscode.window.registerTreeDataProvider<vscode.TreeItem>('codeGraph.home', {
-      getTreeItem: (item) => item,
-      getChildren: () => [],
-    }),
+    // activity bar panel: the main actions and a box to show one folder alone (host/home.ts)
+    home,
+    vscode.window.registerWebviewViewProvider(HOME_VIEW, home),
   );
 
   // incremental updates: re-link after saves / file creation / deletion
@@ -106,13 +105,19 @@ export function activate(ctx: vscode.ExtensionContext): void {
     clearTimeout(timer);
     timer = setTimeout(() => void CircuitPanel.current?.refresh('update'), 400);
   };
+  // a source file added or removed can add or remove a folder of the sidebar's list
+  const listed = (uri: vscode.Uri) => {
+    if (svc.isSupported(uri)) home.foldersChanged();
+    schedule(uri);
+  };
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.{c,h,cc,cpp,cxx,hpp,hh,hxx,py,pyi}');
   ctx.subscriptions.push(
     watcher,
-    watcher.onDidCreate(schedule),
-    watcher.onDidDelete(schedule),
+    watcher.onDidCreate(listed),
+    watcher.onDidDelete(listed),
     vscode.workspace.onDidSaveTextDocument((d) => schedule(d.uri)),
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('codeGraph.exclude')) home.foldersChanged();
       if (!e.affectsConfiguration('codeGraph') || !CircuitPanel.current) return;
       if (e.affectsConfiguration('codeGraph.exclude') || e.affectsConfiguration('codeGraph.maxFiles') || e.affectsConfiguration('codeGraph.cpp')) {
         void CircuitPanel.current.refresh('update', true);
@@ -127,8 +132,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
   );
 
   // build files: the programs make / CMake build (flags, libraries) are read again when they change;
-  // a compose file shows "Run & Trace with Docker Compose" in the CodeGraph panel
-  const hasCompose = () => void vscode.commands.executeCommand('setContext', 'codeGraph.hasCompose', options(svc.root).compose.files.length > 0);
+  // a compose file shows "Run with Docker Compose" in the CodeGraph sidebar
+  const hasCompose = () => {
+    const on = options(svc.root).compose.files.length > 0;
+    void vscode.commands.executeCommand('setContext', 'codeGraph.hasCompose', on);
+    home.setCompose(on);
+  };
   hasCompose();
   const buildFiles = vscode.workspace.createFileSystemWatcher('**/{Makefile,makefile,GNUmakefile,*.mk,CMakeLists.txt,compile_commands.json,link.txt}');
   const folder = vscode.workspace.workspaceFolders?.[0];
