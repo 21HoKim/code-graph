@@ -75,7 +75,9 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 - `main`: changes only through pull requests, merged only with the three required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
 - Required checks
   - `test` (`ci.yml`): type check, `npm test` — unit tests, the examples, golden snapshots, Docker Compose — and packaging
-  - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/behavior.spec.ts`) — levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
+  - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/*.spec.ts`)
+    - `behavior.spec.ts`: levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
+    - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample (no wire round the picture, no two wires on one line); work the view skips (a picture seen before not laid out again, charges not redrawn during a pan or zoom); replay values covering no block
   - `visual` (`visual.yml`): screenshots of the view on the base branch and on the pull request, same data and browser, compared pixel by pixel
 - Also run, not required: `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
 - Branch up to date with `main` before merging (strict checks): **Update branch** on the pull request, then the checks again
@@ -98,7 +100,7 @@ gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.j
   - The run's summary: the scenarios that differ; the `visual-report` artifact: before, after and difference for each
   - Meant: the `ui-change` label on the pull request → `visual` runs again and passes, the differences still listed
 - Behavior changed (`ui`)
-  - `test/ui/behavior.spec.ts` updated with the change, in the same pull request — a test removed only with the feature it checks
+  - The test in `test/ui/` updated with the change, in the same pull request — a test removed only with the feature it checks
 
 ### Running the checks locally
 

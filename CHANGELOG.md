@@ -78,6 +78,18 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
+- The circuit the same with or without a run, live or replayed
+  - Calls and blocks only a run found (a call the analysis missed, an address the program used) no longer move the circuit: the blocks stand where the code alone puts them, the wires a run found are drawn around them, and what it talked to outside stands beside the circuit
+  - The view no longer refits when a run starts, ends or is closed: the picture stays where it was on screen
+  - Wires as thick as what went along them against the busiest wire in view, in one range (1.2–2.6 px): a run's thousands of calls no longer draw wires up to 6 px wide
+  - Charges during a live run and a replay under way flow along the wires of the threads' call stacks at that moment, the same in both; the Flow button no longer brings every wire back mid-replay
+- Wiring at the class and function levels as tidy as at the file level
+  - Wires sent around the whole picture (a call back to a helper placed earlier, `log` called from every class) drawn the shortest way between their two blocks that passes no block (C++ router sample, class level: the longest wire 6,013 → 1,937 units, none around the picture)
+  - Wires sharing a stretch of the same line moved apart, so each can be followed (up to 8 lanes, a bigger bundle drawn as one cable)
+- Speed
+  - Moving charges drawn 30 times a second at a lower resolution (half on a HiDPI screen), not while panning or zooming (the last frame moves with the circuit): measured without a GPU on a view of 800 wires (CPU slowed 4×), the page's main thread busy a third less when idle, panning about 2.5× faster and zooming about 1.5×
+  - Opening a block, closing it and opening it again: laid out once, the pictures seen lately kept
+  - Replay: no layout forced every frame by the timeline's scrollbar and the pins' values; only the blocks whose thread changed are restyled
 - READMEs reordered for a first-time reader: install, usage, examples, platforms, then the command line, `.codegraph.json` and how to build and contribute
 - Korean UI and documents: one formal writing style and consistent terms throughout (workspace, return value, external endpoint, auto-detected builds, maximum files analyzed)
 - Large workspaces
@@ -95,6 +107,8 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Replay: values over a block covered the blocks and container titles around it; now put above, below or beside it where nothing is covered, else not shown
+- Replay started before the first call: it showed nothing for seconds (an interpreter's start-up slowed down); now it starts just before that call
 - Run & Trace with Docker Compose while the project was already running: after the trace the whole project was taken down, the stack that ran before gone; now the services that ran are started again as they were
   - Containers of another project, or started by hand, holding a container name or host port the project needs: `docker compose up` failed halfway after the build; now said before anything is built, with the container in the way
 - C and C++ code whose configuration a build define picks, shown as broken although it builds and runs

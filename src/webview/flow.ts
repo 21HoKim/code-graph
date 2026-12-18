@@ -4,8 +4,9 @@
  * charges travelling backwards = return values.
  *
  * Cheap by design: pre-rendered glow sprites + drawImage, viewport culling,
- * a global particle budget, and the loop sleeps when nothing is visible or
- * the panel is hidden.
+ * a global particle budget, at most FRAME_RATE frames a second, no drawing
+ * while the view is panned or zoomed (the last frame moves with it), and the
+ * loop sleeps when nothing is visible or the panel is hidden.
  */
 import type { RelationKind } from '../core/analysis/model';
 import type { Pt } from './layout';
@@ -54,6 +55,22 @@ const SPEED: Partial<Record<RelationKind, number>> = { call: 75, instantiate: 60
 const SPACING = 60;
 /** Time a frame's charges may take (ms): past it the layer draws fewer, so panning and clicks stay smooth. */
 const FRAME_BUDGET_MS = 6;
+/**
+ * Frames a second the charges are drawn at. Every frame hands the whole canvas to the compositor, which costs far more
+ * than drawing the charges when there is no GPU (a remote desktop, WSL, a VM); charges moving a few pixels a frame
+ * look as smooth at this rate.
+ */
+const FRAME_RATE = 30;
+/**
+ * Canvas pixels per screen pixel, and per CSS pixel at least. Charges are soft glows: drawn at a lower resolution and
+ * stretched by the browser they look the same, and each frame hands the compositor a half to a quarter of the pixels
+ * (a canvas the size of a HiDPI panel costs more to hand over than to draw).
+ */
+const CANVAS_SCALE = 0.5;
+const CANVAS_MIN = 0.75;
+const FRAME_MS = 1000 / FRAME_RATE;
+/** How long a pan or zoom pauses before the charges are drawn again at the new place (render.ts SETTLE_MS). */
+const SETTLE_MS = 140;
 /** The fewest charges kept under load, as a share of `maxParticles`. */
 const MIN_LOAD_SCALE = 0.1;
 /** ambient (not highlighted) wires carry sparser, dimmer charges */
@@ -109,6 +126,18 @@ export class FlowLayer {
   speed = 1;
   /** Share of `maxParticles` drawn now: lowered while frames take too long, raised again when they are quick. */
   private loadScale = 1;
+  /**
+   * A run on the circuit (live, or a replay under way): the wires on the threads' call stacks at this moment. Charges
+   * flow only there, so the flow means the same in a live run and in its replay. Null: every wire (no run).
+   */
+  private running: ReadonlySet<string> | null = null;
+  /** When the last frame was drawn (rAF time), and the transform it was drawn with (see `setTransform`). */
+  private drawnAt = 0;
+  private drawnT = { x: 0, y: 0, k: 1 };
+  private moving = false;
+  private settleTimer = 0;
+  /** Waiting for the next slot of the frame rate (a timer, not frames: every frame asked for costs a commit). */
+  private wait = 0;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -151,15 +180,52 @@ export class FlowLayer {
     this.kick();
   }
 
-  setTransform(x: number, y: number, k: number): void {
+  /** Charges only on these wires (a run's call stacks now), or on every wire (null). */
+  setRunning(ids: ReadonlySet<string> | null): void {
+    const same = ids === this.running || (!!ids && !!this.running && ids.size === this.running.size && [...ids].every((id) => this.running!.has(id)));
+    if (same) return;
+    this.running = ids;
+    this.kick();
+  }
+
+  /** The wires charges flow on now (null: all), for tests and the details panel. */
+  get runningWires(): ReadonlySet<string> | null {
+    return this.running;
+  }
+
+  /**
+   * Where the world is on screen. `moving`: a pan or zoom in progress — the last frame is moved and scaled with the
+   * circuit by the compositor, and charges are drawn again once the movement pauses (as the SVG, render.ts).
+   */
+  setTransform(x: number, y: number, k: number, moving = false): void {
     this.tx = x;
     this.ty = y;
     this.k = k;
+    clearTimeout(this.settleTimer);
+    if (!moving) {
+      this.settle();
+      return;
+    }
+    if (!this.moving) {
+      this.moving = true;
+      this.stop();
+    }
+    const d = this.drawnT;
+    const r = k / d.k;
+    this.canvas.style.transform = `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
+    this.settleTimer = window.setTimeout(() => this.settle(), SETTLE_MS);
+  }
+
+  private settle(): void {
+    clearTimeout(this.settleTimer);
+    this.moving = false;
+    this.canvas.style.transform = '';
+    this.drawnAt = 0; // at once, not at the next slot of the frame rate
     this.kick();
   }
 
   resize(): void {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.dpr = Math.max(CANVAS_MIN, Math.min(2, window.devicePixelRatio || 1) * CANVAS_SCALE);
     const r = this.canvas.getBoundingClientRect();
     this.canvas.width = Math.max(1, Math.round(r.width * this.dpr));
     this.canvas.height = Math.max(1, Math.round(r.height * this.dpr));
@@ -171,7 +237,7 @@ export class FlowLayer {
     const p = this.byId.get(edgeId);
     if (!p) return;
     this.bursts.push({ path: p, t0: performance.now(), color, reverse, dur });
-    this.kick();
+    this.kick(false);
   }
 
   start(): void {
@@ -181,10 +247,28 @@ export class FlowLayer {
   stop(): void {
     cancelAnimationFrame(this.raf);
     this.raf = 0;
+    clearTimeout(this.wait);
+    this.wait = 0;
   }
 
-  private kick(): void {
-    if (!this.raf && !document.hidden) this.raf = requestAnimationFrame(this.frame);
+  /** Draws again: at the next frame (`soon`: what is drawn changed), or at the next slot of the frame rate. */
+  private kick(soon = true): void {
+    if (this.wait) {
+      if (!soon) return;
+      clearTimeout(this.wait);
+      this.wait = 0;
+      this.drawnAt = 0;
+    }
+    if (!this.raf && !this.moving && !document.hidden) this.raf = requestAnimationFrame(this.frame);
+  }
+
+  /** The next frame, at the next slot of the frame rate. */
+  private later(now: number): void {
+    const due = Math.max(0, FRAME_MS - (performance.now() - now) - 1);
+    this.wait = window.setTimeout(() => {
+      this.wait = 0;
+      if (!this.raf && !this.moving && !document.hidden) this.raf = requestAnimationFrame(this.frame);
+    }, due);
   }
 
   private sprite(color: string, size: number): HTMLCanvasElement {
@@ -207,13 +291,25 @@ export class FlowLayer {
 
   private frame = (now: number): void => {
     this.raf = 0;
+    if (this.moving) return;
+    const animating = this.mode !== 'off' || this.bursts.length > 0;
+    // between two slots of the frame rate: nothing drawn (a still picture is drawn at once)
+    if (animating && this.paths.length && this.drawnAt && now - this.drawnAt < FRAME_MS - 2) {
+      this.later(this.drawnAt);
+      return;
+    }
+    const gap = this.drawnAt ? now - this.drawnAt : 0;
+    this.drawnAt = now;
+    this.drawnT = { x: this.tx, y: this.ty, k: this.k };
     const ctx = this.ctx;
     const W = this.canvas.width;
     const H = this.canvas.height;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    const animating = this.mode !== 'off' || this.bursts.length > 0;
-    if (!animating || !this.paths.length) return;
+    if (!animating || !this.paths.length) {
+      this.drawnAt = 0;
+      return;
+    }
 
     const d = this.dpr;
     const k = this.k;
@@ -233,6 +329,7 @@ export class FlowLayer {
     if (this.mode !== 'off') {
       for (const p of this.paths) {
         if (p.state === 'dead' || (p.dashed && p.state !== 'cut') || !SPEED[p.kind]) continue;
+        if (this.running && !this.running.has(p.id)) continue;
         const b = p.bbox;
         if (b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1) continue;
         const hot = !this.focus || this.focus.has(p.id);
@@ -286,8 +383,8 @@ export class FlowLayer {
     this.cover(ctx, vx0, vy0, vx1, vy1);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    this.adapt(performance.now() - started);
-    this.raf = requestAnimationFrame(this.frame);
+    this.adapt(performance.now() - started, gap);
+    this.later(now);
   };
 
   /**
@@ -295,8 +392,12 @@ export class FlowLayer {
    * takes longer than its share of a frame, fewer are drawn, and more again once it is cheap. A small view never
    * reaches the limit and looks the same.
    */
-  private adapt(ms: number): void {
+  private adapt(ms: number, gap: number): void {
+    // frames coming much later than the rate asks: the page as a whole is too slow (painting, the compositor), not
+    // only the charges — fewer of them too
+    const late = gap > 2.5 * FRAME_MS && gap < 1000;
     if (ms > FRAME_BUDGET_MS) this.loadScale = Math.max(MIN_LOAD_SCALE, this.loadScale * Math.max(0.5, FRAME_BUDGET_MS / ms));
+    else if (late) this.loadScale = Math.max(MIN_LOAD_SCALE, this.loadScale * 0.85);
     else if (ms < FRAME_BUDGET_MS / 2 && this.loadScale < 1) this.loadScale = Math.min(1, this.loadScale * 1.05);
   }
 

@@ -6,7 +6,7 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import { runLayout, type Box, type Measure, type Pt } from '../src/webview/layout';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
-import { Obstacles, routeAround } from '../src/webview/route';
+import { Obstacles, routeAround, searchAround, separateWires, WIRE_GAP } from '../src/webview/route';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -118,6 +118,96 @@ describe('wires around blocks: a compact layout (every language)', () => {
       assert.ok(p.edges.length > 20, 'a view with wires');
       assert.ok(plain > 0, 'plain elbows would pass blocks');
       assert.ok(now <= plain / 3, `${now} blocks passed, ${plain} with plain elbows`);
+    });
+  }
+});
+
+describe('wires around blocks: the shortest way when no simple shape passes', () => {
+  it('goes through the gap in a wall of blocks, out of and into the facing sides', () => {
+    const a = box(0, 100);
+    const b = box(400, 100);
+    // a wall between them, with a gap far below their row
+    const ob = new Obstacles([
+      ['a', a],
+      ['b', b],
+      ['w1', box(200, -400, 40, 600)],
+      ['w2', box(200, 260, 40, 400)],
+    ]);
+    const ends = new Set(['a', 'b']);
+    const extent = { x: -50, y: -450, w: 550, h: 1150 };
+    const path = searchAround(a, b, ob, ends, extent)!;
+    assert.ok(path, 'a way found');
+    assert.equal(ob.crossings(path, ends), 0, 'it passes no block');
+    assert.deepEqual(path[0], { x: 40, y: 110 }, 'out of the right side of a');
+    assert.deepEqual(path[path.length - 1], { x: 400, y: 110 }, 'into the left side of b');
+    assert.ok(path.some((p) => p.y > 200 && p.y < 260), 'through the gap');
+    for (let k = 1; k < path.length; k++) assert.ok(path[k].x === path[k - 1].x || path[k].y === path[k - 1].y, 'orthogonal');
+  });
+
+  it('undefined when the blocks leave no way at all', () => {
+    const a = box(0, 0);
+    const b = box(400, 0);
+    const ob = new Obstacles([
+      ['a', a],
+      ['b', b],
+      ['w', box(200, -1000, 40, 2000)],
+    ]);
+    assert.equal(searchAround(a, b, ob, new Set(['a', 'b']), { x: -10, y: -100, w: 500, h: 200 }), undefined);
+  });
+});
+
+describe('wires on one line are moved apart', () => {
+  it('inner segments of different wires sharing a stretch, WIRE_GAP apart; the ends stay', () => {
+    const one = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 100 }, { x: 210, y: 100 }];
+    const two = [{ x: 0, y: 20 }, { x: 30, y: 20 }, { x: 30, y: 50 }, { x: 180, y: 50 }, { x: 180, y: 0 }, { x: 210, y: 0 }];
+    const routes = new Map([
+      ['one', one.map((p) => ({ ...p }))],
+      ['two', two.map((p) => ({ ...p }))],
+    ]);
+    separateWires(routes);
+    const r1 = routes.get('one')!;
+    const r2 = routes.get('two')!;
+    assert.equal(Math.abs(r1[2].y - r2[2].y), WIRE_GAP, 'the shared row split in two lanes');
+    assert.equal(r1[2].y, r1[3].y, 'still a straight segment');
+    for (const [r, was] of [
+      [r1, one],
+      [r2, two],
+    ] as const) {
+      assert.deepEqual([r[0], r[1], r[r.length - 2], r[r.length - 1]], [was[0], was[1], was[was.length - 2], was[was.length - 1]], 'its ends where they were');
+    }
+  });
+
+  it('wires leaving one block together stay one cable', () => {
+    const a = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 100 }, { x: 210, y: 100 }];
+    const b = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 50 }, { x: 150, y: 50 }, { x: 150, y: 80 }, { x: 160, y: 80 }];
+    const routes = new Map([
+      ['a', a.map((p) => ({ ...p }))],
+      ['b', b.map((p) => ({ ...p }))],
+    ]);
+    separateWires(routes);
+    assert.deepEqual(routes.get('a'), a);
+    assert.deepEqual(routes.get('b'), b);
+  });
+});
+
+describe('a run does not move the circuit (every language)', () => {
+  for (const example of ['c/features', 'cpp/features', 'python/features']) {
+    it(`${example}: a call only a run found takes no part in placing the blocks`, async () => {
+      const dir = path.join(ROOT, 'examples', example);
+      const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
+      const opts = { level: 'function' as const, expand: new Set<string>(), collapse: new Set<string>(), kinds: new Set(ALL_KINDS), minConf: 'guess' as const };
+      const p = project(buildTree(g, 'files'), g, opts);
+      // a call between two functions no wire joins yet, as a run would add it
+      const fns = [...p.nodes.values()].filter((n) => !n.container).map((n) => n.id);
+      const joined = new Set(p.edges.flatMap((e) => [e.src + '>' + e.dst, e.dst + '>' + e.src]));
+      const [src, dst] = fns.flatMap((x) => fns.map((y) => [x, y])).find(([x, y]) => x !== y && !joined.has(x + '>' + y))!;
+      const ran = { ...p, edges: [...p.edges, { id: 'rt', kind: 'call' as const, src, dst, count: 9, conf: 'exact' as const, rels: [{ id: 'rt:0', kind: 'call' as const, from: src, to: dst, conf: 'exact' as const, count: 9, via: 'runtime' }], lca: null, returns: false }] };
+      for (const routing of ['full', 'fast'] as const) {
+        const code = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', routing);
+        const run = await runLayout(new ELK(), ran, 'circuit', 'RIGHT', measure, () => '', routing);
+        assert.deepEqual([...run.boxes], [...code.boxes], `${routing}: every block in the same place`);
+        assert.ok((run.routes.get('rt')?.length ?? 0) >= 2, `${routing}: the run's wire drawn`);
+      }
     });
   }
 });

@@ -5,7 +5,7 @@
  * Both use INCLUDE_CHILDREN so wires are routed across nesting levels.
  */
 import type { PinGeometry } from './pins';
-import { Obstacles, routeAround } from './route';
+import { Obstacles, routeAround, searchAround, separateWires, type WireEnd } from './route';
 import type { PEdge, PNode, Projection } from './projection';
 
 export type LayoutStyle = 'circuit' | 'network';
@@ -41,6 +41,8 @@ export interface LayoutResult {
 export const FULL_ROUTING_MAX_WIRES = 140;
 export const FULL_ROUTING_MAX_BLOCKS = 160;
 const PACK_ABOVE_CHILDREN = 60;
+/** Room between the circuit and the blocks only a run found (runLayout `aside`): ELK's room between components. */
+const APART_GAP = 36;
 
 /** Minimal surface of elkjs we use (keeps the bundle typing simple). */
 export interface ElkLike {
@@ -241,11 +243,14 @@ export function buildElkGraph(
     byId.set(id, e);
   };
   for (const r of p.roots) build(r, root);
+  // a wire to a block left out (see runLayout `aside`) takes no part either
+  const placed = (e: PEdge) => byId.has(e.src) && byId.has(e.dst) && !runOnly(e);
   // a block with pins: the wire leaves from its call's row and comes in at the title
   const from = (id: string, e: PEdge) => (pins?.get(id)?.ports.has(e.id) ? portOut(id, e.id) : id);
   const to = (id: string) => (pins?.has(id) ? portIn(id) : id);
   if (hierarchy === 'INCLUDE_CHILDREN') {
     for (const e of p.edges) {
+      if (!placed(e)) continue;
       const host = (e.lca && byId.get(e.lca)) || root;
       const [a, b] = fromOutside(p, e) ? [e.dst, e.src] : [from(e.src, e), to(e.dst)];
       host.edges!.push({ id: e.id, sources: [a], targets: [b] });
@@ -260,6 +265,7 @@ export function buildElkGraph(
     };
     const seen = new Set<string>();
     for (const e of p.edges) {
+      if (!placed(e)) continue;
       const back = fromOutside(p, e);
       const a = lift(back ? e.dst : e.src, e.lca);
       const b = lift(back ? e.src : e.dst, e.lca);
@@ -274,6 +280,15 @@ export function buildElkGraph(
     }
   }
   return root;
+}
+
+/**
+ * A wire only a run found (a call the analysis missed, an address the program used): it takes no part in placing the
+ * blocks, so a run and its replay show the circuit where the code alone puts it; it is drawn around the blocks once
+ * they stand (`runLayout`).
+ */
+export function runOnly(e: PEdge): boolean {
+  return e.rels.length > 0 && e.rels.every((r) => r.via === 'runtime');
 }
 
 /** Ports of a block with pins (see pins.ts): where calls come in, where the wire of a call leaves. */
@@ -374,18 +389,35 @@ function borderPoint(b: Box, to: Pt): Pt {
 }
 
 /**
- * The last layout each ELK instance made, by its input: the same picture asked again (a file saved without changing
- * what the view shows, the same level redrawn) is not laid out again. ELK is a function of its input, so the copy is
- * what it would return; kept as text, so that nothing done with one result reaches the next.
+ * Layouts each ELK instance made lately, by their input: a picture asked again (a block opened and closed again, a
+ * level left and come back to, a file saved without changing what the view shows) is not laid out again. ELK is a
+ * function of its input, so the copy is what it would return; kept as text, so that nothing done with one result
+ * reaches the next. The oldest go first once they hold more than LAYOUT_CACHE_CHARS characters.
  */
-const lastLayout = new WeakMap<ElkLike, { input: string; output: string }>();
+const layoutCache = new WeakMap<ElkLike, Map<string, string>>();
+const LAYOUT_CACHE_CHARS = 24_000_000;
 
 async function layoutOnce(elk: ElkLike, g: ElkNode): Promise<ElkNode> {
   const input = JSON.stringify(g);
-  const last = lastLayout.get(elk);
-  if (last?.input === input) return JSON.parse(last.output) as ElkNode;
+  let cache = layoutCache.get(elk);
+  if (!cache) layoutCache.set(elk, (cache = new Map()));
+  const hit = cache.get(input);
+  if (hit !== undefined) {
+    // the newest again
+    cache.delete(input);
+    cache.set(input, hit);
+    return JSON.parse(hit) as ElkNode;
+  }
   const out = await elk.layout(g);
-  lastLayout.set(elk, { input, output: JSON.stringify(out) });
+  const text = JSON.stringify(out);
+  cache.set(input, text);
+  let size = 0;
+  for (const [k, v] of cache) size += k.length + v.length;
+  for (const [k, v] of cache) {
+    if (size <= LAYOUT_CACHE_CHARS || k === input) break;
+    cache.delete(k);
+    size -= k.length + v.length;
+  }
   return out;
 }
 
@@ -398,20 +430,28 @@ export async function runLayout(
   counts: (n: PNode) => string,
   routing: 'auto' | 'full' | 'fast' = 'auto',
   pins?: ReadonlyMap<string, PinGeometry>,
+  aside?: ReadonlySet<string>,
 ): Promise<LayoutResult> {
   const t0 = performance.now();
-  const fast = routing === 'fast' || (routing === 'auto' && (p.edges.length > FULL_ROUTING_MAX_WIRES || p.leaves > FULL_ROUTING_MAX_BLOCKS));
+  // top-level blocks only a run found (what it talked to outside itself): laid out on their own and put at the far
+  // edge of the circuit, which is laid out as without them — the same picture with or without the run
+  const apart = p.roots.filter((r) => aside?.has(r));
+  const circuit = apart.length ? { ...p, roots: p.roots.filter((r) => !aside!.has(r)) } : p;
+  // the wires that place the blocks (those only a run found do not, see runOnly)
+  let placing = 0;
+  for (const e of p.edges) if (!runOnly(e)) placing++;
+  const fast = routing === 'fast' || (routing === 'auto' && (placing > FULL_ROUTING_MAX_WIRES || p.leaves > FULL_ROUTING_MAX_BLOCKS));
   let fallback = false;
   let out: ElkNode;
   const separate = () => {
-    const g = buildElkGraph(p, style, dir, measure, counts, 'SEPARATE_CHILDREN', pins);
+    const g = buildElkGraph(circuit, style, dir, measure, counts, 'SEPARATE_CHILDREN', pins);
     tuneFast(g);
     return layoutOnce(elk, g);
   };
   if (fast) out = await separate();
   else {
     try {
-      out = await layoutOnce(elk, buildElkGraph(p, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
+      out = await layoutOnce(elk, buildElkGraph(circuit, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
     } catch (err) {
       console.warn('[CodeGraph] hierarchical layout failed, falling back', err);
       fallback = true;
@@ -421,9 +461,28 @@ export async function runLayout(
   const boxes = new Map<string, Box>();
   const routes = new Map<string, Pt[]>();
   collect(out, boxes, routes);
+  let width = out.width ?? 0;
+  let height = out.height ?? 0;
+  for (const r of apart) {
+    const one = await layoutOnce(elk, buildElkGraph({ ...p, roots: [r], edges: [] }, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
+    const placed = new Map<string, Box>();
+    collect(one, placed, new Map());
+    // beside the circuit, at the end the signal flows to; the next one after it
+    const dx = dir === 'RIGHT' ? width + APART_GAP : 0;
+    const dy = dir === 'RIGHT' ? 0 : height + APART_GAP;
+    for (const [id, b] of placed) boxes.set(id, { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h });
+    if (dir === 'RIGHT') {
+      width = dx + (one.width ?? 0);
+      height = Math.max(height, one.height ?? 0);
+    } else {
+      height = dy + (one.height ?? 0);
+      width = Math.max(width, one.width ?? 0);
+    }
+  }
   if (fast || fallback) routes.clear();
   else for (const e of p.edges) if (fromOutside(p, e)) routes.get(e.id)?.reverse();
   let obstacles: Obstacles | undefined;
+  const blocking = () => (obstacles ??= wireObstacles(p, boxes));
   for (const e of p.edges) {
     if (routes.has(e.id)) continue;
     const a = boxes.get(e.src);
@@ -433,12 +492,96 @@ export async function runLayout(
     const into = pins?.get(e.dst)?.entryY;
     if (out !== undefined || into !== undefined) routes.set(e.id, pinElbow(a, b, out, into));
     else if (style === 'circuit') {
-      // around the blocks in the way (route.ts): the blocks of the picture, not the containers wires go in and out of
-      obstacles ??= new Obstacles([...boxes].filter(([id]) => !p.nodes.get(id)?.container));
-      routes.set(e.id, routeAround(a, b, elbow(a, b, dir), obstacles, new Set([e.src, e.dst])));
+      // around the blocks in the way (route.ts)
+      routes.set(e.id, routeAround(a, b, elbow(a, b, dir), blocking(), new Set([e.src, e.dst])));
     } else routes.set(e.id, [borderPoint(a, center(b)), borderPoint(b, center(a))]);
   }
-  return { boxes, routes, width: out.width ?? 0, height: out.height ?? 0, ms: performance.now() - t0, fallback, fast };
+  if (style === 'circuit') {
+    shortenDetours(p, boxes, routes, dir, blocking, pins);
+    separateWires(routes);
+  }
+  return { boxes, routes, width, height, ms: performance.now() - t0, fallback, fast };
+}
+
+/**
+ * What wires go around (route.ts): the blocks of the picture, and the title bar of every open container — not the
+ * containers themselves, which wires go in and out of.
+ */
+function wireObstacles(p: Projection, boxes: ReadonlyMap<string, Box>): Obstacles {
+  const out: [string, Box][] = [];
+  for (const [id, b] of boxes) {
+    const n = p.nodes.get(id);
+    if (!n) continue;
+    out.push(n.container ? [`${id}\u0001title`, { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) }] : [id, b]);
+  }
+  return new Obstacles(out);
+}
+
+/** Length of an orthogonal path. */
+function pathLength(pts: readonly Pt[]): number {
+  let len = 0;
+  for (let k = 1; k < pts.length; k++) len += Math.abs(pts[k].x - pts[k - 1].x) + Math.abs(pts[k].y - pts[k - 1].y);
+  return len;
+}
+
+/** A wire is a detour when it is this many times longer than a way around the blocks between its ends (plus DETOUR_SLACK). */
+export const DETOUR_RATIO = 1.25;
+const DETOUR_SLACK = 150;
+/** Time the search for shorter ways may take in one layout (ms): a huge view keeps the rest of its detours. */
+const DETOUR_BUDGET_MS = 250;
+
+/**
+ * Wires sent around the whole picture. A layered layout puts callers before callees; a call the other way (a
+ * class calling a helper in a folder placed before it, a callback) leaves its block on the far side and comes round
+ * every container in between, and many of them share the same lane along the edge of the picture. The simple shapes
+ * of the compact wiring (route.ts `routeAround`) go round as far when the blocks in between leave them no row. Such a
+ * wire is drawn the shortest way between the two blocks that passes no block (route.ts `searchAround`); a wire of a
+ * block with pins keeps its rows (out at its call's row, in at the title). Every level and language alike.
+ */
+function shortenDetours(
+  p: Projection,
+  boxes: ReadonlyMap<string, Box>,
+  routes: Map<string, Pt[]>,
+  dir: FlowDir,
+  blocking: () => Obstacles,
+  pins?: ReadonlyMap<string, PinGeometry>,
+): void {
+  let all: Box | undefined;
+  const extent = (): Box => {
+    if (all) return all;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const b of boxes.values()) {
+      x0 = Math.min(x0, b.x);
+      y0 = Math.min(y0, b.y);
+      x1 = Math.max(x1, b.x + b.w);
+      y1 = Math.max(y1, b.y + b.h);
+    }
+    return (all = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+  };
+  const until = performance.now() + DETOUR_BUDGET_MS;
+  for (const e of p.edges) {
+    if (performance.now() > until) break;
+    const pts = routes.get(e.id);
+    if (!pts || pts.length < 2) continue;
+    const a = boxes.get(e.src);
+    const b = boxes.get(e.dst);
+    if (!a || !b) continue;
+    const len = pathLength(pts);
+    // no shorter way at all
+    if (len <= DETOUR_RATIO * (Math.abs(a.x - b.x) + Math.abs(a.y - b.y)) + DETOUR_SLACK) continue;
+    const skip = new Set([e.src, e.dst]);
+    // a block with pins: the wire leaves from its call's row, on the right, and comes in at the title, on the left
+    const out = pins?.get(e.src)?.ports.get(e.id);
+    const into = pins?.get(e.dst)?.entryY;
+    const from: WireEnd | undefined = out !== undefined ? { p: { x: a.x + a.w, y: a.y + out }, side: 1 } : undefined;
+    const to: WireEnd | undefined = into !== undefined ? { p: { x: b.x, y: b.y + into }, side: -1 } : pins?.has(e.dst) ? { p: { x: b.x, y: b.y + b.h / 2 }, side: -1 } : undefined;
+    let alt: Pt[] | undefined = from || to ? undefined : routeAround(a, b, elbow(a, b, dir), blocking(), skip);
+    if (!alt || blocking().crossings(alt, skip, 0)) alt = searchAround(a, b, blocking(), skip, extent(), from, to);
+    if (alt && len > DETOUR_RATIO * pathLength(alt) + DETOUR_SLACK) routes.set(e.id, alt);
+  }
 }
 
 // ---------------------------------------------------------------------------
