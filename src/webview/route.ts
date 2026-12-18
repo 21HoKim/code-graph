@@ -276,9 +276,10 @@ const MAX_LANES = 8;
  * Only the inner segments of a wire move — never the first or the last, which hold its ends on the blocks — and a
  * segment moved stays orthogonal, since the segments before and after it are perpendicular to it and just grow or
  * shrink. Wires leaving one block side by side (the same first point) are left together: they are one cable there.
+ * A wire is not moved where it would then pass through a block (`clear`, when given, says whether it does).
  * Every orientation and language goes through here alike; `routes` is changed in place.
  */
-export function separateWires(routes: Map<string, Pt[]>): void {
+export function separateWires(routes: Map<string, Pt[]>, clear?: (id: string, pts: readonly Pt[]) => boolean): void {
   type Seg = { id: string; k: number; lo: number; hi: number; dest: number };
   const rows = new Map<string, Seg[]>();
   for (const [id, pts] of routes) {
@@ -334,7 +335,9 @@ export function separateWires(routes: Map<string, Pt[]>): void {
       if (!off) return;
       for (const s of lane) {
         const pts = routes.get(s.id)!;
+        const was = [pts[s.k], pts[s.k + 1]];
         for (const j of [s.k, s.k + 1]) pts[j] = flat ? { x: pts[j].x, y: pts[j].y + off } : { x: pts[j].x + off, y: pts[j].y };
+        if (clear && !clear(s.id, pts)) [pts[s.k], pts[s.k + 1]] = was;
       }
     });
   }

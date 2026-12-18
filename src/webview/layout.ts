@@ -483,6 +483,12 @@ export async function runLayout(
   else for (const e of p.edges) if (fromOutside(p, e)) routes.get(e.id)?.reverse();
   let obstacles: Obstacles | undefined;
   const blocking = () => (obstacles ??= wireObstacles(p, boxes));
+  const holding = new Map<string, Set<string>>();
+  const skipOf = (e: PEdge) => {
+    let s = holding.get(e.id);
+    if (!s) holding.set(e.id, (s = holdingEnds(p, e)));
+    return s;
+  };
   for (const e of p.edges) {
     if (routes.has(e.id)) continue;
     const a = boxes.get(e.src);
@@ -493,28 +499,41 @@ export async function runLayout(
     if (out !== undefined || into !== undefined) routes.set(e.id, pinElbow(a, b, out, into));
     else if (style === 'circuit') {
       // around the blocks in the way (route.ts)
-      routes.set(e.id, routeAround(a, b, elbow(a, b, dir), blocking(), new Set([e.src, e.dst])));
+      routes.set(e.id, routeAround(a, b, elbow(a, b, dir), blocking(), skipOf(e)));
     } else routes.set(e.id, [borderPoint(a, center(b)), borderPoint(b, center(a))]);
   }
   if (style === 'circuit') {
-    shortenDetours(p, boxes, routes, dir, blocking, pins);
-    separateWires(routes);
+    clearWires(p, boxes, routes, dir, blocking, skipOf, pins);
+    const byId = new Map(p.edges.map((e) => [e.id, e]));
+    separateWires(routes, (id, pts) => {
+      const e = byId.get(id);
+      return !e || blocking().crossings(pts, skipOf(e), 0) === 0;
+    });
   }
   return { boxes, routes, width, height, ms: performance.now() - t0, fallback, fast };
 }
 
 /**
- * What wires go around (route.ts): the blocks of the picture, and the title bar of every open container — not the
- * containers themselves, which wires go in and out of.
+ * What wires go around (route.ts): every block of the picture, open containers included, and the title bar of every
+ * open container. A wire goes into no block but those holding its ends (`holdingEnds`), and into those only below
+ * their title bar.
  */
 function wireObstacles(p: Projection, boxes: ReadonlyMap<string, Box>): Obstacles {
   const out: [string, Box][] = [];
   for (const [id, b] of boxes) {
     const n = p.nodes.get(id);
     if (!n) continue;
-    out.push(n.container ? [`${id}\u0001title`, { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) }] : [id, b]);
+    out.push([id, b]);
+    if (n.container) out.push([`${id}\u0001title`, { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) }]);
   }
   return new Obstacles(out);
+}
+
+/** The blocks a wire may pass into: its two ends and every container holding either of them. */
+function holdingEnds(p: Projection, e: PEdge): Set<string> {
+  const out = new Set<string>();
+  for (const end of [e.src, e.dst]) for (let id: string | null = end; id && !out.has(id); id = p.nodes.get(id)?.parent ?? null) out.add(id);
+  return out;
 }
 
 /** Length of an orthogonal path. */
@@ -527,23 +546,29 @@ function pathLength(pts: readonly Pt[]): number {
 /** A wire is a detour when it is this many times longer than a way around the blocks between its ends (plus DETOUR_SLACK). */
 export const DETOUR_RATIO = 1.25;
 const DETOUR_SLACK = 150;
-/** Time the search for shorter ways may take in one layout (ms): a huge view keeps the rest of its detours. */
+/** Time the search for clear and shorter ways may take in one layout (ms): a huge view keeps the rest as they are. */
 const DETOUR_BUDGET_MS = 250;
 
 /**
- * Wires sent around the whole picture. A layered layout puts callers before callees; a call the other way (a
- * class calling a helper in a folder placed before it, a callback) leaves its block on the far side and comes round
- * every container in between, and many of them share the same lane along the edge of the picture. The simple shapes
- * of the compact wiring (route.ts `routeAround`) go round as far when the blocks in between leave them no row. Such a
- * wire is drawn the shortest way between the two blocks that passes no block (route.ts `searchAround`); a wire of a
- * block with pins keeps its rows (out at its call's row, in at the title). Every level and language alike.
+ * Wires drawn again, the shortest way between their two blocks that passes no block (route.ts `searchAround`):
+ *
+ *   - a wire through a block other than those holding its ends (`holdingEnds`): the simple shapes of the compact
+ *     wiring (route.ts `routeAround`) keep the one passing the fewest blocks when every shape passes some, and a wire
+ *     only a run found is drawn after the blocks stand, whatever is in its way;
+ *   - a wire sent around the whole picture. A layered layout puts callers before callees; a call the other way (a
+ *     class calling a helper in a folder placed before it, a callback) leaves its block on the far side and comes
+ *     round every container in between.
+ *
+ * Wires through blocks come first, while time is left. A wire of a block with pins keeps its rows (out at its
+ * call's row, in at the title). Every level and language alike.
  */
-function shortenDetours(
+function clearWires(
   p: Projection,
   boxes: ReadonlyMap<string, Box>,
   routes: Map<string, Pt[]>,
   dir: FlowDir,
   blocking: () => Obstacles,
+  skipOf: (e: PEdge) => ReadonlySet<string>,
   pins?: ReadonlyMap<string, PinGeometry>,
 ): void {
   let all: Box | undefined;
@@ -562,17 +587,21 @@ function shortenDetours(
     return (all = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
   };
   const until = performance.now() + DETOUR_BUDGET_MS;
+  const through: PEdge[] = [];
+  const long: PEdge[] = [];
   for (const e of p.edges) {
-    if (performance.now() > until) break;
     const pts = routes.get(e.id);
-    if (!pts || pts.length < 2) continue;
     const a = boxes.get(e.src);
     const b = boxes.get(e.dst);
-    if (!a || !b) continue;
-    const len = pathLength(pts);
-    // no shorter way at all
-    if (len <= DETOUR_RATIO * (Math.abs(a.x - b.x) + Math.abs(a.y - b.y)) + DETOUR_SLACK) continue;
-    const skip = new Set([e.src, e.dst]);
+    if (!pts || pts.length < 2 || !a || !b) continue;
+    if (blocking().crossings(pts, skipOf(e), 0) > 0) through.push(e);
+    // a detour, unless no shorter way could exist at all
+    else if (pathLength(pts) > DETOUR_RATIO * (Math.abs(a.x - b.x) + Math.abs(a.y - b.y)) + DETOUR_SLACK) long.push(e);
+  }
+  const redraw = (e: PEdge, crossing: boolean) => {
+    const a = boxes.get(e.src)!;
+    const b = boxes.get(e.dst)!;
+    const skip = skipOf(e);
     // a block with pins: the wire leaves from its call's row, on the right, and comes in at the title, on the left
     const out = pins?.get(e.src)?.ports.get(e.id);
     const into = pins?.get(e.dst)?.entryY;
@@ -580,7 +609,15 @@ function shortenDetours(
     const to: WireEnd | undefined = into !== undefined ? { p: { x: b.x, y: b.y + into }, side: -1 } : pins?.has(e.dst) ? { p: { x: b.x, y: b.y + b.h / 2 }, side: -1 } : undefined;
     let alt: Pt[] | undefined = from || to ? undefined : routeAround(a, b, elbow(a, b, dir), blocking(), skip);
     if (!alt || blocking().crossings(alt, skip, 0)) alt = searchAround(a, b, blocking(), skip, extent(), from, to);
-    if (alt && len > DETOUR_RATIO * pathLength(alt) + DETOUR_SLACK) routes.set(e.id, alt);
+    if (alt && (crossing || pathLength(routes.get(e.id)!) > DETOUR_RATIO * pathLength(alt) + DETOUR_SLACK)) routes.set(e.id, alt);
+  };
+  for (const e of through) {
+    if (performance.now() > until) return;
+    redraw(e, true);
+  }
+  for (const e of long) {
+    if (performance.now() > until) return;
+    redraw(e, false);
   }
 }
 

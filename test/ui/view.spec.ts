@@ -4,7 +4,8 @@
  *
  *   - the same circuit in the same place on screen with or without a run, live or replayed
  *   - one range of wire widths, and charges that mean the same in a live run and in its replay
- *   - wires that neither go round the whole picture nor lie on top of each other, at every level of every sample
+ *   - wires that pass through no block but those holding their ends, neither go round the whole picture nor lie on
+ *     top of each other, at every level of every sample, with the full and the compact wiring
  *   - no work the view can skip: a picture seen before is not laid out again, a pan or zoom does not redraw charges
  *   - values of a replay that cover no block
  */
@@ -25,7 +26,7 @@ type Box = { x: number; y: number; w: number; h: number };
 type Pt = { x: number; y: number };
 interface AppLike {
   layout: { boxes: Map<string, Box>; routes: Map<string, Pt[]> };
-  proj: { nodes: Map<string, { container: boolean; t: { entity?: { id: string }; children: string[] } }>; edges: { id: string; kind: string; src: string; dst: string }[] };
+  proj: { nodes: Map<string, { container: boolean; parent: string | null; t: { entity?: { id: string }; children: string[] } }>; edges: { id: string; kind: string; src: string; dst: string }[] };
   vp: { x: number; y: number; k: number };
   trace?: { tr: { spans: { t: number[] } } };
   replay: { t: number; playing: boolean };
@@ -103,11 +104,37 @@ test('wires keep one range of widths with or without a run', async ({ page }) =>
 });
 
 test.describe('wiring at every level of every sample', () => {
-  /** Wires much longer than the way between their blocks, and stretches where two wires lie on one line. */
+  /**
+   * Wires through a block that holds neither end (the inside of a block, not along its edge), wires much longer than
+   * the way between their blocks, and stretches where two wires lie on one line.
+   */
   const check = (page: Page) =>
     page.evaluate(() => {
       const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
       const { boxes, routes } = g.layout;
+      const through: string[] = [];
+      const holding = (id: string, into: Set<string>) => {
+        for (let c: string | null = id; c; c = g.proj.nodes.get(c)?.parent ?? null) into.add(c);
+        return into;
+      };
+      for (const e of g.proj.edges) {
+        const pts = routes.get(e.id);
+        if (!pts) continue;
+        const own = holding(e.dst, holding(e.src, new Set()));
+        for (const [id, b] of boxes) {
+          if (own.has(id) || !g.proj.nodes.has(id)) continue;
+          const hit = pts.some((p, k) => {
+            if (!k) return false;
+            const q = pts[k - 1];
+            const x0 = Math.min(p.x, q.x);
+            const x1 = Math.max(p.x, q.x);
+            const y0 = Math.min(p.y, q.y);
+            const y1 = Math.max(p.y, q.y);
+            return x1 > b.x + 1 && x0 < b.x + b.w - 1 && y1 > b.y + 1 && y0 < b.y + b.h - 1;
+          });
+          if (hit) through.push(`${e.src} → ${e.dst} through ${id}`);
+        }
+      }
       const detours: string[] = [];
       const segs = new Map<string, { id: string; start: string; lo: number; hi: number }[]>();
       for (const e of g.proj.edges) {
@@ -143,20 +170,26 @@ test.describe('wiring at every level of every sample', () => {
             if (x.id === y.id || x.start === y.start) continue;
             if (Math.min(x.hi, y.hi) - Math.max(x.lo, y.lo) > 12) shared.push(`${key}: ${x.id} and ${y.id}`);
           }
-      return { detours, shared, wires: g.proj.edges.length };
+      return { through, detours, shared, wires: g.proj.edges.length };
     });
 
-  for (const [name, i] of Object.entries(SAMPLE)) {
-    test(`${name}: no wire goes round the picture, no two wires on one line`, async ({ page }) => {
-      if (i) await relayout(page, () => page.selectOption('#demo-sample', String(i)));
-      for (const l of ['dir', 'file', 'namespace', 'class', 'function']) {
-        if (!(await level(page, l))) continue;
-        const r = await check(page);
-        expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
-        expect(r.shared, `${name}, ${l} level: wires on top of each other`).toEqual([]);
-      }
-    });
-  }
+  for (const routing of ['auto', 'fast'] as const)
+    for (const [name, i] of Object.entries(SAMPLE)) {
+      test(`${name}, ${routing === 'fast' ? 'compact' : 'usual'} wiring: no wire through a block or round the picture, no two wires on one line`, async ({ page }) => {
+        if (routing === 'fast') await page.evaluate(() => ((window as unknown as { CODE_GRAPH_ROUTING: string }).CODE_GRAPH_ROUTING = 'fast'));
+        // a sample picked again is laid out again, with the wiring asked for
+        if (i || routing === 'fast') await relayout(page, () => page.selectOption('#demo-sample', String(i ? i : SAMPLE.python)));
+        if (!i && routing === 'fast') await relayout(page, () => page.selectOption('#demo-sample', String(i)));
+        for (const l of ['dir', 'file', 'namespace', 'class', 'function']) {
+          if (!(await level(page, l))) continue;
+          const r = await check(page);
+          expect(r.through, `${name}, ${l} level: wires through blocks`).toEqual([]);
+          expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
+          // the compact wiring draws a wire as a few simple shapes; side by side ones are the full wiring's
+          if (routing === 'auto') expect(r.shared, `${name}, ${l} level: wires on top of each other`).toEqual([]);
+        }
+      });
+    }
 });
 
 test.describe('charges of a run', () => {
