@@ -8,6 +8,7 @@
 ## Unreleased
 
 ### Added
+- Back in the circuit view (**←** in the toolbar and the details panel, beside **Hide** in the changes panel, `Alt`+`←`, `Backspace`, the mouse's back button): every change of view (a what-if, a comparison, a level, grouping or style, a focus, a jump to another block, the problems, heat or run panel, a data trail, a thread) keeps the view it leaves, brought back as it was with its panel, selection and camera
 - Change impact: what a change reaches before anything runs (toolbar **Δ Changes**, `CodeGraph: Change Impact`, `node dist/cli.js impact`)
   - The code as saved compared with a git version, function by function: uncommitted changes, this branch since it left main, or any branch, tag or commit
   - Changed: rewritten, new parameters or return type, new, removed; class members; a module's or a C/C++ file's code outside its functions — not comments, layout or docstrings
@@ -108,6 +109,7 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Circuit view: a new picture (another level or style, an update after a save) replaced the open problems, change impact, heat, run or data trail panel with the selected block's details, or closed it; now only a block's or a wire's own details are drawn again
 - Circuit view: wires drawn around the blocks (the compact wiring, a wire only a run found, a shorter way for a long wire) went through containers that hold neither end, such as another folder or file; now a wire goes into no block but those holding its ends, and two wires are moved apart only where neither then passes a block
 - Replay: values over a block covered the blocks and container titles around it; now put above, below or beside it where nothing is covered, else not shown
 - Replay started before the first call: it showed nothing for seconds (an interpreter's start-up slowed down); now it starts just before that call

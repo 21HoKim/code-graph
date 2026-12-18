@@ -162,7 +162,7 @@ export function showHeat(this: App): void {
   this.details.innerHTML = html;
   this.details.hidden = false;
   this.wireDetails(null);
-  this.details.dataset.panel = 'heat';
+  this.panelShown('heat');
   for (const b of this.details.querySelectorAll<HTMLElement>('[data-metric]')) b.onclick = () => this.setHeatMetric(b.dataset.metric as HeatMetric);
   this.details.querySelector<HTMLElement>('[data-act=heat-on]')?.addEventListener('click', () => this.setHeat(true));
   this.details.querySelector<HTMLElement>('[data-act=heat-off]')?.addEventListener('click', () => this.setHeat(false));
@@ -290,6 +290,7 @@ export function showTraceSummary(this: App): void {
   this.details.innerHTML = html;
   this.details.hidden = false;
   this.wireDetails(null);
+  this.panelShown('run');
   this.details.querySelector<HTMLElement>('[data-act=rerun]')?.addEventListener('click', () => api.postMessage({ type: 'runTrace', compose: !!tr.procs || !!this.traceScope }));
   this.details.querySelector<HTMLElement>('[data-act=split]')?.addEventListener('click', () => api.postMessage({ type: 'splitTrace' }));
   for (const a of this.details.querySelectorAll<HTMLElement>('[data-proc]')) a.onclick = () => api.postMessage({ type: 'splitTrace', proc: a.dataset.proc });

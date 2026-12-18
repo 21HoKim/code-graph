@@ -109,7 +109,7 @@ export type WebviewMessage =
   /** The replay was played, paused, moved or sped up here: the other views of the run follow. */
   | { type: 'replay'; t: number; playing: boolean; speed: number }
   /** Change impact: compare with a git version (`pick`: let the user choose it), or stop (`off`). */
-  | { type: 'changes'; pick?: boolean; off?: boolean }
+  | { type: 'changes'; pick?: boolean; off?: boolean; resume?: boolean }
   /** Add a hook (no id) or change one. */
   | { type: 'setHook'; hook: Omit<Hook, 'id'> & { id?: string } }
   /** Remove these hooks (none named: all). */

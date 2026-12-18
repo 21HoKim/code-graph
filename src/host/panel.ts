@@ -115,6 +115,8 @@ export class CircuitPanel implements vscode.Disposable {
   private saved = new Set<string>();
   /** Change impact on: the git version it compares with (recomputed after every analysis). */
   private changeBase?: { base: string; mergeBase: boolean };
+  /** The comparison turned off last, for Back in the view to bring back. */
+  private lastChangeBase?: { base: string; mergeBase: boolean };
   private verifyAbort?: AbortController;
   /** Snippets for the details panel, from files of the analyzed graph only. */
   private async code(asks: CodeAsk[]): Promise<(CodeSnip[] | null)[]> {
@@ -515,8 +517,14 @@ export class CircuitPanel implements vscode.Disposable {
         break;
       case 'changes':
         // off: the view turned it off itself (perhaps for a what-if of its own), nothing to send back
-        if (m.off) this.changeBase = undefined;
-        else await this.showChanges(m.pick || !this.changeBase);
+        if (m.off) {
+          this.lastChangeBase = this.changeBase ?? this.lastChangeBase;
+          this.changeBase = undefined;
+        } else if (m.resume) {
+          // Back in the view brought a comparison back: the one turned off last, kept up to date again
+          this.changeBase = this.changeBase ?? this.lastChangeBase;
+          await this.postChanges();
+        } else await this.showChanges(m.pick || !this.changeBase);
         break;
       case 'verify':
         await this.verify();

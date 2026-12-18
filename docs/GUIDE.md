@@ -73,6 +73,10 @@
 - **Threads, statically**: `std::thread`, `std::async`, `std::jthread`, `pthread_create`, `threading.Thread(target=…)`, `executor.submit`, `asyncio.create_task` and more as orange ⚡ wires
 - **Link confidence**: *exact*, *likely* (type inference), *guess* (name only, dashed); a language server, when you have one, makes guesses exact ([Language servers](#language-servers))
 - **Read as C++ reads it**: `Router r(cfg_, make_port(port));` is an object built from its arguments when one of them is a value (a local, a member, a global, an enumerator, a macro, a function), a declaration of a function when every name in it is a type; names only another file declares looked up in the workspace
+- **Back** (**←** in the toolbar and at the head of the details panel, beside **Hide** in the changes panel, `Alt`+`←`, `Backspace`, the mouse's back button): the view before the last change of view, as it was
+  - A change of view: a what-if and its **Hide**, a comparison with git, a level, the grouping, the layout style, a focus, a jump to another block from a link or the search, the problems, heat or run panel, a data trail, a thread chosen
+  - Brought back: the change impact shown, the level, grouping and style, the blocks open, the focus, the selected block or wire, the panel, the thread, the camera
+  - A click on another block is not a change of view; leaving another panel for a block's details is
 - **Other**: circuit and network layouts, jump to source, follow the cursor, re-analysis of only what changed on save
 
 | Class level (C++) | Network layout (Python) |
@@ -386,6 +390,7 @@
 | hover a block / wire | source in your colour theme: the definition's first lines · the line of the call |
 | `Ctrl`+click (`⌘`+click) · `F12` / `Enter` | jump to the code: a block's definition · a wire's call |
 | `1`…`5` · `/` · `F` · `P` · `Esc` | levels · search · fit · pins of the selected function · clear |
+| `Alt`+`←` · `Backspace` | back to the view before ([Back](#the-circuit-view)) |
 | `Space` · `←` `→` | (with a trace) play / pause · previous / next call |
 
 - Settings (`codeGraph.*`)

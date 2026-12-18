@@ -58,6 +58,8 @@ import * as replay from './replay';
 import * as heatpanel from './heatpanel';
 import * as tooltip from './tooltip';
 import * as hookpanel from './hookpanel';
+import * as history from './history';
+import { installHistory, ViewHistory } from './viewhistory';
 
 declare global {
   interface Window {
@@ -201,6 +203,8 @@ export class App {
   replay = { t: 0, playing: false, speed: 1, raf: 0, wall: 0 };
   live: { node: string; text: string; color: string; born: number; up?: boolean }[] = [];
   follow: string | null = null;
+  /** The views Back brings back (history.ts). */
+  history = new ViewHistory();
   soloThread: number | null = null;
   /** Replay of several containers: their cards at the playhead (`cardsAt`: when they were last drawn). */
   replayCards?: ReplayCards;
@@ -302,6 +306,12 @@ export class App {
     this.stage.addEventListener('pointermove', (e) => this.onHover(e));
     this.stage.addEventListener('pointerleave', () => (this.tooltip.hidden = true));
     window.addEventListener('keydown', (e) => this.onKey(e));
+    // the mouse's back button, as in a browser
+    window.addEventListener('mouseup', (e) => {
+      if (e.button !== 3) return;
+      e.preventDefault();
+      void this.goBack();
+    });
     window.addEventListener('message', (e) => this.onHost(e.data as HostMessage));
     this.buildToolbar();
     this.buildLegend();
@@ -381,8 +391,10 @@ export class App {
       case 'changes':
         // nothing from the host while the view shows a what-if of its own (its error aside)
         if (!m.changes && !m.error && this.whatIfId) break;
-        this.whatIfId = undefined;
-        this.setChanges(m.changes, m.error);
+        this.changeView(() => {
+          this.whatIfId = undefined;
+          this.setChanges(m.changes, m.error);
+        }, false);
         break;
       case 'replay':
         this.followReplay(m.t, m.playing, m.speed);
@@ -432,6 +444,8 @@ export class App {
 
   setGraph(g: CodeGraph, settings: ViewSettings, reason: 'initial' | 'update'): void {
     const first = !this.graph;
+    // another workspace or sample: the views kept were of other code
+    if (reason === 'initial') this.history.clear();
     const prev = this.staticGraph;
     this.staticGraph = g;
     this.graph = this.trace ? augmentGraph(g, this.trace.tr) : g;
@@ -704,8 +718,7 @@ export class App {
     if (this.renderer.transitionMs) this.flow.fadeIn(this.renderer.transitionMs);
     this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
     this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k);
-    if (this.selectedEdge && proj.edges.some((e) => e.id === this.selectedEdge)) this.selectEdge(this.selectedEdge);
-    else this.select(s.selected && proj.nodes.has(s.selected) ? s.selected : null, !this.details.hidden);
+    this.reselect();
     // the notice about folding (above) stays: it says more than how the picture is drawn; with no wires (folders not
     // analyzed yet) there is no wiring to simplify, nothing to say
     if (!said && layout.fast && proj.leaves > 300 && proj.edges.length) this.showNotice(t('fastLayout', { n: proj.leaves, w: proj.edges.length }), 7000);
@@ -827,8 +840,21 @@ export class App {
     if (!this.proj || !this.layout) return;
     this.paint();
     this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
-    if (this.selectedEdge && this.proj.edges.some((e) => e.id === this.selectedEdge)) this.selectEdge(this.selectedEdge);
-    else this.select(this.state.selected && this.proj.nodes.has(this.state.selected) ? this.state.selected : null, !this.details.hidden);
+    this.reselect();
+  }
+
+  /**
+   * After a new picture: the selected block or wire lit again. Its details are drawn again only when they are the
+   * panel open; another panel (problems, change impact, heat, the run, a data trail) stays as it is.
+   */
+  reselect(): void {
+    if (!this.proj) return;
+    const panel = this.details.hidden ? 'none' : this.details.dataset.panel;
+    const own = panel === 'node' || panel === 'edge';
+    const sel = this.state.selected && this.proj.nodes.has(this.state.selected) ? this.state.selected : null;
+    if (this.selectedEdge && this.proj.edges.some((e) => e.id === this.selectedEdge)) this.selectEdge(this.selectedEdge, own);
+    else if (!sel && this.follow) this.setFollow(this.follow);
+    else this.select(this.state.selected && this.proj.nodes.has(this.state.selected) ? this.state.selected : null, own);
   }
 
   fit(animate = true): void {
@@ -865,6 +891,9 @@ export class App {
     const tb = this.toolbar;
     tb.innerHTML = '';
     tb.append(h('span', { class: 'brand' }, `${LOGO}<span>CodeGraph</span>`));
+    const back = h('button', { class: 'btn back', 'data-role': 'back', title: t('backHint'), 'aria-label': t('back') }, '←');
+    back.onclick = () => void this.goBack();
+    tb.append(back);
 
     const levels = h('div', { class: 'seg', role: 'group', 'data-role': 'levels' });
     const avail = this.levels();
@@ -884,12 +913,7 @@ export class App {
     const styles = h('div', { class: 'seg', 'data-role': 'styles' });
     for (const st of ['circuit', 'network'] as LayoutStyle[]) {
       const b = h('button', { 'data-style': st }, esc(t(st)));
-      b.onclick = () => {
-        this.state.style = st;
-        this.fitPending = true;
-        this.save();
-        void this.refresh();
-      };
+      b.onclick = () => this.setStyle(st);
       styles.append(b);
     }
     tb.append(levels, modes, styles);
@@ -1064,6 +1088,7 @@ export class App {
         ? `Δ ${n.changed}` + (n.cut ? `  ✂ ${n.cut}` : '') + (n.risk ? `  ⚠ ${n.risk}` : '') + (n.behavior ? `  ~ ${n.behavior}` : '')
         : `Δ ${t('changes')}`;
     }
+    this.updateBackUi();
     const chip = this.toolbar.querySelector<HTMLElement>('[data-role=focus]');
     if (chip) {
       const fnode = s.focus ? this.tree?.nodes.get(s.focus.id) : undefined;
@@ -1213,6 +1238,14 @@ export class App {
     this.fitPending = true;
     this.save();
     this.buildToolbar();
+    void this.refresh();
+  }
+
+  setStyle(st: LayoutStyle): void {
+    if (this.state.style === st) return;
+    this.state.style = st;
+    this.fitPending = true;
+    this.save();
     void this.refresh();
   }
 
@@ -1382,8 +1415,16 @@ export class App {
 type Methods<M> = { [K in keyof M]: M[K] extends (this: App, ...args: infer A) => infer R ? (...args: A) => R : never };
 
 // The App's larger areas live in their own files; their functions become App methods here.
-export interface App extends Methods<typeof details>, Methods<typeof replay>, Methods<typeof heatpanel>, Methods<typeof tooltip>, Methods<typeof hookpanel> {}
-Object.assign(App.prototype, details, replay, heatpanel, tooltip, hookpanel);
+export interface App
+  extends Methods<typeof details>,
+    Methods<typeof replay>,
+    Methods<typeof heatpanel>,
+    Methods<typeof tooltip>,
+    Methods<typeof hookpanel>,
+    Methods<typeof history> {}
+Object.assign(App.prototype, details, replay, heatpanel, tooltip, hookpanel, history);
+// every change of view keeps the view it leaves (history.ts)
+installHistory(App.prototype);
 
 const app = new App();
 (window as unknown as { codeGraph: App }).codeGraph = app;
