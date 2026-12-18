@@ -90,7 +90,8 @@
 | `render.ts` | SVG zones, blocks, wires, labels and live glows; during a pan or zoom the drawn picture moved as a whole, drawn again when it pauses |
 | `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
 | `transition.ts` | open / close / level change without a jump: blocks sliding and resizing from their old boxes (FLIP) |
-| `flow.ts` | canvas layer: moving charges, replay pulses |
+| `flow.ts` | canvas layer: moving charges, replay pulses; hands the canvas to a web worker (`flow-worker.ts`, an OffscreenCanvas) so the page's thread does no drawing for them, else draws on the page |
+| `flow-engine.ts` | what draws the charges, in the worker or on the page (sprites, culling, particle budget, frame rate) |
 | `viewport.ts` | pan, zoom, pinch, tap |
 | `wheel.ts` | wheel and trackpad rules shared by the circuit and the timeline (Shift + wheel, Ctrl + wheel, sideways scrolls) |
 | `usage.ts` | type names → classes (scopes, imports, includes): where a class's objects live |
