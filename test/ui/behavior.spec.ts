@@ -90,6 +90,45 @@ test('a click opens the details of a block; Escape closes them', async ({ page }
   await expect(details).toBeHidden();
 });
 
+test('folder view: one folder picked in the toolbar is drawn alone, ✕ brings the whole workspace back', async ({ page }) => {
+  await relayout(page, () => page.click('[data-level="function"]'));
+  await expect(block(page, 'main')).toHaveCount(1);
+  const all = await blocks(page).count();
+  await page.click('[data-role=folder] .btn');
+  const picker = page.locator('.pop.folders');
+  await expect(picker).toBeVisible();
+  await relayout(page, async () => {
+    await picker.locator('input').fill('src/net');
+    await picker.locator('input').press('Enter');
+  });
+  await expect(page.locator('[data-role=folder]')).toContainText('src/net');
+  await expect(block(page, 'main'), 'main.cpp is outside src/net').toHaveCount(0);
+  await expect(block(page, 'rxLoop')).toHaveCount(1);
+  expect(await blocks(page).count()).toBeLessThan(all);
+  await expect(ghosts(page)).toHaveCount(0);
+  // the search finds only what is drawn
+  await page.locator('.search input').fill('main');
+  await expect(page.locator('.search .results')).not.toContainText('src/main.cpp');
+  await page.locator('.search input').fill('');
+  await relayout(page, () => page.click('[data-role=folder] .btn:nth-child(2)'));
+  await expect(block(page, 'main')).toHaveCount(1);
+  expect(await blocks(page).count()).toBe(all);
+});
+
+test('folder view: a folder block\'s details show only that folder', async ({ page }) => {
+  await relayout(page, () => page.click('[data-level="dir"]'));
+  const dir = page.locator('svg .n[data-id^="d:"]').first();
+  const id = (await dir.getAttribute('data-id'))!;
+  await dir.click();
+  const button = page.locator('.details [data-act=folder]');
+  await expect(button).toBeVisible();
+  await relayout(page, () => button.click());
+  await expect(page.locator('[data-role=folder]')).toContainText(id.slice(2));
+  for (const other of await page.locator('svg .n[data-id^="f:"]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-id')!))) {
+    expect(other.startsWith('f:' + id.slice(2) + '/'), other).toBe(true);
+  }
+});
+
 test('search finds a function and selects it', async ({ page }) => {
   const input = page.locator('.search input');
   await input.fill('rxLoop');

@@ -490,6 +490,8 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
   if (tn.loc) html += `<button class="btn" data-act="open">${esc(t('openSource'))}</button>`;
   html += `<button class="btn" data-act="focus">${esc(t('focus'))}</button>`;
   if (tn.children.length) html += `<button class="btn" data-act="toggle">${esc(n.container ? t('collapse') : t('expand'))}</button>`;
+  const dirPath = tn.kind === 'dir' ? pathOfNode(tn) : undefined;
+  if (dirPath !== undefined && dirPath !== this.state.folder) html += `<button class="btn" data-act="folder">📁 ${esc(t('folderOnly'))}</button>`;
   if (part && partPath !== undefined && host) {
     const files = this.filesUnder(partPath);
     const fits = files <= part.limit;
@@ -816,6 +818,10 @@ export function wireDetails(this: App, nodeId: string | null, tn?: TNode): void 
     d.querySelector<HTMLElement>('[data-act=open]')?.addEventListener('click', () => tn.loc && this.openLoc(tn.loc.file, tn.loc.line));
     d.querySelector<HTMLElement>('[data-act=focus]')?.addEventListener('click', () => this.setFocus({ id: nodeId, hops: 1 }));
     d.querySelector<HTMLElement>('[data-act=toggle]')?.addEventListener('click', () => this.toggle(nodeId));
+    d.querySelector<HTMLElement>('[data-act=folder]')?.addEventListener('click', () => {
+      const p = pathOfNode(tn);
+      if (p !== undefined) this.setFolder(p);
+    });
     d.querySelector<HTMLElement>('[data-act=analyze]')?.addEventListener('click', () => {
       const p = pathOfNode(tn);
       if (p !== undefined) this.analyzePart(p);

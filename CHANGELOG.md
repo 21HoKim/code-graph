@@ -54,13 +54,16 @@
   - Not recorded: return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), `return {…};`, and in C structs returned by value
 - Large workspaces analyzed a folder at a time: more source files than `codeGraph.maxFiles` (3,000 by default; the Linux kernel, LLVM) and the whole tree is still shown
   - At first every folder as a block (`5,231 files · not analyzed`), nothing parsed
-  - Double-click a folder, **Analyze this folder** in its details, or **Analyze Folder in Circuit View** in the explorer: that folder analyzed, opened and framed
+  - Double-click a folder, **Analyze this folder** in its details, or **Show Folder in CodeGraph** in the explorer: that folder analyzed, opened and framed
   - Headers and modules it includes or imports read for what they declare (dashed blocks, `dependency`), calls into them resolved as in a whole analysis
   - Several folders together while they fit under the limit, the oldest left out first (named in a notice); the folders picked remembered per workspace
   - In a folder holding something read, its folders and files with nothing read in one block (**12 more folders**)
   - A folder over the limit opened instead, to pick one inside it; **Show in Circuit View** on a file not analyzed yet: its folder analyzed first
   - Same for C, C++ and Python: includes and imports resolved by the same linker
   - Command line: `--only PATH` (repeatable); over `--max-files` without it, the paths only and a hint
+- One folder alone: the toolbar's **📁** folder list, **Show only this folder** in a folder's details, or **Show Folder in CodeGraph** on a folder in the explorer
+  - The folder drawn as if it were the workspace: its files, what is defined there and what holds it, the wires between them, the Outside endpoints it reaches; **✕** for the whole workspace again
+  - Same for C, C++ and Python; a workspace over `codeGraph.maxFiles`: the folder analyzed too
 - Language servers: what the analysis had to guess asked of the language server already installed, and the wires made exact (optional, never required)
   - C/C++: clangd or Microsoft C/C++; Python: Pylance, Pyright or basedpyright; whichever is installed answers, through VS Code
   - What is asked: whether a name is a value or a type (C++ `T x(a)`), where a call goes when several functions could be meant

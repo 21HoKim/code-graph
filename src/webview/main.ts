@@ -56,6 +56,8 @@ import { createElk } from './elk';
 import * as details from './details';
 import * as replay from './replay';
 import * as heatpanel from './heatpanel';
+import * as folderview from './folderview';
+import { folderGraph } from './folderscope';
 import * as tooltip from './tooltip';
 import * as hookpanel from './hookpanel';
 
@@ -78,6 +80,8 @@ interface UIState {
   flow: FlowMode | 'run';
   focus: { id: string; hops: number } | null;
   selected: string | null;
+  /** Only this workspace folder is drawn (folderscope.ts); null or absent: the whole workspace. */
+  folder?: string | null;
   /** Show the problems overlay (red / orange / grey). */
   health: boolean;
   /** The legend is folded to its title. */
@@ -352,6 +356,7 @@ export class App {
         this.focusFile(m.file);
         break;
       case 'revealPath': {
+        if (!this.inFolder(m.path)) this.setFolder(null);
         const id = this.tree && nodeOfPath(this.tree, m.path);
         if (!id) break;
         if (this.tree!.nodes.get(id)?.children.length) this.state.expand = [...new Set([...this.state.expand, id])];
@@ -406,6 +411,9 @@ export class App {
         break;
       case 'error':
         this.showNotice(m.message, 8000);
+        break;
+      case 'showFolder':
+        this.setFolder(m.path || null);
         break;
     }
   }
@@ -493,6 +501,12 @@ export class App {
 
   /** The part of the workspace analyzed last: open, every other part folded, framed in the view. */
   async revealPart(p: string): Promise<void> {
+    // a part outside the folder shown: the whole workspace again, to show it
+    if (!this.inFolder(p)) {
+      this.state.folder = null;
+      this.rebuildTree();
+      this.buildToolbar();
+    }
     const tree = this.tree;
     const id = tree && nodeOfPath(tree, p);
     if (!tree || !id) return this.refresh();
@@ -563,9 +577,18 @@ export class App {
     if (!this.graph) return;
     if (this.state.mode === 'symbols' && !hasSymbolsMode(this.graph)) this.state.mode = 'files';
     const opts = { pairSources: this.settings?.headerWrapsSource !== false };
-    this.tree = buildTree(this.graph, this.state.mode, opts);
+    // a folder view draws the part of the graph in that folder; a folder with nothing left in it goes back to the whole
+    const folder = this.state.folder;
+    const shown = folder ? folderGraph(this.graph, folder) : this.graph;
+    if (!shown) {
+      this.state.folder = null;
+      this.save();
+      this.showNotice(t('folderGone', { path: folder! }), 8000);
+    }
+    const part = (g: CodeGraph) => (this.state.folder ? (folderGraph(g, this.state.folder) ?? g) : g);
+    this.tree = buildTree(shown ?? this.graph, this.state.mode, opts);
     // with a run: the blocks the code alone has, so that those only the run found are kept apart (refresh)
-    this.codeIds = this.staticGraph && this.graph !== this.staticGraph ? new Set(buildTree(this.staticGraph, this.state.mode, opts).nodes.keys()) : undefined;
+    this.codeIds = this.staticGraph && this.graph !== this.staticGraph ? new Set(buildTree(part(this.staticGraph), this.state.mode, opts).nodes.keys()) : undefined;
     const out = this.tree.nodes.get(OUTSIDE);
     if (out) out.label = t('outside');
     for (const n of this.tree.nodes.values()) {
@@ -892,7 +915,7 @@ export class App {
       };
       styles.append(b);
     }
-    tb.append(levels, modes, styles);
+    tb.append(levels, modes, styles, this.folderControl());
 
     // search
     const search = h('div', { class: 'search' });
@@ -1306,6 +1329,7 @@ export class App {
   }
 
   focusFile(file: string): void {
+    if (!this.inFolder(file)) this.setFolder(null);
     const id = this.tree?.fileNode.get('f:' + file);
     if (!id) return;
     this.state.focus = { id, hops: 1 };
@@ -1382,8 +1406,9 @@ export class App {
 type Methods<M> = { [K in keyof M]: M[K] extends (this: App, ...args: infer A) => infer R ? (...args: A) => R : never };
 
 // The App's larger areas live in their own files; their functions become App methods here.
-export interface App extends Methods<typeof details>, Methods<typeof replay>, Methods<typeof heatpanel>, Methods<typeof tooltip>, Methods<typeof hookpanel> {}
-Object.assign(App.prototype, details, replay, heatpanel, tooltip, hookpanel);
+export interface App
+  extends Methods<typeof details>, Methods<typeof replay>, Methods<typeof heatpanel>, Methods<typeof tooltip>, Methods<typeof hookpanel>, Methods<typeof folderview> {}
+Object.assign(App.prototype, details, replay, heatpanel, tooltip, hookpanel, folderview);
 
 const app = new App();
 (window as unknown as { codeGraph: App }).codeGraph = app;
