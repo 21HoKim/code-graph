@@ -305,6 +305,31 @@ test.describe('no work the view can skip', () => {
     expect(await page.evaluate(() => (window as unknown as { __layouts: number }).__layouts), 'ELK runs: the first opening only').toBe(1);
   });
 
+  test('a pan moves the picture drawn, never draws it again, however the hand pauses', async ({ page }) => {
+    await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.large)));
+    await level(page, 'file');
+    await page.evaluate(() => {
+      const w = window as unknown as { __redrawn: number };
+      w.__redrawn = 0;
+      new MutationObserver(() => w.__redrawn++).observe(document.querySelector('svg .world')!, { attributes: true, attributeFilter: ['transform'] });
+    });
+    const box = (await page.locator('.stage').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    for (let i = 0; i < 30; i++) {
+      await page.mouse.move(box.x + box.width / 2 + i * 6, box.y + box.height / 2 + i * 3);
+      // longer than a zoom waits before it draws again
+      await page.waitForTimeout(i % 6 === 5 ? 250 : 10);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => (window as unknown as { __redrawn: number }).__redrawn), 'times the SVG was drawn again during the pan').toBe(0);
+    // a zoom is drawn again at its scale once it pauses
+    await page.mouse.wheel(0, -200);
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => (window as unknown as { __redrawn: number }).__redrawn), 'drawn again after the zoom').toBeGreaterThan(0);
+  });
+
   test('charges are drawn in a worker, and keep flowing while the view is panned or zoomed', async ({ page }) => {
     const flow = () => page.evaluate(async () => {
       const f = (window as unknown as { codeGraph: AppLike }).codeGraph.flow;

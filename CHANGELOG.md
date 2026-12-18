@@ -113,6 +113,7 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Circuit view: dragging a large, zoomed-in view lagged behind the pointer; the whole picture was drawn again whenever the hand paused for a moment. A pan now only moves the picture drawn (it is drawn again only for a new zoom scale)
 - Circuit view: a new picture (another level or style, an update after a save) replaced the open problems, change impact, heat, run or data trail panel with the selected block's details, or closed it; now only a block's or a wire's own details are drawn again
 - Circuit view: wires drawn around the blocks (the compact wiring, a wire only a run found, a shorter way for a long wire) went through containers that hold neither end, such as another folder or file; now a wire goes into no block but those holding its ends, and two wires are moved apart only where neither then passes a block
 - Replay: values over a block covered the blocks and container titles around it; now put above, below or beside it where nothing is covered, else not shown

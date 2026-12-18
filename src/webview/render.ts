@@ -159,7 +159,12 @@ export class Renderer {
       <g class="world">
         <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="marks"></g><g class="live"></g>
       </g>`;
-    stage.appendChild(this.svg);
+    // moved as a whole during a pan or zoom: an HTML box, whose transform the compositor changes on its own (an SVG
+    // root's is laid out into layers again on every change, slower the more there is drawn)
+    this.pan = document.createElement('div');
+    this.pan.className = 'cc-pan';
+    this.pan.appendChild(this.svg);
+    stage.appendChild(this.pan);
     this.world = this.svg.querySelector('.world')!;
     this.gGrid = this.svg.querySelector('.grid')!;
     this.gZones = this.svg.querySelector('.zones')!;
@@ -192,8 +197,10 @@ export class Renderer {
 
   /**
    * Where the world is on screen. `moving`: a pan or zoom in progress — the picture already drawn is moved and
-   * scaled as a whole by the compositor, and drawn again at the new place only once the movement pauses. Changing
-   * the SVG's own transform redraws every block and wire, too slow for every frame of a large view.
+   * scaled as a whole by the compositor. Changing the SVG's own transform redraws every block and wire, too slow for
+   * every frame of a large view: it is drawn again only for a new scale (text and lines sharp at the new size), once
+   * the zoom pauses. A pan never draws again: the picture is the same, only moved — drawing it again whenever the
+   * hand paused for a moment made a large, zoomed-in view lag behind the pointer.
    */
   setTransform(x: number, y: number, k: number, moving = false): void {
     if (!moving) {
@@ -202,19 +209,24 @@ export class Renderer {
     }
     const d = this.drawn;
     const r = k / d.k;
-    this.svg.style.transform = `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
+    this.pan.style.transform = r === 1 ? `translate(${x - d.x}px, ${y - d.y}px)` : `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
+    // a zoom (or a pan right after one, before it was drawn at its scale): drawn again once it pauses
+    if (r === 1 && !this.settleTimer) return;
     clearTimeout(this.settleTimer);
     this.settleTimer = window.setTimeout(() => this.commitTransform(x, y, k), SETTLE_MS);
   }
 
   /** The transform the SVG is drawn with (see `setTransform`). */
+  /** What the SVG sits in: moved and scaled during a pan or zoom (see `setTransform`). */
+  private pan: HTMLDivElement;
   private drawn = { x: 0, y: 0, k: 1 };
   private settleTimer = 0;
 
   private commitTransform(x: number, y: number, k: number): void {
     clearTimeout(this.settleTimer);
+    this.settleTimer = 0;
     this.drawn = { x, y, k };
-    this.svg.style.transform = '';
+    this.pan.style.transform = '';
     this.world.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
     this.svg.classList.toggle('far', k < 0.5);
     this.svg.classList.toggle('veryfar', k < 0.24);
