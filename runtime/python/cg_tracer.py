@@ -964,7 +964,7 @@ class _Control:
     def _read(self, first=False):
         """Reads the control file when it changed; False once it is gone (it was there before)."""
         try:
-            with open(os.path.join(self.dir, "control"), "rb") as f:
+            with _open(os.path.join(self.dir, "control"), "rb") as f:
                 text = f.read(256 * 1024).decode("utf-8", "replace")
         except FileNotFoundError:
             return first or self.seq is None
@@ -1066,7 +1066,7 @@ class _Control:
     def _ev(self, obj):
         try:
             if self.ev is None:
-                self.ev = open(os.path.join(self.dir, "ev-%s.jsonl" % self.tok), "a", encoding="utf-8")
+                self.ev = _open(os.path.join(self.dir, "ev-%s.jsonl" % self.tok), "a", encoding="utf-8")
                 self.ev.write(json.dumps({"k": "hello", "tok": self.tok, "pid": os.getpid(), "lang": "python",
                                           "root": self.tr.root[:-1] or "/", "svc": os.environ.get("CODE_GRAPH_SERVICE", "")},
                                          separators=(",", ":")) + "\n")
@@ -1955,6 +1955,7 @@ def main():
     tracer.start_control()
 
     _stop_on_signals(tracer, only_default=False)
+    _stop_on_request(tracer)
 
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
@@ -1990,10 +1991,10 @@ def main():
 
 def _sched(native_id):
     """(time on a CPU, time waiting for one) of a thread, ns, from Linux's schedstat; None elsewhere."""
-    if native_id is None:
+    if native_id is None or not sys.platform.startswith("linux"):
         return None
     try:
-        with open("/proc/self/task/%d/schedstat" % native_id) as f:
+        with _open("/proc/self/task/%d/schedstat" % native_id) as f:
             run, wait = f.read().split()[:2]
         return int(run), int(wait)
     except (OSError, ValueError):
@@ -2045,6 +2046,24 @@ def _stop_on_signals(tracer, only_default):
             pass
 
 
+def _stop_on_request(tracer):
+    """CODE_GRAPH_STOP_FILE: where the viewer cannot send a stop signal (Windows, where a kill ends a process at once
+    and its trace unfinished), it asks by creating this file. The run ends as SIGTERM would end it (core/runtime/runner.ts
+    runProgram; the C/C++ runtime watches the same file)."""
+    path = os.environ.get("CODE_GRAPH_STOP_FILE")
+    if not path:
+        return
+
+    def watch():
+        while not os.path.exists(path):
+            time.sleep(0.05)
+        code = 128 + 15  # SIGTERM's number on every system, as a shell reports a program it ended
+        tracer.finish(code, stopped="SIGTERM")
+        os._exit(code)
+
+    _thread.start_new_thread(watch, ())
+
+
 def start_auto():
     """Traces this whole process (however it was started) with the settings from the environment."""
     env = os.environ
@@ -2084,6 +2103,7 @@ def start_auto():
     atexit.register(lambda: tracer.finish(tracer.exit_code))
     # the program's own handlers stay: only signals left at their default action
     _stop_on_signals(tracer, only_default=True)
+    _stop_on_request(tracer)
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
     tracer.start_live()

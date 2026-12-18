@@ -179,7 +179,7 @@ describe('library folders of a link', () => {
         `-L${a}`,
         '-L',
         b,
-        `-Wl,-rpath,${c}:${a}`,
+        `-Wl,-rpath,${c}${path.delimiter}${a}`,
         '-Wl,-rpath',
         `-Wl,${d}`,
         `-Wl,--rpath=${e}`,
@@ -263,6 +263,11 @@ describe('C/C++ instrumentation', () => {
 
 const native = !!(tc.cc && tc.cxx);
 const py = !!tc.python;
+/** The runtime sees who starts each thread through its pthread_create trampoline; on Windows that is guessed from the code. */
+const parentsSeen = process.platform !== 'win32';
+/** The C++ compiler finds this header (the network sample needs OpenSSL's). */
+const hasHeader = (h: string) => !!tc.cxx && spawnSync(tc.cxx, ['-fsyntax-only', '-x', 'c++', '-'], { input: `#include <${h}>\n`, stdio: ['pipe', 'ignore', 'ignore'] }).status === 0;
+const ssl = hasHeader('openssl/evp.h');
 
 describe('Run & Trace (C++ threads)', { skip: !native }, () => {
   it('records rx/tx threads, values and the shared router/queue', async () => {
@@ -298,8 +303,8 @@ describe('Run & Trace (C producer/consumer)', { skip: !native }, () => {
     assert.equal(tr.exit.code, 0);
     assert.deepEqual(tr.threads.map((t) => t.name).sort(), ['consumer', 'main', 'producer']);
     const rb = tr.objects.find((o) => o.label.includes('ringbuf'));
-    assert.ok(rb && rb.threads.length === 3);
-    for (const th of tr.threads.filter((t) => t.name !== 'main')) {
+    assert.ok(rb && rb.threads.length === 3, tr.objects.map((o) => `${o.label} ${o.threads.length}`).join(', '));
+    for (const th of parentsSeen ? tr.threads.filter((t) => t.name !== 'main') : []) {
       assert.equal(th.parent, 1, `${th.name}: started by main (seen by the runtime)`);
       assert.equal(tr.fns[th.by!]?.name, 'main');
     }
@@ -307,7 +312,7 @@ describe('Run & Trace (C producer/consumer)', { skip: !native }, () => {
 });
 
 describe('Run & Trace (who started each thread)', { skip: !native }, () => {
-  it('C++: every thread knows its parent and the function that started it, also through a pointer', async () => {
+  it('C++: every thread knows its parent and the function that started it, also through a pointer', { skip: !parentsSeen && 'no thread-start trampoline on Windows' }, async () => {
     const dir = tmp('spawn');
     fs.writeFileSync(
       path.join(dir, 'main.cpp'),
@@ -530,18 +535,18 @@ describe('Run & Trace (return values, every language)', () => {
 describe('Run & Trace (build system)', { skip: !native }, () => {
   const PAIR = path.join(ROOT, 'examples', 'compose/net-pair');
 
-  it('builds the makefile program with its defines and libraries, and runs it where make links it', async () => {
+  it('builds the makefile program with its defines and libraries, and runs it where make links it', { skip: !ssl && 'needs the OpenSSL headers' }, async () => {
     const { targets } = await readMakeTargets(PAIR);
     const target = targets.find((t) => t.name === 'node-b')!;
     const { r } = await trace(PAIR, 'src/main.cpp', [], { target, timeoutMs: 2500 });
-    assert.ok(r.ok, r.notes.join('\n'));
+    assert.ok(r.ok, [...r.notes, ...r.buildDiagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`)].join('\n'));
     const ran = new Set(r.trace!.spans.fn.map((f) => r.trace!.fns[f]?.id ?? ''));
     // reading ../cfg/node-b.conf only works from src/, where make links node-b
     assert.ok([...ran].some((id) => id.endsWith('Config::load')), 'config loaded');
     assert.ok([...ran].some((id) => id.endsWith('Server::run')), 'ran as node-b');
   });
 
-  it('runs a program whose libraries load libraries of their own from the same folder', async () => {
+  it('runs a program whose libraries load libraries of their own from the same folder', { skip: process.platform === 'win32' && 'a library path is for ELF and Mach-O loaders' }, async () => {
     // liba.so needs libb.so: with -Wl,-rpath written as a RUNPATH (Ubuntu, Debian …) the loader finds
     // liba for the program but not libb for liba, unless the folder is on the library path
     const lib = tmp('libs');
@@ -560,7 +565,7 @@ describe('Run & Trace (build system)', { skip: !native }, () => {
     assert.match(r.trace!.output, /a=8/);
   });
 
-  it('guesses the library when a link without build info misses its symbols', async () => {
+  it('guesses the library when a link without build info misses its symbols', { skip: !ssl && 'needs the OpenSSL headers' }, async () => {
     const { r } = await trace(PAIR, 'src/main.cpp', [], { buildFlags: ['-DNODE_B'], timeoutMs: 2500 });
     assert.ok(r.ok, r.notes.join('\n'));
     assert.ok(r.notes.some((n) => n.includes('-lcrypto') && n.includes('OpenSSL')), r.notes.join('\n'));

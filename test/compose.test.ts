@@ -40,6 +40,11 @@ const has = (cmd: string, args: string[]) => spawnSync(cmd, args, { stdio: 'igno
 const composeCli = has('docker', ['compose', 'version']);
 const dockerUp = composeCli && has('docker', ['info']);
 const python = ['python3', 'python'].find((p) => has(p, ['-c', 'import sys; assert sys.version_info >= (3, 8)']));
+/** The shims are POSIX shell scripts: Linux containers run them, and `run.build` where there is a POSIX shell. */
+const shims = process.platform !== 'win32';
+const NO_SHIMS = 'the shims are POSIX shell scripts';
+/** The C++ compiler finds this header (the network sample needs OpenSSL's). */
+const hasHeader = (h: string) => !!tc.cxx && spawnSync(tc.cxx, ['-fsyntax-only', '-x', 'c++', '-'], { input: `#include <${h}>\n`, stdio: ['pipe', 'ignore', 'ignore'] }).status === 0;
 
 async function analyze(dir: string) {
   const session = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
@@ -191,7 +196,7 @@ describe('Compose: plan', () => {
   });
 });
 
-describe('Compose: what runs inside the container', () => {
+describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }, () => {
   it('wraps exactly the compilers and interpreters that are there', () => {
     const dir = tmp('setup');
     const cg = path.join(dir, 'cg');
@@ -291,7 +296,7 @@ describe('Compose: what runs inside the container', () => {
     assert.ok(!run(['-c', 'a.c']).some((a) => a.startsWith('-Wl,-U,')), 'a compile only: nothing to link');
   });
 
-  it('builds with the project makefile through the shims and traces every program it starts', { skip: !(tc.cc && tc.cxx && has('make', ['--version'])) }, async () => {
+  it('builds with the project makefile through the shims and traces every program it starts', { skip: !(tc.cc && tc.cxx && has('make', ['--version']) && hasHeader('openssl/evp.h')) && 'needs make and the OpenSSL headers' }, async () => {
     const { g, files } = await analyze(PAIR);
     const dir = tmp('shim');
     const mirror = path.join(dir, 'src');

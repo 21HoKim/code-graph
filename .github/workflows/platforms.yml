@@ -1,0 +1,62 @@
+name: Platforms
+
+# Run & Trace depends on the system (docs/GUIDE.md "Platforms"). The unit and integration tests build, trace and stop
+# real C, C++ and Python programs with the runner's own compilers and Python, so here they run on macOS and Windows as
+# they do on Linux in ci.yml: what a system cannot do is skipped by the tests themselves, and listed on the run's page.
+# That includes a debugger attaching to a program a hook stopped (what "Debug" does): lldb on macOS, gdb on Windows.
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+concurrency:
+  group: platforms-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Compilers, Python and debuggers on this runner
+        shell: bash
+        run: |
+          set +e +o pipefail
+          list=""
+          for t in cc gcc g++ clang clang++ python3 python make lldb gdb; do
+            if command -v "$t" >/dev/null; then line="$t: $(command -v "$t") — $("$t" --version 2>&1 | head -n 1) (exit ${PIPESTATUS[0]})"; else line="$t: not found"; fi
+            list="$list$line%0A"
+          done
+          echo "::notice title=Tools on ${{ runner.os }}::$list"
+      - name: Let lldb attach to the test programs (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sudo DevToolsSecurity -enable
+          sudo dseditgroup -o edit -a "$USER" -t user _developer
+      - name: OpenSSL for the network sample (macOS, Homebrew's, which the compiler does not look in by itself)
+        if: runner.os == 'macOS'
+        run: |
+          prefix=$(brew --prefix openssl@3)
+          [ -d "$prefix/include/openssl" ] || brew install openssl@3
+          echo "CPATH=$prefix/include" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
+      - run: node scripts/build.mjs --tests
+      - name: Tests
+        run: >-
+          node scripts/test.mjs
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=./scripts/gha-annotations.mjs --test-reporter-destination=stdout

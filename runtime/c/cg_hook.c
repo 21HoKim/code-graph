@@ -75,7 +75,9 @@ static FILE *g_ev;
 static unsigned long long g_held_ns; /* time stopped, taken out of the clock */
 static unsigned g_held_n;
 static uint64_t g_frz_raw;
+#ifdef __linux__
 static int g_ptracer;
+#endif
 
 static uint64_t cgt_raw_now(void) {
   struct timespec ts;
@@ -105,7 +107,7 @@ static void cgt_stop_update(void) { g_stop = g_ctl && (g_hold_ext || g_norigin >
 /* -- the events file ------------------------------------------------------------------------------------------- */
 
 static void cgt_ev_str(const char *s, size_t max) {
-  char tmp[600];
+  char tmp[2400];
   cgt_str(tmp, sizeof tmp, s ? s : "", max);
   fputs(tmp, g_ev);
 }
@@ -119,8 +121,9 @@ static int cgt_ev_open(void) {
   cgt_io_untrack(fd);
   g_ev = fdopen(fd, "a");
   if (!g_ev) return 0;
-  char exe[128];
+  char exe[128], path[1024];
   cgt_exe_name(exe, sizeof exe);
+  cgt_exe_path(path, sizeof path);
   const char *svc = getenv("CODE_GRAPH_SERVICE");
   fprintf(g_ev, "{\"k\":\"hello\",\"tok\":\"%s\",\"pid\":%d,\"lang\":\"%s\",\"exe\":", g_tok, (int)getpid(),
 #ifdef CGT_LANG_CPP
@@ -130,6 +133,8 @@ static int cgt_ev_open(void) {
 #endif
   );
   cgt_ev_str(exe, 120);
+  fputs(",\"path\":", g_ev);
+  cgt_ev_str(path, sizeof path);
   fputs(",\"svc\":", g_ev);
   cgt_ev_str(svc, 120);
   fputs("}\n", g_ev);
@@ -148,10 +153,10 @@ static void cgt_ev_arg(const cgt_av *a) {
   case 'b': fprintf(g_ev, "\"b\",\"%s\"]", a->i ? "true" : "false"); break;
   case 's':
     cgt_str(tmp, sizeof tmp, a->s, 120);
-    fprintf(g_ev, "\"s\",%s,\"%p\"]", tmp, a->p);
+    fprintf(g_ev, "\"s\",%s,\"" CGT_PTR "\"]", tmp, CGT_P(a->p));
     break;
-  case 'p': fprintf(g_ev, "\"o\",\"%p\",\"%p\"]", a->p, a->p); break;
-  case 'c': fprintf(g_ev, "\"c\",\"size %llu\",\"%p\",%llu]", a->size, a->p, a->size); break;
+  case 'p': fprintf(g_ev, "\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P(a->p), CGT_P(a->p)); break;
+  case 'c': fprintf(g_ev, "\"c\",\"size %llu\",\"" CGT_PTR "\",%llu]", a->size, CGT_P(a->p), a->size); break;
   case 'n': fputs(a->i ? "\"n\",\"NULL\"]" : "\"n\",\"null\"]", g_ev); break;
   default: fputs("\"o\",\"{\xe2\x80\xa6}\"]", g_ev); break;
   }
@@ -456,7 +461,8 @@ static void *cgt_ctl_loop(void *arg) {
   return 0;
 }
 
-/* a forked child is a process of its own, without the parent's control thread: no hooks there */
+#ifndef _WIN32
+/* a forked child is a process of its own, without the parent's control thread: no hooks there (no fork on Windows) */
 static void cgt_ctl_child(void) {
   pthread_mutex_init(&g_pmu, 0);
   pthread_cond_init(&g_pcv, 0);
@@ -468,6 +474,7 @@ static void cgt_ctl_child(void) {
   memset((void *)g_hooked, 0, sizeof g_hooked);
   __atomic_store_n(&g_frz, 0, __ATOMIC_RELEASE);
 }
+#endif
 
 static void cgt_ctl_start(void) {
   const char *dir = getenv("CODE_GRAPH_CONTROL");
@@ -476,7 +483,9 @@ static void cgt_ctl_start(void) {
   struct timespec wall;
   clock_gettime(CLOCK_REALTIME, &wall);
   snprintf(g_tok, sizeof g_tok, "%d-%llx", (int)getpid(), (unsigned long long)wall.tv_nsec ^ ((unsigned long long)wall.tv_sec << 20));
+#ifndef _WIN32
   pthread_atfork(0, 0, cgt_ctl_child);
+#endif
   /* the hooks as they are when the program starts: its first calls already stop */
   snprintf(g_ctl_path, sizeof g_ctl_path, "%s/control", g_ctl_dir);
   int busy = t_busy;

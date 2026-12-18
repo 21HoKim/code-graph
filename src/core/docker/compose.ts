@@ -25,6 +25,7 @@ import { spawn } from 'child_process';
 import * as dgram from 'dgram';
 import * as fs from 'fs';
 import * as net from 'net';
+import * as os from 'os';
 import * as path from 'path';
 import type { ProjectConfig } from '../config';
 import { endedByStop, signalName } from '../runtime/ending';
@@ -854,8 +855,9 @@ export function conflictsWith(project: ComposeProject, containers: RunningContai
 
 /**
  * The host ports the project publishes that a program on this machine, not a container, already holds: each one no
- * container lists is bound for a moment. Only where Docker runs on this machine (no `DOCKER_HOST` naming another one);
- * a port the user may not bind (below 1024 without the right) is left to Compose.
+ * container lists is bound for a moment, on every address the port would take (`addressesFor`). Only where Docker runs
+ * on this machine (no `DOCKER_HOST` naming another one); a port the user may not bind (below 1024 without the right)
+ * is left to Compose.
  */
 export async function busyHostPorts(project: ComposeProject, containers: RunningContainer[], env: NodeJS.ProcessEnv = process.env): Promise<Set<string>> {
   const busy = new Set<string>();
@@ -865,9 +867,27 @@ export async function busyHostPorts(project: ComposeProject, containers: Running
   for (const w of wantedPorts(project)) {
     const key = `${w.port}/${w.proto}`;
     if (byContainers.has(key) || busy.has(key)) continue;
-    if ((await portState(w.port, w.proto, w.ip)) === 'busy') busy.add(key);
+    for (const ip of addressesFor(w.ip)) {
+      if ((await portState(w.port, w.proto, ip)) !== 'busy') continue;
+      busy.add(key);
+      break;
+    }
   }
   return busy;
+}
+
+/**
+ * Where a port published on `ip` listens: that address, or, published on every address (none given, 0.0.0.0, ::),
+ * all of them and each of this machine's own. A program holding the port on one address only (127.0.0.1) leaves the
+ * others free to bind on macOS and Windows, where a socket may share a port with one on a narrower address, so each
+ * is tried; link-local IPv6 addresses, which need their interface, are left out.
+ */
+function addressesFor(ip?: string): (string | undefined)[] {
+  if (ip && ip !== '0.0.0.0' && ip !== '::') return [ip];
+  const own = Object.values(os.networkInterfaces())
+    .flat()
+    .flatMap((a) => (a && !(a.family === 'IPv6' && a.scopeid) ? [a.address] : []));
+  return [ip, ...new Set(own)];
 }
 
 /** Whether a port can be bound now: `busy` when something holds it, `unknown` when binding is not allowed or fails otherwise. */

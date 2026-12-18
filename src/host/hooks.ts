@@ -3,7 +3,6 @@
  * (core/runtime/pauses.ts). A stopped thread is shown on the circuit; it goes on from there (resume, one step) or
  * a debugger attaches to its process (C/C++ on this machine).
  */
-import * as fs from 'fs';
 import * as vscode from 'vscode';
 import type { CodeGraph } from '../core/analysis/model';
 import { newHookId, type Hook } from '../core/runtime/hooks';
@@ -125,13 +124,8 @@ export async function debugPause(key: string): Promise<void> {
   let config: vscode.DebugConfiguration | undefined;
   if (vscode.extensions.getExtension('vadimcn.vscode-lldb')) config = { type: 'lldb', request: 'attach', name, pid: p.pid };
   else if (vscode.extensions.getExtension('ms-vscode.cpptools')) {
-    let program: string | undefined;
-    try {
-      program = process.platform === 'linux' ? fs.readlinkSync(`/proc/${p.pid}/exe`) : undefined;
-    } catch {
-      program = undefined;
-    }
-    config = { type: 'cppdbg', request: 'attach', name, processId: String(p.pid), ...(program ? { program } : {}), MIMode: process.platform === 'darwin' ? 'lldb' : 'gdb' };
+    // the C/C++ extension needs the program's file to attach (its launch.json reference: `program`, required)
+    config = { type: 'cppdbg', request: 'attach', name, processId: String(p.pid), ...(p.exe ? { program: p.exe } : {}), MIMode: process.platform === 'darwin' ? 'lldb' : 'gdb' };
   }
   if (!config) {
     const lldb = 'CodeLLDB';

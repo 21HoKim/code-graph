@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { collectTargets, guessLibraries, libraryFlags, parseMakeDryRun, readMakeTargets, shellCommands, targetsFor } from '../src/core/verify/buildinfo';
@@ -13,6 +16,40 @@ describe('build info: shell words', () => {
       ['g++', '-DNAME=a b', 'x y.cpp', '-o', 'out'],
       ['echo', 'done'],
     ]);
+  });
+
+  it('keeps the backslashes of Windows paths, and opens the shell a build step runs in (CMake on Windows)', () => {
+    assert.deepEqual(shellCommands('C:\\mingw64\\bin\\c++.exe -IC:\\p\\inc -c "C:\\Program Files\\x\\a.cpp" -o CMakeFiles\\app.dir\\a.cpp.obj'), [
+      ['C:\\mingw64\\bin\\c++.exe', '-IC:\\p\\inc', '-c', 'C:\\Program Files\\x\\a.cpp', '-o', 'CMakeFiles\\app.dir\\a.cpp.obj'],
+    ]);
+    assert.deepEqual(shellCommands('g++ -DNAME=\\"x\\" a\\ b.cpp'), [['g++', '-DNAME="x"', 'a b.cpp']], 'POSIX escapes as before');
+    assert.deepEqual(shellCommands('cmd.exe /C "cd . && C:\\mingw64\\bin\\c++.exe a.obj -o app.exe && cd ."'), [['cd', '.'], ['C:\\mingw64\\bin\\c++.exe', 'a.obj', '-o', 'app.exe'], ['cd', '.']]);
+    assert.deepEqual(shellCommands("sh -c 'g++ -c a.cpp' x"), [['g++', '-c', 'a.cpp']]);
+    const into = path.join(os.tmpdir(), 'build dir');
+    const [inv] = parseMakeDryRun(`cd /d "${into}" && c++ -c a.cpp -o a.obj`, os.tmpdir());
+    assert.equal(inv?.cwd, into, "cmd.exe's cd /d (MinGW Makefiles)");
+  });
+});
+
+describe('build info: what CMake writes on Windows', () => {
+  it('reads the objects a link takes from a response file, and names the program without .exe', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-rsp-'));
+    fs.mkdirSync(path.join(dir, 'CMakeFiles', 'app.dir'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'CMakeFiles', 'app.dir', 'objects1.rsp'), 'CMakeFiles/app.dir/src/app.cpp.obj\n');
+    const src = path.join(dir, 'src', 'app.cpp');
+    const [t] = collectTargets(
+      [
+        { cwd: dir, argv: ['C:/mingw64/bin/c++.exe', '-DX=1', '-o', 'CMakeFiles/app.dir/src/app.cpp.obj', '-c', src] },
+        { cwd: dir, argv: ['C:/mingw64/bin/ar.exe', 'qc', 'CMakeFiles/app.dir/objects.a', '@CMakeFiles/app.dir/objects1.rsp'] },
+        { cwd: dir, argv: ['C:/mingw64/bin/c++.exe', '-Wl,--whole-archive', 'CMakeFiles/app.dir/objects.a', '-Wl,--no-whole-archive', '-o', 'app.exe'] },
+      ],
+      'cmake',
+    );
+    assert.ok(t);
+    assert.equal(t.name, 'app');
+    assert.equal(t.output, path.join(dir, 'app.exe'));
+    assert.deepEqual(t.units.map((u) => u.file), [src]);
+    assert.ok(t.units[0].args.includes('-DX=1'));
   });
 });
 
@@ -29,24 +66,26 @@ describe('build info: make dry run', () => {
   ].join('\n');
 
   it('finds both programs with their flags, libraries and directory', () => {
+    // the folders make printed, as this system spells them (D:\\w\\… on Windows)
+    const at = (p: string) => path.resolve(p);
     const targets = collectTargets(parseMakeDryRun(out, '/w'), 'make');
     assert.deepEqual(
       targets.map((t) => t.name),
       ['app-a', 'app-b'],
     );
     const a = targets[0];
-    assert.equal(a.dir, '/w/src/app');
-    assert.equal(a.output, '/w/build/app-a');
+    assert.equal(a.dir, at('/w/src/app'));
+    assert.equal(a.output, at('/w/build/app-a'));
     assert.deepEqual(
       a.units.map((u) => u.file),
-      ['/w/src/app/main.cpp', '/w/src/app/link.cpp', '/w/src/common/utils.cpp'],
+      ['/w/src/app/main.cpp', '/w/src/app/link.cpp', '/w/src/common/utils.cpp'].map(at),
     );
     assert.ok(a.units[0].args.includes('-DROLE_A'));
-    assert.ok(a.units[0].args.includes('/opt/boost-1.87/include'));
+    assert.ok(a.units[0].args.includes(at('/opt/boost-1.87/include')));
     assert.ok(!a.units[0].args.some((x) => x.startsWith('-l') || x.startsWith('-Wl')), 'no link flags in compile commands');
-    assert.deepEqual(a.linkFlags, ['-L/opt/boost-1.87/lib', '-Wl,-rpath,/opt/boost-1.87/lib', '-lboost_json', '-lssl', '-lcrypto', '-pthread']);
+    assert.deepEqual(a.linkFlags, [`-L${at('/opt/boost-1.87/lib')}`, '-Wl,-rpath,/opt/boost-1.87/lib', '-lboost_json', '-lssl', '-lcrypto', '-pthread']);
     assert.deepEqual(
-      targetsFor(targets, '/w/src/app/main.cpp').map((t) => t.name),
+      targetsFor(targets, at('/w/src/app/main.cpp')).map((t) => t.name),
       ['app-a', 'app-b'],
     );
   });
@@ -75,6 +114,27 @@ describe('build info: make dry run', () => {
     assert.equal(b.dir, path.join(PAIR, 'src'));
     assert.ok(b.linkFlags.includes('-lcrypto'));
     assert.equal(b.units.length, 4);
+  });
+});
+
+// make prints the folders it works in resolved (macOS's /var is /private/var): the programs keep the workspace's
+// spelling, or their files would not be the workspace's (see core/paths.ts)
+const make = spawnSync('make', ['--version']).status === 0;
+describe('build info: a workspace opened through a link', { skip: (!make || process.platform === 'win32') && 'needs make and symbolic links' }, () => {
+  it('names the programs and their files by the path the workspace was opened with', async () => {
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-real-'));
+    fs.mkdirSync(path.join(real, 'src'));
+    fs.writeFileSync(path.join(real, 'src', 'main.c'), 'int main(void) { return 0; }\n');
+    fs.writeFileSync(path.join(real, 'makefile'), 'all:\n\t$(MAKE) -C src\n');
+    fs.writeFileSync(path.join(real, 'src', 'makefile'), 'app: main.o\n\tcc -o app main.o\nmain.o: main.c\n\tcc -c main.c -o main.o\n');
+    const link = `${real}-link`;
+    fs.symlinkSync(real, link, 'dir');
+    const { targets } = await readMakeTargets(link);
+    const app = targets.find((t) => t.name === 'app');
+    assert.ok(app, targets.map((t) => t.name).join(','));
+    assert.equal(app.dir, path.join(link, 'src'));
+    assert.equal(app.output, path.join(link, 'src', 'app'));
+    assert.deepEqual(app.units.map((u) => u.file), [path.join(link, 'src', 'main.c')]);
   });
 });
 

@@ -25,7 +25,7 @@ import { instrumentSources } from '../src/core/runtime/instrument';
 import { AnswerBook, askAll, columnsOf, decodeTokens, tokenKind, type LanguageOracle, type Question } from '../src/core/analysis/langserver';
 import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import { findEntries, runAndTrace } from '../src/core/runtime/runner';
+import { findEntries, runAndTrace, stopWay } from '../src/core/runtime/runner';
 import { busyStretch, parseTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
 import { lookup, table } from '../src/shared/table';
@@ -218,6 +218,56 @@ describe('how a run ended: one rule in every language and every way of running',
       const own = await run(['usr1'], { CODE_GRAPH_STOP_SIGNAL: 'SIGUSR1' });
       assert.equal(endingOf(own.exit).kind, 'stopped', JSON.stringify(own.exit));
       assert.equal(own.exit.stopSignal, 'SIGUSR1');
+    });
+  }
+});
+
+describe('a stop asked by file, as on Windows: the run ends as stopped, its trace whole (every language)', () => {
+  // where a program cannot be sent SIGTERM (Windows), the runtimes end it when a file appears (runner.ts StopWay)
+  const programs = {
+    c: { file: 'main.c', src: ['static volatile long n;', 'static void work(void) { for (int i = 0; i < 100000; i++) n += i; }', 'int main(void) { for (;;) work(); }'] },
+    cpp: { file: 'main.cpp', src: ['static volatile long n;', 'static void work() { for (int i = 0; i < 100000; i++) n = n + i; }', 'int main() { for (;;) work(); }'] },
+    python: { file: 'main.py', src: ['import time', 'def work():', '    time.sleep(0.01)', 'if __name__ == "__main__":', '    while True:', '        work()'] },
+  };
+  it('is the way on Windows only', () => {
+    assert.equal(stopWay('win32'), 'file');
+    assert.equal(stopWay('linux'), 'signal');
+    assert.equal(stopWay('darwin'), 'signal');
+  });
+  for (const [lang, p] of Object.entries(programs)) {
+    const can = lang === 'python' ? !!tc.python : lang === 'c' ? !!tc.cc : !!tc.cxx;
+    it(lang, { skip: !can && `no ${lang} toolchain` }, async () => {
+      const dir = project({ [p.file]: p.src });
+      const { g, session } = await open(dir);
+      const stop = new AbortController();
+      setTimeout(() => stop.abort(), 1500);
+      const r = await runAndTrace({
+        root: dir,
+        graph: g,
+        files: walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel, lang: lang as 'c' | 'cpp' | 'python' })),
+        entry: findEntries(g)[0],
+        args: [],
+        toolchain: tc,
+        includePaths: session.includePaths,
+        buildFlags: [],
+        linkFlags: [],
+        runtimeDir: path.join(ROOT, 'runtime'),
+        workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cg-stopfile-')),
+        parsers: () => loadParsers(WASM),
+        timeoutMs: 60000,
+        maxEvents: 10000,
+        values: true,
+        finish: stop.signal,
+        stopBy: 'file',
+      });
+      const tr = r.trace;
+      assert.ok(tr, `${r.notes.join('\n')}\n${r.output}`);
+      assert.equal(endingOf(tr.exit).kind, 'stopped', JSON.stringify(tr.exit));
+      assert.equal(tr.exit.stopSignal, 'SIGTERM');
+      assert.equal(tr.exit.timedOut, false, 'ended by the runtime, not killed');
+      const work = tr.fns?.findIndex((f) => f.name === 'work') ?? -1;
+      assert.ok((tr.calls.find((c) => c[0] === work)?.[1] ?? 0) > 0, 'its calls counted');
+      assert.ok(tr.prof?.cal, 'its tracing cost calibrated, as at a stop by signal');
     });
   }
 });

@@ -98,7 +98,7 @@ describe('build flags: flag queries', () => {
     assert.ok(!isFlagQuery(['git', 'rev-parse', 'HEAD']));
   });
 
-  it('expands substitutions the shell would expand, and drops the rest', () => {
+  it('expands substitutions the shell would expand, and drops the rest', { skip: process.platform === 'win32' && 'the stand-in tool is a shell script' }, () => {
     const env = { ...process.env, PATH: process.env.PATH };
     const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-tool-'));
     fs.writeFileSync(path.join(fake, 'dbclient_config'), '#!/bin/sh\necho "-I/opt/dbclient/include -DDB_FROM_TOOL"\n', { mode: 0o755 });
@@ -149,8 +149,9 @@ describe('build flags: the include chain', () => {
       assert.equal(p.elsewhere.length, 1);
       assert.deepEqual(p.elsewhere[0].via, { file: 'src/app.cpp', line: 3, col: undefined });
     }
-    assert.deepEqual(missingHeaders(gcc, '/w'), [{ file: '/sys/include/wrap/wrap-db.h', line: 2, header: 'dbclient.h' }]);
-    assert.deepEqual(missingHeaders(clang, '/w'), [{ file: '/sys/include/wrap/inner.h', line: 1, header: 'dbclient.h' }]);
+    // as this system spells the path the compiler printed (D:\\sys\\… on Windows)
+    assert.deepEqual(missingHeaders(gcc, '/w'), [{ file: path.resolve('/sys/include/wrap/wrap-db.h'), line: 2, header: 'dbclient.h' }]);
+    assert.deepEqual(missingHeaders(clang, '/w'), [{ file: path.resolve('/sys/include/wrap/inner.h'), line: 1, header: 'dbclient.h' }]);
   });
 });
 
@@ -245,7 +246,12 @@ describe('build info: a CMake build folder without compile_commands.json', { ski
       assert.equal(r.status, 0, r.stderr);
       assert.ok(cmakeBuildDirs(dir).includes(build));
       const bt = await readBuildTargets(dir, {});
-      assert.equal(bt.from, 'cmake');
+      // on failure: what the generator gave (the dry run of its makefiles, or Ninja's database)
+      const why = () => {
+        const dry = gen === 'Ninja' ? spawnSync('ninja', ['-C', build, '-t', 'compdb'], { encoding: 'utf8' }) : spawnSync('make', ['-nBwk'], { cwd: build, encoding: 'utf8' });
+        return `${bt.error ?? ''}\n${String(dry.stdout ?? dry.error).slice(0, 3000)}\n${String(dry.stderr ?? '').slice(0, 1000)}`;
+      };
+      assert.equal(bt.from, 'cmake', why());
       const app = bt.targets.find((t) => t.name === 'app');
       assert.ok(app, bt.targets.map((t) => t.name).join(','));
       assert.ok(app.units[0].args.includes('-DFROM_CMAKE=1'));

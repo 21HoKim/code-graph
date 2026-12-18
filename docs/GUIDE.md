@@ -36,7 +36,7 @@
   - A few realistic programs, including two containers for Docker Compose
 - **Requirements**
   - Untrusted workspaces: compile check and Run & Trace off (they run your compiler and your program)
-  - Tools: `gcc` or `clang` (Linux, macOS; MinGW on Windows untested), Python 3.8+, Docker with Compose v2 for containers
+  - Tools: `gcc` or `clang` (Linux, macOS; MinGW-w64 `gcc` on Windows), Python 3.8+, Docker with Compose v2 for containers
   - What works only on some systems: [Platforms](#platforms)
 
 ## The circuit view
@@ -422,7 +422,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| C/C++ programs traced (calls, values, threads, live view, replay, crashes) | ✓ | ✓ | MinGW, untested |
+| C/C++ programs traced (calls, values, threads, live view, replay, crashes) | ✓ | ✓ | ✓ MinGW-w64 |
 | C/C++: which thread and function started each thread | ✓ | ✓ | guessed from the code |
 | C/C++: thread names | ✓ | ✓ | `thread-N` |
 | Heat, computing or waiting: C/C++ | ✓ | — (said in the heat panel) | — (said in the heat panel) |
@@ -433,11 +433,12 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 | Outside confirmed by a run: sockets of Python's C extensions | ✓ (with a C compiler) | — | — |
 | The link's library folders found when the program runs | `LD_LIBRARY_PATH` | `DYLD_LIBRARY_PATH` | — |
 | A build CodeGraph does not read (`run.build`) | ✓ | ✓ | — (needs a POSIX shell) |
-| Hooks: C/C++ programs stopped, one step, arguments | ✓ | ✓ | MinGW, untested |
+| Hooks: C/C++ programs stopped, one step, arguments | ✓ | ✓ | ✓ MinGW-w64 |
 | Hooks: Python programs stopped, one step, arguments, local variables | ✓ | ✓ | ✓ |
-| Hooks: a debugger attached to a stopped C/C++ program | ✓ (gdb) | CodeLLDB, untested | — |
+| Hooks: a debugger attached to a stopped C/C++ program | ✓ (gdb, lldb) | ✓ (lldb) | ✓ (gdb) |
 
 - **Docker Compose**: its programs run in Linux containers, so from any system (Docker Desktop on macOS and Windows) they get the Linux column
+- **Checked on every change**: the tests build, trace, stop and attach to real programs on Linux, macOS and Windows (GitHub's runners: gcc and clang, Apple clang, MinGW-w64 gcc); a ✓ above is one of those
 - **Elsewhere than Linux**: what is missing is left out, never an error — the heat panel says when CPU time is not measured, a C/C++ run's notes say when its files and sockets are not recorded
 
 ## Limitations
@@ -447,6 +448,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **Run & Trace**
   - Builds read: makefiles (the default goal's `make -n`), CMake; others through `run.build`
   - Programs run without stdin
+  - Stop on Windows: no signal reaches a program there before it is ended, so it is asked through a file it checks every 50 ms, and ended 2.5 s later if it has not stopped
   - Shared libraries the build makes of the workspace's code: their probes call the tracer in the program that loads them, so they are traced in a traced program only (on Linux weak references, on macOS left by the linker to be found when loaded)
   - C/C++ return values not recorded for return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), for `return {…};`, and in C for structs returned by value
 - **Hooks**
@@ -454,7 +456,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Several processes stop within about 50 ms of each other (each reads the hooks every 50 ms); containers not traced keep running
   - C/C++: strings compared on their first 255 bytes; a child made by `fork` without `exec` does not stop (Python children do)
   - `has` / `in`: text only; `len`: text and containers (Python; C++ standard containers)
-  - Debugger: C/C++ on this machine only (not in containers, not Python); a process held by the debugger reads no hooks until it continues
+  - Debugger: C/C++ on this machine only (not in containers, not Python); a process held by the debugger reads no hooks until it continues; the C/C++ extension on Windows finds `gdb` on the `PATH` (`miDebuggerPath` otherwise)
 - **Docker Compose**
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)
   - Image built from a context outside the workspace: not rebuilt

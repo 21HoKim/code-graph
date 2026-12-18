@@ -20,6 +20,7 @@ import { heldNote, runningTimer, type PauseSession } from './pauses';
 import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from './instrument';
 import { mirrorWorkspace } from './mirror';
+import { inside, realPath } from '../paths';
 import { dynamicList, ownIoFunctions, writeCodegraphDir } from './shims';
 import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 import { parseTrace, traceDiagnostics, type RunTrace, type TraceFn } from './trace';
@@ -75,6 +76,8 @@ export interface RunInput {
   signal?: AbortSignal;
   /** Ends the program now and keeps its trace (a Stop button); `signal` cancels the run instead. */
   finish?: AbortSignal;
+  /** How a stop (Stop, the time limit) reaches the program; by default as the system allows (see `stopWay`). */
+  stopBy?: StopWay;
   /** Follow the program while it runs (the runtimes write what runs right now every 200 ms). */
   live?: (u: LiveUpdate) => void;
   /** Hooks that stop the program (core/runtime/pauses.ts); the time limit waits while it is stopped. */
@@ -182,7 +185,13 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     tail = new LiveTail({ graph: o.graph, sources: () => [{ file: traceFile, fns: liveFns }], onUpdate: o.live });
     tail.begin();
   }
-  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish, paused: o.pauses && (() => o.pauses!.isPaused()) });
+  const stopBy = o.stopBy ?? stopWay();
+  const stopFile = stopBy === 'file' ? path.join(o.workDir, 'stop') : undefined;
+  if (stopFile) {
+    fs.rmSync(stopFile, { force: true });
+    env.CODE_GRAPH_STOP_FILE = stopFile;
+  }
+  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish, paused: o.pauses && (() => o.pauses!.isPaused()), stopFile });
   tail?.end();
   if (o.pauses) {
     o.pauses.end();
@@ -203,12 +212,13 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     if (lib) notes.push(`the program cannot load ${lib}: put the folder that has it on LD_LIBRARY_PATH in run.env (.codegraph.json), or in its link flags (-L…)`);
     return fail('run', `the program exited (${r.signal ?? r.code}) without writing a trace`, output);
   }
-  // files the program used in the workspace (or in the traced copy it ran in) by their workspace paths
+  // files the program used in the workspace (or in the traced copy it ran in) by their workspace paths; a folder
+  // reached through a link (macOS's /var is /private/var) by either of its paths, as the runtimes see it resolved
+  const bases = [runDir, o.root].filter((b): b is string => !!b).flatMap((b) => [b, realPath(b)]);
   const mapPath = (abs: string): string => {
-    for (const base of [runDir, o.root]) {
-      if (!base) continue;
-      const rel = path.relative(base, abs);
-      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel.split(path.sep).join('/');
+    for (const base of bases) {
+      const rel = inside(base, abs);
+      if (rel) return rel.split(path.sep).join('/');
     }
     return abs;
   };
@@ -735,15 +745,26 @@ function dedupe(d: Diagnostic[]): Diagnostic[] {
   });
 }
 
-/** Run the traced program: no stdin, output captured (tail), SIGTERM at the time limit then SIGKILL. */
 /**
- * Runs a program to its end, the time limit (0 = none) or a stop (`signal` cancels, `finish` ends it as asked). The
- * time limit counts the time the program runs: not while `paused` says it is stopped (a hook).
+ * How a stop reaches a traced program. `signal`: SIGTERM, which the runtimes take as a stop, ending the trace as the
+ * program ends. `file`: the runtimes end the run the same way when a file appears (CODE_GRAPH_STOP_FILE); on Windows,
+ * where a process cannot be sent a signal and a kill ends it before its runtime writes the trace's end.
+ */
+export type StopWay = 'signal' | 'file';
+
+export function stopWay(platform: NodeJS.Platform = process.platform): StopWay {
+  return platform === 'win32' ? 'file' : 'signal';
+}
+
+/**
+ * Runs a program to its end, the time limit (0 = none) or a stop (`signal` cancels, `finish` ends it as asked): the
+ * stop asked (SIGTERM, or `stopFile` created, see `StopWay`), then a kill 2.5 s later. No stdin, output captured (its
+ * tail). The time limit counts the time the program runs: not while `paused` says it is stopped (a hook).
  */
 export function runProgram(
   cmd: string,
   args: string[],
-  o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; finish?: AbortSignal; paused?: () => boolean },
+  o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; finish?: AbortSignal; paused?: () => boolean; stopFile?: string },
 ): Promise<{ code: number | null; signal: string | null; timedOut: boolean; stopped?: boolean; output: string; error?: string }> {
   return new Promise((resolve) => {
     let output = '';
@@ -764,7 +785,17 @@ export function runProgram(
     child.stderr?.on('data', take);
     let killer: NodeJS.Timeout | undefined;
     const stop = () => {
-      child.kill('SIGTERM');
+      if (killer) return;
+      let asked = false;
+      if (o.stopFile) {
+        try {
+          fs.writeFileSync(o.stopFile, '');
+          asked = true;
+        } catch {
+          asked = false;
+        }
+      }
+      if (!asked) child.kill('SIGTERM');
       killer = setTimeout(() => child.kill('SIGKILL'), 2500);
     };
     const timer = o.timeoutMs > 0 ? runningTimer(o.timeoutMs, o.paused, () => {

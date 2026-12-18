@@ -36,7 +36,7 @@
   - 실제 코드에 가까운 프로그램 몇 개, Docker Compose용 컨테이너 두 개짜리 예제
 - **요구 사항**
   - 신뢰하지 않는 워크스페이스: 컴파일 검사·실행 & 추적 비활성(내 컴파일러와 프로그램을 실행하는 기능)
-  - 필요한 도구: `gcc` 또는 `clang`(Linux, macOS, Windows MinGW는 미검증), Python 3.8+, 컨테이너용 Docker(Compose v2)
+  - 필요한 도구: `gcc` 또는 `clang`(Linux, macOS, Windows는 MinGW-w64 `gcc`), Python 3.8+, 컨테이너용 Docker(Compose v2)
   - 일부 시스템에서만 되는 기능: [플랫폼별 지원](#플랫폼별-지원)
 
 ## 회로도
@@ -422,7 +422,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| C/C++ 프로그램 추적(호출, 값, 스레드, 실시간 보기, 재생, 충돌) | ✓ | ✓ | MinGW, 미검증 |
+| C/C++ 프로그램 추적(호출, 값, 스레드, 실시간 보기, 재생, 충돌) | ✓ | ✓ | ✓ MinGW-w64 |
 | C/C++: 각 스레드를 시작한 스레드와 함수 | ✓ | ✓ | 코드로 추정 |
 | C/C++: 스레드 이름 | ✓ | ✓ | `thread-N` |
 | 발열의 계산·대기 구분: C/C++ | ✓ | —(발열 패널에 안내) | —(발열 패널에 안내) |
@@ -433,11 +433,12 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 | 외부 통신 실행으로 확인: Python C 확장의 소켓 | ✓(C 컴파일러 필요) | — | — |
 | 링크의 라이브러리 폴더를 실행할 때 찾기 | `LD_LIBRARY_PATH` | `DYLD_LIBRARY_PATH` | — |
 | CodeGraph가 읽지 못하는 빌드(`run.build`) | ✓ | ✓ | —(POSIX 셸 필요) |
-| 훅: C/C++ 프로그램 정지, 다음 호출까지, 인자 | ✓ | ✓ | MinGW, 미검증 |
+| 훅: C/C++ 프로그램 정지, 다음 호출까지, 인자 | ✓ | ✓ | ✓ MinGW-w64 |
 | 훅: Python 프로그램 정지, 다음 호출까지, 인자, 지역 변수 | ✓ | ✓ | ✓ |
-| 훅: 멈춘 C/C++ 프로그램에 디버거 연결 | ✓(gdb) | CodeLLDB, 미검증 | — |
+| 훅: 멈춘 C/C++ 프로그램에 디버거 연결 | ✓(gdb, lldb) | ✓(lldb) | ✓(gdb) |
 
 - **Docker Compose**: 프로그램이 Linux 컨테이너에서 실행되므로 어느 시스템에서든(macOS·Windows는 Docker Desktop) Linux 열의 기능을 모두 사용
+- **변경마다 확인**: 테스트가 Linux, macOS, Windows에서 실제 프로그램을 빌드·추적·정지하고 디버거를 연결(GitHub 러너의 gcc·clang, Apple clang, MinGW-w64 gcc), 위 표의 ✓는 그 확인을 거친 항목
 - **Linux가 아닌 곳**: 없는 기능은 오류 없이 빠짐, CPU 시간을 재지 못하면 발열 패널이, C/C++ 프로그램의 파일·소켓을 기록하지 못하면 실행 결과 안내가 알려 줌
 
 ## 제한 사항
@@ -447,6 +448,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - **실행 & 추적**
   - 자동 인식 빌드: makefile(기본 목표의 `make -n`), CMake, 그 밖은 `run.build` 필요
   - 프로그램 실행: stdin 미연결
+  - Windows의 중지: 프로그램이 끝나기 전에 신호를 받을 수 없어 50 ms마다 확인하는 파일로 요청, 2.5초 안에 멈추지 않으면 강제 종료
   - 빌드가 워크스페이스 코드로 만드는 공유 라이브러리: 그 안의 프로브는 라이브러리를 불러온 프로그램 쪽 추적기를 부르므로 추적 중인 프로그램에서만 추적됨(Linux는 약한 참조, macOS는 불러올 때 찾도록 링커에 지정)
   - C/C++ 반환값 미기록: 코드에 적히지 않은 반환 형식(`auto`, `decltype(auto)`, 템플릿 매개변수), `return {…};`, C에서 값으로 반환하는 구조체
 - **훅**
@@ -454,7 +456,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - 여러 프로세스는 약 50 ms 차이 안에서 정지(각자 50 ms마다 훅을 읽음), 추적하지 않는 컨테이너는 계속 실행
   - C/C++: 문자열은 처음 255바이트로 비교, `exec` 없이 `fork`로 만든 자식 프로세스는 정지하지 않음(Python 자식은 정지)
   - `has` / `in`: 문자열만, `len`: 문자열과 컨테이너(Python, C++ 표준 컨테이너)
-  - 디버거: 이 컴퓨터의 C/C++만(컨테이너, Python 제외), 디버거가 붙잡은 프로세스는 continue 전까지 훅을 읽지 않음
+  - 디버거: 이 컴퓨터의 C/C++만(컨테이너, Python 제외), 디버거가 붙잡은 프로세스는 continue 전까지 훅을 읽지 않음, Windows의 C/C++ 확장은 `PATH`의 `gdb` 사용(없으면 `miDebuggerPath` 지정)
 - **Docker Compose**
   - makefile이 컴파일러를 전체 경로(`/usr/bin/g++`)로 부르면 래퍼 우회(`compose.build`에 `make CXX=g++ …`)
   - 워크스페이스 밖 빌드 컨텍스트의 이미지: 재빌드 대상 아님

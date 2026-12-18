@@ -3,6 +3,7 @@
  * check the same things, so an example never promises what CodeGraph no longer does.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
@@ -18,6 +19,10 @@ import * as os from 'node:os';
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const tc = detectToolchain();
+/** The runtime sees who starts each thread through its pthread_create trampoline; on Windows that is guessed from the code. */
+const parentsSeen = process.platform !== 'win32';
+/** C11 <threads.h> is optional in the standard: Apple's C library has none. */
+const c11Threads = !!tc.cc && spawnSync(tc.cc, ['-fsyntax-only', '-x', 'c', '-'], { input: '#include <threads.h>\n', stdio: ['pipe', 'ignore', 'ignore'] }).status === 0;
 const ex = (lang: string, feature: string) => path.join(ROOT, 'examples', lang, 'features', feature);
 
 async function open(dir: string): Promise<{ g: CodeGraph; session: AnalysisSession; files: ReturnType<typeof walk>['files'] }> {
@@ -67,7 +72,7 @@ async function run(dir: string): Promise<{ tr: RunTrace; g: CodeGraph }> {
     maxEvents: 200000,
     values: true,
   });
-  assert.ok(r.trace, r.notes.join('\n'));
+  assert.ok(r.trace, [...r.notes, ...r.buildDiagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`), r.output].join('\n'));
   return { tr: r.trace!, g };
 }
 
@@ -175,17 +180,18 @@ describe('examples: C', () => {
   it('trace and failures', { skip: !tc.cc }, async () => {
     const t = await run(ex('c', 'trace'));
     assert.deepEqual(t.tr.threads.map((x) => x.name).sort(), ['main', 'worker #1', 'worker #2']);
-    assert.ok(t.tr.threads.filter((x) => x.name !== 'main').every((x) => x.parent === 1));
+    if (parentsSeen) assert.ok(t.tr.threads.filter((x) => x.name !== 'main').every((x) => x.parent === 1));
     assert.ok(t.tr.objects.some((o) => o.threads.length > 1 && o.label.includes('counter')), 'the shared counter');
     assert.deepEqual(await runtimeWires(t.g, t.tr), ['call add → report']);
     const f = await run(ex('c', 'failures'));
-    assert.equal(f.tr.exit.crash, 'SIGSEGV');
+    assert.equal(f.tr.exit.crash, 'SIGSEGV', JSON.stringify(f.tr.exit));
     assert.equal(f.tr.fns[f.tr.exceptions[0]?.fn]?.name, 'read_slot');
     const c = await run(ex('c', 'calls'));
     assert.deepEqual(await runtimeWires(c.g, c.tr), ['call apply → square']);
+    if (!c11Threads) return; // the threads example starts one with thrd_create
     const th = await run(ex('c', 'threads'));
     assert.equal(th.tr.threads.length, 5);
-    assert.ok(th.tr.threads.filter((x) => x.id !== 1).every((x) => x.parent === 1 && th.tr.fns[x.by!]?.name === 'main'));
+    if (parentsSeen) assert.ok(th.tr.threads.filter((x) => x.id !== 1).every((x) => x.parent === 1 && th.tr.fns[x.by!]?.name === 'main'));
   });
 });
 
@@ -267,6 +273,7 @@ describe('examples: C++', () => {
     const x = f.tr.exceptions[0];
     assert.equal(f.tr.fns[x?.fn]?.name, 'parse');
     assert.match(`${x?.type}: ${x?.msg}`, /invalid_argument.*empty field/);
+    if (!parentsSeen) return;
     const th = await run(ex('cpp', 'threads'));
     const by = (entry: string) => {
       const t0 = th.tr.threads.find((x) => th.tr.fns[x.entry!]?.name === entry);

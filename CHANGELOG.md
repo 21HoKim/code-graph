@@ -73,6 +73,9 @@
   - Resume, go on to the next call (that thread alone), or attach CodeLLDB or the C/C++ debugger to a stopped C/C++ process
   - The time stopped counts in no call's time, nor in the time limit
   - The same in C, C++ and Python, on this machine and in Docker Compose (every traced container stops together); commands `CodeGraph: Resume the Threads Stopped by Hooks`, `CodeGraph: Remove All Hooks`
+- Windows and macOS checked on every change: the tests build, trace, stop and debug real C, C++ and Python programs there as on Linux (workflow `Platforms`), what a system cannot do skipped with its reason
+  - Windows: C and C++ programs traced and stopped by hooks, built with MinGW-w64 `gcc` (before: untested); `gdb` attaches to a program a hook stopped
+  - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
 - READMEs reordered for a first-time reader: install, usage, examples, platforms, then the command line, `.codegraph.json` and how to build and contribute
@@ -89,7 +92,9 @@
   - Cut wires' sparks under the same particle budget as the other charges: a view with thousands of them (a workspace with many problems) took seconds a frame
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
   - Saving a file: the view gets what changed instead of the whole graph (a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB, which was serialized, copied and read again on every save), and a picture that did not change is not laid out again (0.6–0.8 s at the file level of such a workspace); linking about 8% faster
+- Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
+### Fixed
 - Run & Trace with Docker Compose while the project was already running: after the trace the whole project was taken down, the stack that ran before gone; now the services that ran are started again as they were
   - Containers of another project, or started by hand, holding a container name or host port the project needs: `docker compose up` failed halfway after the build; now said before anything is built, with the container in the way
 - C and C++ code whose configuration a build define picks, shown as broken although it builds and runs
@@ -161,6 +166,17 @@
   - Not on this machine at all and asked for by a library's header: a warning on the workspace's `#include` line, not a broken file; with the build's own command, an error on that line
   - Errors in a library's headers shown on the workspace line that includes them, instead of line 1 (compile check, Run & Trace, Docker Compose builds)
 - Run & Trace (C/C++, Linux): a shared library the build makes of the workspace's code crashed a program that loads it without the tracer (a tool the build runs, a plugin host) on its first traced call; now it runs untraced there
+- Hooks (Python): the hooks' own files (the control file, the events) listed among the files the program used
+- Paths a tool prints resolved through a link (a workspace opened through a symbolic link, macOS's `/var` → `/private/var`): the files the build compiles and the files a Python run used not matched to the workspace's
+- Docker Compose on macOS and Windows: a host port another program holds on one address not seen before `docker compose up`
+- Windows (MinGW-w64)
+  - A C/C++ crash on any thread but the first not recorded: the C library's fault handlers belong to one thread there; now seen on every thread
+  - Objects not followed from call to call: addresses written without `0x` there
+  - CMake builds: no program found (objects and libraries in response files, `.exe` names, `cd /d`); compile commands with `\` in their paths split as escapes
+  - A link's library folders (`-LC:\lib`) cut at the drive's colon
+  - The C/C++ tracer did not compile (POSIX signals, `gethostname`)
+- macOS and Windows: C/C++ processes without their program's name (a run of several processes, a debugger attaching); the C/C++ extension's debugger now given the program's path, which it requires
+- macOS: the C/C++ tracer did not build where warnings are errors (`-Wall -Werror`): its CPU sampler, used on Linux only, unused there
 
 ## 0.6.0
 
