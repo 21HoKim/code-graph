@@ -107,6 +107,7 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Circuit view: wires drawn around the blocks (the compact wiring, a wire only a run found, a shorter way for a long wire) went through containers that hold neither end, such as another folder or file; now a wire goes into no block but those holding its ends, and two wires are moved apart only where neither then passes a block
 - Replay: values over a block covered the blocks and container titles around it; now put above, below or beside it where nothing is covered, else not shown
 - Replay started before the first call: it showed nothing for seconds (an interpreter's start-up slowed down); now it starts just before that call
 - Run & Trace with Docker Compose while the project was already running: after the trace the whole project was taken down, the stack that ran before gone; now the services that ran are started again as they were
