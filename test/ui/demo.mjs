@@ -7,7 +7,7 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const DEMO = process.env.CODE_GRAPH_DEMO ? path.resolve(process.env.CODE_GRAPH_DEMO) : path.join(ROOT, 'out', 'demo.html');
 
 /** The samples in the order `npm run demo` puts them in the page's sample picker. */
-export const SAMPLE = { cpp: 0, python: 1, c: 2, brokenCpp: 3, brokenPython: 4, outside: 5 };
+export const SAMPLE = { cpp: 0, python: 1, c: 2, brokenCpp: 3, brokenPython: 4, outside: 5, large: 6 };
 
 /** The data `npm run demo` writes to out/ (graph, label, run), in the same order: build-page.mjs feeds it to any build. */
 export const DATASETS = [
@@ -17,6 +17,8 @@ export const DATASETS = [
   { graph: 'out/bcpp.json', label: 'Broken C++ (compile check)' },
   { graph: 'out/bpy.json', label: 'Broken Python (compile check)' },
   { graph: 'out/outside.json', label: 'Python client and server (outside)' },
+  // many folders, files and calls (scripts/synthetic-project.mjs): the compact wiring, a view with a lot to move
+  { graph: 'out/large.json', label: 'Large project (made up)' },
 ];
 
 /**

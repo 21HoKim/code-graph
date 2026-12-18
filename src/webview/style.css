@@ -188,10 +188,11 @@ button, input { font: inherit; color: inherit; }
 .main { position: relative; flex: 1; display: flex; min-height: 0; }
 .stage { position: relative; flex: 1; overflow: hidden; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
 .stage.panning { cursor: grabbing; }
-.stage svg.cc-svg, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage svg.cc-svg, .stage canvas, .stage .cc-pan { position: absolute; inset: 0; width: 100%; height: 100%; }
 /* its own layer: a pan or zoom in progress moves the picture already drawn (render.ts setTransform); drawn past
    its edges too (the stage clips), so a pan shows what was just outside rather than an empty strip */
-.stage svg.cc-svg { transform-origin: 0 0; will-change: transform; overflow: visible; }
+.stage .cc-pan { transform-origin: 0 0; will-change: transform; }
+.stage svg.cc-svg { overflow: visible; }
 .stage canvas { pointer-events: none; }
 /* the flow canvas follows a pan or zoom as the svg does (flow.ts setTransform) */
 .stage > canvas { transform-origin: 0 0; }

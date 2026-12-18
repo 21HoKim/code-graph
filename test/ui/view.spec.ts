@@ -4,8 +4,9 @@
  *
  *   - the same circuit in the same place on screen with or without a run, live or replayed
  *   - one range of wire widths, and charges that mean the same in a live run and in its replay
- *   - wires that pass through no block but those holding their ends, neither go round the whole picture nor lie on
- *     top of each other, at every level of every sample, with the full and the compact wiring
+ *   - wires that pass through no block but those holding their ends, do not go round the whole picture, and run
+ *     side by side 6 px apart or more (never on one line), at every level of every sample, with the full and the
+ *     compact wiring
  *   - no work the view can skip: a picture seen before is not laid out again, charges drawn off the page’s thread (or, without a worker, not redrawn during a pan or zoom)
  *   - values of a replay that cover no block
  */
@@ -107,7 +108,7 @@ test('wires keep one range of widths with or without a run', async ({ page }) =>
 test.describe('wiring at every level of every sample', () => {
   /**
    * Wires through a block that holds neither end (the inside of a block, not along its edge), wires much longer than
-   * the way between their blocks, and stretches where two wires lie on one line.
+   * the way between their blocks, and stretches of two wires side by side nearer than 6 px.
    */
   const check = (page: Page) =>
     page.evaluate(() => {
@@ -137,7 +138,7 @@ test.describe('wiring at every level of every sample', () => {
         }
       }
       const detours: string[] = [];
-      const segs = new Map<string, { id: string; start: string; lo: number; hi: number }[]>();
+      const segs: Record<'h' | 'v', { id: string; start: string; end: string; pos: number; lo: number; hi: number }[]> = { h: [], v: [] };
       for (const e of g.proj.edges) {
         const pts = routes.get(e.id);
         const s = boxes.get(e.src);
@@ -150,33 +151,35 @@ test.describe('wiring at every level of every sample', () => {
         const way = gapX + Math.abs(s.y + s.h / 2 - (d.y + d.h / 2)) + s.w + d.w;
         if (len > 3 * way + 600) detours.push(`${e.src} → ${e.dst}: ${Math.round(len)} for ${Math.round(way)}`);
         const start = `${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-        for (let k = 1; k < pts.length - 2; k++) {
-          const p = pts[k];
-          const r = pts[k + 1];
-          const flat = Math.abs(p.y - r.y) < 0.01;
-          if (!flat && Math.abs(p.x - r.x) >= 0.01) continue;
-          const key = flat ? `h${p.y.toFixed(1)}` : `v${p.x.toFixed(1)}`;
-          const lo = flat ? Math.min(p.x, r.x) : Math.min(p.y, r.y);
-          const hi = flat ? Math.max(p.x, r.x) : Math.max(p.y, r.y);
-          (segs.get(key) ?? segs.set(key, []).get(key)!).push({ id: e.id, start, lo, hi });
+        const end = `${pts[pts.length - 1].x.toFixed(1)},${pts[pts.length - 1].y.toFixed(1)}`;
+        for (let k = 1; k < pts.length; k++) {
+          const p = pts[k - 1];
+          const r = pts[k];
+          const flat = Math.abs(p.y - r.y) < 0.01 && p.x !== r.x;
+          if (!flat && (Math.abs(p.x - r.x) >= 0.01 || p.y === r.y)) continue;
+          (flat ? segs.h : segs.v).push({ id: e.id, start, end, pos: flat ? p.y : p.x, lo: flat ? Math.min(p.x, r.x) : Math.min(p.y, r.y), hi: flat ? Math.max(p.x, r.x) : Math.max(p.y, r.y) });
         }
       }
-      const shared: string[] = [];
-      for (const [key, list] of segs)
+      // stretches of two wires running side by side (more than 12 px of them) nearer than the room between wires
+      // (tracks.ts WIRE_GAP, 6 px), or on one line; wires leaving one block together, or coming into one together,
+      // are one cable there
+      const close: string[] = [];
+      for (const [dir, list] of Object.entries(segs)) {
+        list.sort((a, b) => a.pos - b.pos);
         for (let i = 0; i < list.length; i++)
-          for (let j = i + 1; j < list.length; j++) {
+          for (let j = i + 1; j < list.length && list[j].pos - list[i].pos < 5.5; j++) {
             const x = list[i];
             const y = list[j];
-            // wires leaving one block together are one cable there
-            if (x.id === y.id || x.start === y.start) continue;
-            if (Math.min(x.hi, y.hi) - Math.max(x.lo, y.lo) > 12) shared.push(`${key}: ${x.id} and ${y.id}`);
+            if (x.id === y.id || x.start === y.start || x.end === y.end) continue;
+            if (Math.min(x.hi, y.hi) - Math.max(x.lo, y.lo) > 12) close.push(`${dir === 'h' ? 'y' : 'x'} ${x.pos.toFixed(1)} / ${y.pos.toFixed(1)}: ${x.id} and ${y.id}`);
           }
-      return { through, detours, shared, wires: g.proj.edges.length };
+      }
+      return { through, detours, close, wires: g.proj.edges.length };
     });
 
   for (const routing of ['auto', 'fast'] as const)
     for (const [name, i] of Object.entries(SAMPLE)) {
-      test(`${name}, ${routing === 'fast' ? 'compact' : 'usual'} wiring: no wire through a block or round the picture, no two wires on one line`, async ({ page }) => {
+      test(`${name}, ${routing === 'fast' ? 'compact' : 'usual'} wiring: no wire through a block or round the picture, wires side by side 6 px apart`, async ({ page }) => {
         if (routing === 'fast') await page.evaluate(() => ((window as unknown as { CODE_GRAPH_ROUTING: string }).CODE_GRAPH_ROUTING = 'fast'));
         // a sample picked again is laid out again, with the wiring asked for
         if (i || routing === 'fast') await relayout(page, () => page.selectOption('#demo-sample', String(i ? i : SAMPLE.python)));
@@ -186,8 +189,7 @@ test.describe('wiring at every level of every sample', () => {
           const r = await check(page);
           expect(r.through, `${name}, ${l} level: wires through blocks`).toEqual([]);
           expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
-          // the compact wiring draws a wire as a few simple shapes; side by side ones are the full wiring's
-          if (routing === 'auto') expect(r.shared, `${name}, ${l} level: wires on top of each other`).toEqual([]);
+          expect(r.close, `${name}, ${l} level: wires side by side nearer than 6 px`).toEqual([]);
         }
       });
     }
@@ -303,6 +305,31 @@ test.describe('no work the view can skip', () => {
     expect(id, 'a block to open').toBeTruthy();
     for (let k = 0; k < 3; k++) await relayout(page, () => page.evaluate((i) => (window as unknown as { codeGraph: AppLike }).codeGraph.toggle(i), id!));
     expect(await page.evaluate(() => (window as unknown as { __layouts: number }).__layouts), 'ELK runs: the first opening only').toBe(1);
+  });
+
+  test('a pan moves the picture drawn, never draws it again, however the hand pauses', async ({ page }) => {
+    await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.large)));
+    await level(page, 'file');
+    await page.evaluate(() => {
+      const w = window as unknown as { __redrawn: number };
+      w.__redrawn = 0;
+      new MutationObserver(() => w.__redrawn++).observe(document.querySelector('svg .world')!, { attributes: true, attributeFilter: ['transform'] });
+    });
+    const box = (await page.locator('.stage').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    for (let i = 0; i < 30; i++) {
+      await page.mouse.move(box.x + box.width / 2 + i * 6, box.y + box.height / 2 + i * 3);
+      // longer than a zoom waits before it draws again
+      await page.waitForTimeout(i % 6 === 5 ? 250 : 10);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => (window as unknown as { __redrawn: number }).__redrawn), 'times the SVG was drawn again during the pan').toBe(0);
+    // a zoom is drawn again at its scale once it pauses
+    await page.mouse.wheel(0, -200);
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => (window as unknown as { __redrawn: number }).__redrawn), 'drawn again after the zoom').toBeGreaterThan(0);
   });
 
   test('charges are drawn in a worker, and keep flowing while the view is panned or zoomed', async ({ page }) => {

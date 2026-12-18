@@ -312,6 +312,15 @@
     - A grid of the blocks answers which blocks a segment passes; the elbow kept when it passes none
     - Otherwise the first path passing none: the turn moved next to either end, the other orientation, then a detour along a free row (or column) beside both ends, moved on past the blocks in its way; when every one passes some block, the one passing the fewest
     - Wires passing a block: 81% → 4% of the wires of Redis at file level, 83% → 22% of Django's; about 0.1–0.35 s more for 10,000 wires
+    - Those still passing one: drawn again by a grid search over the lines along the blocks' sides (`searchAround`); blocks inside a block the wire goes around left out of the grid, the steps through a block marked once per search
+- **Wire tracks** (`tracks.ts`), both wirings, every level and language
+  - Every straight stretch of a wire moved across its direction to a track: `WIRE_GAP` (6 px) from the wires beside it and from the blocks it passes, as near as it can stay to where it was drawn
+    - The stretches and the block edges beside them ordered across the direction; neighbours kept apart by separation constraints found by a sweep, placed by weighted least squares (Dwyer, Marriott and Stuckey, "Fast Node Overlap Removal", 2005, `satisfy`)
+    - A wire's end slides along its block's side; a pin's row stays
+    - Wires leaving one block together (the same first point) or coming into one together (the same last point) are one cable there and move as one
+  - Room made first (`makeRoom`): where the constraints cannot all hold (longest paths through them), the picture is cut across the channel and the far side moved on — leaves past the cut move whole, containers across it grow, route points past it move, a wire's end goes with its leaf; ends more than a leaf's side holds join into one cable each way
+    - Only the wires that place the blocks counted, and drawn before the wires only a run found: the code alone, a live run and its replay show the blocks in the same place
+    - Wires a cut stretched past a block, or sent the long way, drawn again, then room made for them (a few passes)
   - Above 6,000 blocks: refused, with a hint to focus or pick a coarser level
 - Styles
   - Circuit: orthogonal routing (RIGHT on wide screens, DOWN on tall ones)

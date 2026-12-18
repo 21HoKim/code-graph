@@ -5,7 +5,8 @@
  * Both use INCLUDE_CHILDREN so wires are routed across nesting levels.
  */
 import type { PinGeometry } from './pins';
-import { Obstacles, routeAround, searchAround, separateWires, type WireEnd } from './route';
+import { Obstacles, routeAround, searchAround, type WireEnd } from './route';
+import { makeRoom, spaceWires, type Hooks, type Wire } from './tracks';
 import type { PEdge, PNode, Projection } from './projection';
 
 export type LayoutStyle = 'circuit' | 'network';
@@ -41,6 +42,8 @@ export interface LayoutResult {
 export const FULL_ROUTING_MAX_WIRES = 140;
 export const FULL_ROUTING_MAX_BLOCKS = 160;
 const PACK_ABOVE_CHILDREN = 60;
+/** Times room is made for the wires (tracks.ts), each after the wires the last one moved were drawn again. */
+const ROOM_PASSES = 4;
 /** Room between the circuit and the blocks only a run found (runLayout `aside`): ELK's room between components. */
 const APART_GAP = 36;
 
@@ -463,6 +466,7 @@ export async function runLayout(
   collect(out, boxes, routes);
   let width = out.width ?? 0;
   let height = out.height ?? 0;
+  const apartIds = new Set<string>();
   for (const r of apart) {
     const one = await layoutOnce(elk, buildElkGraph({ ...p, roots: [r], edges: [] }, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
     const placed = new Map<string, Box>();
@@ -470,7 +474,10 @@ export async function runLayout(
     // beside the circuit, at the end the signal flows to; the next one after it
     const dx = dir === 'RIGHT' ? width + APART_GAP : 0;
     const dy = dir === 'RIGHT' ? 0 : height + APART_GAP;
-    for (const [id, b] of placed) boxes.set(id, { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h });
+    for (const [id, b] of placed) {
+      boxes.set(id, { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h });
+      apartIds.add(id);
+    }
     if (dir === 'RIGHT') {
       width = dx + (one.width ?? 0);
       height = Math.max(height, one.height ?? 0);
@@ -489,26 +496,55 @@ export async function runLayout(
     if (!s) holding.set(e.id, (s = holdingEnds(p, e)));
     return s;
   };
-  for (const e of p.edges) {
-    if (routes.has(e.id)) continue;
-    const a = boxes.get(e.src);
-    const b = boxes.get(e.dst);
-    if (!a || !b) continue;
-    const out = pins?.get(e.src)?.ports.get(e.id);
-    const into = pins?.get(e.dst)?.entryY;
-    if (out !== undefined || into !== undefined) routes.set(e.id, pinElbow(a, b, out, into));
-    else if (style === 'circuit') {
-      // around the blocks in the way (route.ts)
-      routes.set(e.id, routeAround(a, b, elbow(a, b, dir), blocking(), skipOf(e)));
-    } else routes.set(e.id, [borderPoint(a, center(b)), borderPoint(b, center(a))]);
-  }
-  if (style === 'circuit') {
-    clearWires(p, boxes, routes, dir, blocking, skipOf, pins);
+  /** Every wire (of those `only` lets in) without a route yet: around the blocks in the way (route.ts), or a chord. */
+  const drawMissing = (only: (e: PEdge) => boolean = () => true) => {
+    for (const e of p.edges) {
+      if (routes.has(e.id) || !only(e)) continue;
+      const a = boxes.get(e.src);
+      const b = boxes.get(e.dst);
+      if (!a || !b) continue;
+      const out = pins?.get(e.src)?.ports.get(e.id);
+      const into = pins?.get(e.dst)?.entryY;
+      if (out !== undefined || into !== undefined) routes.set(e.id, pinElbow(a, b, out, into));
+      else if (style === 'circuit') routes.set(e.id, routeAround(a, b, elbow(a, b, dir), blocking(), skipOf(e)));
+      else routes.set(e.id, [borderPoint(a, center(b)), borderPoint(b, center(a))]);
+    }
+  };
+  const placingWire = (e: PEdge) => !runOnly(e);
+  if (style !== 'circuit') drawMissing();
+  else {
+    // room for every wire, and a track of its own (tracks.ts). The wires that place the blocks come first, on their
+    // own: only they make room, so a run moves no block; those only a run found are drawn once the blocks stand.
+    drawMissing(placingWire);
+    clearWires(p, boxes, routes, dir, blocking, skipOf, placingWire, pins);
+    const containers = new Set<string>();
+    for (const id of boxes.keys()) if (p.nodes.get(id)?.container) containers.add(id);
+    const scene = { boxes, containers, title: HEADER_H, apart: apartIds };
+    const wires: Wire[] = [];
+    for (const e of p.edges)
+      if (boxes.has(e.src) && boxes.has(e.dst))
+        wires.push({ id: e.id, src: e.src, dst: e.dst, placing: !runOnly(e), fixedStart: !!pins?.get(e.src)?.ports.has(e.id), fixedEnd: !!pins?.has(e.dst) });
     const byId = new Map(p.edges.map((e) => [e.id, e]));
-    separateWires(routes, (id, pts) => {
-      const e = byId.get(id);
-      return !e || blocking().crossings(pts, skipOf(e), 0) === 0;
-    });
+    const hooks: Hooks = {
+      redraw: (ids) => {
+        for (const id of ids) routes.delete(id);
+        drawMissing(placingWire);
+      },
+      crossings: (id, pts) => blocking().crossings(pts, skipOf(byId.get(id)!)),
+      moved: () => (obstacles = undefined),
+    };
+    // once blocks moved apart, wires that pass a block or go the long way now are drawn again, and need room too
+    for (let round = 0; round < ROOM_PASSES; round++) {
+      const grown = makeRoom(scene, routes, wires, hooks);
+      if (!grown.w && !grown.h) break;
+      width += grown.w;
+      height += grown.h;
+      obstacles = undefined;
+      if (!clearWires(p, boxes, routes, dir, blocking, skipOf, placingWire, pins)) break;
+    }
+    drawMissing();
+    clearWires(p, boxes, routes, dir, blocking, skipOf, (e) => !placingWire(e), pins);
+    spaceWires(scene, routes, wires, hooks);
   }
   return { boxes, routes, width, height, ms: performance.now() - t0, fallback, fast };
 }
@@ -559,8 +595,8 @@ const DETOUR_BUDGET_MS = 250;
  *     class calling a helper in a folder placed before it, a callback) leaves its block on the far side and comes
  *     round every container in between.
  *
- * Wires through blocks come first, while time is left. A wire of a block with pins keeps its rows (out at its
- * call's row, in at the title). Every level and language alike.
+ * Wires through blocks come first, while time is left; only the wires `only` lets in. A wire of a block with pins keeps
+ * its rows (out at its call's row, in at the title). Every level and language alike. Returns how many were drawn again.
  */
 function clearWires(
   p: Projection,
@@ -569,8 +605,9 @@ function clearWires(
   dir: FlowDir,
   blocking: () => Obstacles,
   skipOf: (e: PEdge) => ReadonlySet<string>,
+  only: (e: PEdge) => boolean,
   pins?: ReadonlyMap<string, PinGeometry>,
-): void {
+): number {
   let all: Box | undefined;
   const extent = (): Box => {
     if (all) return all;
@@ -593,7 +630,7 @@ function clearWires(
     const pts = routes.get(e.id);
     const a = boxes.get(e.src);
     const b = boxes.get(e.dst);
-    if (!pts || pts.length < 2 || !a || !b) continue;
+    if (!pts || pts.length < 2 || !a || !b || !only(e)) continue;
     if (blocking().crossings(pts, skipOf(e), 0) > 0) through.push(e);
     // a detour, unless no shorter way could exist at all
     else if (pathLength(pts) > DETOUR_RATIO * (Math.abs(a.x - b.x) + Math.abs(a.y - b.y)) + DETOUR_SLACK) long.push(e);
@@ -611,14 +648,18 @@ function clearWires(
     if (!alt || blocking().crossings(alt, skip, 0)) alt = searchAround(a, b, blocking(), skip, extent(), from, to);
     if (alt && (crossing || pathLength(routes.get(e.id)!) > DETOUR_RATIO * pathLength(alt) + DETOUR_SLACK)) routes.set(e.id, alt);
   };
-  for (const e of through) {
-    if (performance.now() > until) return;
-    redraw(e, true);
-  }
-  for (const e of long) {
-    if (performance.now() > until) return;
-    redraw(e, false);
-  }
+  let changed = 0;
+  for (const [list, crossing] of [
+    [through, true],
+    [long, false],
+  ] as const)
+    for (const e of list) {
+      if (performance.now() > until) return changed;
+      const was = routes.get(e.id);
+      redraw(e, crossing);
+      if (routes.get(e.id) !== was) changed++;
+    }
+  return changed;
 }
 
 // ---------------------------------------------------------------------------

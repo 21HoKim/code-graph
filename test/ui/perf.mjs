@@ -14,14 +14,16 @@
 //   ms     time from an action until the new picture stands still (a level picked, a block opened and closed),
 //          transitions included
 //   layout of that, the time the view took to lay the pictures out (the status bar's "layout … ms", summed)
+//   lag    how late the picture follows the pointer while a large, zoomed-in view is dragged: from each pointer
+//          event to the frame after it (90th percentile)
 import { chromium } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { openDemo, relayout, settle } from './demo.mjs';
+import { openDemo, pickSample, relayout, SAMPLE, settle } from './demo.mjs';
 
 /** A scenario got slower when its value passed before × RATIO + SLACK (per unit; repeated runs on one machine differ by a few percent). */
-const RATIO = { busy: 1.25, ms: 1.15, layout: 1.2 };
-const SLACK = { busy: 5, ms: 100, layout: 50 };
+const RATIO = { busy: 1.25, ms: 1.15, layout: 1.2, lag: 1.3 };
+const SLACK = { busy: 5, ms: 100, layout: 50, lag: 15 };
 /** How long an idle or replaying view is watched (ms). */
 const WATCH_MS = 2500;
 
@@ -72,6 +74,24 @@ async function zoom(page) {
   await page.waitForTimeout(300);
 }
 
+/** A pan of a large view, zoomed in: { lag } in ms (see the head of the file). */
+async function drag(page) {
+  await page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__lag = [];
+    addEventListener('pointermove', (e) => requestAnimationFrame(() => requestAnimationFrame(() => w.__lag.push(performance.now() - e.timeStamp))), { capture: true });
+  });
+  await page.mouse.move(800, 450);
+  await page.mouse.down();
+  for (let i = 0; i < 80; i++) {
+    await page.mouse.move(800 + (i % 40) * 6, 450 + (i % 40) * 3);
+    await page.waitForTimeout(i % 10 === 9 ? 200 : 8); // a hand pausing now and then
+  }
+  await page.mouse.up();
+  const lag = await page.evaluate(() => /** @type {any} */ (window).__lag.sort((a, b) => a - b));
+  return lag[Math.floor(lag.length * 0.9)];
+}
+
 /**
  * Each scenario: `setup` brings a fresh page to the state measured (not measured), `busy` is watched for the share
  * of main-thread time, `ms` is timed until the picture stands still.
@@ -110,6 +130,24 @@ export const SCENARIOS = [
     busy: act,
   })),
   {
+    name: 'large view, zoomed in, dragged',
+    setup: async (p) => {
+      await pickSample(p, SAMPLE.large);
+      await level(p, 'file');
+      // zoomed in on the block with the most wires: the most to draw on screen
+      await p.evaluate(() => {
+        const a = /** @type {any} */ (window).codeGraph;
+        const n = new Map();
+        for (const e of a.proj.edges) for (const id of [e.src, e.dst]) n.set(id, (n.get(id) ?? 0) + 1);
+        const [id] = [...n].sort((x, y) => y[1] - x[1])[0];
+        const b = a.layout.boxes.get(id);
+        a.vp.centerOn(b.x + b.w / 2, b.y + b.h / 2, 3, false);
+      });
+      await settle(p, 400);
+    },
+    lag: drag,
+  },
+  {
     name: 'every level, first time',
     ms: async (p) => {
       for (const l of ['dir', 'file', 'class', 'function']) if (await p.locator(`[data-level="${l}"]`).count()) await level(p, l);
@@ -128,12 +166,13 @@ export const SCENARIOS = [
   },
 ];
 
-/** One measurement of a scenario on a fresh page: { busy } in %, or { ms, layout }. */
+/** One measurement of a scenario on a fresh page: { busy } in %, { ms, layout } or { lag } in ms. */
 async function measure(browser, file, s) {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
   try {
     await openDemo(page, { file });
     if (s.setup) await s.setup(page);
+    if (s.lag) return { lag: await s.lag(page) };
     if (s.ms) {
       await page.evaluate(() => (/** @type {any} */ (window).__perfLayout = 0));
       const t0 = Date.now();
@@ -182,7 +221,7 @@ async function main() {
           got[side].push({ error: String(err).split('\n')[0] });
         }
       }
-    for (const unit of s.ms ? ['ms', 'layout'] : ['busy']) {
+    for (const unit of s.ms ? ['ms', 'layout'] : s.lag ? ['lag'] : ['busy']) {
       const val = (side) => {
         const ok = got[side].filter((m) => m[unit] !== undefined).map((m) => m[unit]);
         return ok.length ? median(ok) : undefined;
@@ -204,7 +243,7 @@ async function main() {
   const lines = [
     '## Circuit view speed, compared with the base branch',
     '',
-    `Main thread busy (share of wall time), time until the picture stands still, and the layout part of it; median of ${runs} runs each, taking turns. Slower: past before × ${RATIO.busy} + ${SLACK.busy} points, × ${RATIO.ms} + ${SLACK.ms} ms, × ${RATIO.layout} + ${SLACK.layout} ms (layout).`,
+    `Main thread busy (share of wall time), time until the picture stands still and its layout part, how late a dragged view follows the pointer; median of ${runs} runs each, taking turns. Slower: past before × ${RATIO.busy} + ${SLACK.busy} points, × ${RATIO.ms} + ${SLACK.ms} ms, × ${RATIO.layout} + ${SLACK.layout} ms (layout), × ${RATIO.lag} + ${SLACK.lag} ms (lag).`,
     '',
     '| Scenario | Base | This branch | |',
     '|---|---:|---:|---|',
