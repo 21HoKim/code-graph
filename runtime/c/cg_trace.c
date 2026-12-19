@@ -68,6 +68,10 @@
 #include <windows.h>
 #endif
 
+/* the probes as the instrumented code declares them: every definition below is checked against its declaration */
+#define CGT_RUNTIME 1
+#include "cg_trace.h"
+
 #ifndef CGT_NFN
 #define CGT_NFN 1
 #endif
@@ -445,6 +449,17 @@ static void cgt_exe_name(char *out, size_t cap) {
 static cgt_ts *cgt_thread(void);
 
 #ifdef CGT_INTERPOSE
+/* The definition of `name` that comes after this one (the C library's, for the functions this runtime stands in for),
+   as a function to cast to its own type. POSIX makes what dlsym finds callable; ISO C has no cast from an object
+   pointer to a function pointer, so its bits are copied: the one place for that, a pedantic build stays quiet. */
+typedef void (*cgt_fn)(void);
+static cgt_fn cgt_next(const char *name) {
+  void *p = dlsym(RTLD_NEXT, name);
+  cgt_fn f;
+  memcpy(&f, &p, sizeof f);
+  return f;
+}
+
 /*
  * pthread_create, defined in the program so that its own calls and those of the libraries it loads
  * (libstdc++'s std::thread) come here first. The thread runs the same function with the same argument;
@@ -462,7 +477,7 @@ static cgt_create_fn cgt_real_create(void) {
   static cgt_create_fn real;
   cgt_create_fn r = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
   if (!r) {
-    r = (cgt_create_fn)dlsym(RTLD_NEXT, "pthread_create");
+    r = (cgt_create_fn)cgt_next("pthread_create");
     __atomic_store_n(&real, r, __ATOMIC_RELEASE);
   }
   return r;
@@ -495,6 +510,7 @@ __attribute__((weak)) int pthread_create(pthread_t *th, const pthread_attr_t *at
    Declared here with glibc's types (thrd_t is an unsigned long; thrd_success is 0, thrd_nomem 3). */
 typedef int (*cgt_thrd_fn)(void *);
 typedef int (*cgt_thrd_create_fn)(unsigned long *, cgt_thrd_fn, void *);
+int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *arg);
 typedef struct {
   cgt_thrd_fn fn;
   void *arg;
@@ -512,7 +528,7 @@ static int cgt_thrd_trampoline(void *p) {
 
 __attribute__((weak)) int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *arg) {
   static cgt_thrd_create_fn real;
-  if (!real) real = (cgt_thrd_create_fn)dlsym(RTLD_NEXT, "thrd_create");
+  if (!real) real = (cgt_thrd_create_fn)cgt_next("thrd_create");
   if (!real) return 3;
   cgt_ts *ts = t_busy ? t_ts : cgt_thread();
   cgt_thrd_start *s = ts && g_on ? (cgt_thrd_start *)malloc(sizeof *s) : 0;

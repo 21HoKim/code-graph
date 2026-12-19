@@ -77,6 +77,14 @@
 #include <unistd.h>
 #define CGT_IO_API __attribute__((visibility("default")))
 #define CGT_IO_WRAP __attribute__((visibility("default")))
+/* as in cg_trace.c, which this library is built without */
+typedef void (*cgt_fn)(void);
+static cgt_fn cgt_next(const char *name) {
+  void *p = dlsym(RTLD_NEXT, name);
+  cgt_fn f;
+  memcpy(&f, &p, sizeof f);
+  return f;
+}
 #else
 #define CGT_IO_WRAP __attribute__((weak))
 #endif
@@ -184,12 +192,17 @@ static void cgt_io_where(int *fid, int *th) {
     cgt_##name##_t r = __atomic_load_n(&f, __ATOMIC_ACQUIRE);                                                         \
     if (!r) {                                                                                                          \
       t_io_resolving = 1;                                                                                              \
-      r = (cgt_##name##_t)dlsym(RTLD_NEXT, #name);                                                                     \
+      r = (cgt_##name##_t)cgt_next(#name);                                                                             \
       t_io_resolving = 0;                                                                                              \
       __atomic_store_n(&f, r, __ATOMIC_RELEASE);                                                                       \
     }                                                                                                                  \
     return r;                                                                                                          \
   }
+/* the same for a glibc _FORTIFY_SOURCE entry point, declared too: glibc's headers declare one only for a fortified
+   build, which this file is not (see the top), and its stand-in below needs the declaration */
+#define CGT_REAL_CHK(name, ret, args)                                                                                  \
+  ret name args;                                                                                                       \
+  CGT_REAL(name, ret, args)
 
 CGT_REAL(socket, int, (int, int, int))
 CGT_REAL(connect, int, (int, const struct sockaddr *, socklen_t))
@@ -270,19 +283,19 @@ CGT_REAL(freopen64, FILE *, (const char *, const char *, FILE *))
 CGT_REAL(pread64, ssize_t, (int, void *, size_t, off_t))
 CGT_REAL(pwrite64, ssize_t, (int, const void *, size_t, off_t))
 CGT_REAL(sendfile64, ssize_t, (int, int, off_t *, size_t))
-CGT_REAL(__open_2, int, (const char *, int))
-CGT_REAL(__open64_2, int, (const char *, int))
-CGT_REAL(__openat_2, int, (int, const char *, int))
-CGT_REAL(__openat64_2, int, (int, const char *, int))
-CGT_REAL(__read_chk, ssize_t, (int, void *, size_t, size_t))
-CGT_REAL(__pread_chk, ssize_t, (int, void *, size_t, off_t, size_t))
-CGT_REAL(__pread64_chk, ssize_t, (int, void *, size_t, off_t, size_t))
-CGT_REAL(__recv_chk, ssize_t, (int, void *, size_t, size_t, int))
-CGT_REAL(__recvfrom_chk, ssize_t, (int, void *, size_t, size_t, int, struct sockaddr *, socklen_t *))
+CGT_REAL_CHK(__open_2, int, (const char *, int))
+CGT_REAL_CHK(__open64_2, int, (const char *, int))
+CGT_REAL_CHK(__openat_2, int, (int, const char *, int))
+CGT_REAL_CHK(__openat64_2, int, (int, const char *, int))
+CGT_REAL_CHK(__read_chk, ssize_t, (int, void *, size_t, size_t))
+CGT_REAL_CHK(__pread_chk, ssize_t, (int, void *, size_t, off_t, size_t))
+CGT_REAL_CHK(__pread64_chk, ssize_t, (int, void *, size_t, off_t, size_t))
+CGT_REAL_CHK(__recv_chk, ssize_t, (int, void *, size_t, size_t, int))
+CGT_REAL_CHK(__recvfrom_chk, ssize_t, (int, void *, size_t, size_t, int, struct sockaddr *, socklen_t *))
 CGT_REAL(__getdelim, ssize_t, (char **, size_t *, int, FILE *))
-CGT_REAL(__fread_chk, size_t, (void *, size_t, size_t, size_t, FILE *))
-CGT_REAL(__fgets_chk, char *, (char *, size_t, int, FILE *))
-CGT_REAL(__vfprintf_chk, int, (FILE *, int, const char *, va_list))
+CGT_REAL_CHK(__fread_chk, size_t, (void *, size_t, size_t, size_t, FILE *))
+CGT_REAL_CHK(__fgets_chk, char *, (char *, size_t, int, FILE *))
+CGT_REAL_CHK(__vfprintf_chk, int, (FILE *, int, const char *, va_list))
 CGT_REAL(preadv64, ssize_t, (int, const struct iovec *, int, off64_t))
 CGT_REAL(pwritev64, ssize_t, (int, const struct iovec *, int, off64_t))
 CGT_REAL(preadv2, ssize_t, (int, const struct iovec *, int, off_t, int))
@@ -295,8 +308,12 @@ CGT_REAL(__isoc99_vfscanf, int, (FILE *, const char *, va_list))
 CGT_REAL(__isoc99_vscanf, int, (const char *, va_list))
 CGT_REAL(__isoc23_vfscanf, int, (FILE *, const char *, va_list))
 CGT_REAL(__isoc23_vscanf, int, (const char *, va_list))
-CGT_REAL(__vdprintf_chk, int, (int, int, const char *, va_list))
-CGT_REAL(__vprintf_chk, int, (int, const char *, va_list))
+CGT_REAL_CHK(__vdprintf_chk, int, (int, int, const char *, va_list))
+CGT_REAL_CHK(__vprintf_chk, int, (int, const char *, va_list))
+/* and the variadic ones, which call the v-functions above */
+int __fprintf_chk(FILE *, int, const char *, ...);
+int __printf_chk(int, const char *, ...);
+int __dprintf_chk(int, int, const char *, ...);
 CGT_REAL(tmpfile64, FILE *, (void))
 CGT_REAL(mkstemp64, int, (char *))
 CGT_REAL(mkostemp64, int, (char *, int))
@@ -696,6 +713,10 @@ static void cgt_io_moved(int fd, int in, ssize_t n, int err) {
 }
 
 #ifndef CGT_IO_STANDALONE
+/* called by the C++ part (cg_io_cxx.cpp, which declares them weak: a C runtime without files and sockets lacks them) */
+int cgt_io_stream_begin(int fd);
+void cgt_io_stream_end(int fd, int in, long long before, long long after);
+
 /* A call on a buffered stream over descriptor fd begins: what fd moves until it ends belongs to the call. 0 when fd
    is not followed (not a file nor a socket, capture off), and nothing is counted for the call. */
 int cgt_io_stream_begin(int fd) {
@@ -1920,6 +1941,16 @@ static void cgt_io_record(FILE *out) {
 
 #else
 /* -- libcg_io.so: started by the Python tracer (runtime/python/cg_tracer.py) ---------------------------------------- */
+
+/* what the tracer calls through ctypes (cg_tracer.py, _Io), the library's whole interface */
+CGT_IO_API int cgio_start(long long t0, int values);
+CGT_IO_API void cgio_shift(long long ns);
+CGT_IO_API int *cgio_slot(int th);
+CGT_IO_API char *cgio_dump(void);
+CGT_IO_API void cgio_free(char *p);
+CGT_IO_API void cgio_quiet(int fd, int dirs);
+CGT_IO_API void cgio_moved(int fd, int in, long long n);
+CGT_IO_API void cgio_reset(void);
 
 static void cgt_io_clear(void) {
   memset(g_io_ep, 0, sizeof g_io_ep);

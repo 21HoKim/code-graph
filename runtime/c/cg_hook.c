@@ -421,11 +421,17 @@ static void cgt_ctl_free(cgt_ctl *c) {
   free(c);
 }
 
+/* no function hooked: a store per flag, as the threads reading them without the lock see them (memset is not for
+   volatile memory) */
+static void cgt_unhook_all(void) {
+  for (size_t i = 0; i < sizeof g_hooked; i++) g_hooked[i] = 0;
+}
+
 /* under g_pmu: what this process's threads go by now */
 static void cgt_ctl_apply(cgt_ctl *c, int hold, long long runs) {
   cgt_ctl *old = g_ctlv;
   g_ctlv = c;
-  memset((void *)g_hooked, 0, sizeof g_hooked);
+  cgt_unhook_all();
   if (c)
     for (int i = 0; i < c->nhooks; i++) g_hooked[c->hooks[i].callee] = 1;
   g_hold_ext = hold;
@@ -505,7 +511,7 @@ static void cgt_ctl_child(void) {
   g_ctlv = 0;
   g_ev = 0;
   g_npaused = g_nstep = g_nwait = g_wait_over = 0;
-  memset((void *)g_hooked, 0, sizeof g_hooked);
+  cgt_unhook_all();
   __atomic_store_n(&g_frz, 0, __ATOMIC_RELEASE);
 }
 #endif

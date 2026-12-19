@@ -6,7 +6,8 @@
  * without warnings must still build without them, also with the strictest warnings and -Werror. test/hygiene/user.c
  * and user.cpp use every kind of argument and return value the probes summarise. Each is compiled as written and as
  * Run & Trace compiles it, in every C and C++ standard, by every compiler family found here (GCC and Clang; MinGW is
- * GCC, Apple's compiler is Clang), and the traced build must not add a single warning.
+ * GCC, Apple's compiler is Clang), and the traced build must not add a single warning. The runtime's own sources
+ * (runtime/c) build without a warning under strict warnings and -Werror, in every build Run & Trace makes of them.
  *
  * Python: the program runs under the tracer (runtime/python/cg_tracer.py). test/hygiene/user.py runs clean under
  * `-W error -X dev` (every warning an error, the checks of development mode on); traced the same way, by every Python
@@ -185,6 +186,44 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
         );
       });
     }
+  }
+});
+
+/** The strict warnings the runtime's own sources are built with: C99 for the C part, C++11 for the C++ part. */
+const GATE: Record<Lang, string[]> = {
+  c: ['-std=c99', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wstrict-prototypes', '-Wmissing-prototypes', '-Wformat=2'],
+  cpp: ['-std=c++11', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wmissing-declarations', '-Wformat=2'],
+};
+
+/** Every build Run & Trace makes of the runtime (src/core/runtime/runner.ts), with the options that build adds. */
+const RUNTIME_BUILDS: { name: string; lang: Lang; file: string; flags: string[]; only?: NodeJS.Platform }[] = [
+  { name: 'the C part', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_NFN=3'] },
+  { name: 'the C part, for a C++ program', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_NFN=3', '-DCGT_LANG_CPP'] },
+  { name: 'the C part, for a static program', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_NFN=3', '-DCGT_NO_INTERPOSE'] },
+  { name: 'the C++ part', lang: 'cpp', file: 'cg_trace_cxx.cpp', flags: [] },
+  { name: 'the C++ part, for a static program', lang: 'cpp', file: 'cg_trace_cxx.cpp', flags: ['-DCGT_NO_INTERPOSE'] },
+  { name: 'libcg_io.so, for Python', lang: 'c', file: 'cg_io.c', flags: ['-DCGT_IO_STANDALONE', '-fPIC'], only: 'linux' },
+];
+
+describe('the tracer runtime builds clean under strict warnings, in every build Run & Trace makes', { skip: !found.length && 'no C/C++ compiler' }, () => {
+  for (const c of found) {
+    it(`${c.family}: no warning with -Werror`, async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-runtime-'));
+      try {
+        const flags = { c: (await supported(c.cmd.c, 'c', GATE.c)).flags, cpp: (await supported(c.cmd.cpp, 'cpp', GATE.cpp)).flags };
+        const builds = RUNTIME_BUILDS.filter((b) => !b.only || b.only === process.platform);
+        const failed = await Promise.all(
+          builds.map(async (b, i) => {
+            const src = path.join(ROOT, 'runtime', 'c', b.file);
+            const r = await compile(c.cmd[b.lang], [...flags[b.lang], '-Werror', '-O2', ...b.flags, '-c', src, '-o', path.join(dir, `${i}.o`)]);
+            return r.status === 0 ? [] : [`${b.name} (${b.file} ${b.flags.join(' ')}):\n${r.stderr}`];
+          }),
+        );
+        assert.deepEqual(failed.flat(), [], `${c.cmd.c} / ${c.cmd.cpp} ${flags.c.join(' ')}`);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
   }
 });
 

@@ -37,8 +37,9 @@ extern "C" {
 /* The probes, defined by the runtime linked into the program. A shared library built from the workspace calls
  * the program's (its own copy would be a second tracer): on ELF systems they are weak references, so that a
  * library linked with -z defs / --no-undefined links; on macOS the shim lets the linker look them up at load time
- * (-U, see src/core/runtime/shims.ts PROBE_FUNCTIONS, which lists the same names). */
-#if defined(__ELF__)
+ * (-U, see src/core/runtime/shims.ts PROBE_FUNCTIONS, which lists the same names). The runtime itself (cg_trace.c,
+ * with CGT_RUNTIME defined) reads the declarations alone, so that each of its definitions is checked against them. */
+#if defined(__ELF__) && !defined(CGT_RUNTIME)
 #define CGT_IMPORT __attribute__((weak))
 #else
 #define CGT_IMPORT
@@ -77,7 +78,7 @@ CGT_IMPORT void cgt_note_exception(const char *what);
 /* the calibration compiled with the program (src/core/runtime/instrument.ts `calibration`) */
 CGT_IMPORT void cgt_cal_set(cgt_ll (*plain)(cgt_ll), cgt_ll (*probed)(cgt_ll));
 
-#if defined(__ELF__)
+#if defined(__ELF__) && !defined(CGT_RUNTIME)
 /* A library loaded by a process without the runtime (a C extension in Python, a plugin of an untraced program)
  * finds no probes: its weak references are null, and its calls go on untraced instead of jumping to address 0.
  * Each probe is called through a wrapper that checks first, always inlined (also at -O0, so a probe costs what a
