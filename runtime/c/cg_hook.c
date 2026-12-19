@@ -233,9 +233,9 @@ static void cgt_ev_go(unsigned id, int step) {
 /* -- conditions ------------------------------------------------------------------------------------------------- */
 
 typedef struct {
-  char t; /* n nil · x number · b bool · s string · c container · p pointer · o object */
   long double x;
   const char *s;
+  char t;        /* n nil · x number · b bool · s string · c container · p pointer · o object */
   char own[256]; /* a string literal, decoded */
 } cgt_val;
 
@@ -397,7 +397,7 @@ static cgt_ctl *cgt_ctl_parse(char *text, unsigned long long *seq, int *hold, lo
       continue;
     }
     if (n == 2 && !strcmp(w[0], "hold")) *hold = w[1][0] == '1';
-    else if (n == 2 && !strcmp(w[0], "run")) *runs = atoll(w[1]);
+    else if (n == 2 && !strcmp(w[0], "run")) *runs = strtoll(w[1], 0, 10);
     else if (n == 4 && !strcmp(w[0], "go") && !strcmp(w[1], g_tok) && c->nrel < CGT_RELEASES) {
       c->rel[c->nrel].id = (unsigned)strtoul(w[2], 0, 10);
       c->rel[c->nrel++].step = w[3][0] == '1';
@@ -405,7 +405,7 @@ static cgt_ctl *cgt_ctl_parse(char *text, unsigned long long *seq, int *hold, lo
       cgt_hook *h = &c->hooks[c->nhooks];
       snprintf(h->id, sizeof h->id, "%s", w[1]);
       h->callee = (unsigned)strtoul(w[3], 0, 10);
-      h->caller = atoll(w[4]);
+      h->caller = strtoll(w[4], 0, 10);
       if (h->callee >= CGT_NFN) continue;
       h->ntok = 0;
       for (int i = 5; i < n && h->ntok < CGT_HOOK_TOKS; i++) h->tok[h->ntok++] = w[i];

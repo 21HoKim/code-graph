@@ -60,11 +60,13 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - Oxlint (`.oxlintrc.json`): its type-aware rules (TypeScript's types through oxlint-tsgolint) and this repository's rules in `scripts/lint/rules/`, one file each, its header saying the defect it prevents and how to fix what it reports
   - The browser tests' types (`test/ui/tsconfig.json`, after `npm ci` in `test/ui`); `npm run typecheck` checks the rest
   - Ruff (`ruff.toml`) and vermin on the Python tracer, which runs on Python 3.8 and later; ShellCheck on the shell scripts; actionlint on the workflows
-  - The Python-side tools at the versions CI uses: `python -m pip install -r scripts/lint/requirements.txt`; a tool not installed skipped with a note (a failure in CI)
+  - clang-tidy (`runtime/c/.clang-tidy`) on the C and C++ tracer runtime, on Linux, where its every part builds; the runtime's warnings with strict flags and `-Werror`, by every compiler found, in `npm test` (`test/runtime-hygiene.test.ts`)
+  - The Python-side tools at the versions CI uses: `python -m pip install -r scripts/lint/requirements.txt` (clang-tidy too); a tool not installed skipped with a note (a failure in CI)
 - TypeScript and oxlint-tsgolint updated together: tsgolint reads the types with a TypeScript of its own, `7.0.2009` made for TypeScript `7.0.2` (checked first by `npm run lint`)
 - A finding the rule is wrong about: excused on its line, with the reason
   - TypeScript, JavaScript: `// oxlint-disable-next-line <rule> -- <reason>`; an excuse no longer needed fails
   - Python: `# noqa: <code> - <reason>`; a line that runs only on a newer Python, after a version check: `# novermin - <reason>`
+  - C, C++: `// NOLINT(<check>): <reason>`, in a macro `/* NOLINT(<check>): <reason> */`
 - A rule wrong about many lines: changed or turned off, never excused line by line
 - Old findings (`scripts/lint/baseline.json`): counted per rule and file until fixed
   - More than counted: a failure, the findings of that rule in that file shown

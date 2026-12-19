@@ -311,8 +311,9 @@ static int cgt_sched(int tid, uint64_t *run, uint64_t *wait) {
   close(fd);
   if (n <= 0) return 0;
   b[n] = 0;
-  unsigned long long r = 0, w = 0;
-  if (sscanf(b, "%llu %llu", &r, &w) != 2) return 0;
+  char *e1, *e2;
+  unsigned long long r = strtoull(b, &e1, 10), w = strtoull(e1, &e2, 10);
+  if (e1 == b || e2 == e1) return 0; /* not two numbers */
   *run = r;
   *wait = w;
   return 1;
@@ -456,7 +457,7 @@ typedef void (*cgt_fn)(void);
 static cgt_fn cgt_next(const char *name) {
   void *p = dlsym(RTLD_NEXT, name);
   cgt_fn f;
-  memcpy(&f, &p, sizeof f);
+  memcpy((void *)&f, (const void *)&p, sizeof f);
   return f;
 }
 
@@ -547,13 +548,17 @@ __attribute__((weak)) int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *a
 #define cgt_create_thread(th, fn) pthread_create((th), 0, (fn), 0)
 #endif
 
-#include "cg_hook.c"
+#include "cg_hook.c" // NOLINT(bugprone-suspicious-include): one translation unit, the hooks share the tracer's own state
 
 static void cgt_init(void) {
   const char *path = getenv("CODE_GRAPH_TRACE");
   if (!path || !*path) return;
   const char *m = getenv("CODE_GRAPH_MAX_EVENTS");
-  if (m && *m) g_max = atoll(m);
+  if (m && *m) {
+    char *end;
+    long long max = strtoll(m, &end, 10);
+    if (!*end && max > 0) g_max = max; /* anything else keeps the default */
+  }
   const char *v = getenv("CODE_GRAPH_VALUES");
   if (v && (*v == '0' || *v == 'f' || *v == 'o')) g_values = 0;
   char file[1024];
@@ -1060,7 +1065,7 @@ void cgt_ret_s(const char *s) {
   }
   char t[CGT_RV];
   size_t o = 5;
-  memcpy(t, "[\"s\",", 5);
+  memcpy(t, "[\"s\",", 5); // NOLINT(bugprone-not-null-terminated-result): t goes out with its length, never as a C string
   o += cgt_str(t + o, sizeof t - o - 32, s, 48);
   o += (size_t)snprintf(t + o, sizeof t - o, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
   cgt_ret_end(ts, a, t, (int)o);
@@ -1443,7 +1448,11 @@ static const char *cgt_signame(int sig) {
 /* A signal as Compose writes it: `SIGQUIT`, `QUIT` or `3`; 0 when unknown. */
 static int cgt_signum(const char *s) {
   if (!s || !*s) return 0;
-  if (*s >= '0' && *s <= '9') return atoi(s);
+  if (*s >= '0' && *s <= '9') {
+    char *end;
+    long n = strtol(s, &end, 10);
+    return !*end && n < 128 ? (int)n : 0; /* a signal number, which a shell reports as 128 + n */
+  }
   for (size_t i = 0; i < sizeof cgt_signals / sizeof cgt_signals[0]; i++) {
     const char *n = cgt_signals[i].name;
     if (!strcasecmp(s, n) || !strcasecmp(s, n + 3)) return cgt_signals[i].sig;
@@ -1591,5 +1600,5 @@ static void *cgt_stop_loop(void *arg) {
 }
 
 #ifdef CGT_IO
-#include "cg_io.c"
+#include "cg_io.c" // NOLINT(bugprone-suspicious-include): one translation unit, as cg_hook.c
 #endif

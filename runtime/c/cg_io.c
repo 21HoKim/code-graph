@@ -82,7 +82,7 @@ typedef void (*cgt_fn)(void);
 static cgt_fn cgt_next(const char *name) {
   void *p = dlsym(RTLD_NEXT, name);
   cgt_fn f;
-  memcpy(&f, &p, sizeof f);
+  memcpy((void *)&f, (const void *)&p, sizeof f);
   return f;
 }
 #else
@@ -186,7 +186,7 @@ static void cgt_io_where(int *fid, int *th) {
 
 /* real_<name>(): the next definition after this one (the C library's), looked up once */
 #define CGT_REAL(name, ret, args)                                                                                      \
-  typedef ret(*cgt_##name##_t) args;                                                                                   \
+  typedef ret(*cgt_##name##_t) args; /* NOLINT(bugprone-macro-parentheses): a parameter list */                        \
   __attribute__((unused)) static cgt_##name##_t real_##name(void) {                                                    \
     static cgt_##name##_t f;                                                                                          \
     cgt_##name##_t r = __atomic_load_n(&f, __ATOMIC_ACQUIRE);                                                         \
@@ -544,7 +544,7 @@ static int cgt_io_oflags(int flags) {
 
 /* a socket's own address ("ip:port") and ip ("" when it has none) */
 static int cgt_io_own(int fd, char *addr, char *ip) {
-  struct sockaddr_storage ss;
+  struct sockaddr_storage ss = {0};
   socklen_t len = sizeof ss;
   addr[0] = ip[0] = 0;
   return getsockname(fd, (struct sockaddr *)&ss, &len) == 0 && cgt_io_text((struct sockaddr *)&ss, len, addr, ip);
@@ -572,7 +572,7 @@ static uint32_t cgt_io_probe(int fd) {
       getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &l);
       kind = cgt_io_sock_kind(domain, type);
       if (kind != FD_OTHER) {
-        struct sockaddr_storage ss;
+        struct sockaddr_storage ss = {0};
         socklen_t len = sizeof ss;
         char addr[CGT_IO_ADDR], ip[CGT_IO_IP], own[CGT_IO_ADDR], ownip[CGT_IO_IP];
         if (!listening && getpeername(fd, (struct sockaddr *)&ss, &len) == 0 && cgt_io_text((struct sockaddr *)&ss, len, addr, ip)) {
@@ -880,7 +880,7 @@ static void cgt_io_accepted(int fd, int cfd, int err) {
     return;
   }
   char own[CGT_IO_ADDR], ownip[CGT_IO_IP], peer[CGT_IO_ADDR], peerip[CGT_IO_IP] = "";
-  struct sockaddr_storage ss;
+  struct sockaddr_storage ss = {0};
   socklen_t len = sizeof ss;
   if (getpeername(cfd, (struct sockaddr *)&ss, &len) == 0) cgt_io_text((struct sockaddr *)&ss, len, peer, peerip);
   int ep;
@@ -1222,11 +1222,12 @@ static void cgt_io_opened(int fd, int dirfd, const char *path, int mode, int fai
   cgt_io_count(IO_OPEN, ep, 0, failed);
 }
 
-/* bytes moved by stdio on stream fp (errno kept: fileno and a first look at the descriptor may change it) */
-static void cgt_io_moved_file(FILE *fp, int in, long long n, int failed) {
+/* bytes moved by stdio on stream fp, as cgt_io_moved counts them (errno kept: fileno and a first look at the
+   descriptor may change it) */
+static void cgt_io_moved_file(FILE *fp, int in, ssize_t n, int failed) {
   int e = errno;
   int fd = fp ? fileno(fp) : -1;
-  if (fd >= 0) cgt_io_moved(fd, in, failed ? -1 : (ssize_t)n, failed ? EIO : 0);
+  if (fd >= 0) cgt_io_moved(fd, in, failed ? -1 : n, failed ? EIO : 0);
   errno = e;
 }
 
@@ -1338,25 +1339,25 @@ CGT_IO_WRAP int renameat(int fromdir, const char *from, int todir, const char *t
 /* stdio moves its bytes with the C library's own write and read (not these): counted here */
 CGT_IO_WRAP size_t fread(void *p, size_t size, size_t n, FILE *fp) {
   size_t r = real_fread()(p, size, n, fp);
-  if (cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)(r * size), 0);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 1, (ssize_t)(r * size), 0);
   return r;
 }
 
 CGT_IO_WRAP size_t fwrite(const void *p, size_t size, size_t n, FILE *fp) {
   size_t r = real_fwrite()(p, size, n, fp);
-  if (cgt_io_on()) cgt_io_moved_file(fp, 0, (long long)(r * size), r < n && size);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 0, (ssize_t)(r * size), r < n && size);
   return r;
 }
 
 CGT_IO_WRAP char *fgets(char *s, int n, FILE *fp) {
   char *r = real_fgets()(s, n, fp);
-  if (r && cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)strlen(r), 0);
+  if (r && cgt_io_on()) cgt_io_moved_file(fp, 1, (ssize_t)strlen(r), 0);
   return r;
 }
 
 CGT_IO_WRAP int fputs(const char *s, FILE *fp) {
   int r = real_fputs()(s, fp);
-  if (cgt_io_on()) cgt_io_moved_file(fp, 0, r >= 0 ? (long long)strlen(s) : 0, r < 0);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 0, r >= 0 ? (ssize_t)strlen(s) : 0, r < 0);
   return r;
 }
 
@@ -1418,26 +1419,26 @@ CGT_IO_GETC(getc_unlocked)
 CGT_IO_WRAP size_t cgt_io_fwrite_unlocked(const void *p, size_t size, size_t n, FILE *fp) __asm__("fwrite_unlocked");
 size_t cgt_io_fwrite_unlocked(const void *p, size_t size, size_t n, FILE *fp) {
   size_t r = real_fwrite_unlocked()(p, size, n, fp);
-  if (cgt_io_on()) cgt_io_moved_file(fp, 0, (long long)(r * size), r < n && size);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 0, (ssize_t)(r * size), r < n && size);
   return r;
 }
 
 CGT_IO_WRAP size_t cgt_io_fread_unlocked(void *p, size_t size, size_t n, FILE *fp) __asm__("fread_unlocked");
 size_t cgt_io_fread_unlocked(void *p, size_t size, size_t n, FILE *fp) {
   size_t r = real_fread_unlocked()(p, size, n, fp);
-  if (cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)(r * size), 0);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 1, (ssize_t)(r * size), 0);
   return r;
 }
 
 CGT_IO_WRAP int fputs_unlocked(const char *s, FILE *fp) {
   int r = real_fputs_unlocked()(s, fp);
-  if (cgt_io_on()) cgt_io_moved_file(fp, 0, r >= 0 ? (long long)strlen(s) : 0, r < 0);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 0, r >= 0 ? (ssize_t)strlen(s) : 0, r < 0);
   return r;
 }
 
 CGT_IO_WRAP char *fgets_unlocked(char *s, int n, FILE *fp) {
   char *r = real_fgets_unlocked()(s, n, fp);
-  if (r && cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)strlen(r), 0);
+  if (r && cgt_io_on()) cgt_io_moved_file(fp, 1, (ssize_t)strlen(r), 0);
   return r;
 }
 
@@ -1453,7 +1454,7 @@ static long long cgt_io_tell(FILE *fp) {
 
 static int cgt_io_scanned(FILE *fp, long long from, int r) {
   long long to = from >= 0 ? cgt_io_tell(fp) : -1;
-  cgt_io_moved_file(fp, 1, from >= 0 && to >= from ? to - from : 0, 0);
+  cgt_io_moved_file(fp, 1, from >= 0 && to >= from ? (ssize_t)(to - from) : 0, 0);
   return r;
 }
 
@@ -1517,7 +1518,7 @@ CGT_IO_WRAP int printf(const char *fmt, ...) {
 
 CGT_IO_WRAP int puts(const char *s) {
   int r = real_puts()(s);
-  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r >= 0 ? (long long)strlen(s) + 1 : 0, r < 0);
+  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r >= 0 ? (ssize_t)strlen(s) + 1 : 0, r < 0);
   return r;
 }
 
@@ -1633,13 +1634,13 @@ CGT_IO_WRAP ssize_t __getdelim(char **line, size_t *cap, int delim, FILE *fp) {
 
 CGT_IO_WRAP size_t __fread_chk(void *p, size_t plen, size_t size, size_t n, FILE *fp) {
   size_t r = real___fread_chk()(p, plen, size, n, fp);
-  if (cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)(r * size), 0);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 1, (ssize_t)(r * size), 0);
   return r;
 }
 
 CGT_IO_WRAP char *__fgets_chk(char *s, size_t size, int n, FILE *fp) {
   char *r = real___fgets_chk()(s, size, n, fp);
-  if (r && cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)strlen(r), 0);
+  if (r && cgt_io_on()) cgt_io_moved_file(fp, 1, (ssize_t)strlen(r), 0);
   return r;
 }
 

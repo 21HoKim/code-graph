@@ -14,10 +14,11 @@
  *   vermin      the Python tracer runs on Python 3.8, the oldest one it supports
  *   shellcheck  the shell scripts
  *   actionlint  the workflows and the shell in their steps
+ *   clang-tidy  the C and C++ tracer runtime (runtime/c/.clang-tidy), on Linux, where its every part builds
  * A tool that is not installed is skipped with a note; in CI (`CI` set) that fails instead. The Python-side tools
  * install with `python -m pip install -r scripts/lint/requirements.txt`, at the versions CI uses.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +43,18 @@ const results = [];
 function run(cmd, argv, opts = {}) {
   const r = spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts });
   return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '', missing: r.error?.code === 'ENOENT', error: r.error };
+}
+
+/** As `run`, without waiting: for runs of one check side by side. */
+function runAsync(cmd, argv) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, argv, { cwd: ROOT });
+    const out = [];
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => out.push(d));
+    child.on('error', (error) => resolve({ status: 1, output: '', missing: error.code === 'ENOENT', error }));
+    child.on('close', (status) => resolve({ status: status ?? 1, output: Buffer.concat(out).toString('utf8'), missing: false }));
+  });
 }
 
 /** Runs a script of an npm package installed here with this Node, which works the same on every platform. */
@@ -79,11 +92,11 @@ function annotate(file, line, column, title, message) {
   if (inActions) console.log(`::error file=${escapeProperty(file)},line=${line},col=${column},title=${escapeProperty(title)}::${escapeData(message)}`);
 }
 
-/** Runs a check: `fn` returns 'pass', 'fail' or a note on why it was skipped. */
-function check(name, fn) {
+/** Runs a check: `fn` returns (or resolves to) 'pass', 'fail' or a note on why it was skipped. */
+async function check(name, fn) {
   console.log(`\n── ${name}`);
   const t0 = Date.now();
-  const outcome = fn();
+  const outcome = await fn();
   const ms = Date.now() - t0;
   const skipped = outcome !== 'pass' && outcome !== 'fail';
   if (skipped) console.log(`skipped: ${outcome}`);
@@ -263,18 +276,56 @@ function checkActionlint() {
   return r.status === 0 ? 'pass' : 'fail';
 }
 
-check('versions', checkVersions);
-check('ui types', checkUiTypes);
-check('oxlint', checkOxlint);
-check('ruff', checkRuff);
-check('vermin', checkVermin);
-check('shellcheck', checkShellcheck);
-check('actionlint', checkActionlint);
+/**
+ * The runtime's builds that clang-tidy reads: together they hold all of its code, compiled as Run & Trace compiles it
+ * for a C++ program (the C part with the C++ one) and for the Python tracer (libcg_io.so). test/runtime-hygiene.test.ts
+ * compiles every build, with every compiler found.
+ */
+const TIDY_BUILDS = [
+  { file: 'runtime/c/cg_trace.c', flags: ['-std=c99', '-O2', '-DCGT_NFN=3', '-DCGT_LANG_CPP'] },
+  { file: 'runtime/c/cg_trace_cxx.cpp', flags: ['-std=c++11', '-O2'] },
+  { file: 'runtime/c/cg_io.c', flags: ['-std=c99', '-O2', '-DCGT_IO_STANDALONE', '-fPIC'] },
+];
+
+async function checkClangTidy() {
+  if (process.platform !== 'linux') return 'the runtime has parts for Linux alone (cg_io.c): clang-tidy reads it on Linux';
+  if (!pythonTool('clang-tidy')) return notInstalled('clang-tidy', PIP);
+  const runs = await Promise.all(TIDY_BUILDS.map((b) => runAsync('clang-tidy', ['--quiet', b.file, '--', ...b.flags])));
+  const seen = new Set();
+  runs.forEach((r, i) => {
+    if (r.status === 0 && !r.output.trim()) return;
+    console.log(`${TIDY_BUILDS[i].file} ${TIDY_BUILDS[i].flags.join(' ')}`);
+    process.stdout.write(r.output);
+    // `file:line:column: error: message [check]`; a file the builds share is reported once
+    for (const m of r.output.matchAll(/^(\S[^\n]*?):(\d+):(\d+): (?:warning|error): ([^\n]*) \[([\w.,-]+)\]$/gm)) {
+      const [, file, line, column, message, checks] = m;
+      const name = checks.replace(/,-warnings-as-errors$/, '');
+      const rel = path.relative(ROOT, path.resolve(ROOT, file)).split(path.sep).join('/');
+      const key = `${rel}:${line}:${column}:${name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      annotate(rel, line, column, name, message);
+    }
+  });
+  if (runs.every((r) => r.status === 0)) return 'pass';
+  console.log('Fix what is found. Where a check is wrong about a line, excuse it there with the reason:');
+  console.log('  // NOLINT(<check>): <why the check does not apply here>      (in a macro: /* NOLINT(<check>): <why> */)');
+  return 'fail';
+}
+
+await check('versions', checkVersions);
+await check('ui types', checkUiTypes);
+await check('oxlint', checkOxlint);
+await check('ruff', checkRuff);
+await check('vermin', checkVermin);
+await check('shellcheck', checkShellcheck);
+await check('actionlint', checkActionlint);
+await check('clang-tidy', checkClangTidy);
 
 console.log('\n── lint');
 for (const r of results) {
   const mark = r.outcome === 'pass' ? '✓' : r.outcome === 'fail' ? '✗' : '–';
-  console.log(`${mark} ${r.name.padEnd(11)} ${(r.ms / 1000).toFixed(1).padStart(5)} s${r.note ? `  ${r.note}` : ''}`);
+  console.log(`${mark} ${r.name.padEnd(12)} ${(r.ms / 1000).toFixed(1).padStart(5)} s${r.note ? `  ${r.note}` : ''}`);
 }
 const failed = results.filter((r) => r.outcome === 'fail' || (r.outcome === 'skip' && inCI));
 if (failed.length && results.some((r) => r.outcome === 'skip' && inCI)) console.log('In CI every check must run.');

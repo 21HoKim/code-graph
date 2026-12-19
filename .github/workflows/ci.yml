@@ -10,7 +10,7 @@ name: CI
 # Run as well, not required yet:
 #   lint — every lint check, as `npm run lint` runs them (scripts/lint/run.mjs): Oxlint with type-aware rules and the
 #          repository's own (against scripts/lint/baseline.json), the browser tests' types, Ruff and vermin on the
-#          Python tracer, ShellCheck, actionlint
+#          Python tracer, ShellCheck, actionlint, clang-tidy on the C and C++ tracer runtime
 on:
   pull_request:
   push:
@@ -67,7 +67,7 @@ jobs:
           python-version: '3.13'
           cache: pip
           cache-dependency-path: scripts/lint/requirements.txt
-      - name: Ruff, vermin, ShellCheck and actionlint
+      - name: Ruff, vermin, ShellCheck, actionlint and clang-tidy
         run: python -m pip install -r scripts/lint/requirements.txt
       - run: npm run lint
 

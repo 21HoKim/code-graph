@@ -28,7 +28,8 @@ function copyAssets() {
   ];
   for (const [from, to] of copies) fs.copyFileSync(from, to);
   // runtime tracers (Run & Trace) ship as source: python tracer + C/C++ runtime compiled into the traced build
-  fs.cpSync('runtime', 'dist/runtime', { recursive: true, filter: (f) => !/__pycache__|\.pyc$/.test(f) });
+  // (not the lint's config, runtime/c/.clang-tidy, which the user's own clangd would read next to the runtime)
+  fs.cpSync('runtime', 'dist/runtime', { recursive: true, filter: (f) => !/__pycache__|\.pyc$|\.clang-tidy$/.test(f) });
 }
 
 const common = { bundle: true, sourcemap: !prod, minify: prod, logLevel: 'warning', target: 'es2022', legalComments: 'linked' };
