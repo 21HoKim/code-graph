@@ -797,6 +797,16 @@ void cgt_leave(unsigned fid) {
   if (t_busy) return;
   cgt_ts *ts = t_ts;
   if (!ts || !g_on || ts->done) return;
+  /* calls above this one that never left (a constructor entered in its member initializers, one of which threw before
+     its body began; a longjmp over C functions): they end here first, so that this leave ends its own call */
+  int top = ts->depth;
+  if (top > 1 && top <= CGT_DEPTH && ts->stack[top - 1] != fid) {
+    for (int k = top - 2; k >= 0 && k >= top - 16; k--)
+      if (ts->stack[k] == fid) {
+        while (ts->depth > k + 1 && ts->depth <= CGT_DEPTH) cgt_leave(ts->stack[ts->depth - 1]);
+        break;
+      }
+  }
   if (__builtin_expect(g_stop, 0)) cgt_hold(ts, fid, CGT_AT_LEAVE);
   uint64_t a = cgt_now();
   t_busy = 1;

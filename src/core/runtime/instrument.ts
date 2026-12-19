@@ -115,7 +115,9 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
         const fid = fns.length;
         fns.push({ id: ent?.id ?? '', name: ent?.qname ?? decl.childForFieldName('declarator')?.text ?? '?', file: f.rel, line });
         const params = paramsOf(decl.childForFieldName('parameters'));
-        edits.push({ at: body.startIndex + 1, text: entryProbe(fid, params, cStyle, !cStyle && isMember(fd, head, ent)) });
+        const early = cStyle ? undefined : initializerProbe(fd, fid, params);
+        if (early) edits.push(...early, { at: body.startIndex + 1, text: ` ::cgt::scope cgt_s_(${fid}u, this, ::cgt::entered());` });
+        else edits.push({ at: body.startIndex + 1, text: entryProbe(fid, params, cStyle, !cStyle && isMember(fd, head, ent)) });
         edits.push(...returnEdits(text, fd, decl, body, cStyle));
         if (!isHeader && isMain(fd, decl) && !mains.some((m) => m.file === f.rel)) mains.push({ file: f.rel, cStyle });
       }
@@ -154,6 +156,35 @@ function entryProbe(fid: number, params: ParamProbe[], cStyle: boolean, member: 
     params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('') +
     ` (void)cgt_at(${fid}u);`
   );
+}
+
+/**
+ * A constructor's member initializers run before its body: what they do (a member stream opened, a connection made,
+ * a function called) is the constructor's. Its entry probe goes into the first of them, before that initializer's
+ * first argument — `in_(path)` becomes `in_((cgt_enter(7u, this), ::cgt::arg("path", path, 1), (void)cgt_at(7u), path))`,
+ * the built-in comma leaving `path` as it was — and the body's scope takes the call over without entering it again
+ * (`::cgt::scope cgt_s_(7u, this, ::cgt::entered())`). Undefined, and the probe stays at the top of the body, when the
+ * first initializer has no argument (`m_()`), expands a pack, or is a braced list whose first argument might be a
+ * constant (where `{(…, 3)}` would be a narrowing `{3}` is not): braced lists take it when that argument is a string
+ * or uses a parameter. Members initialized before the first one written (declared earlier, or by their default
+ * initializer) still run before the probe.
+ */
+function initializerProbe(fd: Node, fid: number, params: ParamProbe[]): Edit[] | undefined {
+  const list = named(fd).find((c) => c.type === 'field_initializer_list');
+  const first = named(list).find((c) => c.type === 'field_initializer');
+  const argsNode = named(first).find((c) => c.type === 'argument_list' || c.type === 'initializer_list');
+  if (!argsNode || argsNode.text.includes('...')) return undefined;
+  const arg = named(argsNode).find((c) => c.type !== 'comment');
+  if (!arg) return undefined;
+  if (argsNode.type === 'initializer_list') {
+    const usesParam = params.some((p) => new RegExp(`\\b${p.name}\\b`).test(arg.text));
+    if (arg.type !== 'string_literal' && arg.type !== 'concatenated_string' && !usesParam) return undefined;
+  }
+  const probe = [`cgt_enter(${fid}u, this)`, ...params.map((p) => `::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0})`), `(void)cgt_at(${fid}u)`];
+  return [
+    { at: arg.startIndex, text: `(${probe.join(', ')}, ` },
+    { at: arg.endIndex, text: ')' },
+  ];
 }
 
 /** `return e;` in C, recording the value of the declared type first (see `returnEdits`). */

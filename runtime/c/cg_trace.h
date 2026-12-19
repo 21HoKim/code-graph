@@ -8,6 +8,10 @@
  *   C++   ::cgt::scope cgt_s_(17, this); ::cgt::arg("n", n, 0); (void)cgt_at(17u);
  *   C     __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(17, 0), cgt_arg_i("n", (long long)(n)), cgt_at(17u));
  *
+ * A constructor with member initializers is entered in the first of them instead, since they run before its body:
+ *
+ *   C++   : in_((cgt_enter(17u, this), ::cgt::arg("p", p, 1), (void)cgt_at(17u), p)) { ::cgt::scope cgt_s_(17u, this, ::cgt::entered());
+ *
  * and makes every `return e;` record the value first, on the same lines:
  *
  *   C++   CGT_RETURN(0, (e));          CGT_RETURN_NAME(0, x);  (for `return x;`)
@@ -98,9 +102,12 @@ static __inline__ void cgt_cleanup_(unsigned *fid) { cgt_leave(*fid); }
 #if __cplusplus < 201103L && !defined(_MSVC_LANG)
 /* C++98/03: calls are traced, argument and return values are not */
 namespace cgt {
+/* a constructor's call, entered by the probe in its first member initializer (instrument.ts `initializerProbe`) */
+struct entered {};
 struct scope {
   unsigned f;
   scope(unsigned fid, const void *self) : f(fid) { cgt_enter(fid, self); }
+  scope(unsigned fid, const void *, entered) : f(fid) {}
   ~scope() { cgt_leave(f); }
 };
 template <class T> inline void arg(const char *, const T &, int) {}
@@ -112,9 +119,13 @@ template <class T> inline void arg(const char *, const T &, int) {}
 
 namespace cgt {
 
+/* a constructor's call, entered by the probe in its first member initializer (instrument.ts `initializerProbe`) */
+struct entered {};
+
 struct scope {
   unsigned f;
   scope(unsigned fid, const void *self) : f(fid) { cgt_enter(fid, self); }
+  scope(unsigned fid, const void *, entered) : f(fid) {}
   ~scope() { cgt_leave(f); }
   scope(const scope &) = delete;
   scope &operator=(const scope &) = delete;

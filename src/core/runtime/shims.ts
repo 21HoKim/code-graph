@@ -32,14 +32,38 @@ export const IO_FUNCTIONS: readonly string[] = [
   // sockets
   ...['socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'send', 'sendto', 'sendmsg', 'recv', 'recvfrom', 'recvmsg'],
   ...['getaddrinfo', 'gethostbyname'],
+  ...['sendmmsg', 'recvmmsg'],
   // descriptors: sockets and files alike
-  ...['read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'sendfile', 'sendfile64', 'close', 'dup', 'dup2', 'dup3'],
+  ...['read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'preadv', 'pwritev', 'sendfile', 'sendfile64'],
+  ...['splice', 'copy_file_range', 'close', 'dup', 'dup2', 'dup3'],
   // files
   ...['open', 'open64', 'openat', 'openat64', 'creat', 'creat64', 'rename', 'renameat'],
+  ...['tmpfile', 'mkstemp', 'mkostemp', 'mkstemps', 'mkostemps'],
   ...['fopen', 'fopen64', 'freopen', 'freopen64', 'fclose', 'fread', 'fwrite', 'fgets', 'fputs', 'fprintf', 'vfprintf', 'getline', 'getdelim'],
-  // glibc: what its headers turn some of the calls above into (_FORTIFY_SOURCE, large files)
+  ...['fputc', 'putc', 'fgetc', 'getc', 'fscanf', 'vfscanf', 'dprintf', 'vdprintf'],
+  ...['fputc_unlocked', 'putc_unlocked', 'fgetc_unlocked', 'getc_unlocked', 'fwrite_unlocked', 'fread_unlocked', 'fputs_unlocked', 'fgets_unlocked'],
+  // the standard streams, when they are a file or a socket
+  ...['printf', 'vprintf', 'puts', 'putchar', 'getchar', 'scanf', 'vscanf'],
+  // glibc: what its headers turn some of the calls above into (_FORTIFY_SOURCE, large files, the C standard asked for)
   ...['__open_2', '__open64_2', '__openat_2', '__openat64_2', '__getdelim', '__fread_chk', '__fgets_chk', '__fprintf_chk', '__vfprintf_chk'],
   ...['__read_chk', '__pread_chk', '__pread64_chk', '__recv_chk', '__recvfrom_chk'],
+  ...['preadv64', 'pwritev64', 'preadv2', 'pwritev2', 'preadv64v2', 'pwritev64v2', 'tmpfile64', 'mkstemp64', 'mkostemp64', 'mkstemps64', 'mkostemps64'],
+  ...['_IO_putc', '_IO_getc', '__isoc99_fscanf', '__isoc99_vfscanf', '__isoc23_fscanf', '__isoc23_vfscanf'],
+  ...['__isoc99_scanf', '__isoc99_vscanf', '__isoc23_scanf', '__isoc23_vscanf', '__printf_chk', '__vprintf_chk', '__dprintf_chk', '__vdprintf_chk'],
+];
+
+/**
+ * The calls on C++ streams the runtime stands in for (runtime/c/cg_io_cxx.cpp, Linux with GCC's standard library;
+ * a test checks the two agree): by their symbols, the patterns of an ld --dynamic-list (one per family — every
+ * symbol they match is one of the file's). Exported like IO_FUNCTIONS, so the libraries a program loads count too.
+ */
+export const IO_STREAM_FUNCTIONS: readonly string[] = [
+  // std::ostream: write, put, flush, operator<<, _M_insert; std::istream: read, get, getline, ignore, operator>>, _M_extract
+  '_ZNSo5writeEPKcl', '_ZNSo3putEc', '_ZNSo5flushEv', '_ZNSols*', '_ZNSo9_M_insert*',
+  '_ZNSi4readEPcl', '_ZNSi8readsomeEPcl', '_ZNSi3get*', '_ZNSi7getline*', '_ZNSi6ignore*', '_ZNSirs*', '_ZNSi10_M_extract*',
+  // the free functions: __ostream_insert, __istream_extract, operator<< and operator>> of characters and strings, getline
+  '_ZSt16__ostream_insertIcSt11char_traitsIcEE*', '_ZSt17__istream_extractRSiPcl', '_ZStlsISt11char_traitsIcEE*', '_ZStlsIcSt11char_traitsIcESaIcEE*',
+  '_ZStrsIcSt11char_traitsIcEE*', '_ZStrsISt11char_traitsIcEE*', '_ZStrsIcSt11char_traitsIcESaIcEE*', '_ZSt7getlineIcSt11char_traitsIcESaIcEE*',
 ];
 
 /**
@@ -55,11 +79,11 @@ export const PROBE_FUNCTIONS = [
 
 /**
  * What a traced program exports to the libraries it loads (an ld --dynamic-list): the runtime's functions, the thread
- * starts (their threads start through the runtime's) and IO_FUNCTIONS — but not those in `own`.
+ * starts (their threads start through the runtime's), IO_FUNCTIONS — but not those in `own` — and IO_STREAM_FUNCTIONS.
  */
 export function dynamicList(own: Iterable<string> = []): string {
   const skip = new Set(own);
-  return `{ cgt_*; pthread_create; thrd_create; ${IO_FUNCTIONS.filter((f) => !skip.has(f)).join('; ')}; };\n`;
+  return `{ cgt_*; pthread_create; thrd_create; ${[...IO_FUNCTIONS.filter((f) => !skip.has(f)), ...IO_STREAM_FUNCTIONS].join('; ')}; };\n`;
 }
 
 /**
@@ -101,7 +125,7 @@ self=\${0##*/}
 ${FIND_REAL}
 real=$(find_real "$self") || { echo "codegraph: no $self on PATH" >&2; exit 127; }
 PATH=$clean; export PATH
-link=1; shared=0; static=0; rpath=0
+link=1; shared=0; static=0; staticxx=0; rpath=0
 for a in "$@"; do
   case "$a" in
     --version|-v|-dumpversion|-dumpfullversion|-dumpmachine|-dumpspecs|-print-*|--print-*|-###|--help) exec "$real" "$@" ;;
@@ -109,6 +133,7 @@ for a in "$@"; do
     -c|-S) link=0 ;;
     -shared|-dynamiclib|-bundle) shared=1 ;;
     -static|-static-pie) static=1 ;;
+    -static-libstdc++) staticxx=1 ;;
     -Wl,-rpath*|-Wl,--rpath*|-Wl,-R*|-Wl,*,-rpath*) rpath=1 ;;
   esac
 done
@@ -136,10 +161,14 @@ if [ ! -f "$rtc" ]; then
 fi
 objs="$rtc"
 if [ $cxx = 1 ]; then
-  if [ ! -f "$rt/cg_trace_cxx.o" ]; then
-    "$real" -O2 -std=c++11 -c "$CG/rt/cg_trace_cxx.cpp" -o "$rt/cg_trace_cxx.o.$$" && mv -f "$rt/cg_trace_cxx.o.$$" "$rt/cg_trace_cxx.o"
+  # the stand-ins for the stream calls find the C++ standard library's own through the dynamic loader: not when it
+  # is linked into the program
+  rtx="$rt/cg_trace_cxx.o"; xflags=
+  if [ $static = 1 ] || [ $staticxx = 1 ]; then rtx="$rt/cg_trace_cxx-static.o"; xflags=-DCGT_NO_INTERPOSE; fi
+  if [ ! -f "$rtx" ]; then
+    "$real" -O2 -std=c++11 $xflags -c "$CG/rt/cg_trace_cxx.cpp" -o "$rtx.$$" && mv -f "$rtx.$$" "$rtx"
   fi
-  objs="$objs $rt/cg_trace_cxx.o"
+  objs="$objs $rtx"
 fi
 # exported to the libraries the program loads: the runtime (shared libraries built with probes call it) and its
 # socket and file functions (cgt.dynlist). GNU ld's option, and Linux is where the runtime stands in for the C library
@@ -292,7 +321,7 @@ export function writeCodegraphDir(dir: string, runtimeDir: string, nfn: number, 
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(rt, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
-  const native = ['cg_trace.h', 'cg_trace.c', 'cg_hook.c', 'cg_io.c', 'cg_trace_cxx.cpp'];
+  const native = ['cg_trace.h', 'cg_trace.c', 'cg_hook.c', 'cg_io.c', 'cg_trace_cxx.cpp', 'cg_io_cxx.cpp'];
   for (const f of native) fs.copyFileSync(path.join(runtimeDir, 'c', f), path.join(rt, f));
   fs.copyFileSync(path.join(runtimeDir, 'python', 'cg_tracer.py'), path.join(rt, 'cg_tracer.py'));
   fs.mkdirSync(path.join(rt, 'py'), { recursive: true });

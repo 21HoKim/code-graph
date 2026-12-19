@@ -61,7 +61,7 @@ export interface RunInput {
    * runs in a traced copy of the workspace with the compilers wrapped; the program then runs there.
    */
   customBuild?: { command: string; program: string };
-  /** Directory holding python/cg_tracer.py and c/cg_trace.{h,c} + c/cg_trace_cxx.cpp. */
+  /** Directory holding python/cg_tracer.py and c/cg_trace.{h,c} + c/cg_trace_cxx.cpp (+ the files they include). */
   runtimeDir: string;
   /** Scratch directory for the instrumented build and the trace (wiped). */
   workDir: string;
@@ -525,7 +525,11 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
   rtObjs.push(rtC);
   if (anyCpp && tc.cxx) {
     const rtX = path.join(objDir, 'cg_trace_cxx.o');
-    r = await run(tc.cxx, ['-O2', '-std=c++11', '-c', path.join(rt, 'cg_trace_cxx.cpp'), '-o', rtX], { cwd: o.workDir, timeoutMs: 120_000, signal: o.signal });
+    // the stand-ins for the stream calls (cg_io_cxx.cpp) find the C++ standard library's own through the dynamic
+    // loader: not when it is linked into the program
+    const staticCxx = isStatic || userLinkFlags.includes('-static-libstdc++');
+    const args = ['-O2', '-std=c++11', ...(staticCxx ? ['-DCGT_NO_INTERPOSE'] : []), '-c', path.join(rt, 'cg_trace_cxx.cpp'), '-o', rtX];
+    r = await run(tc.cxx, args, { cwd: o.workDir, timeoutMs: 120_000, signal: o.signal });
     if (r.code === 0) rtObjs.push(rtX);
   }
 
