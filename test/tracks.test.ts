@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
+import { table } from '../src/shared/table';
 import { runLayout, type Box, type Measure, type Pt } from '../src/webview/layout';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
 import { makeRoom, spaceWires, WIRE_GAP, type Hooks, type Scene, type Wire } from '../src/webview/tracks';
@@ -175,7 +176,7 @@ describe('wire tracks: room made where a channel is short of it', () => {
 
   it('more ends than a side of a block has room for: joined into one cable each way', () => {
     // eight wires from eight blocks into the left side of a block 30 px tall, each at a height of its own
-    const boxes: Record<string, Box> = { t: { x: 400, y: 0, w: 80, h: 30 } };
+    const boxes = table<Box>({ t: { x: 400, y: 0, w: 80, h: 30 } });
     const routes = new Map<string, Pt[]>();
     for (let i = 0; i < 8; i++) {
       boxes[`s${i}`] = { x: 0, y: -200 + i * 60, w: 80, h: 30 };

@@ -60,7 +60,7 @@ jobs:
           ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'perf-change') && '--allow' || '' }}
         run: |
           code=0
-          node perf.mjs ../../out/perf/before.html ../../out/perf/after.html ../../out/perf/report $ALLOW || code=$?
+          node perf.mjs ../../out/perf/before.html ../../out/perf/after.html ../../out/perf/report ${ALLOW:+"$ALLOW"} || code=$?
           cat ../../out/perf/report/summary.md >> "$GITHUB_STEP_SUMMARY"
           exit $code
 

@@ -665,7 +665,7 @@ class _Io:
             try:
                 S.inet_pton(fam, host)
                 return True
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError):  # noqa: PERF203 - two tries at most, once per address
                 pass
         return False
 
@@ -866,7 +866,7 @@ class _Io:
         if not self.on or not isinstance(host, (str, bytes)):
             return
         try:
-            name = host.decode() if isinstance(host, bytes) else host
+            name = host.decode() if isinstance(host, bytes) else host  # novermin - bytes.decode, never str.decode
             if not name or self.is_ip(name):
                 return
             for r in result[:16]:
@@ -1661,7 +1661,7 @@ class _Control:
 
     def _shift(self, d):
         """The time stopped leaves the trace: later times move back by it, the calls open now lose it."""
-        global _T0
+        global _T0  # noqa: PLW0603 - the trace's start time, which every event is measured from
         _T0 += d
         for frames in list(self.tr.frames.values()):
             for fr in list(frames):
@@ -2053,15 +2053,11 @@ class Tracer:
             n += 1
         if not n:
             return None
-        out = []
         try:
             loc = frame.f_locals
-            for name in code.co_varnames[:n]:
-                if name in loc:
-                    out.append([name] + self.summ(loc[name]))
+            return [[name] + self.summ(loc[name]) for name in code.co_varnames[:n] if name in loc]
         except Exception:
             return None
-        return out
 
     # -- events -----------------------------------------------------------------
     def enter(self, code, frame, fid, args=True):
@@ -2286,7 +2282,7 @@ class Tracer:
 
     # -- sys.monitoring (3.12+) -------------------------------------------------
     def install_monitoring(self):
-        mon = sys.monitoring
+        mon = sys.monitoring  # novermin - called on Python 3.12+ alone
         tool = None
         for cand in (mon.PROFILER_ID, 3, 4, 5):
             try:
@@ -2353,7 +2349,7 @@ class Tracer:
         return True
 
     def uninstall(self):
-        if getattr(self, "tool", None) is not None:
+        if getattr(self, "tool", None) is not None:  # novermin - set by install_monitoring alone (3.12+)
             try:
                 sys.monitoring.set_events(self.tool, 0)
                 sys.monitoring.free_tool_id(self.tool)

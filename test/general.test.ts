@@ -345,7 +345,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
   });
 
   it('askAll: one tokens request per file, one definition per call; nothing said yet is asked again', async () => {
-    const lines: Record<string, string[]> = { 'a.cpp': ['  Router r(cfg_);', '  w.send(x);'] };
+    const lines = new Map([['a.cpp', ['  Router r(cfg_);', '  w.send(x);']]]);
     let defs = 0;
     const oracle: LanguageOracle = {
       tokenTypes: async (_file, at) => at.map((p) => (p.col === 11 ? 'property' : undefined)),
@@ -356,7 +356,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       { ask: 'kind', lang: 'cpp', file: 'a.cpp', line: 1, name: 'cfg_' },
       { ask: 'target', lang: 'cpp', file: 'a.cpp', line: 2, name: 'send' },
     ];
-    const text = (f: string, l: number) => lines[f]?.[l - 1];
+    const text = (f: string, l: number) => lines.get(f)?.[l - 1];
     assert.equal(await askAll(qs, oracle, book, text), 1, 'the kind; the definition not yet (indexing)');
     assert.equal(book.kindAt('a.cpp', 'cfg_'), 'value');
     assert.equal(await askAll(qs, oracle, book, text), 1, 'asked again: the definition now');

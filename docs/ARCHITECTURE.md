@@ -747,6 +747,7 @@ end
    - Hooks: the process stopped while a pause not let go (or let go for a step) waits, decided from the control file in force (§ 7 *Hooks*); the same cases in `test/hooks.test.ts`
    - Heat: each thread's scheduler time (run, wait) at its start and end in the thread rows, so `busyStretch` applies (§ 8)
 7. Language server: the extension ids of the language's servers in `SERVERS` (`host/langserver.ts`), only to tell the user what to install; the questions and answers need nothing new
+8. Lint: the language's name in `LANGS` of `scripts/lint/rules/lang-branch.mjs`, so that a branch on it alone is reported like one on the others
 
 - Rules shared by every extractor (same behaviour in every language)
   - A call anywhere in a function body, a `return` included: a call of that function
@@ -770,6 +771,7 @@ end
 - A plain object answers names it never stored: `constructor`, `toString`, `__proto__` (a field, a function, an environment variable named so)
 - Tables whose keys come from the code read (APIs, fields, imported names, YAML maps): made with `table()` (no prototype), read with `lookup()` (its own entries only); a `Map` where the table changes often
 - Cases: fields and names called `constructor` / `__proto__` in every language (`test/general.test.ts`)
+- Kept by the lint rule `codegraph/name-table` (`scripts/lint/rules/name-table.mjs`): a plain object read or written under a name from data
 
 **Tests that time things** (`*.timing.test.ts`)
 - Run alone after the others (`scripts/test.mjs`, one at a time): the machine's other tests are not their load

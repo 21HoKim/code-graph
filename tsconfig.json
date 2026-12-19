@@ -21,6 +21,6 @@
     "types": ["node", "vscode"]
   },
   "include": ["src", "test"],
-  // test/ui: the browser tests, with a tsconfig of their own
-  "exclude": ["test/ui"]
+  // test/ui: the browser tests, with a tsconfig of their own; test/lint: code for the lint rules' tests, wrong on purpose
+  "exclude": ["test/ui", "test/lint"]
 }

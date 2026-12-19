@@ -1,0 +1,12 @@
+# Ruff (https://docs.astral.sh/ruff/) on the Python of this repository, run by `npm run lint`: above all the tracer,
+# which runs inside the user's program on the user's Python (runtime/python). Python 3.8 is the oldest supported
+# one; vermin checks what of the standard library needs a newer one (scripts/lint/run.mjs).
+target-version = "py38"
+# programs for the extension to analyse, some of them broken on purpose
+extend-exclude = ["examples"]
+
+[lint]
+# F: names undefined or unused; E9: what does not parse; B: likely bugs (bugbear); PLE, PLW: Pylint's errors and
+# warnings; PERF: slow patterns, which matter in code that runs on every traced call.
+# An excused line says why: `# noqa: PERF203 - <reason>`.
+select = ["F", "E9", "B", "PLE", "PLW", "PERF"]

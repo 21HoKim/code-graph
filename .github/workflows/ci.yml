@@ -7,6 +7,10 @@ name: CI
 #          the picture stays the same, quick and readable with or without a run (test/ui/view.spec.ts), and every
 #          change of view has a way back (test/ui/back.spec.ts); the sidebar's folder box and actions (test/ui/home.spec.ts)
 # How the view looks compared with the base branch is the third required check, `visual` (visual.yml).
+# Run as well, not required yet:
+#   lint — every lint check, as `npm run lint` runs them (scripts/lint/run.mjs): Oxlint with type-aware rules and the
+#          repository's own (against scripts/lint/baseline.json), the browser tests' types, Ruff and vermin on the
+#          Python tracer, ShellCheck, actionlint
 on:
   pull_request:
   push:
@@ -41,6 +45,31 @@ jobs:
         with:
           name: vsix
           path: '*.vsix'
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            test/ui/package-lock.json
+      - run: npm ci
+      - name: The browser tests' packages, for their type check
+        working-directory: test/ui
+        run: npm ci
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: scripts/lint/requirements.txt
+      - name: Ruff, vermin, ShellCheck and actionlint
+        run: python -m pip install -r scripts/lint/requirements.txt
+      - run: npm run lint
 
   ui:
     name: ui

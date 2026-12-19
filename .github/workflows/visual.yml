@@ -65,7 +65,7 @@ jobs:
           ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'ui-change') && '--allow' || '' }}
         run: |
           code=0
-          node visual.mjs compare ../../out/visual/before ../../out/visual/after ../../out/visual/report $ALLOW || code=$?
+          node visual.mjs compare ../../out/visual/before ../../out/visual/after ../../out/visual/report ${ALLOW:+"$ALLOW"} || code=$?
           cat ../../out/visual/report/summary.md >> "$GITHUB_STEP_SUMMARY"
           exit $code
 
