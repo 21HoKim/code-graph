@@ -153,7 +153,7 @@ export function analyzeDockerfile(text: string, contextDir?: string): Dockerfile
     if (!c) continue;
     contextCopies++;
     sawCopy.set(stage, true);
-    const intoDir = c.srcs.length > 1 || /\/$/.test(c.dest);
+    const intoDir = c.srcs.length > 1 || c.dest.endsWith('/');
     const dest = path.posix.resolve(workdir, c.dest.includes('$') ? '.' : c.dest);
     for (const s of c.srcs) {
       if (s.includes('$')) continue;

@@ -574,7 +574,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
         if (name === 'getenv' && args[0]) return { ...base, env: stringValue(args[0]) ?? args[0].text };
         // a conversion, also through a namespace (`fs::path(root)`, `boost::lexical_cast<int>(p)`)
         const last = qualifiedLast(a);
-        if ((name && (CONVERT.has(name) || /_cast$/.test(name))) || (last && (CONVERT.has(last) || /_cast$/.test(last)))) {
+        if ((name && (CONVERT.has(name) || name.endsWith('_cast'))) || (last && (CONVERT.has(last) || last.endsWith('_cast')))) {
           const inner = args[0] ?? objectOf(a);
           if (inner) return { ...resolve(inner, s, line, depth + 1, via), text: base.text, line: base.line };
         }
@@ -592,13 +592,13 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
         // C's string functions (what their first argument holds after them, see `defsOf`) and formatting
         if (name && STRING_WRITERS.has(name)) {
           if (/^(?:sn?printf)$/.test(name)) return formatted(base, args, name === 'snprintf' ? 2 : 1, 'printf', s, line, depth);
-          if (/cat$/.test(name)) return args[1] ? joined(base, [args[0], args[1]], 'concat', s, line, depth) : base;
+          if (name.endsWith('cat')) return args[1] ? joined(base, [args[0], args[1]], 'concat', s, line, depth) : base;
           return args[1] ? { ...resolve(args[1], s, line, depth + 1, via), text: base.text, line: base.line } : base;
         }
         if ((last ?? name) === 'format' && args[0] && stringValue(unwrap(args[0])) !== undefined) return formatted(base, args, 0, 'brace', s, line, depth);
         // what a function of the program returns (`peer()`, `cfg.data_dir()`), followed there once linked
         const f = a.childForFieldName('function');
-        if (f && /^(?:identifier|qualified_identifier|field_expression)$/.test(f.type) && !/^std::/.test(f.text)) return { ...base, ret: f.text.replace(/<[^<>]*>/g, '').replace(/\s+/g, '') };
+        if (f && /^(?:identifier|qualified_identifier|field_expression)$/.test(f.type) && !f.text.startsWith('std::')) return { ...base, ret: f.text.replace(/<[^<>]*>/g, '').replace(/\s+/g, '') };
         return base;
       }
       case 'binary_expression': {
@@ -728,8 +728,8 @@ function constant(n: Node, out: RawConstant[], resolve: (v: Node) => AddrExpr): 
     return;
   }
   if (n.type !== 'declaration' && n.type !== 'field_declaration') return;
-  const quals = named(n).filter((c) => c.type === 'type_qualifier').map((c) => c.text);
-  if (!quals.includes('const') && !quals.includes('constexpr') && !/\bconst\b/.test(n.childForFieldName('declarator')?.text ?? '')) return;
+  const quals = new Set(named(n).filter((c) => c.type === 'type_qualifier').map((c) => c.text));
+  if (!quals.has('const') && !quals.has('constexpr') && !/\bconst\b/.test(n.childForFieldName('declarator')?.text ?? '')) return;
   for (const d of n.childrenForFieldName('declarator')) {
     if (d?.type !== 'init_declarator') continue;
     const name = declName(d.childForFieldName('declarator'));

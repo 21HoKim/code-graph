@@ -318,7 +318,7 @@ export function argsText(args: ArgVal[] | undefined, lang: RunTrace['lang'], max
 
 export function valText(kind: string, repr: string, lang: RunTrace['lang'], max = 24): string {
   let s = kind === 's' && lang !== 'python' && !/^["']/.test(repr) ? `"${repr}"` : repr;
-  if (kind === 'o' && /^0x/.test(s)) s = '@' + s.slice(-6);
+  if (kind === 'o' && s.startsWith('0x')) s = '@' + s.slice(-6);
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 

@@ -136,8 +136,8 @@ describe('view tree', () => {
   it('merges a class across files in symbols mode', () => {
     const t = buildTree(g, 'symbols');
     const router = t.nodes.get('e:cc:net::Router')!;
-    const names = router.children.map((c) => t.nodes.get(c)!.label);
-    assert.ok(names.includes('start') && names.includes('rxLoop') && names.includes('Router'));
+    const names = new Set(router.children.map((c) => t.nodes.get(c)!.label));
+    assert.ok(names.has('start') && names.has('rxLoop') && names.has('Router'));
   });
 
   it('compacts single-child folder chains', () => {

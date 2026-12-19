@@ -64,7 +64,7 @@ export function options(root: string): Options {
     target: (r.target ?? s.get<string>('run.target', '')).trim(),
     args: r.args ?? s.get<string[]>('run.args', []),
     cwd: r.cwd ?? (s.get<string>('run.cwd', '') || undefined),
-    env: { ...s.get<Record<string, string>>('run.env', {}), ...(r.env ?? {}) },
+    env: { ...s.get<Record<string, string>>('run.env', {}), ...r.env },
     buildFlags: r.buildFlags ?? s.get<string[]>('run.buildFlags', []),
     linkFlags: r.linkFlags ?? s.get<string[]>('run.linkFlags', []),
     useBuildSystem: s.get<boolean>('run.useBuildSystem', true),

@@ -260,7 +260,7 @@ export function composeOverride(
         { type: 'bind', source: o.codegraph, target: MOUNT, ...(selinux ? { bind: { selinux: 'z' } } : {}) },
       ],
       environment: {
-        ...(p.env ?? {}),
+        ...p.env,
         CODE_GRAPH_TRACE: `${MOUNT}/trace/${p.name}/{host}-{pid}.jsonl`,
         CODE_GRAPH_MAX_EVENTS: String(o.maxEvents),
         CODE_GRAPH_VALUES: o.values ? '1' : '0',

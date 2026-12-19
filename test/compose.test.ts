@@ -55,7 +55,7 @@ async function analyze(dir: string) {
 }
 
 const sourcesOf = (dir: string): SourceFile[] =>
-  walk(dir).files.map((f) => ({ rel: f.rel, lang: /\.py$/.test(f.rel) ? 'python' : /\.c$/.test(f.rel) ? 'c' : 'cpp' }));
+  walk(dir).files.map((f) => ({ rel: f.rel, lang: f.rel.endsWith('.py') ? 'python' : f.rel.endsWith('.c') ? 'c' : 'cpp' }));
 
 const project: ComposeProject = {
   name: 'pair',

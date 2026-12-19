@@ -131,7 +131,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   let cmd: string;
   let args: string[];
   let runDir: string | undefined;
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(o.env ?? {}) };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...o.env };
   env.CODE_GRAPH_IO = o.io === false ? '0' : '1';
 
   if (o.entry.kind === 'python') {

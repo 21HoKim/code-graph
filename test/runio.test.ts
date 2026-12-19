@@ -178,11 +178,11 @@ describe('what the run talked to', () => {
     // a file only the run found: an endpoint of its own, read by serve
     const only = o.outside!.filter((e) => e.run?.only);
     assert.deepEqual(only.map((e) => [e.id, e.label, e.role, e.access]), [['net:run:0', '/tmp/cache.bin', 'file', 'r']]);
-    const rt = o.relations.filter((r) => r.via === 'runtime').map((r) => `${r.from} → ${r.to}`);
-    assert.ok(rt.includes('net:run:0 → cc:serve'));
-    assert.ok(rt.includes('net:1 → cc:main'), 'listen: main serves there, what comes in comes to it');
-    assert.ok(rt.includes('cc:talk → cc:serve'), 'across the containers: from the function that sent to the one that received');
-    assert.ok(!rt.includes('cc:talk → net:0'), 'the code has that wire already');
+    const rt = new Set(o.relations.filter((r) => r.via === 'runtime').map((r) => `${r.from} → ${r.to}`));
+    assert.ok(rt.has('net:run:0 → cc:serve'));
+    assert.ok(rt.has('net:1 → cc:main'), 'listen: main serves there, what comes in comes to it');
+    assert.ok(rt.has('cc:talk → cc:serve'), 'across the containers: from the function that sent to the one that received');
+    assert.ok(!rt.has('cc:talk → net:0'), 'the code has that wire already');
     assert.deepEqual(ep('net:0').run?.peers, ['net:1']);
     // what the viewer lights: every pair the run used, the code's wires too
     const wires = ioWires(o, tr);

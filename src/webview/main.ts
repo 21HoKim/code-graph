@@ -271,7 +271,7 @@ export class App {
 
   constructor() {
     const saved = api.getState() as Partial<UIState> | undefined;
-    this.state = { ...DEFAULT_STATE, ...(saved ?? {}) };
+    this.state = { ...DEFAULT_STATE, ...saved };
     if (!this.state.netSeen) {
       if (!this.state.kinds.includes('net')) this.state.kinds = [...this.state.kinds, 'net'];
       this.state.netSeen = true;

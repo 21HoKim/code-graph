@@ -187,7 +187,7 @@ export function packagesIn(text: string): string[] {
   const out = new Set<string>();
   const add = (w: string) => {
     const name = w.replace(/^["']|["']$/g, '').replace(/[<>=!].*$/, '');
-    if (name && PKG_NAME.test(name) && !name.startsWith('-') && !/^\$/.test(name)) out.add(name);
+    if (name && PKG_NAME.test(name) && !name.startsWith('-') && !name.startsWith('$')) out.add(name);
   };
   for (const m of text.matchAll(/\bpkg-?conf(?:ig)?\b([^\n`)"';|&]*)/g)) {
     const words = m[1].trim().split(/\s+/);
@@ -327,7 +327,7 @@ export function missingHeaders(output: string, cwd: string): MissingHeader[] {
 
 /** Whether a diagnostic message is a header that was not found. */
 export function isMissingHeaderMessage(message: string): boolean {
-  return /: No such file or directory$/.test(message) || /^'.+' file not found$/.test(message);
+  return message.endsWith(': No such file or directory') || /^'.+' file not found$/.test(message);
 }
 
 const searchDirs = new Map<string, string[]>();

@@ -109,11 +109,11 @@ async function pickTarget(ctx: vscode.ExtensionContext, svc: AnalysisService, en
   const last = ctx.workspaceState.get<string>('codeGraph.lastTarget');
   const rel = (d: string) => path.relative(svc.root, d).split(path.sep).join('/') || '.';
   const items = mine.map((t) => {
-    const defines = [...new Set(t.units.flatMap((u) => u.args.filter((a) => /^-D/.test(a))))];
+    const defines = [...new Set(t.units.flatMap((u) => u.args.filter((a) => a.startsWith('-D'))))];
     return {
       label: t.name,
       description: `${t.from} · ${rel(t.dir)}`,
-      detail: [...defines, ...t.linkFlags.filter((f) => /^-l/.test(f))].join(' ') || undefined,
+      detail: [...defines, ...t.linkFlags.filter((f) => f.startsWith('-l'))].join(' ') || undefined,
       target: t,
     };
   });

@@ -52,7 +52,7 @@ const COMPILER = /^(.*-)?(g\+\+|gcc|cc|c\+\+|clang|clang\+\+|icpx|icx)(-\d+(\.\d
 const WRAPPERS = new Set(['ccache', 'sccache', 'distcc', 'icecc']);
 /** A tool by its file name, without Windows' `.exe`: `C:\\mingw64\\bin\\ar.exe` is `ar`. */
 const toolOf = (cmd: string | undefined): string => path.basename(cmd ?? '').replace(/\.exe$/i, '');
-const isArchiver = (tool: string): boolean => tool === 'ar' || /-ar$/.test(tool);
+const isArchiver = (tool: string): boolean => tool === 'ar' || tool.endsWith('-ar');
 /** Options followed by a separate value. */
 const WITH_VALUE = new Set(['-o', '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros', '-D', '-U', '-x', '-MF', '-MT', '-MQ', '-L', '-l', '-Xlinker', '-T', '-isysroot', '-arch', '-target', '-framework', '-Xclang']);
 
@@ -677,7 +677,7 @@ export function libraryDirs(flags: string[], origin?: string): string[] {
           if (j + 1 < parts.length) add(parts[++j]);
           else pending = true;
         } else if (/^--?rpath=/.test(x)) add(x.slice(x.indexOf('=') + 1));
-        else if (/^-R\//.test(x)) add(x.slice(2));
+        else if (x.startsWith('-R/')) add(x.slice(2));
       }
     }
   }
