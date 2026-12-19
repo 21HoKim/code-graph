@@ -223,7 +223,7 @@ test.describe('charges of a run', () => {
     await level(page, 'function');
     expect(await page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.runningWires), 'before the replay starts: every wire of the run').toBeNull();
     await page.click('.tl-head [data-a=play]');
-    await page.waitForFunction((a) => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.runningWires !== null);
+    await page.waitForFunction(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.runningWires !== null);
     const edges = new Set(await page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.proj.edges.map((e) => e.id)));
     // the Flow button through all its states, while it plays
     for (let k = 0; k < 3; k++) {

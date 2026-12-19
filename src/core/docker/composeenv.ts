@@ -110,7 +110,7 @@ export function serviceEnv(text: string, file: string, dir: string, root: string
 
 /** `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `$VAR` from the project's `.env`; `$$` is a dollar sign. */
 function interpolate(s: string, vars: ReadonlyMap<string, string>): string {
-  return s.replace(/\$(\$|\{([A-Za-z_]\w*)(?:(:?[-?+])([^}]*))?\}|([A-Za-z_]\w*))/g, (all, dollar: string, name?: string, op?: string, word?: string, bare?: string) => {
+  return s.replace(/\$(\$|\{([A-Za-z_]\w*)(?:(:?[-?+])([^}]*))?\}|([A-Za-z_]\w*))/g, (_match, dollar: string, name?: string, op?: string, word?: string, bare?: string) => {
     if (dollar === '$') return '$';
     const v = vars.get(name ?? bare ?? '');
     if (bare) return v ?? '';

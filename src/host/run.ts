@@ -35,7 +35,7 @@ function begin(): { ctl: AbortController; fin: AbortController } {
   return { ctl, fin };
 }
 
-function done(ctl: AbortController, panel: CircuitPanel): void {
+function done(ctl: AbortController): void {
   CircuitPanel.endLive();
   if (running !== ctl) return;
   running = undefined;
@@ -348,7 +348,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   } finally {
     pauses.end();
     endPauses(pauses);
-    done(ctl, panel);
+    done(ctl);
   }
 }
 
@@ -436,7 +436,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
   } finally {
     pauses.end();
     endPauses(pauses);
-    done(ctl, panel);
+    done(ctl);
   }
 }
 
