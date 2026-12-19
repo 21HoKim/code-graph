@@ -74,6 +74,7 @@
 - `python/sitecustomize.py`: tracer start in every Python process of a traced container
 - `c/cg_trace.h` + `c/cg_trace.c`: C99 and pthreads
 - `c/cg_io.c`: the C library's socket and file functions wrapped (Linux), part of `cg_trace.c` or built alone as `libcg_io.so` for Python processes
+- `c/cg_io_cxx.cpp`: libstdc++'s stream calls counted for the function that makes them, part of `cg_trace_cxx.cpp`
 - `c/cg_hook.c`: hooks (read the control file, stop threads, conditions), part of `cg_trace.c`
 - `c/cg_trace_cxx.cpp`: uncaught C++ exceptions
 
@@ -434,6 +435,9 @@
 - `threading.excepthook`: uncaught errors in threads
 - Function ids → entities by file + definition line, then qualname, then the enclosing function (generator expressions, lambdas)
 - Files and sockets (`_Io`, § 9): `open` / `io.open`, `os.open`, `os.rename` / `os.replace`, the methods of `socket.socket` and `ssl.SSLSocket`, `getaddrinfo` wrapped, counted per function, thread, operation and endpoint
+  - File objects: `open` builds its layers (raw, buffered, text) from counting subclasses of `io`'s classes, and `io.FileIO` is replaced by the raw one, so `os.fdopen`, `pathlib`, `tempfile` and `shutil` files count too; only the outermost layer a call enters counts (a thread-local guard), so a text write is not counted again by the buffer below
+  - Descriptor functions: `os.read` / `write` and their `p…` / `…v` forms, `sendfile`, `copy_file_range`, `splice`; a descriptor's endpoint from where it was opened, otherwise `/proc/self/fd` (a deleted temporary file: `(temporary)`)
+  - Event loops: a socket call that finds nothing ready (`BlockingIOError`) leaves its function waiting on that socket, and the loop's later send or receive there counts for it; asyncio's selector transports and `StreamReader` count for the protocol method or the coroutine that asked (`act` / `unact`, with `libcg_io.so` told through `cgio_quiet` / `cgio_moved`), patched when asyncio is first imported (`_after_import`)
   - Wrappers rather than audit hooks: a hook sees a call before it happens, neither its result (bytes, the accepted peer) nor its failure
   - `libcg_io.so` preloaded (Linux, built where a C compiler is at hand): it counts every socket of the process instead, those of C extensions (database drivers, gRPC) too; the tracer starts it (`cgio_start`) and writes the function running on each thread into its slots as calls begin and end
 
@@ -446,6 +450,7 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 ```
 
 - C: `__attribute__((cleanup))` for the exit event; headers included by C files keep the C form
+- A constructor with a member initializer list: the entry moved into the first written initializer's argument (`(cgt_enter(fid, this), ::cgt::arg(…)…, (void)cgt_at(fid), <argument>)`), so the files and connections members open as they are built belong to the constructor; the body's scope then only leaves (`::cgt::scope cgt_s_(fid, this, ::cgt::entered())`); `cgt_leave` also pops frames above it that never left (an initializer that threw)
 - The function's own `return e;` statements replaced on their lines (`returnEdits`), so the value is recorded on its way out:
 
 ```cpp
@@ -481,6 +486,10 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - Each call goes on to the real function (`dlsym(RTLD_NEXT)`) with the same arguments, result and errno; what it did is counted per (function on top of the thread's shadow stack, thread, operation, endpoint) in fixed tables, written once at the end
   - Descriptors followed from `socket` / `open` / `accept` to their endpoints, `dup` and `close` included
   - A workspace C function named like one of them (its own `send`): left out of the list (`ownIoFunctions`), so it stays the program's
+  - Buffered streams counted where the program hands bytes over: stdio one character at a time and by format (`fputc`, `getc`, `fscanf`, `printf`, `dprintf` …) through `cgt_io_stream_begin` / `_end`, which subtract what the C library flushes or reads ahead on that descriptor later (per-descriptor credit), so `fclose` or `exit` flushing a buffer counts nothing twice
+  - C++ streams (`cg_io_cxx.cpp`, included by `cg_trace_cxx.cpp`; libstdc++): the `std::ostream` / `std::istream` members and free operators (`<<`, `>>`, `write`, `put`, `get`, `getline`, `read` …) defined by their mangled names and exported with the same list (`IO_STREAM_FUNCTIONS`); a call measures its stream buffer's pending bytes before and after and counts the difference on the file's descriptor for the calling function; left out with `-static-libstdc++` and static programs (`-DCGT_NO_INTERPOSE`)
+  - Event loops: a call that finds a descriptor not ready (`EAGAIN`) leaves its function waiting there; the next successful move in that direction counts for it
+  - Temporary files (`O_TMPFILE`, `tmpfile`, `mkstemp`): the endpoint `<folder>/(temporary)`; descriptors 0–2 not followed
   - The same file built alone (`-DCGT_IO_STANDALONE -shared -fPIC`): `libcg_io.so`, sockets only, for Python processes
 
 **Building it like the project does** (`buildinfo.ts`)

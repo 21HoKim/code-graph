@@ -32,8 +32,16 @@
  *   ips    the machine's own addresses (a container's), for matching the processes of a Compose project
  *
  * Calls that would only repeat (EAGAIN, EINTR) are not counted; failures are. Addresses and paths are left out with
- * CODE_GRAPH_VALUES=0; CODE_GRAPH_IO=0 turns all of this off. Not seen: static programs (no dynamic loader to find
- * the real functions), io_uring and raw syscall(), and byte counts of stdio done one character at a time.
+ * CODE_GRAPH_VALUES=0; CODE_GRAPH_IO=0 turns all of this off.
+ *
+ * Bytes belong to the call that hands them over, not to the one that happens to flush them: a buffered stream
+ * (stdio here, C++ streams in cg_io_cxx.cpp) is counted where the program writes into it or takes from it, and the
+ * flush or refill the C library does later on the same descriptor is not counted again (cgt_io_stream_begin/_end,
+ * per-descriptor credit and read-ahead). An event loop's later send or receive on a descriptor that a function
+ * found not ready (EAGAIN) is counted for that function. Standard input, output and error are not followed.
+ *
+ * Not seen: static programs (no dynamic loader to find the real functions), io_uring, raw syscall() and mmap, and
+ * the bytes of *_unlocked stdio the compiler inlines.
  */
 #ifdef CGT_IO_STANDALONE
 /* this file defines read(), open() …: the C library's _FORTIFY_SOURCE inline versions of them must stay out */
@@ -222,6 +230,36 @@ CGT_REAL(fgets, char *, (char *, int, FILE *))
 CGT_REAL(fputs, int, (const char *, FILE *))
 CGT_REAL(vfprintf, int, (FILE *, const char *, va_list))
 CGT_REAL(getdelim, ssize_t, (char **, size_t *, int, FILE *))
+CGT_REAL(preadv, ssize_t, (int, const struct iovec *, int, off_t))
+CGT_REAL(pwritev, ssize_t, (int, const struct iovec *, int, off_t))
+CGT_REAL(sendmmsg, int, (int, struct mmsghdr *, unsigned int, int))
+CGT_REAL(recvmmsg, int, (int, struct mmsghdr *, unsigned int, int, struct timespec *))
+CGT_REAL(splice, ssize_t, (int, loff_t *, int, loff_t *, size_t, unsigned int))
+CGT_REAL(copy_file_range, ssize_t, (int, loff_t *, int, loff_t *, size_t, unsigned int))
+CGT_REAL(fputc, int, (int, FILE *))
+CGT_REAL(putc, int, (int, FILE *))
+CGT_REAL(fgetc, int, (FILE *))
+CGT_REAL(getc, int, (FILE *))
+CGT_REAL(fputc_unlocked, int, (int, FILE *))
+CGT_REAL(putc_unlocked, int, (int, FILE *))
+CGT_REAL(fgetc_unlocked, int, (FILE *))
+CGT_REAL(getc_unlocked, int, (FILE *))
+CGT_REAL(fwrite_unlocked, size_t, (const void *, size_t, size_t, FILE *))
+CGT_REAL(fread_unlocked, size_t, (void *, size_t, size_t, FILE *))
+CGT_REAL(fputs_unlocked, int, (const char *, FILE *))
+CGT_REAL(fgets_unlocked, char *, (char *, int, FILE *))
+CGT_REAL(vfscanf, int, (FILE *, const char *, va_list))
+CGT_REAL(vdprintf, int, (int, const char *, va_list))
+CGT_REAL(vprintf, int, (const char *, va_list))
+CGT_REAL(puts, int, (const char *))
+CGT_REAL(putchar, int, (int))
+CGT_REAL(getchar, int, (void))
+CGT_REAL(vscanf, int, (const char *, va_list))
+CGT_REAL(tmpfile, FILE *, (void))
+CGT_REAL(mkstemp, int, (char *))
+CGT_REAL(mkostemp, int, (char *, int))
+CGT_REAL(mkstemps, int, (char *, int))
+CGT_REAL(mkostemps, int, (char *, int, int))
 #ifdef __GLIBC__
 /* large-file and _FORTIFY_SOURCE variants: what programs built against glibc call instead */
 CGT_REAL(open64, int, (const char *, int, ...))
@@ -245,6 +283,25 @@ CGT_REAL(__getdelim, ssize_t, (char **, size_t *, int, FILE *))
 CGT_REAL(__fread_chk, size_t, (void *, size_t, size_t, size_t, FILE *))
 CGT_REAL(__fgets_chk, char *, (char *, size_t, int, FILE *))
 CGT_REAL(__vfprintf_chk, int, (FILE *, int, const char *, va_list))
+CGT_REAL(preadv64, ssize_t, (int, const struct iovec *, int, off64_t))
+CGT_REAL(pwritev64, ssize_t, (int, const struct iovec *, int, off64_t))
+CGT_REAL(preadv2, ssize_t, (int, const struct iovec *, int, off_t, int))
+CGT_REAL(pwritev2, ssize_t, (int, const struct iovec *, int, off_t, int))
+CGT_REAL(preadv64v2, ssize_t, (int, const struct iovec *, int, off64_t, int))
+CGT_REAL(pwritev64v2, ssize_t, (int, const struct iovec *, int, off64_t, int))
+CGT_REAL(_IO_putc, int, (int, FILE *))
+CGT_REAL(_IO_getc, int, (FILE *))
+CGT_REAL(__isoc99_vfscanf, int, (FILE *, const char *, va_list))
+CGT_REAL(__isoc99_vscanf, int, (const char *, va_list))
+CGT_REAL(__isoc23_vfscanf, int, (FILE *, const char *, va_list))
+CGT_REAL(__isoc23_vscanf, int, (const char *, va_list))
+CGT_REAL(__vdprintf_chk, int, (int, int, const char *, va_list))
+CGT_REAL(__vprintf_chk, int, (int, const char *, va_list))
+CGT_REAL(tmpfile64, FILE *, (void))
+CGT_REAL(mkstemp64, int, (char *))
+CGT_REAL(mkostemp64, int, (char *, int))
+CGT_REAL(mkstemps64, int, (char *, int))
+CGT_REAL(mkostemps64, int, (char *, int, int))
 #endif
 
 /* a call made while the C library's own function is being looked up (an allocator reading /proc as dlsym first
@@ -402,6 +459,9 @@ static int cgt_io_endpoint(int kind, int role, const char *addr, const char *hos
 }
 
 /* one more `op` on endpoint `ep` by the function running on this thread: the row is found or added without a lock */
+/* the function a count is for instead of the running one (fid + 1; 0: the running one), see cgt_io_waited */
+static __thread int t_io_for;
+
 static void cgt_io_count(int op, int ep, long long bytes, int failed) {
   if (ep < 0) {
     __atomic_add_fetch(&g_io_lost, 1, __ATOMIC_RELAXED);
@@ -409,6 +469,7 @@ static void cgt_io_count(int op, int ep, long long bytes, int failed) {
   }
   int fid, th;
   cgt_io_where(&fid, &th);
+  if (t_io_for) fid = t_io_for - 1;
   uint64_t f = fid >= 0 && fid < 0xFFFFFF ? (uint64_t)fid + 1 : 0;
   uint64_t key = (f << 37) | ((uint64_t)(th > 0 && th < 0xFFFF ? th : 0) << 21) | ((uint64_t)op << 17) | ((uint64_t)ep << 1) | 1u;
   unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 40) & (CGT_IO_ROWS - 1);
@@ -434,8 +495,16 @@ static void cgt_io_count(int op, int ep, long long bytes, int failed) {
 
 /* -- descriptors -------------------------------------------------------------------------------------------------- */
 
-static void cgt_io_set(int fd, int kind, int ep) {
+static void cgt_io_unbuffer(int fd);
+
+static void cgt_io_note(int fd, int kind, int ep) {
   if (fd >= 0 && fd < CGT_IO_FDS) __atomic_store_n(&g_io_fd[fd], ((uint32_t)kind << 16) | (uint32_t)(ep + 1), __ATOMIC_RELAXED);
+}
+
+/* descriptor fd is new (opened, connected, accepted): what was known of the one with its number before goes */
+static void cgt_io_set(int fd, int kind, int ep) {
+  cgt_io_note(fd, kind, ep);
+  cgt_io_unbuffer(fd);
 }
 
 static int cgt_io_sock_kind(int domain, int type) {
@@ -512,7 +581,7 @@ static uint32_t cgt_io_probe(int fd) {
       }
     }
   }
-  cgt_io_set(fd, kind, ep);
+  cgt_io_note(fd, kind, ep); /* the same descriptor, looked at for the first time */
   return ((uint32_t)kind << 16) | (uint32_t)(ep + 1);
 }
 
@@ -522,21 +591,171 @@ static uint32_t cgt_io_fd(int fd) {
   return v ? v : cgt_io_probe(fd);
 }
 
+/* -- buffered streams: bytes counted where the program hands them over --------------------------------------------
+ *
+ * A stream with a buffer of its own (a C++ std::ofstream, see cg_io_cxx.cpp) writes to its descriptor when the
+ * buffer fills, when it is flushed or closed — often in another function than the one that wrote (a member stream
+ * written by log(), flushed by the destructor). Its calls are counted instead, on the function that makes them, with
+ * the bytes it handed over (what went into the buffer, and out of it, meanwhile); what the descriptor then moves is
+ * not counted again:
+ *
+ *   credit  bytes counted as written, still in the stream's buffer: a write of the descriptor outside the stream's
+ *           calls (the flush of a close) carries them, and counts only what goes beyond
+ *   ahead   bytes read into the stream's buffer outside its calls (counted then, by the function that read): a call
+ *           that takes them from the buffer does not count them again
+ *
+ * During a call on a stream, what its own descriptor moves is only summed (t_io_sfd, t_io_smoved). */
+#define CGT_IO_SFDS 4096 /* descriptors whose streams are followed (higher ones: counted when the descriptor moves) */
+static unsigned long long g_io_credit[CGT_IO_SFDS], g_io_ahead[CGT_IO_SFDS];
+static unsigned char g_io_buffered[CGT_IO_SFDS];
+/* bit 1: reads, 2: writes of the descriptor counted by the program's own runtime above it (cgio_quiet) */
+static unsigned char g_io_quiet[CGT_IO_SFDS];
+static __thread int t_io_loud; /* counting what the runtime above says moved (cgio_moved): quiet or not */
+static __thread int t_io_sfd = -1;
+static __thread long long t_io_smoved;
+static __thread int t_io_sfailed;
+
+/* -- descriptors an event loop serves ---------------------------------------------------------------------------
+ *
+ * A function that asks a non-blocking descriptor for data it does not have yet (EAGAIN: Boost.Asio's async_read
+ * tries at once, so do asyncio's sock_recv, libuv's writes) hands the descriptor to an event loop, which reads it
+ * when it is ready — in its own function (io_context::run, under main). That read, accept or write counts for the
+ * function that asked: per descriptor and direction, the last function that was told "again", until the move it
+ * waited for is made. */
+static int g_io_wait[CGT_IO_SFDS][2]; /* fid + 1 */
+
+static void cgt_io_wait(int fd, int in) {
+  if (fd < 0 || fd >= CGT_IO_SFDS) return;
+  int fid, th;
+  cgt_io_where(&fid, &th);
+  __atomic_store_n(&g_io_wait[fd][in ? 1 : 0], fid >= 0 ? fid + 1 : 0, __ATOMIC_RELAXED);
+}
+
+/* the move fd waited for is made: counted for the function that asked for it (returns the previous t_io_for) */
+static int cgt_io_waited(int fd, int in) {
+  int prev = t_io_for;
+  if (fd < 0 || fd >= CGT_IO_SFDS) return prev;
+  int w = __atomic_load_n(&g_io_wait[fd][in ? 1 : 0], __ATOMIC_RELAXED);
+  if (!w) return prev;
+  __atomic_store_n(&g_io_wait[fd][in ? 1 : 0], 0, __ATOMIC_RELAXED);
+  int fid, th;
+  cgt_io_where(&fid, &th);
+  if (fid != w - 1) t_io_for = w;
+  return prev;
+}
+
+static void cgt_io_unbuffer(int fd) {
+  if (fd < 0 || fd >= CGT_IO_SFDS) return;
+  if (__atomic_load_n(&g_io_wait[fd][0], __ATOMIC_RELAXED) || __atomic_load_n(&g_io_wait[fd][1], __ATOMIC_RELAXED)) {
+    __atomic_store_n(&g_io_wait[fd][0], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_io_wait[fd][1], 0, __ATOMIC_RELAXED);
+  }
+  if (__atomic_load_n(&g_io_quiet[fd], __ATOMIC_RELAXED)) __atomic_store_n(&g_io_quiet[fd], 0, __ATOMIC_RELAXED);
+  if (!__atomic_load_n(&g_io_buffered[fd], __ATOMIC_RELAXED)) return;
+  __atomic_store_n(&g_io_buffered[fd], 0, __ATOMIC_RELAXED);
+  __atomic_store_n(&g_io_credit[fd], 0, __ATOMIC_RELAXED);
+  __atomic_store_n(&g_io_ahead[fd], 0, __ATOMIC_RELAXED);
+}
+
+/* the bytes of a move that are new: those a stream's calls counted already are taken off (0: all of them were) */
+static long long cgt_io_unbuffered(int fd, int in, long long n) {
+  if (fd < 0 || fd >= CGT_IO_SFDS || !__atomic_load_n(&g_io_buffered[fd], __ATOMIC_RELAXED) || n <= 0) return n;
+  if (in) {
+    __atomic_add_fetch(&g_io_ahead[fd], (unsigned long long)n, __ATOMIC_RELAXED);
+    return n;
+  }
+  unsigned long long c = __atomic_load_n(&g_io_credit[fd], __ATOMIC_RELAXED);
+  unsigned long long take = c < (unsigned long long)n ? c : (unsigned long long)n;
+  __atomic_store_n(&g_io_credit[fd], c - take, __ATOMIC_RELAXED);
+  return n - (long long)take;
+}
+
 /* `n` bytes moved through descriptor fd (in: read or received); a failure unless it only says "again" */
 static void cgt_io_moved(int fd, int in, ssize_t n, int err) {
-  if (n < 0 && (err == EAGAIN || err == EWOULDBLOCK || err == EINTR)) return;
+  if (n < 0 && (err == EAGAIN || err == EWOULDBLOCK)) {
+    cgt_io_wait(fd, in);
+    return;
+  }
+  if (n < 0 && err == EINTR) return;
+  if (!t_io_loud && fd >= 0 && fd < CGT_IO_SFDS && (__atomic_load_n(&g_io_quiet[fd], __ATOMIC_RELAXED) & (in ? 1 : 2))) return;
+  if (fd == t_io_sfd) { /* the stream being called moves its buffer: part of that call */
+    if (n > 0) t_io_smoved += n;
+    else if (n < 0) t_io_sfailed = 1;
+    return;
+  }
   uint32_t v = cgt_io_fd(fd);
   int kind = (int)(v >> 16), ep = (int)(v & 0xFFFF) - 1;
   if (kind <= FD_OTHER) return;
   if (ep < 0 && kind != FD_FILE) return; /* a socket not connected nor serving: an address per call (sendto) */
   int op = kind == FD_FILE ? (in ? IO_READ : IO_WRITE) : (in ? IO_RECV : IO_SEND);
-  cgt_io_count(op, ep, n, n < 0);
+  long long fresh = cgt_io_unbuffered(fd, in, n);
+  if (n > 0 && fresh == 0) return; /* a flush of what the stream's calls counted */
+  int prev = cgt_io_waited(fd, in);
+  cgt_io_count(op, ep, fresh, n < 0);
+  t_io_for = prev;
 }
+
+#ifndef CGT_IO_STANDALONE
+/* A call on a buffered stream over descriptor fd begins: what fd moves until it ends belongs to the call. 0 when fd
+   is not followed (not a file nor a socket, capture off), and nothing is counted for the call. */
+int cgt_io_stream_begin(int fd) {
+  if (fd < 0 || fd >= CGT_IO_SFDS || !cgt_io_on()) return 0;
+  int e = errno;
+  uint32_t v = cgt_io_fd(fd);
+  errno = e;
+  int kind = (int)(v >> 16), ep = (int)(v & 0xFFFF) - 1;
+  if (kind <= FD_OTHER || (ep < 0 && kind != FD_FILE)) return 0;
+  if (!__atomic_load_n(&g_io_buffered[fd], __ATOMIC_RELAXED)) __atomic_store_n(&g_io_buffered[fd], 1, __ATOMIC_RELAXED);
+  t_io_sfd = fd;
+  t_io_smoved = 0;
+  t_io_sfailed = 0;
+  return 1;
+}
+
+/* ... and ends. `before`/`after`: the bytes in its buffer then — written and not yet flushed (out), or read in and
+   not yet taken (in). What the call handed over: what its buffer gained (out) or gave (in), and what the
+   descriptor moved meanwhile. */
+void cgt_io_stream_end(int fd, int in, long long before, long long after) {
+  if (fd != t_io_sfd) return;
+  t_io_sfd = -1;
+  if (before < 0) before = 0;
+  if (after < 0) after = 0;
+  long long moved = t_io_smoved, n;
+  uint32_t v = cgt_io_fd(fd);
+  int kind = (int)(v >> 16), ep = (int)(v & 0xFFFF) - 1;
+  if (in) {
+    /* taken: from the buffer first, then what was read meanwhile; the part read in before, outside the stream's
+       calls, was counted then */
+    long long took = before - after + moved;
+    unsigned long long ah = __atomic_load_n(&g_io_ahead[fd], __ATOMIC_RELAXED);
+    if (ah > (unsigned long long)before) ah = (unsigned long long)before; /* the buffer was dropped (a seek) */
+    unsigned long long seen = took > 0 ? (ah < (unsigned long long)took ? ah : (unsigned long long)took) : 0;
+    __atomic_store_n(&g_io_ahead[fd], ah - seen, __ATOMIC_RELAXED);
+    n = took - (long long)seen;
+  } else {
+    /* the bytes in the buffer that no call counted (written around the stream's calls) went out first */
+    unsigned long long cr = __atomic_load_n(&g_io_credit[fd], __ATOMIC_RELAXED);
+    long long uncounted = before - (long long)(cr < (unsigned long long)before ? cr : (unsigned long long)before);
+    long long flushed_old = uncounted < moved ? uncounted : moved;
+    n = after - before + moved + flushed_old;
+    long long left_old = uncounted - flushed_old;
+    __atomic_store_n(&g_io_credit[fd], (unsigned long long)(after > left_old ? after - left_old : 0), __ATOMIC_RELAXED);
+  }
+  if (n < 0) n = 0;
+  if (kind <= FD_OTHER) return;
+  int op = kind == FD_FILE ? (in ? IO_READ : IO_WRITE) : (in ? IO_RECV : IO_SEND);
+  if (n > 0 || t_io_sfailed) cgt_io_count(op, ep, n, t_io_sfailed); /* a flush, a manipulator: nothing handed over */
+}
+#endif
 
 /* a datagram to or from `sa`: on the socket's endpoint when it serves (a reply to a client) or is connected, else
    on the address it went to or came from */
 static void cgt_io_datagram(int fd, int in, const struct sockaddr *sa, socklen_t len, ssize_t n, int err) {
-  if (n < 0 && (err == EAGAIN || err == EWOULDBLOCK || err == EINTR)) return;
+  if (n < 0 && (err == EAGAIN || err == EWOULDBLOCK)) {
+    cgt_io_wait(fd, in);
+    return;
+  }
+  if (n < 0 && err == EINTR) return;
   uint32_t v = cgt_io_fd(fd);
   int kind = (int)(v >> 16), ep = (int)(v & 0xFFFF) - 1;
   if (kind < FD_TCP) return;
@@ -550,7 +769,9 @@ static void cgt_io_datagram(int fd, int in, const struct sockaddr *sa, socklen_t
     if (locked) cgt_io_unlock();
     ep = cgt_io_endpoint(kind, ROLE_CLIENT, addr, host, "", "", 0);
   }
+  int prev = cgt_io_waited(fd, in);
   cgt_io_count(in ? IO_RECV : IO_SEND, ep, n, n < 0);
+  t_io_for = prev;
 }
 
 /* -- the wrappers ------------------------------------------------------------------------------------------------- */
@@ -625,7 +846,11 @@ CGT_IO_WRAP int listen(int fd, int backlog) {
 
 /* a connection accepted on listening socket fd: an endpoint of its own (where it came in, from whom) */
 static void cgt_io_accepted(int fd, int cfd, int err) {
-  if (cfd < 0 && (err == EAGAIN || err == EWOULDBLOCK || err == EINTR || err == ECONNABORTED)) return;
+  if (cfd < 0 && (err == EAGAIN || err == EWOULDBLOCK)) {
+    cgt_io_wait(fd, 1);
+    return;
+  }
+  if (cfd < 0 && (err == EINTR || err == ECONNABORTED)) return;
   uint32_t v = cgt_io_fd(fd);
   int kind = (int)(v >> 16), lep = (int)(v & 0xFFFF) - 1;
   if (kind != FD_TCP && kind != FD_UNIX) return;
@@ -641,7 +866,9 @@ static void cgt_io_accepted(int fd, int cfd, int err) {
   if (kind == FD_UNIX || !cgt_io_own(cfd, own, ownip)) ep = lep; /* a unix socket: its path says it all */
   else ep = cgt_io_endpoint(kind, ROLE_SERVER, own, "", "", peerip, 0);
   cgt_io_set(cfd, kind, ep);
+  int prev = cgt_io_waited(fd, 1);
   cgt_io_count(IO_ACCEPT, ep, 0, 0);
+  t_io_for = prev;
 }
 
 CGT_IO_WRAP int accept(int fd, CGT_SA addr_, socklen_t *len) {
@@ -798,9 +1025,80 @@ CGT_IO_WRAP ssize_t sendfile(int out, int in, off_t *off, size_t n) {
   return r;
 }
 
+CGT_IO_WRAP ssize_t preadv(int fd, const struct iovec *v, int n, off_t off) {
+  ssize_t r = real_preadv()(fd, v, n, off);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 1, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP ssize_t pwritev(int fd, const struct iovec *v, int n, off_t off) {
+  ssize_t r = real_pwritev()(fd, v, n, off);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 0, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+/* several datagrams (or messages) in one call: each on its endpoint, as sendmsg/recvmsg count one */
+static void cgt_io_messages(int fd, int in, struct mmsghdr *m, int r, int err) {
+  if (r < 0) {
+    if (in) cgt_io_received(fd, 0, 0, -1, err);
+    else cgt_io_moved(fd, 0, -1, err);
+    return;
+  }
+  for (int i = 0; i < r; i++) {
+    const struct msghdr *h = &m[i].msg_hdr;
+    if (in) cgt_io_received(fd, (const struct sockaddr *)h->msg_name, h->msg_namelen, (ssize_t)m[i].msg_len, 0);
+    else if (h->msg_name) cgt_io_datagram(fd, 0, (const struct sockaddr *)h->msg_name, h->msg_namelen, (ssize_t)m[i].msg_len, 0);
+    else cgt_io_moved(fd, 0, (ssize_t)m[i].msg_len, 0);
+  }
+}
+
+CGT_IO_WRAP int sendmmsg(int fd, struct mmsghdr *m, unsigned int n, int flags) {
+  int r = real_sendmmsg()(fd, m, n, flags);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_messages(fd, 0, m, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP int recvmmsg(int fd, struct mmsghdr *m, unsigned int n, int flags, struct timespec *timeout) {
+  int r = real_recvmmsg()(fd, m, n, flags, timeout);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_messages(fd, 1, m, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+/* bytes moved from one descriptor to another in the kernel: read from one, written to the other, like sendfile */
+CGT_IO_WRAP ssize_t splice(int in, loff_t *inoff, int out, loff_t *outoff, size_t n, unsigned int flags) {
+  ssize_t r = real_splice()(in, inoff, out, outoff, n, flags);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_sent_file(out, in, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP ssize_t copy_file_range(int in, loff_t *inoff, int out, loff_t *outoff, size_t n, unsigned int flags) {
+  ssize_t r = real_copy_file_range()(in, inoff, out, outoff, n, flags);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_sent_file(out, in, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
 /* a descriptor closed: forgotten first (another thread may get its number back at once) */
 CGT_IO_WRAP int close(int fd) {
   if (fd >= 0 && fd < CGT_IO_FDS) __atomic_store_n(&g_io_fd[fd], 0, __ATOMIC_RELAXED);
+  cgt_io_unbuffer(fd);
   if (t_io_resolving) return (int)syscall(SYS_close, fd);
   return real_close()(fd);
 }
@@ -809,6 +1107,7 @@ static void cgt_io_dup(int from, int to) {
   if (to < 0 || to >= CGT_IO_FDS) return;
   uint32_t v = from >= 0 && from < CGT_IO_FDS ? __atomic_load_n(&g_io_fd[from], __ATOMIC_RELAXED) : 0;
   __atomic_store_n(&g_io_fd[to], v, __ATOMIC_RELAXED);
+  cgt_io_unbuffer(to);
 }
 
 CGT_IO_WRAP int dup(int fd) {
@@ -928,8 +1227,26 @@ static void cgt_io_moved_file(FILE *fp, int in, long long n, int failed) {
 #ifndef O_PATH
 #define O_PATH 0
 #endif
+/* a file with no name (O_TMPFILE, tmpfile()) in folder `dir`: one endpoint per folder, "<folder>/(temporary)" */
+static void cgt_io_opened_temp(int fd, int dirfd, const char *dir, int mode, int failed) {
+  char path[CGT_IO_ADDR];
+  size_t n = strlen(dir);
+  while (n > 1 && dir[n - 1] == '/') n--;
+  snprintf(path, sizeof path, "%.*s/(temporary)", (int)n, dir);
+  cgt_io_opened(fd, dirfd, path, mode, failed);
+}
+
 static int cgt_io_after_open(int fd, int dirfd, const char *path, int flags) {
-  if (!cgt_io_on() || (flags & (O_DIRECTORY | O_PATH))) return fd; /* a folder, or a path held without its data */
+  if (!cgt_io_on()) return fd;
+#ifdef O_TMPFILE
+  if ((flags & O_TMPFILE) == O_TMPFILE) { /* O_TMPFILE holds O_DIRECTORY's bit: `path` is the folder */
+    CGT_IO_BEGIN;
+    if (path) cgt_io_opened_temp(fd, dirfd, path, cgt_io_oflags(flags), fd < 0);
+    CGT_IO_END;
+    return fd;
+  }
+#endif
+  if (flags & (O_DIRECTORY | O_PATH)) return fd; /* a folder, or a path held without its data */
   CGT_IO_BEGIN;
   cgt_io_opened(fd, dirfd, path, cgt_io_oflags(flags), fd < 0);
   CGT_IO_END;
@@ -967,6 +1284,7 @@ static void cgt_io_forget(FILE *fp) {
   int fd = fp ? fileno(fp) : -1;
   errno = e;
   if (fd >= 0 && fd < CGT_IO_FDS) __atomic_store_n(&g_io_fd[fd], 0, __ATOMIC_RELAXED);
+  cgt_io_unbuffer(fd);
 }
 
 CGT_IO_WRAP FILE *freopen(const char *path, const char *mode, FILE *fp) {
@@ -1050,6 +1368,210 @@ ssize_t cgt_io_getline(char **line, size_t *cap, FILE *fp) {
   return r;
 }
 
+/* one character in or out (EOF: none, a failure when writing) */
+/* defined by their symbol's name (cgt_io_<name>, like getline above): an optimized build's <stdio.h> defines some
+   of them inline or as macros */
+#define CGT_IO_PUTC(name)                                                                                              \
+  CGT_IO_WRAP int cgt_io_##name(int c, FILE *fp) __asm__(#name);                                                       \
+  int cgt_io_##name(int c, FILE *fp) {                                                                                 \
+    int r = real_##name()(c, fp);                                                                                      \
+    if (cgt_io_on()) cgt_io_moved_file(fp, 0, r == EOF ? 0 : 1, r == EOF);                                             \
+    return r;                                                                                                          \
+  }
+#define CGT_IO_GETC(name)                                                                                              \
+  CGT_IO_WRAP int cgt_io_##name(FILE *fp) __asm__(#name);                                                              \
+  int cgt_io_##name(FILE *fp) {                                                                                        \
+    int r = real_##name()(fp);                                                                                         \
+    if (r != EOF && cgt_io_on()) cgt_io_moved_file(fp, 1, 1, 0);                                                       \
+    return r;                                                                                                          \
+  }
+CGT_IO_PUTC(fputc)
+CGT_IO_PUTC(putc)
+CGT_IO_PUTC(fputc_unlocked)
+CGT_IO_PUTC(putc_unlocked)
+CGT_IO_GETC(fgetc)
+CGT_IO_GETC(getc)
+CGT_IO_GETC(fgetc_unlocked)
+CGT_IO_GETC(getc_unlocked)
+
+CGT_IO_WRAP size_t cgt_io_fwrite_unlocked(const void *p, size_t size, size_t n, FILE *fp) __asm__("fwrite_unlocked");
+size_t cgt_io_fwrite_unlocked(const void *p, size_t size, size_t n, FILE *fp) {
+  size_t r = real_fwrite_unlocked()(p, size, n, fp);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 0, (long long)(r * size), r < n && size);
+  return r;
+}
+
+CGT_IO_WRAP size_t cgt_io_fread_unlocked(void *p, size_t size, size_t n, FILE *fp) __asm__("fread_unlocked");
+size_t cgt_io_fread_unlocked(void *p, size_t size, size_t n, FILE *fp) {
+  size_t r = real_fread_unlocked()(p, size, n, fp);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)(r * size), 0);
+  return r;
+}
+
+CGT_IO_WRAP int fputs_unlocked(const char *s, FILE *fp) {
+  int r = real_fputs_unlocked()(s, fp);
+  if (cgt_io_on()) cgt_io_moved_file(fp, 0, r >= 0 ? (long long)strlen(s) : 0, r < 0);
+  return r;
+}
+
+CGT_IO_WRAP char *fgets_unlocked(char *s, int n, FILE *fp) {
+  char *r = real_fgets_unlocked()(s, n, fp);
+  if (r && cgt_io_on()) cgt_io_moved_file(fp, 1, (long long)strlen(r), 0);
+  return r;
+}
+
+/* formatted reading: the bytes it took, from where the stream stood before and after (a file; 0 for a socket) */
+static long long cgt_io_tell(FILE *fp) {
+  int e = errno;
+  long long t = -1;
+  int fd = fp ? fileno(fp) : -1;
+  if (fd >= 0 && (cgt_io_fd(fd) >> 16) == FD_FILE) t = (long long)ftello(fp);
+  errno = e;
+  return t;
+}
+
+static int cgt_io_scanned(FILE *fp, long long from, int r) {
+  long long to = from >= 0 ? cgt_io_tell(fp) : -1;
+  cgt_io_moved_file(fp, 1, from >= 0 && to >= from ? to - from : 0, 0);
+  return r;
+}
+
+/* by their symbols' names: <stdio.h> sends fscanf to __isoc99_fscanf or __isoc23_fscanf by the C standard asked for */
+#define CGT_IO_VSCAN(name, vreal)                                                                                      \
+  CGT_IO_WRAP int cgt_io_##name(FILE *fp, const char *fmt, va_list ap) __asm__(#name);                                 \
+  int cgt_io_##name(FILE *fp, const char *fmt, va_list ap) {                                                           \
+    if (!cgt_io_on()) return vreal()(fp, fmt, ap);                                                                     \
+    long long from = cgt_io_tell(fp);                                                                                  \
+    return cgt_io_scanned(fp, from, vreal()(fp, fmt, ap));                                                             \
+  }
+#define CGT_IO_SCAN(name, vreal)                                                                                       \
+  CGT_IO_WRAP int cgt_io_##name(FILE *fp, const char *fmt, ...) __asm__(#name);                                        \
+  int cgt_io_##name(FILE *fp, const char *fmt, ...) {                                                                  \
+    va_list ap;                                                                                                        \
+    va_start(ap, fmt);                                                                                                 \
+    long long from = cgt_io_on() ? cgt_io_tell(fp) : -1;                                                               \
+    int r = vreal()(fp, fmt, ap);                                                                                      \
+    va_end(ap);                                                                                                        \
+    return cgt_io_on() ? cgt_io_scanned(fp, from, r) : r;                                                              \
+  }
+/* scanf and vscanf: the same on stdin */
+#define CGT_IO_VSCAN_IN(name, vreal)                                                                                   \
+  CGT_IO_WRAP int cgt_io_##name(const char *fmt, va_list ap) __asm__(#name);                                           \
+  int cgt_io_##name(const char *fmt, va_list ap) {                                                                     \
+    if (!cgt_io_on()) return vreal()(fmt, ap);                                                                         \
+    long long from = cgt_io_tell(stdin);                                                                               \
+    return cgt_io_scanned(stdin, from, vreal()(fmt, ap));                                                              \
+  }
+#define CGT_IO_SCAN_IN(name, vreal)                                                                                    \
+  CGT_IO_WRAP int cgt_io_##name(const char *fmt, ...) __asm__(#name);                                                  \
+  int cgt_io_##name(const char *fmt, ...) {                                                                            \
+    va_list ap;                                                                                                        \
+    va_start(ap, fmt);                                                                                                 \
+    long long from = cgt_io_on() ? cgt_io_tell(stdin) : -1;                                                            \
+    int r = vreal()(fmt, ap);                                                                                          \
+    va_end(ap);                                                                                                        \
+    return cgt_io_on() ? cgt_io_scanned(stdin, from, r) : r;                                                           \
+  }
+CGT_IO_VSCAN(vfscanf, real_vfscanf)
+CGT_IO_SCAN(fscanf, real_vfscanf)
+CGT_IO_VSCAN_IN(vscanf, real_vscanf)
+CGT_IO_SCAN_IN(scanf, real_vscanf)
+
+/* the standard streams: counted when they are a file or a socket (a program writing its report where stdout goes) */
+CGT_IO_WRAP int cgt_io_vprintf(const char *fmt, va_list ap) __asm__("vprintf");
+int cgt_io_vprintf(const char *fmt, va_list ap) {
+  int r = real_vprintf()(fmt, ap);
+  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r, r < 0);
+  return r;
+}
+
+CGT_IO_WRAP int printf(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = real_vprintf()(fmt, ap);
+  va_end(ap);
+  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r, r < 0);
+  return r;
+}
+
+CGT_IO_WRAP int puts(const char *s) {
+  int r = real_puts()(s);
+  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r >= 0 ? (long long)strlen(s) + 1 : 0, r < 0);
+  return r;
+}
+
+CGT_IO_WRAP int cgt_io_putchar(int c) __asm__("putchar");
+int cgt_io_putchar(int c) {
+  int r = real_putchar()(c);
+  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r == EOF ? 0 : 1, r == EOF);
+  return r;
+}
+
+CGT_IO_WRAP int cgt_io_getchar(void) __asm__("getchar");
+int cgt_io_getchar(void) {
+  int r = real_getchar()();
+  if (r != EOF && cgt_io_on()) cgt_io_moved_file(stdin, 1, 1, 0);
+  return r;
+}
+
+/* formatted output straight to a descriptor (the C library writes it with its own write) */
+CGT_IO_WRAP int vdprintf(int fd, const char *fmt, va_list ap) {
+  int r = real_vdprintf()(fd, fmt, ap);
+  if (cgt_io_on()) {
+    CGT_IO_BEGIN;
+    cgt_io_moved(fd, 0, r, r < 0 ? EIO : 0);
+    CGT_IO_END;
+  }
+  return r;
+}
+
+CGT_IO_WRAP int dprintf(int fd, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = real_vdprintf()(fd, fmt, ap);
+  va_end(ap);
+  if (cgt_io_on()) {
+    CGT_IO_BEGIN;
+    cgt_io_moved(fd, 0, r, r < 0 ? EIO : 0);
+    CGT_IO_END;
+  }
+  return r;
+}
+
+/* files the C library opens with its own open: temporary ones */
+static FILE *cgt_io_after_tmpfile(FILE *fp) {
+  if (!cgt_io_on()) return fp;
+  CGT_IO_BEGIN;
+  char dir[CGT_IO_ADDR] = "", link[40] = "/proc/self/fd/";
+  int fd = fp ? fileno(fp) : -1;
+  if (fd >= 0) {
+    cgt_io_num(link, strlen(link), sizeof link, (unsigned)fd);
+    ssize_t n = readlink(link, dir, sizeof dir - 1);
+    dir[n > 0 ? n : 0] = 0;
+    char *slash = strrchr(dir, '/'); /* "/tmp/#1234 (deleted)": its folder */
+    if (slash) *(slash == dir ? slash + 1 : slash) = 0;
+  }
+  cgt_io_opened_temp(fd, AT_FDCWD, dir[0] ? dir : P_tmpdir, 3, !fp);
+  CGT_IO_END;
+  return fp;
+}
+
+CGT_IO_WRAP FILE *tmpfile(void) { return cgt_io_after_tmpfile(real_tmpfile()()); }
+
+/* mkstemp and the like: the name they made is in the template */
+static int cgt_io_after_mkstemp(int fd, const char *tmpl) {
+  if (!cgt_io_on()) return fd;
+  CGT_IO_BEGIN;
+  cgt_io_opened(fd, AT_FDCWD, tmpl, 3, fd < 0);
+  CGT_IO_END;
+  return fd;
+}
+
+CGT_IO_WRAP int mkstemp(char *tmpl) { return cgt_io_after_mkstemp(real_mkstemp()(tmpl), tmpl); }
+CGT_IO_WRAP int mkostemp(char *tmpl, int flags) { return cgt_io_after_mkstemp(real_mkostemp()(tmpl, flags), tmpl); }
+CGT_IO_WRAP int mkstemps(char *tmpl, int suffix) { return cgt_io_after_mkstemp(real_mkstemps()(tmpl, suffix), tmpl); }
+CGT_IO_WRAP int mkostemps(char *tmpl, int suffix, int flags) { return cgt_io_after_mkstemp(real_mkostemps()(tmpl, suffix, flags), tmpl); }
+
 #ifdef __GLIBC__
 CGT_IO_WRAP int open64(const char *path, int flags, ...) {
   CGT_OPEN_MODE(flags)
@@ -1114,6 +1636,61 @@ CGT_IO_WRAP int __fprintf_chk(FILE *fp, int flag, const char *fmt, ...) {
   if (cgt_io_on()) cgt_io_moved_file(fp, 0, r, r < 0);
   return r;
 }
+
+CGT_IO_PUTC(_IO_putc)
+CGT_IO_GETC(_IO_getc)
+CGT_IO_VSCAN(__isoc99_vfscanf, real___isoc99_vfscanf)
+CGT_IO_SCAN(__isoc99_fscanf, real___isoc99_vfscanf)
+CGT_IO_VSCAN(__isoc23_vfscanf, real___isoc23_vfscanf)
+CGT_IO_SCAN(__isoc23_fscanf, real___isoc23_vfscanf)
+CGT_IO_VSCAN_IN(__isoc99_vscanf, real___isoc99_vscanf)
+CGT_IO_SCAN_IN(__isoc99_scanf, real___isoc99_vscanf)
+CGT_IO_VSCAN_IN(__isoc23_vscanf, real___isoc23_vscanf)
+CGT_IO_SCAN_IN(__isoc23_scanf, real___isoc23_vscanf)
+
+CGT_IO_WRAP int __vprintf_chk(int flag, const char *fmt, va_list ap) {
+  int r = real___vprintf_chk()(flag, fmt, ap);
+  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r, r < 0);
+  return r;
+}
+
+CGT_IO_WRAP int __printf_chk(int flag, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = real___vprintf_chk()(flag, fmt, ap);
+  va_end(ap);
+  if (cgt_io_on()) cgt_io_moved_file(stdout, 0, r, r < 0);
+  return r;
+}
+
+CGT_IO_WRAP int __vdprintf_chk(int fd, int flag, const char *fmt, va_list ap) {
+  int r = real___vdprintf_chk()(fd, flag, fmt, ap);
+  if (cgt_io_on()) {
+    CGT_IO_BEGIN;
+    cgt_io_moved(fd, 0, r, r < 0 ? EIO : 0);
+    CGT_IO_END;
+  }
+  return r;
+}
+
+CGT_IO_WRAP int __dprintf_chk(int fd, int flag, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = real___vdprintf_chk()(fd, flag, fmt, ap);
+  va_end(ap);
+  if (cgt_io_on()) {
+    CGT_IO_BEGIN;
+    cgt_io_moved(fd, 0, r, r < 0 ? EIO : 0);
+    CGT_IO_END;
+  }
+  return r;
+}
+
+CGT_IO_WRAP FILE *tmpfile64(void) { return cgt_io_after_tmpfile(real_tmpfile64()()); }
+CGT_IO_WRAP int mkstemp64(char *tmpl) { return cgt_io_after_mkstemp(real_mkstemp64()(tmpl), tmpl); }
+CGT_IO_WRAP int mkostemp64(char *tmpl, int flags) { return cgt_io_after_mkstemp(real_mkostemp64()(tmpl, flags), tmpl); }
+CGT_IO_WRAP int mkstemps64(char *tmpl, int suffix) { return cgt_io_after_mkstemp(real_mkstemps64()(tmpl, suffix), tmpl); }
+CGT_IO_WRAP int mkostemps64(char *tmpl, int suffix, int flags) { return cgt_io_after_mkstemp(real_mkostemps64()(tmpl, suffix, flags), tmpl); }
 #endif /* __GLIBC__ */
 #endif /* CGT_IO_FILES */
 
@@ -1189,7 +1766,68 @@ CGT_IO_WRAP ssize_t __recvfrom_chk(int fd, void *buf, size_t n, size_t buflen, i
   CGT_IO_END;
   return r;
 }
+
+CGT_IO_WRAP ssize_t preadv64(int fd, const struct iovec *v, int n, off64_t off) {
+  ssize_t r = real_preadv64()(fd, v, n, off);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 1, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP ssize_t pwritev64(int fd, const struct iovec *v, int n, off64_t off) {
+  ssize_t r = real_pwritev64()(fd, v, n, off);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 0, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP ssize_t preadv2(int fd, const struct iovec *v, int n, off_t off, int flags) {
+  ssize_t r = real_preadv2()(fd, v, n, off, flags);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 1, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP ssize_t pwritev2(int fd, const struct iovec *v, int n, off_t off, int flags) {
+  ssize_t r = real_pwritev2()(fd, v, n, off, flags);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 0, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP ssize_t preadv64v2(int fd, const struct iovec *v, int n, off64_t off, int flags) {
+  ssize_t r = real_preadv64v2()(fd, v, n, off, flags);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 1, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
+
+CGT_IO_WRAP ssize_t pwritev64v2(int fd, const struct iovec *v, int n, off64_t off, int flags) {
+  ssize_t r = real_pwritev64v2()(fd, v, n, off, flags);
+  if (!cgt_io_on()) return r;
+  CGT_IO_BEGIN;
+  cgt_io_moved(fd, 0, r, cgt_e_);
+  CGT_IO_END;
+  return r;
+}
 #endif /* __GLIBC__ */
+
+/* the standard streams the program was started with (a terminal, a pipe or socket pair Run & Trace reads its output
+   from, a file the shell redirected it to) are where it was told to talk, not files or sockets it uses: not followed,
+   until the program opens them again itself (freopen, dup2 of a file it opened) */
+static void cgt_io_std(void) {
+  for (int fd = 0; fd <= 2; fd++) cgt_io_note(fd, FD_OTHER, -1);
+}
 
 /* -- the record --------------------------------------------------------------------------------------------------- */
 
@@ -1265,7 +1903,9 @@ static int cgt_io_write(FILE *out) {
 static void cgt_io_init(void) {
   const char *v = getenv("CODE_GRAPH_IO");
   g_io_off = v && (*v == '0' || *v == 'f' || *v == 'o');
-  if (!g_io_off) cgt_io_find_ips();
+  if (g_io_off) return;
+  cgt_io_find_ips();
+  cgt_io_std();
 }
 
 /* the tracer's own file: never counted */
@@ -1304,6 +1944,7 @@ CGT_IO_API int cgio_start(long long t0, int values) {
   g_io_t0 = (uint64_t)t0;
   g_values = values;
   cgt_io_find_ips();
+  cgt_io_std();
   g_on = 1;
   return 1;
 }
@@ -1336,6 +1977,22 @@ CGT_IO_API char *cgio_dump(void) {
 }
 
 CGT_IO_API void cgio_free(char *p) { free(p); }
+
+/* the reads (dirs 1), writes (2) or both (3) of descriptor fd are counted by the tracer where the program meets the
+   data (asyncio: see _Io.patch_asyncio in cg_tracer.py), not when the descriptor moves them; 0: by the descriptor again */
+CGT_IO_API void cgio_quiet(int fd, int dirs) {
+  if (fd >= 0 && fd < CGT_IO_SFDS) __atomic_store_n(&g_io_quiet[fd], (unsigned char)dirs, __ATOMIC_RELAXED);
+}
+
+/* ... and here they are: n bytes read (in) or written through fd, on its endpoint, for the function running now */
+CGT_IO_API void cgio_moved(int fd, int in, long long n) {
+  if (!g_on || fd < 0) return;
+  int e = errno;
+  t_io_loud = 1;
+  cgt_io_moved(fd, in, (ssize_t)n, 0);
+  t_io_loud = 0;
+  errno = e;
+}
 
 /* a forked child starts over (the parent's counts are the parent's) */
 CGT_IO_API void cgio_reset(void) {

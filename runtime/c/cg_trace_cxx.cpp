@@ -44,3 +44,6 @@ struct Init {
   Init() { g_prev = std::set_terminate(on_terminate); }
 } init;
 }  // namespace
+
+/* the calls a program makes on its streams, counted where they are made (Linux, GCC's standard library) */
+#include "cg_io_cxx.cpp"

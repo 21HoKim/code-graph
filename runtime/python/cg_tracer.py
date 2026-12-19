@@ -116,12 +116,193 @@ def _mode_of(mode, flags):
     return "r"
 
 
+def _after_import(name, fn):
+    """fn() once module `name` is imported (now, when it is already)."""
+    if name in sys.modules:
+        fn()
+        return
+    import importlib.abc
+    import importlib.util
+
+    class Finder(importlib.abc.MetaPathFinder):
+        busy = False
+
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname != name or Finder.busy:
+                return None
+            Finder.busy = True
+            try:
+                spec = importlib.util.find_spec(fullname)
+            finally:
+                Finder.busy = False
+            loader = getattr(spec, "loader", None)
+            if loader is None or not hasattr(loader, "exec_module"):
+                return None
+            o_exec = loader.exec_module
+
+            def exec_module(module):
+                o_exec(module)
+                try:
+                    sys.meta_path.remove(finder)
+                except ValueError:
+                    pass
+                try:
+                    fn()
+                except Exception as e:  # noqa: BLE001 - never break the program
+                    sys.stderr.write("codegraph: %s: %s\n" % (name, e))
+
+            loader.exec_module = exec_module
+            return spec
+
+    finder = Finder()
+    sys.meta_path.insert(0, finder)
+
+
+class _FileKinds:
+    """The file object classes of `_counted_file_classes`, by kind (text, random, writer, reader, raw)."""
+
+    def __init__(self, kinds):
+        self.kinds = kinds
+
+    def __getitem__(self, kind):
+        return self.kinds[kind]
+
+    @staticmethod
+    def mark(f, ep):
+        """f's reads and writes are counted on endpoint ep from now on (None: not)."""
+        if ep is not None:
+            f._cg_ep = ep
+        return f
+
+
+def _counted_file_classes(io):
+    """Subclasses of the io module's file classes whose reads and writes count on the program's function that makes
+    them (`_Io.count`), with the bytes handed over: the outermost object the program calls counts, the layers below it
+    (a text file's buffer, a buffer's descriptor) do not — they move the same bytes later, when the buffer fills or
+    is flushed, often in another function. Each object counts once it is marked with its endpoint (`_cg_ep`)."""
+    import _io
+
+    inside = threading.local()  # a counted call under way on this thread: the layers it calls do not count
+
+    def text_bytes(f, s):
+        if not isinstance(s, str):
+            return 0
+        if s.isascii():
+            return len(s)
+        try:
+            return len(s.encode(f.encoding or "utf-8", f.errors or "strict"))
+        except Exception:  # noqa: BLE001
+            return len(s)
+
+    def size(f, r):
+        if r is None:
+            return 0
+        if isinstance(r, int):
+            return r
+        if isinstance(r, str):
+            return text_bytes(f, r)
+        if isinstance(r, list):  # readlines
+            return sum(size(f, x) for x in r)
+        try:
+            return len(r)
+        except TypeError:
+            return 0
+
+    def counted(orig, inbound, of_text_arg=False):
+        op = "read" if inbound else "write"
+
+        def method(self, *a, **k):
+            ep = getattr(self, "_cg_ep", None)
+            if ep is None or getattr(inside, "on", False) or not io.on:
+                return orig(self, *a, **k)
+            inside.on = True
+            try:
+                r = orig(self, *a, **k)
+            except io.AGAIN:
+                raise
+            except OSError:
+                inside.on = False
+                io.count(op, ep, 0, True)
+                raise
+            finally:
+                inside.on = False
+            io.count(op, ep, text_bytes(self, a[0]) if of_text_arg and a else size(self, r))
+            return r
+
+        return functools.update_wrapper(method, orig)
+
+    def make(base, reads, writes, text=False, meta=type):
+        ns = {}
+        for name in reads:
+            if hasattr(base, name):
+                ns[name] = counted(getattr(base, name), True)
+        for name in writes:
+            if hasattr(base, name):
+                ns[name] = counted(getattr(base, name), False, text)
+        orig_close = base.close
+
+        def close(self):
+            ep = getattr(self, "_cg_ep", None)
+            fd = None
+            if ep is not None:
+                try:
+                    fd = self.fileno()
+                except Exception:  # noqa: BLE001 - closed, detached
+                    pass
+            try:
+                return orig_close(self)
+            finally:
+                if fd is not None and io.fds.get(fd) == ep:
+                    io.fds.pop(fd, None)
+
+        ns["close"] = functools.update_wrapper(close, orig_close)
+        ns["__module__"] = base.__module__
+        ns["__qualname__"] = base.__qualname__
+        return meta(base.__name__, (base,), ns)
+
+    reads = ("read", "read1", "readinto", "readinto1", "readline", "readall", "__next__")
+    kinds = {
+        "text": make(_io.TextIOWrapper, ("read", "readline", "__next__"), ("write",), text=True),
+        "random": make(_io.BufferedRandom, reads, ("write",)),
+        "writer": make(_io.BufferedWriter, (), ("write",)),
+        "reader": make(_io.BufferedReader, reads, ()),
+    }
+
+    class _SameFileIO(type):
+        """io.FileIO is this class while the program runs: every io.FileIO still passes for one"""
+
+        def __instancecheck__(cls, obj):
+            return isinstance(obj, _io.FileIO)
+
+        def __subclasscheck__(cls, sub):
+            return issubclass(sub, _io.FileIO)
+
+    raw = make(_io.FileIO, ("read", "readinto", "readall", "readline", "__next__"), ("write",), meta=_SameFileIO)
+    o_init = _io.FileIO.__init__
+
+    def __init__(self, file, mode="r", closefd=True, opener=None):
+        try:
+            o_init(self, file, mode, closefd, opener)
+        except OSError:
+            io.opened(file, mode, failed=True)
+            raise
+        ep = io.opened(file, mode, fd=self.fileno())
+        if ep is None and isinstance(file, int) and io.on:
+            ep = io.file_endpoint(file, mode)
+        _FileKinds.mark(self, ep)
+
+    raw.__init__ = functools.update_wrapper(__init__, o_init)
+    kinds["raw"] = raw
+    return _FileKinds(kinds)
+
+
 class _Io:
     """What the program talks to outside itself as it runs — the addresses it connects to and serves on, with the bytes
     sent and received, and the files it opens — counted per (function, thread, operation, endpoint) and written as the
     "io" record at the end, the same record the C/C++ runtime writes (runtime/c/cg_io.c, which explains its fields).
 
-    Files: open(), os.open, os.rename / os.replace (a copy with shutil goes through open) — their bytes are not counted.
+    Files: open() and what is made with it (io.open, pathlib, os.fdopen, tempfile), io.FileIO, os.open with os.read,
+    os.write …, os.rename / os.replace — each read and write counted where the program makes it (`patch_files`).
     Sockets: the methods of socket.socket and ssl.SSLSocket. When libcg_io.so (cg_io.c built alone) is preloaded, it
     counts every socket of the process instead, those of C extensions (database drivers, gRPC) too, and this tracer
     tells it which function runs on each thread (`slots`)."""
@@ -144,6 +325,10 @@ class _Io:
         self.rows = {}
         self.names = {}  # ip → the name looked up for it
         self.socks = weakref.WeakKeyDictionary()  # socket → its endpoint (-1: none)
+        self.acting = threading.local()  # v: (stack depth, fid) the I/O at that depth counts for (see `act`)
+        self.fds = {}  # descriptor of a file the program opened → its endpoint
+        self.servers = weakref.WeakKeyDictionary()  # an asyncio server's socket → the function that set it up
+        self.waiters = weakref.WeakKeyDictionary()  # socket → [fid waiting to write, fid waiting to read] (`wait`)
         self.lost = 0
         if self.native is not None:
             self.slots = {}
@@ -162,6 +347,7 @@ class _Io:
             self.patch_files()
             if not native:
                 self.patch_sockets()
+            _after_import("asyncio", self.patch_asyncio)
             self.on = True
         except Exception as e:  # noqa: BLE001 - never break the program
             sys.stderr.write("codegraph: not recording the program's files and sockets: %s\n" % e)
@@ -193,17 +379,26 @@ class _Io:
                 self.eps.append(list(key))
             return i
 
-    def count(self, op, ep, nbytes=0, failed=False):
-        """One more `op` on endpoint `ep` by the function running on this thread (-1 outside traced functions)."""
+    def count(self, op, ep, nbytes=0, failed=False, fid=None):
+        """One more `op` on endpoint `ep` by the function running on this thread (-1 outside traced functions), or by
+        function `fid` (one that waited for it, see `wait`)."""
         if ep is None or ep < 0:
             self.lost += 1
             return
+        waiter = fid
         tr = self.tracer
         t = tr.threads.get(threading.get_ident(), 0)  # a thread that ran no traced function: 0
         st = tr.stacks.get(t) if t else None
         fid = st[-1] if st else -1
+        acting = getattr(self.acting, "v", None)
+        if acting is not None and acting[0] == (len(st) if st else 0):
+            fid = acting[1]  # the loop works for a function of the program (`act`); its callees count for themselves
+            if fid is None:
+                return  # counted where the program meets the data instead
         if fid < -1:
             fid = -1  # the calibration's
+        if waiter is not None:
+            fid = waiter
         now = _now() - _T0
         key = (fid, t, op, ep)
         with self.lock:
@@ -219,36 +414,109 @@ class _Io:
                     r[4] += 1
 
     # -- files ------------------------------------------------------------------------------------------------------
-    def opened(self, file, mode=None, flags=None, failed=False):
-        if not self.on or isinstance(file, int):
-            return
+    def file_endpoint(self, file, mode=None, flags=None):
+        """The endpoint of a file the program opens (None: not one of the program's — its code, the interpreter's).
+        A file with no name (os.open of a folder with O_TMPFILE, tempfile.TemporaryFile) is "<folder>/(temporary)",
+        as in cg_io.c."""
+        if isinstance(file, int):
+            return self.fds.get(file, self.fd_endpoint(file, mode))
+        path = os.fsdecode(os.fspath(file))
+        if path.endswith(_CODE_FILES) or "__pycache__" in path:
+            return None
+        path = os.path.abspath(path)
+        if path.startswith(self.skip):
+            return None
+        tmp = getattr(os, "O_TMPFILE", 0)
+        if tmp and isinstance(flags, int) and flags & tmp == tmp:
+            path = os.path.join(path, "(temporary)")
+        return self.endpoint("file", "file", path, mode=_mode_of(mode, flags))
+
+    def fd_endpoint(self, fd, mode):
+        """A descriptor opened elsewhere (inherited, by a C extension), made a file object (os.fdopen, open(fd)):
+        its file, where the system tells it (Linux); None for anything but a file."""
         try:
-            path = os.fsdecode(os.fspath(file))
-            if path.endswith(_CODE_FILES) or "__pycache__" in path:
-                return
-            path = os.path.abspath(path)
-            if path.startswith(self.skip):
-                return
-            self.count("open", self.endpoint("file", "file", path, mode=_mode_of(mode, flags)), 0, failed)
+            import stat
+
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            path = os.readlink("/proc/self/fd/%d" % fd)
+        except (OSError, ValueError):
+            return None
+        if path.endswith(" (deleted)"):  # unlinked, or never named (O_TMPFILE): "/tmp/#1234 (deleted)"
+            path = os.path.join(os.path.dirname(path), "(temporary)")
+        return self.file_endpoint(path, mode)
+
+    def opened(self, file, mode=None, flags=None, failed=False, fd=None):
+        """`file` opened (or not): counted, and descriptor fd followed. Its endpoint (None: not followed)."""
+        if not self.on or isinstance(file, int):
+            return self.fds.get(file) if self.on and isinstance(file, int) else None
+        try:
+            ep = self.file_endpoint(file, mode, flags)
+            if ep is None:
+                return None
+            self.count("open", ep, 0, failed)
+            if fd is not None and ep >= 0:
+                self.fds[fd] = ep
+            return ep
         except Exception:
-            pass
+            return None
+
+    def moved_fd(self, fd, inbound, nbytes, failed=False):
+        """Bytes read or written through descriptor fd of a file the program opened."""
+        ep = self.fds.get(fd)
+        if ep is not None and self.on:
+            self.count("read" if inbound else "write", ep, nbytes if nbytes and nbytes > 0 else 0, failed)
 
     def patch_files(self):
+        """open() and everything made with it (io.open, pathlib, os.fdopen, tempfile …) returns a file object whose
+        reads and writes are counted on the function that makes them, with the bytes it hands over (a text file:
+        those of its characters, encoded) — not when the buffer goes to the file, which may be in another function
+        (a member file written by log(), flushed by close or at exit). io.FileIO made directly, and os.open with
+        os.read, os.write and the rest on its descriptor, the same."""
         import builtins
         import io as _io
 
         io = self
         o_open, o_os_open, o_rename, o_replace = builtins.open, os.open, os.rename, os.replace
+        cls = _counted_file_classes(self)
+        self.file_classes = cls
+
+        def wrap(f, file, mode, buffering, newline, opener, closefd, ep):
+            """f made again with counted layers: the outermost is the one the program calls"""
+            if isinstance(f, _io.TextIOWrapper):
+                enc, errs, lb, wt = f.encoding, f.errors, f.line_buffering, f.write_through
+                t = cls["text"](f.detach(), enc, errs, newline, lb, wt)
+                t.mode = mode
+                return cls.mark(t, ep)
+            for base, name in ((_io.BufferedRandom, "random"), (_io.BufferedWriter, "writer"), (_io.BufferedReader, "reader")):
+                if isinstance(f, base):
+                    raw = f.detach()
+                    size = buffering if buffering > 1 else getattr(raw, "_blksize", 0)
+                    return cls.mark(cls[name](raw, size if size > 1 else _io.DEFAULT_BUFFER_SIZE), ep)
+            return f
 
         @functools.wraps(o_open)
-        def open(file, mode="r", *a, **k):
+        def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+            if buffering == 0 and isinstance(mode, str) and "b" in mode and "t" not in mode and io.on and encoding is None and errors is None and newline is None:
+                return cls["raw"](file, mode, closefd, opener=opener)  # unbuffered: the descriptor's own file object
             try:
-                f = o_open(file, mode, *a, **k)
+                f = o_open(file, mode, buffering, encoding, errors, newline, closefd, opener)
             except OSError:
                 io.opened(file, mode, failed=True)
                 raise
-            io.opened(file, mode)
-            return f
+            if not io.on:
+                return f
+            try:
+                fd = f.fileno()
+                # an opener's os.open named the file already (tempfile opens a folder with O_TMPFILE that way)
+                ep = io.fds.get(fd) if opener is not None else None
+                if ep is None:
+                    ep = io.opened(file, mode, fd=fd)
+                if ep is None and isinstance(file, int):
+                    ep = io.file_endpoint(file, mode)
+                return f if ep is None else wrap(f, file, mode, buffering, newline, opener, closefd, ep)
+            except Exception:  # noqa: BLE001 - never break the program
+                return f
 
         @functools.wraps(o_os_open)
         def os_open(path, flags, *a, **k):
@@ -257,7 +525,7 @@ class _Io:
             except OSError:
                 io.opened(path, flags=flags, failed=True)
                 raise
-            io.opened(path, flags=flags)
+            io.opened(path, flags=flags, fd=fd)
             return fd
 
         def moved(orig):
@@ -276,9 +544,103 @@ class _Io:
             return move
 
         builtins.open = _io.open = open
+        _io.FileIO = cls["raw"]
         os.open = os_open
         os.rename = moved(o_rename)
         os.replace = moved(o_replace)
+        self.patch_fds()
+
+    def patch_fds(self):
+        """os.read, os.write and the like on the descriptor of a file the program opened; os.close forgets it."""
+        io = self
+
+        def fd_call(name, inbound, nbytes, fd_of=lambda a: a[0]):
+            orig = getattr(os, name, None)
+            if orig is None:
+                return
+
+            @functools.wraps(orig)
+            def call(*a, **k):
+                try:
+                    r = orig(*a, **k)
+                except io.AGAIN:
+                    raise
+                except OSError:
+                    if a:
+                        io.moved_fd(fd_of(a), inbound, 0, True)
+                    raise
+                if a:
+                    io.moved_fd(fd_of(a), inbound, nbytes(r, a))
+                return r
+
+            setattr(os, name, call)
+
+        def size(r, a):
+            return r if isinstance(r, int) else len(r)
+
+        fd_call("read", True, size)
+        fd_call("pread", True, size)
+        fd_call("readv", True, size)
+        fd_call("preadv", True, size)
+        fd_call("write", False, size)
+        fd_call("pwrite", False, size)
+        fd_call("writev", False, size)
+        fd_call("pwritev", False, size)
+        # from one descriptor to another (out, in, …): read from one, written to the other, like cg_io.c
+        for name, out_first in (("sendfile", True), ("copy_file_range", False), ("splice", False)):
+            orig = getattr(os, name, None)
+            if orig is None:
+                continue
+
+            def make(orig, out_first):
+                @functools.wraps(orig)
+                def call(a0, a1, *a, **k):
+                    out, src = (a0, a1) if out_first else (a1, a0)
+                    try:
+                        r = orig(a0, a1, *a, **k)
+                    except io.AGAIN:
+                        raise
+                    except OSError:
+                        io.moved_fd(src, True, 0, True)
+                        io.moved_fd(out, False, 0, True)
+                        raise
+                    io.moved_fd(src, True, r)
+                    io.moved_fd(out, False, r)
+                    return r
+
+                return call
+
+            setattr(os, name, make(orig, out_first))
+
+        o_close, o_closerange, o_dup, o_dup2 = os.close, os.closerange, os.dup, os.dup2
+
+        @functools.wraps(o_close)
+        def close(fd):
+            io.fds.pop(fd, None)
+            return o_close(fd)
+
+        @functools.wraps(o_closerange)
+        def closerange(lo, hi):
+            for fd in [f for f in io.fds if lo <= f < hi]:
+                io.fds.pop(fd, None)
+            return o_closerange(lo, hi)
+
+        @functools.wraps(o_dup)
+        def dup(fd):
+            r = o_dup(fd)
+            if fd in io.fds:
+                io.fds[r] = io.fds[fd]
+            return r
+
+        @functools.wraps(o_dup2)
+        def dup2(fd, fd2, *a, **k):
+            r = o_dup2(fd, fd2, *a, **k)
+            io.fds.pop(fd2, None)
+            if fd in io.fds:
+                io.fds[fd2] = io.fds[fd]
+            return r
+
+        os.close, os.closerange, os.dup, os.dup2 = close, closerange, dup, dup2
 
     # -- sockets ----------------------------------------------------------------------------------------------------
     @staticmethod
@@ -424,7 +786,7 @@ class _Io:
                     own = ""
                 ep = self.endpoint(kind, "server", own, peer=self.text(address)[1])
             self.socks[conn] = ep
-            self.count("accept", ep)
+            self.count("accept", ep, 0, False, self.waited(sock, True))
         except Exception:
             pass
 
@@ -448,13 +810,34 @@ class _Io:
             pass
         return ep
 
+    def wait(self, sock, inbound):
+        """A non-blocking socket had nothing to move yet ("again"): the function that asked hands it to an event loop,
+        and the move that follows counts for it, wherever the loop makes it (as in cg_io.c)."""
+        if not self.on:
+            return
+        try:
+            w = self.waiters.get(sock)
+            if w is None:
+                w = self.waiters[sock] = [None, None]
+            w[1 if inbound else 0] = self.current_fid()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def waited(self, sock, inbound):
+        """The function the move now made on sock was waited for by, if not the running one (None)."""
+        w = self.waiters.get(sock) if self.waiters else None
+        if w is None:
+            return None
+        fid, w[1 if inbound else 0] = w[1 if inbound else 0], None
+        return fid if fid is not None and fid != self.current_fid() else None
+
     def moved(self, sock, inbound, nbytes, failed=False):
         if not self.on:
             return
         try:
             ep = self.ep_of(sock)
             if ep >= 0:
-                self.count("recv" if inbound else "send", ep, nbytes, failed)
+                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
         except Exception:
             pass
 
@@ -474,7 +857,7 @@ class _Io:
                 host = address[0] if isinstance(address, tuple) and not ip and addr[:1] != "*" else self.names.get(ip, "")
                 ep = self.endpoint(kind, "client", addr, host)
             if ep >= 0:
-                self.count("recv" if inbound else "send", ep, nbytes, failed)
+                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
         except Exception:
             pass
 
@@ -561,7 +944,9 @@ class _Io:
             def accept(sock):
                 try:
                     conn, address = orig(sock)
-                except again:
+                except again as e:
+                    if isinstance(e, BlockingIOError):
+                        io.wait(sock, True)
                     raise
                 except OSError:
                     io.accepted(sock, None, None, True)
@@ -576,7 +961,9 @@ class _Io:
                 def call(sock, *a, **k):
                     try:
                         r = orig(sock, *a, **k)
-                    except again:
+                    except again as e:
+                        if isinstance(e, BlockingIOError):  # not a timeout: nothing yet, a loop will be told
+                            io.wait(sock, inbound)
                         raise
                     except OSError:
                         io.moved(sock, inbound, 0, True)
@@ -593,7 +980,9 @@ class _Io:
                 def call(sock, *a, **k):
                     try:
                         r = orig(sock, *a, **k)
-                    except again:
+                    except again as e:
+                        if isinstance(e, BlockingIOError):  # not a timeout: nothing yet, a loop will be told
+                            io.wait(sock, inbound)
                         raise
                     except OSError:
                         io.moved(sock, inbound, 0, True)
@@ -666,6 +1055,212 @@ class _Io:
         counted("write", False, lambda r: r)
         counted("read", True, lambda r: r if isinstance(r, int) else len(r))
 
+    # -- I/O done by an event loop for the program ------------------------------------------------------------------
+    def current_fid(self):
+        tr = self.tracer
+        t = tr.threads.get(threading.get_ident(), 0)
+        st = tr.stacks.get(t) if t else None
+        return st[-1] if st else -1
+
+    def act(self, fid, sock=None):
+        """Until `unact`, the I/O of this thread at the current depth counts for function fid, not for the one
+        running (an event loop's: asyncio.run under <module>). fid None: not counted at all — the program's side
+        counts it where it meets the data; with libcg_io.so the reads of `sock` are left out meanwhile. A token for
+        `unact`."""
+        tr = self.tracer
+        t = tr.threads.get(threading.get_ident(), 0)
+        st = tr.stacks.get(t) if t else None
+        prev = getattr(self.acting, "v", None)
+        self.acting.v = (len(st) if st else 0, fid)
+        slot = old = fd = None
+        if self.native is not None:
+            if fid is None:
+                try:
+                    fd = sock.fileno() if sock is not None else -1
+                except Exception:  # noqa: BLE001
+                    fd = -1
+                if fd >= 0:
+                    self.native.cgio_quiet(fd, 1)
+            else:
+                slot = self.slots.get(t) if self.slots is not None else None
+                if slot is not None:
+                    old = slot.value
+                    slot.value = fid
+        return (prev, slot, old, fd)
+
+    def unact(self, token):
+        prev, slot, old, fd = token
+        self.acting.v = prev
+        if slot is not None:
+            slot.value = old
+        if fd is not None and fd >= 0:
+            self.native.cgio_quiet(fd, 0)
+
+    def handed(self, sock, inbound, nbytes):
+        """`nbytes` received (inbound) or sent on `sock`, met by the program where it counts them (`act` left them
+        out where the socket moved them)."""
+        if not self.on or sock is None:
+            return
+        if self.native is not None:
+            try:
+                self.native.cgio_moved(sock.fileno(), 1 if inbound else 0, nbytes)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        token = self.act(self.current_fid())
+        try:
+            self.moved(sock, inbound, nbytes)
+        finally:
+            self.unact(token)
+
+    def user_fid(self, fn):
+        """The tracer's id of fn when it is a function of the program (None: the standard library's, a builtin)."""
+        code = getattr(getattr(fn, "__func__", fn), "__code__", None)
+        if code is None:
+            return None
+        try:
+            return self.tracer.fid(code)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def patch_asyncio(self):
+        """asyncio reads a connection's socket when the event loop finds it ready, writes what the socket could not
+        take at once later, and accepts connections for a server — in the loop's own functions, under asyncio.run.
+        They count for the program's function that meets the data instead:
+
+          reads     the protocol method the loop hands them to (data_received, buffer_updated, datagram_received of a
+                    protocol class of the program) or, for streams, the StreamReader call that returns them (read,
+                    readline, readexactly, readuntil), on the function awaiting it
+          writes    the function that last wrote to the transport (its first try is made right there)
+          accepts   the function that set the server up (create_server, start_server)"""
+        try:
+            from asyncio import base_events, selector_events as se, streams
+        except Exception:  # noqa: BLE001
+            return
+        io = self
+        ST, DT, Loop = se._SelectorSocketTransport, se._SelectorDatagramTransport, se.BaseSelectorEventLoop
+
+        def receiver(transport, names):
+            """the program's function the loop gives what it reads to (None: the standard library's own protocol)"""
+            p = getattr(transport, "_protocol", None)
+            p = getattr(p, "_app_protocol", p)  # TLS: the application's protocol under asyncio's own
+            for name in names:
+                m = getattr(type(p), name, None)
+                if m is not None:
+                    return io.user_fid(m)
+            return None
+
+        def reading(orig, names):
+            @functools.wraps(orig)
+            def read_ready(self, *a, **k):
+                if not io.on:
+                    return orig(self, *a, **k)
+                token = io.act(receiver(self, names), getattr(self, "_sock", None))
+                try:
+                    return orig(self, *a, **k)
+                finally:
+                    io.unact(token)
+
+            return read_ready
+
+        def acting_as(attr, orig):
+            @functools.wraps(orig)
+            def call(self, *a, **k):
+                fid = getattr(self, attr, None)
+                if fid is None or not io.on:
+                    return orig(self, *a, **k)
+                token = io.act(fid)
+                try:
+                    return orig(self, *a, **k)
+                finally:
+                    io.unact(token)
+
+            return call
+
+        def noting(attr, orig):
+            @functools.wraps(orig)
+            def call(self, *a, **k):
+                if io.on:
+                    try:
+                        setattr(self, attr, io.current_fid())
+                    except Exception:  # noqa: BLE001
+                        pass
+                return orig(self, *a, **k)
+
+            return call
+
+        for cls, name, names in (
+            (ST, "_read_ready__data_received", ("data_received",)),
+            (ST, "_read_ready__get_buffer", ("buffer_updated",)),
+            (DT, "_read_ready", ("datagram_received",)),
+        ):
+            if hasattr(cls, name):
+                setattr(cls, name, reading(getattr(cls, name), names))
+        for cls in (ST, DT):
+            for name in ("write", "writelines", "sendto"):
+                if name in cls.__dict__:
+                    setattr(cls, name, noting("_cg_writer", cls.__dict__[name]))
+            for name in ("_write_ready", "_write_send", "_write_sendmsg"):
+                if name in cls.__dict__:
+                    setattr(cls, name, acting_as("_cg_writer", cls.__dict__[name]))
+        # a server's connections: accepted for the function that set it up
+        o_serve = Loop._start_serving
+
+        @functools.wraps(o_serve)
+        def _start_serving(self, protocol_factory, sock, *a, **k):
+            if io.on:
+                io.servers[sock] = io.current_fid()
+            return o_serve(self, protocol_factory, sock, *a, **k)
+
+        Loop._start_serving = _start_serving
+        o_accept = Loop._accept_connection
+
+        @functools.wraps(o_accept)
+        def _accept_connection(self, protocol_factory, sock, *a, **k):
+            fid = io.servers.get(sock) if io.on else None
+            if fid is None:
+                return o_accept(self, protocol_factory, sock, *a, **k)
+            token = io.act(fid)
+            try:
+                return o_accept(self, protocol_factory, sock, *a, **k)
+            finally:
+                io.unact(token)
+
+        Loop._accept_connection = _accept_connection
+
+        # streams: what a StreamReader returns, on the coroutine awaiting it
+        R = streams.StreamReader
+
+        def socket_of(reader):
+            tr = getattr(reader, "_transport", None)
+            ts = tr.get_extra_info("socket") if tr is not None else None
+            return getattr(ts, "_sock", ts)
+
+        import contextvars
+
+        reading_stream = contextvars.ContextVar("codegraph_stream_read", default=False)  # per task: readline → readuntil
+
+        def stream_read(orig):
+            @functools.wraps(orig)
+            async def read(self, *a, **k):
+                if reading_stream.get():
+                    return await orig(self, *a, **k)
+                mark = reading_stream.set(True)
+                try:
+                    r = await orig(self, *a, **k)
+                finally:
+                    reading_stream.reset(mark)
+                if io.on and r:
+                    io.handed(socket_of(self), True, len(r))
+                return r
+
+            return read
+
+        for name in ("read", "readline", "readexactly", "readuntil"):
+            if name in R.__dict__:
+                setattr(R, name, stream_read(R.__dict__[name]))
+        del base_events
+
     # -- libcg_io.so ------------------------------------------------------------------------------------------------
     def start_native(self):
         """Starts libcg_io.so when it is preloaded (Linux, Run & Trace builds it where a C compiler is)."""
@@ -681,6 +1276,8 @@ class _Io:
             lib.cgio_dump.restype = ctypes.c_void_p
             lib.cgio_free.argtypes = [ctypes.c_void_p]
             lib.cgio_shift.argtypes = [ctypes.c_longlong]
+            lib.cgio_quiet.argtypes = [ctypes.c_int, ctypes.c_int]
+            lib.cgio_moved.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_longlong]
             if not lib.cgio_start(_T0, 1 if self.tracer.values else 0):
                 return False
         except (OSError, AttributeError):

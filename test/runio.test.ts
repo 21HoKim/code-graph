@@ -15,7 +15,7 @@ import type { CodeGraph, Endpoint } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, ioCaptureNote, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
 import { ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
-import { IO_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/runtime/shims';
+import { IO_FUNCTIONS, IO_STREAM_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/runtime/shims';
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
@@ -201,7 +201,19 @@ describe('what traced programs export', () => {
     const defined = new Set<string>();
     for (const m of src.matchAll(/^CGT_IO_WRAP\b[^(]*?\b(\w+)\s*\(/gm)) if (!m[1].startsWith('cgt_')) defined.add(m[1]);
     for (const m of src.matchAll(/__asm__\("(\w+)"\)/g)) defined.add(m[1]);
+    for (const m of src.matchAll(/^CGT_IO_(?:PUTC|GETC|V?SCAN(?:_IN)?)\((\w+)/gm)) defined.add(m[1]);
     assert.deepEqual([...defined].sort(), [...IO_FUNCTIONS].sort());
+  });
+
+  it('exports every C++ stream call the runtime stands in for, by a pattern that matches nothing else of it', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'runtime', 'c', 'cg_io_cxx.cpp'), 'utf8');
+    const syms = [...src.matchAll(/^CGT_(?:STREAM\(\d, [^,]+, |OUT1?\(|IN1?\()(_Z\w+)/gm)].map((m) => m[1]);
+    assert.ok(syms.length > 80, `${syms.length} stand-ins`);
+    const re = (p: string) => new RegExp('^' + p.replace(/\*/g, '.*') + '$');
+    const pats = IO_STREAM_FUNCTIONS.map(re);
+    for (const s of syms) assert.ok(pats.some((p) => p.test(s)), `${s} exported`);
+    for (const p of IO_STREAM_FUNCTIONS) assert.ok(syms.some((s) => re(p).test(s)), `${p} matches a stand-in`);
+    assert.ok(dynamicList().includes('_ZNSo5writeEPKcl;'));
   });
 
   it("leaves a program's own function of the same name to it", () => {
@@ -505,6 +517,7 @@ describe('runs that talk to the outside', () => {
       'handle send server:127.0.0.1:P',
       'main listen server:127.0.0.1:P',
       'save open file:out.txt',
+      'save write file:out.txt',
       'serve accept server:127.0.0.1:P',
       'talk connect client:127.0.0.1:P',
       'talk recv client:127.0.0.1:P',
@@ -803,5 +816,529 @@ describe('datagrams and Unix sockets, the same in every language', () => {
     const { r, g } = await traced('ipc-py-pure', 'main.py', PY_IPC, { cacheDir, toolchain: { ...tc, cc: undefined, cxx: undefined } });
     assert.ok(!preloaded(cacheDir));
     check(r.trace!, g);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// what a program moves through its own abstractions — a file kept in an object, written by one method and closed by
+// another; a temporary file with no name; a socket read by a loop after another function asked — the same in every
+// language: counted on the function that hands the bytes over, not on the one where the buffer or the loop moves them
+// ---------------------------------------------------------------------------
+
+const C_WRAPPED = `#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+struct journal { FILE *f; };
+struct reader { FILE *f; };
+
+static void start(struct journal *j, const char *path) { j->f = fopen(path, "w"); }
+static void append(struct journal *j, const char *line) { fprintf(j->f, "%s\\n", line); }
+static void finish(struct journal *j) { fclose(j->f); }
+
+static void attach(struct reader *r, const char *path) { r->f = fopen(path, "r"); }
+static void first(struct reader *r, char *line, int n) { fgets(line, n, r->f); }
+
+static void scratch(void) {
+  int fd = open(".", O_TMPFILE | O_WRONLY, 0600);
+  write(fd, "tmp", 3);
+  close(fd);
+}
+
+static int open_inbox(int *port) {
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  struct sockaddr_in a = {0};
+  socklen_t len = sizeof a;
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  bind(s, (struct sockaddr *)&a, sizeof a);
+  getsockname(s, (struct sockaddr *)&a, &len);
+  *port = ntohs(a.sin_port);
+  return s;
+}
+
+/* asks before anything came: nothing yet, the loop below reads it */
+static void ask(int s) {
+  char buf[8];
+  fcntl(s, F_SETFL, O_NONBLOCK);
+  recv(s, buf, sizeof buf, 0);
+}
+
+static void say(int port) {
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(port);
+  inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+  sendto(s, "hi", 2, 0, (struct sockaddr *)&a, sizeof a);
+  close(s);
+}
+
+static void pump(int s) {
+  struct pollfd p = {s, POLLIN, 0};
+  char buf[8];
+  poll(&p, 1, 5000);
+  recv(s, buf, sizeof buf, 0);
+}
+
+int main(void) {
+  struct journal j;
+  start(&j, "journal.txt");
+  append(&j, "one");
+  append(&j, "two");
+  finish(&j);
+  struct reader r;
+  char line[16];
+  attach(&r, "journal.txt");
+  first(&r, line, sizeof line);
+  fclose(r.f);
+  scratch();
+  int port;
+  int inbox = open_inbox(&port);
+  ask(inbox);
+  say(port);
+  pump(inbox);
+  return 0;
+}
+`;
+
+const CPP_WRAPPED = `#include <arpa/inet.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <fstream>
+#include <string>
+
+class Journal {
+ public:
+  void start(const std::string& path) { out_.open(path); }
+  void append(const std::string& line) { out_ << line + "\\n"; }
+  void finish() { out_.close(); }
+
+ private:
+  std::ofstream out_;
+};
+
+class Reader {
+ public:
+  void attach(const std::string& path) { in_.open(path); }
+  std::string first() {
+    std::string line;
+    std::getline(in_, line);
+    return line;
+  }
+
+ private:
+  std::ifstream in_;
+};
+
+void scratch() {
+  int fd = ::open(".", O_TMPFILE | O_WRONLY, 0600);
+  ::write(fd, "tmp", 3);
+  ::close(fd);
+}
+
+int open_inbox(int& port) {
+  int s = ::socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in a{};
+  socklen_t len = sizeof a;
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ::bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+  ::getsockname(s, reinterpret_cast<sockaddr*>(&a), &len);
+  port = ntohs(a.sin_port);
+  return s;
+}
+
+void ask(int s) {
+  char buf[8];
+  ::fcntl(s, F_SETFL, O_NONBLOCK);
+  ::recv(s, buf, sizeof buf, 0);
+}
+
+void say(int port) {
+  int s = ::socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(port);
+  inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+  ::sendto(s, "hi", 2, 0, reinterpret_cast<sockaddr*>(&a), sizeof a);
+  ::close(s);
+}
+
+void pump(int s) {
+  pollfd p{s, POLLIN, 0};
+  char buf[8];
+  ::poll(&p, 1, 5000);
+  ::recv(s, buf, sizeof buf, 0);
+}
+
+int main() {
+  Journal j;
+  j.start("journal.txt");
+  j.append("one");
+  j.append("two");
+  j.finish();
+  Reader r;
+  r.attach("journal.txt");
+  r.first();
+  scratch();
+  int port = 0;
+  int inbox = open_inbox(port);
+  ask(inbox);
+  say(port);
+  pump(inbox);
+  return 0;
+}
+`;
+
+const PY_WRAPPED = `import os
+import select
+import socket
+
+
+class Journal:
+    def start(self, path):
+        self.f = open(path, "w")
+
+    def append(self, line):
+        self.f.write(line + "\\n")
+
+    def finish(self):
+        self.f.close()
+
+
+class Reader:
+    def attach(self, path):
+        self.f = open(path)
+
+    def first(self):
+        return self.f.readline()
+
+
+def scratch():
+    fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600)
+    os.write(fd, b"tmp")
+    os.close(fd)
+
+
+def open_inbox():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    return s
+
+
+def ask(s):
+    s.setblocking(False)
+    try:
+        s.recv(8)
+    except BlockingIOError:
+        pass
+
+
+def say(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.sendto(b"hi", ("127.0.0.1", port))
+    s.close()
+
+
+def pump(s):
+    select.select([s], [], [], 5)
+    s.recv(8)
+
+
+def main():
+    j = Journal()
+    j.start("journal.txt")
+    j.append("one")
+    j.append("two")
+    j.finish()
+    r = Reader()
+    r.attach("journal.txt")
+    r.first()
+    scratch()
+    inbox = open_inbox()
+    ask(inbox)
+    say(inbox.getsockname()[1])
+    pump(inbox)
+
+
+if __name__ == "__main__":
+    main()
+`;
+
+describe('what a program moves through its own objects, the same in every language', () => {
+  const ROWS = [
+    'append write×2 file:journal.txt',
+    'ask recv server:127.0.0.1:P',
+    'attach open file:journal.txt',
+    'first read file:journal.txt',
+    'say send client:127.0.0.1:P',
+    'scratch open file:(temporary)',
+    'scratch write file:(temporary)',
+    'start open file:journal.txt',
+  ];
+  function check(tr: RunTrace): void {
+    assert.deepEqual(rowsOf(tr), ROWS, 'finish, which closes (flushes) the journal, and pump, the loop that reads, count nothing');
+    const eps = runEndpoints(tr);
+    const journal = eps.find((e) => e.label === 'journal.txt')!;
+    assert.deepEqual([journal.bytesOut, journal.bytesIn], [8, 4]);
+    assert.equal(eps.find((e) => e.label === '(temporary)')?.bytesOut, 3);
+    assert.deepEqual(eps.filter((e) => e.kind === 'udp').map((e) => `${e.role} ${e.bytesOut}/${e.bytesIn}`).sort(), ['client 2/0', 'server 0/2']);
+  }
+  const temp = linux; // O_TMPFILE
+  it('C', { skip: !(temp && tc.cc) }, async () => check((await traced('wrapped-c', 'app.c', C_WRAPPED)).r.trace!));
+  it('C++', { skip: !(temp && tc.cxx) }, async () => check((await traced('wrapped-cpp', 'main.cpp', CPP_WRAPPED)).r.trace!));
+  it('Python, its sockets counted by libcg_io.so', { skip: !(temp && tc.python && (tc.cc || tc.cxx)) }, async () => {
+    check((await traced('wrapped-py', 'main.py', PY_WRAPPED, { cacheDir: tmp('wrapped-py-cache') })).r.trace!);
+  });
+  it('Python, its sockets counted by the tracer itself', { skip: !(temp && tc.python) }, async () => {
+    check((await traced('wrapped-py-pure', 'main.py', PY_WRAPPED, { cacheDir: tmp('wrapped-py-pure-cache'), toolchain: { ...tc, cc: undefined, cxx: undefined } })).r.trace!);
+  });
+});
+
+// what only one language has
+
+const CPP_MEMBERS = `#include <fstream>
+#include <string>
+
+// opened by the constructor's member initializer, written by note, flushed when it is destroyed
+class Log {
+ public:
+  explicit Log(const std::string& path) : out_(path) {}
+  void note(int n) { out_ << "n=" << n << ' ' << 2.5 << std::endl; }
+  void mark() { out_.put('*'); }
+
+ private:
+  std::ofstream out_;
+};
+
+class Settings {
+ public:
+  explicit Settings(const std::string& path) : in_{path} {}
+  int level() {
+    int n = 0;
+    std::string key;
+    in_ >> key >> n;
+    return n;
+  }
+
+ private:
+  std::ifstream in_;
+};
+
+int main() {
+  {
+    Log log("app.log");
+    log.note(1);
+    log.note(22);
+    log.mark();
+  }
+  Settings s("app.log");
+  return s.level() == 1 ? 0 : 1;
+}
+`;
+
+const C_STDIO = `#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static void put_chars(FILE *f) { fputc('4', f); putc('2', f); fputc('\\n', f); }
+static int get_number(FILE *f) { int n = 0; fscanf(f, "%d", &n); getc(f); return n; }
+static void spill(void) { FILE *t = tmpfile(); fputs("spilled", t); fclose(t); }
+static void stamp(void) {
+  char name[] = "stampXXXXXX";
+  int fd = mkstemp(name);
+  dprintf(fd, "%d", 7);
+  close(fd);
+  unlink(name);
+}
+
+int main(void) {
+  FILE *f = fopen("n.txt", "w");
+  put_chars(f);
+  fclose(f);
+  f = fopen("n.txt", "r");
+  int n = get_number(f);
+  fclose(f);
+  spill();
+  stamp();
+  return n == 42 ? 0 : 1;
+}
+`;
+
+const PY_ASYNC = `import asyncio
+
+
+async def handle(reader, writer):
+    line = await reader.readline()
+    writer.write(line.upper())
+    await writer.drain()
+    writer.close()
+
+
+class Echo(asyncio.Protocol):
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def data_received(self, data):
+        self.transport.write(data)
+        self.transport.close()
+
+
+async def talk(port):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(b"hello\\n")
+    await writer.drain()
+    await reader.readline()
+    writer.close()
+
+
+async def poke(port):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(b"ping")
+    await reader.readexactly(4)
+    writer.close()
+
+
+async def main():
+    streams = await asyncio.start_server(handle, "127.0.0.1", 0)
+    loop = asyncio.get_running_loop()
+    echo = await loop.create_server(Echo, "127.0.0.1", 0)
+    await talk(streams.sockets[0].getsockname()[1])
+    await poke(echo.sockets[0].getsockname()[1])
+    streams.close()
+    echo.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+`;
+
+const PY_FILES = `import io
+import os
+import pathlib
+import shutil
+import tempfile
+
+
+def raw(path):
+    with io.FileIO(path, "w") as f:
+        f.write(b"raw")
+
+
+def wrapped(path):
+    fd = os.open(path, os.O_RDONLY)
+    with os.fdopen(fd) as f:
+        f.read()
+
+
+def through_path(path):
+    pathlib.Path(path).write_text("p")
+
+
+def copy(src, dst):
+    shutil.copyfile(src, dst)
+
+
+def spill():
+    with tempfile.TemporaryFile(dir=".") as t:
+        t.write(b"spilled")
+
+
+def main():
+    raw("a.bin")
+    wrapped("a.bin")
+    through_path("p.txt")
+    copy("a.bin", "b.bin")
+    spill()
+
+
+if __name__ == "__main__":
+    main()
+`;
+
+describe('what a program moves through its own objects, per language', () => {
+  it('C++: a member stream opened in the initializer list, written with operator<<, flushed by the destructor', { skip: !(linux && tc.cxx) }, async () => {
+    const { r } = await traced('members-cpp', 'main.cpp', CPP_MEMBERS);
+    const rows = rowsOf(r.trace!);
+    assert.deepEqual(rows.filter((x) => !x.startsWith('note write')), ['Log open file:app.log', 'Settings open file:app.log', 'level read×2 file:app.log', 'mark write file:app.log']);
+    assert.ok(rows.some((x) => /^note write×\d+ file:app.log$/.test(x)), rows.join('\n'));
+    const log = runEndpoints(r.trace!).find((e) => e.label === 'app.log')!;
+    assert.equal(log.bytesOut, 'n=1 2.5\nn=22 2.5\n*'.length, 'every byte once: on the calls, not again when the destructor flushes');
+    assert.equal(log.bytesIn, 'n=1'.length + 1 + 1, 'what >> took: the word, the blanks before the number, the number');
+  });
+
+  it('C: characters, formatted reading, temporary files the C library opens itself', { skip: !(linux && tc.cc) }, async () => {
+    const { r } = await traced('stdio-c', 'app.c', C_STDIO);
+    const rows = rowsOf(r.trace!).map((x) => x.replace(/stamp\w{6}/, 'stampXXXXXX'));
+    assert.deepEqual(rows, [
+      'get_number read×2 file:n.txt',
+      'main open×2 file:n.txt',
+      'put_chars write×3 file:n.txt',
+      'spill open file:/tmp/(temporary)',
+      'spill write file:/tmp/(temporary)',
+      'stamp open file:stampXXXXXX',
+      'stamp write file:stampXXXXXX',
+    ]);
+    const eps = runEndpoints(r.trace!);
+    assert.deepEqual([eps.find((e) => e.label === 'n.txt')?.bytesOut, eps.find((e) => e.label === 'n.txt')?.bytesIn], [3, 3]);
+    assert.equal(eps.find((e) => e.label.endsWith('(temporary)'))?.bytesOut, 7);
+  });
+
+  const ASYNC_ROWS = [
+    'Echo.data_received recv server:127.0.0.1:P',
+    'Echo.data_received send server:127.0.0.1:P',
+    'handle recv server:127.0.0.1:P',
+    'handle send server:127.0.0.1:P',
+    'main accept server:127.0.0.1:P',
+    'main accept server:127.0.0.1:P',
+    'main listen server:127.0.0.1:P',
+    'main listen server:127.0.0.1:P',
+    'poke connect client:127.0.0.1:P',
+    'poke recv client:127.0.0.1:P',
+    'poke send client:127.0.0.1:P',
+    'talk connect client:127.0.0.1:P',
+    'talk recv client:127.0.0.1:P',
+    'talk send client:127.0.0.1:P',
+  ];
+  /** rowsOf, with the class kept for methods (Echo.data_received) */
+  const asyncRows = (tr: RunTrace) => rowsOf(tr).map((x) => (x.startsWith('data_received') ? 'Echo.' + x : x));
+  it('Python asyncio: what the event loop moves counts for the protocol, the stream reader and the server it works for', { skip: !(linux && tc.python && (tc.cc || tc.cxx)) }, async () => {
+    const { r } = await traced('async-py', 'main.py', PY_ASYNC, { cacheDir: tmp('async-py-cache') });
+    assert.deepEqual(asyncRows(r.trace!), ASYNC_ROWS);
+    assert.ok(runEndpoints(r.trace!).every((e) => e.bytesIn === e.bytesOut), 'each byte once on either side');
+  });
+
+  it('Python asyncio, its sockets counted by the tracer itself', { skip: !tc.python || process.platform === 'win32' }, async () => {
+    const { r } = await traced('async-py-pure', 'main.py', PY_ASYNC, { cacheDir: tmp('async-py-pure-cache'), toolchain: { ...tc, cc: undefined, cxx: undefined } });
+    assert.deepEqual(asyncRows(r.trace!), ASYNC_ROWS);
+  });
+
+  it('Python: io.FileIO, os.fdopen, pathlib, shutil, tempfile — read and written where the program does it', { skip: !(linux && tc.python) }, async () => {
+    const { r } = await traced('files-py', 'main.py', PY_FILES);
+    // shutil copies with as many os.sendfile calls as it takes (the last one says the end): how many is its own
+    assert.deepEqual(rowsOf(r.trace!).map((x) => x.replace(/^(copy \w+)×\d+/, '$1')), [
+      'copy open file:a.bin',
+      'copy open file:b.bin',
+      'copy read file:a.bin',
+      'copy write file:b.bin',
+      'raw open file:a.bin',
+      'raw write file:a.bin',
+      'spill open file:(temporary)',
+      'spill write file:(temporary)',
+      'through_path open file:p.txt',
+      'through_path write file:p.txt',
+      'wrapped open file:a.bin',
+      'wrapped read file:a.bin',
+    ]);
+    const a = runEndpoints(r.trace!).find((e) => e.label === 'a.bin')!;
+    assert.deepEqual([a.bytesOut, a.bytesIn], [3, 6], 'written once; read by wrapped and by the copy');
   });
 });
