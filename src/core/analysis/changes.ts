@@ -47,7 +47,7 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
   if (o.mergeBase) label = `${asked} (merge base ${sha.slice(0, 7)})`;
 
   const pre = o.prefix ?? '';
-  const files = (await changedFiles(git, sha)).map((f) => ({ ...f, path: pre + f.path, ...(f.from ? { from: pre + f.from } : {}) }));
+  const files = await changedFiles(git, sha, pre);
   // part of the workspace analyzed (core/analysis/partial.ts): the files known by their path alone are not compared
   const inWorkspace = new Set(o.graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path));
   const part = o.graph.partial;
@@ -85,23 +85,26 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
   };
 }
 
-/** `git diff --name-status` against the base commit plus untracked files, paths relative to the workspace folder. */
-async function changedFiles(git: (args: string[]) => Promise<string>, sha: string): Promise<ChangedFile[]> {
+/**
+ * `git diff --name-status` against the base commit plus untracked files, paths relative to the workspace folder with
+ * `pre` in front (what the graph puts before the folder's paths, `ChangesInput.prefix`).
+ */
+async function changedFiles(git: (args: string[]) => Promise<string>, sha: string, pre: string): Promise<ChangedFile[]> {
   const out: ChangedFile[] = [];
   const parts = (await git(['diff', '--name-status', '-z', '-M', '--relative', '--no-ext-diff', sha, '--'])).split('\0');
   for (let i = 0; i < parts.length - 1; ) {
     const st = parts[i++];
     if (!st) continue;
     if (st[0] === 'R' || st[0] === 'C') {
-      const from = parts[i++];
-      const to = parts[i++];
+      const from = pre + parts[i++];
+      const to = pre + parts[i++];
       out.push(st[0] === 'R' ? { path: to, status: 'renamed', from } : { path: to, status: 'added' });
     } else {
-      const p = parts[i++];
+      const p = pre + parts[i++];
       out.push({ path: p, status: st[0] === 'A' ? 'added' : st[0] === 'D' ? 'deleted' : 'modified' });
     }
   }
-  for (const p of (await git(['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) if (p) out.push({ path: p, status: 'added' });
+  for (const p of (await git(['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) if (p) out.push({ path: pre + p, status: 'added' });
   return out;
 }
 

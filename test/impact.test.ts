@@ -211,6 +211,29 @@ describe('change impact', () => {
     assert.deepEqual(kinds(cs), { 'run.run': 'body', 'lib.util.helper': 'signature' });
   });
 
+  it('a folder of a workspace of several: the changed paths with the folder in front, renames too', async () => {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-impact-multi-'));
+    // the repository is the workspace's folder `app`; the graph names its files `app/…`
+    const dir = path.join(top, 'app');
+    write(dir, { 'util.py': 'def helper():\n    return 1\n', 'old.py': 'def kept():\n    return 0\n', 'gone.py': 'def gone():\n    return 0\n' });
+    git(dir, 'init', '-q');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'base');
+    git(dir, 'mv', 'old.py', 'moved.py');
+    write(dir, { 'util.py': 'def helper(n):\n    return n\n', 'gone.py': null, 'fresh.py': 'def fresh():\n    return 2\n' });
+    const pool = new ParsePool(WASM, undefined, 0);
+    const session = new AnalysisSession(top, pool);
+    const graph = await session.analyze(walk(top).files);
+    const cs = await readChanges({ root: dir, prefix: 'app/', session, pool, graph });
+    pool.dispose();
+    assert.deepEqual(
+      cs.files.map((f) => `${f.status} ${f.path}${f.from ? ` from ${f.from}` : ''}`).sort(),
+      ['added app/fresh.py', 'deleted app/gone.py', 'modified app/util.py', 'renamed app/moved.py from app/old.py'],
+    );
+    // the moved file is the same code under its new name: nothing of it changed
+    assert.deepEqual(kinds(cs), { fresh: 'added', 'fresh.fresh': 'added', gone: 'removed', 'gone.gone': 'removed', 'util.helper': 'signature' });
+  });
+
   it('what if a block were removed: its users cut, a class with its methods', async () => {
     const dir = repo({
       'q.hpp': '#pragma once\nstruct Queue { void push(int v); int pop(); };\n',

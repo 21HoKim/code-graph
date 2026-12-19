@@ -55,7 +55,8 @@
     "import/no-cycle": "error",
     "import/no-self-import": "error",
 
-    // work that grows faster than its input
+    // work that grows faster than its input (not oxc/no-map-spread: the copies it finds are copies the code needs,
+    // of a merged trace or the analysis's graph that stay in use, and none is made per call of a run)
     "oxc/no-accumulating-spread": "error",
     "unicorn/no-useless-spread": "error",
     "unicorn/prefer-set-has": "error",
