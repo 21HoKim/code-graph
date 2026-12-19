@@ -284,7 +284,8 @@ test.describe('replay timeline', () => {
 test.describe('wires pass under blocks', () => {
   /**
    * A wire segment through a block's middle. The compact wiring of large views goes around blocks where a simple path
-   * does (route.ts), not always: where none is found here, one wire is made to run across a block.
+   * does (route.ts), not always: where none is found here, one wire is made to run across a block. The block is one
+   * that selecting the wire's caller leaves dimmed (not on a wire of the caller, not holding one of its ends).
    */
   async function crossing(page: Page) {
     await page.evaluate(() => ((window as unknown as { CODE_GRAPH_ROUTING: string }).CODE_GRAPH_ROUTING = 'fast'));
@@ -294,15 +295,28 @@ test.describe('wires pass under blocks', () => {
     return page.evaluate(() => {
       type B = { x: number; y: number; w: number; h: number };
       const app = (window as unknown as {
-        codeGraph: { layout: { boxes: Map<string, B>; routes: Map<string, { x: number; y: number }[]> }; proj: { nodes: Map<string, { container: boolean }>; edges: { id: string; src: string; dst: string }[] } };
+        codeGraph: {
+          layout: { boxes: Map<string, B>; routes: Map<string, { x: number; y: number }[]> };
+          proj: { nodes: Map<string, { container: boolean }>; edges: { id: string; src: string; dst: string }[] };
+          lit: { nodes: Set<string> } | null;
+          select(id: string | null): void;
+        };
       }).codeGraph;
       const { boxes, routes } = app.layout;
+      // what selecting a block lights up, whatever the sample's wires are
+      const litBy = (id: string) => {
+        app.select(id);
+        const lit = new Set(app.lit?.nodes ?? [id]);
+        app.select(null);
+        return lit;
+      };
       for (const e of app.proj.edges) {
         const pts = routes.get(e.id) ?? [];
+        const lit = pts.length > 1 ? litBy(e.src) : new Set<string>();
         for (let i = 1; i < pts.length; i++) {
           const [a, b] = [pts[i - 1], pts[i]];
           for (const [id, bx] of boxes) {
-            if (app.proj.nodes.get(id)?.container || id === e.src || id === e.dst) continue;
+            if (app.proj.nodes.get(id)?.container || lit.has(id) || id === e.dst) continue;
             const through =
               a.x === b.x
                 ? a.x > bx.x + 12 && a.x < bx.x + bx.w - 12 && Math.min(a.y, b.y) < bx.y && Math.max(a.y, b.y) > bx.y + bx.h
@@ -311,9 +325,10 @@ test.describe('wires pass under blocks', () => {
           }
         }
       }
-      // none: the first wire runs straight across a block that is not one of its ends, and the picture is drawn again
+      // none: the first wire runs straight across a block its caller leaves dimmed, and the picture is drawn again
       const e = app.proj.edges[0];
-      const [id, bx] = [...boxes].find(([id]) => !app.proj.nodes.get(id)?.container && id !== e.src && id !== e.dst)!;
+      const lit = litBy(e.src);
+      const [id, bx] = [...boxes].find(([id]) => !app.proj.nodes.get(id)?.container && !lit.has(id) && id !== e.dst)!;
       const y = bx.y + bx.h / 2;
       routes.set(e.id, [{ x: bx.x - 60, y }, { x: bx.x + bx.w + 60, y }]);
       (app as unknown as { paint(): void }).paint();
