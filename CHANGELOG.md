@@ -115,6 +115,7 @@
 
 ### Fixed
 - Run & Trace of C and C++: a program that builds without a warning could fail to build once traced, the tracer adding warnings of its own to a strict build with `-Werror` (`-Wold-style-cast`, `-Wuseless-cast`, `-pedantic` in C89 and C++98, Clang's `-Weverything`), and C++98/03 code did not build at all (`nullptr`). Now the tracer adds no warning in any standard from C89 and C++98, with GCC or Clang
+- Run & Trace of C and C++: a program that crashed inside the C library's heap (memory freed twice, a block overrun that `malloc` or `free` reports) hung until the time limit instead of ending with the crash, and a stop that came while the program was in `malloc` or `free` hung until the program was killed 2.5 s later (2 stops in 3 for a program that allocates all the time). Ending the trace no longer touches the heap: the run ends at once, with the crash or the stop recorded
 - Run & Trace with Docker Compose: a service named like a built-in property of objects (`constructor`, `toString`, `__proto__`) was left out of the traced run or took settings it was never given; now every service name is read as written
 - Change impact: a Python line ending in a long run of spaces took seconds to compare, the time growing with the square of its length; now it grows with the length
 - Analysis of a Docker Compose project: an env file line with a long run of spaces and a carriage return in its value took minutes to read, the time growing with the cube of its length, and its variable was then left out; now it is read at once and kept

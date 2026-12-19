@@ -352,7 +352,7 @@ static void cgt_thread_exit(void *p) {
 }
 
 static void cgt_finish(void);
-static void cgt_finish_impl(int lock);
+static void cgt_finish_impl(int at_exit);
 static void cgt_on_signal(int sig);
 #ifdef _WIN32
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter;
@@ -1335,10 +1335,17 @@ static void cgt_finish(void) {
   cgt_finish_impl(1);
 }
 
-static void cgt_finish_impl(int lock) {
+/*
+ * The trace's last lines, once. `at_exit`: the program's own exit (atexit), which takes the lock and closes the file;
+ * else an ending by a signal or a fault (cgt_end_by), which holds the lock if it could take it. The program may then
+ * have stopped inside the C library's heap, holding the heap's lock (a crash that malloc or free reports, a stop
+ * landing in either): nothing here allocates or frees, and the file is flushed, not closed (fclose frees its buffer),
+ * for the system to close as the process ends.
+ */
+static void cgt_finish_impl(int at_exit) {
   if (!g_on) return;
   g_on = 0;
-  if (lock) pthread_mutex_lock(&g_mu);
+  if (at_exit) pthread_mutex_lock(&g_mu);
   int n = g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS;
   /* calls still running (a server stopped, a thread blocked for good) count up to the end */
   uint64_t now = g_ended ? g_ended : cgt_now();
@@ -1402,10 +1409,11 @@ static void cgt_finish_impl(int lock) {
     /* stopped by hooks: the time it stood still, not in any call's time (cg_hook.c) */
     if (g_held_n) fprintf(g_out, ",\"held\":[%u,%llu]", g_held_n, g_held_ns);
     fputs("}\n", g_out);
-    fclose(g_out);
+    if (at_exit) fclose(g_out);
+    else fflush(g_out);
     g_out = 0;
   }
-  if (lock) pthread_mutex_unlock(&g_mu);
+  if (at_exit) pthread_mutex_unlock(&g_mu);
 }
 
 static const struct {
@@ -1468,8 +1476,10 @@ static const char *cgt_sigtext(int sig) {
 
 /*
  * Crash / stop: record which function every thread was in and, on `me` (the thread the signal or fault landed on, or
- * none), the fault itself; then close the trace. Not async-signal-safe in theory; good enough for a diagnostic run
- * whose process is about to die anyway.
+ * none), the fault itself; then end the trace. This runs in a signal handler, wherever that thread had stopped: it
+ * waits on no lock the program may hold (the trace's own only if free) and touches no heap (cgt_finish_impl). Its
+ * stdio calls, which POSIX does not count as safe there, write the trace file alone: the stream's lock is either free,
+ * this thread's own (taken again) or another thread's in the middle of a write.
  */
 static void cgt_end_by(int sig, cgt_ts *me) {
   if (g_on && g_out) {

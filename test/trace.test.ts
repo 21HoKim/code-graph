@@ -591,6 +591,23 @@ describe('Run & Trace (failures)', () => {
     assert.deepEqual(tr.exceptions[0].frames?.map(([f]) => tr.fns[f].name), ['main', 'pick']);
   });
 
+  for (const [lang, file] of [['C', 'main.c'], ['C++', 'main.cpp']] as const) {
+    it(`${lang}: a crash the C library's heap reports (memory freed twice) ends the run at once, recorded`, { skip: (!native || process.platform === 'win32') && 'the Windows heap reports it by an exception code of its own' }, async () => {
+      // a block too big for the per-thread cache: free finds it already free holding the heap's lock, and the
+      // tracer ending the trace in the abort's signal handler must not wait on that lock (it hung until the time limit)
+      const dir = tmp('heap');
+      fs.writeFileSync(
+        path.join(dir, file),
+        ['#include <stdlib.h>', '#include <string.h>', 'void corrupt(char *p) {', '  free(p);', '  free(p);', '}', 'int main(void) {', '  char *a = (char *)malloc(5000), *b = (char *)malloc(5000);', '  memset(a, 1, 5000);', '  corrupt(a);', '  free(b);', '  return 0;', '}'].join('\n'),
+      );
+      const { r } = await trace(dir);
+      const tr = r.trace!;
+      assert.equal(tr.exit.timedOut, false, 'ended by the crash, not by the time limit');
+      assert.equal(tr.exit.crash, 'SIGABRT');
+      assert.deepEqual(tr.exceptions[0].frames?.map(([f]) => tr.fns[f].name), ['main', 'corrupt']);
+    });
+  }
+
   it('build errors come back as diagnostics instead of a trace', { skip: !native }, async () => {
     const { r } = await trace(path.join(ROOT, 'examples', 'cpp/features/problems'));
     assert.equal(r.ok, false);
