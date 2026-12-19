@@ -255,7 +255,7 @@ export function elemCppType(raw: string): string | undefined {
  */
 export function formatPieces(fmt: string, style: 'printf' | 'brace'): ({ lit: string } | { arg: number | string })[] {
   const out: ({ lit: string } | { arg: number | string })[] = [];
-  const re = style === 'printf' ? /%(?:%|[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t)?[diouxXeEfFgGcsp])/g : /\{\{|\}\}|\{([^{}]*)\}/g;
+  const re = style === 'printf' ? /%(?:%|[-+ #0]*(?:\*|[1-9]\d*)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t)?[diouxXeEfFgGcsp])/g : /\{\{|\}\}|\{([^{}]*)\}/g;
   let next = 0;
   let at = 0;
   const lit = (t: string) => {

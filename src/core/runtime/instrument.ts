@@ -248,7 +248,7 @@ function returnEdits(text: string, fd: Node, decl: Node, body: Node, cStyle: boo
     const value = named(r).filter((c) => c.type !== 'comment');
     if (kw?.type !== 'return' || semi?.type !== ';' || value.length !== 1 || value[0].type === 'initializer_list') continue;
     const e = text.slice(kw.endIndex, semi.startIndex);
-    if (/^\s*#/m.test(e)) continue; // a preprocessor line inside: left as written
+    if (/^[ \t\f\v]*#/m.test(e)) continue; // a preprocessor line inside: left as written
     const ref = ret.ref ? 1 : 0;
     let rewritten: string;
     if (ret.c) rewritten = cReturn(ret.c.type, ret.c.put, e);

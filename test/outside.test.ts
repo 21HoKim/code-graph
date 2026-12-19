@@ -902,6 +902,23 @@ describe('compose files read without Docker', () => {
       ['constructor toString=1', 'constructor __proto__=2'],
     );
   });
+
+  it('an env file line with a long run of spaces and a carriage return in its value: read at once, its variable kept', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-envfile-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'app.env'), `NAME=${' '.repeat(3000)}first\rsecond\nPORT=7000 # the default\n`);
+      const started = performance.now();
+      const vars = serviceEnv(['services:', '  app:', '    env_file: app.env'].join('\n'), 'compose.yaml', dir, dir, new Map());
+      // the time grew with the cube of the line's length: about 4 s for this line, minutes for a longer one
+      assert.ok(performance.now() - started < 1000, `read in ${Math.round(performance.now() - started)} ms`);
+      assert.deepEqual(
+        vars.map((v) => `${v.key}=${JSON.stringify(v.value)} @${v.line}`),
+        ['NAME="first\\rsecond" @1', 'PORT="7000" @2'],
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('outside: on the circuit', () => {

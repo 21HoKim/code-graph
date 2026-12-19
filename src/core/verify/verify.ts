@@ -247,7 +247,7 @@ function defineFlags(sets: string[][]): string[] {
   return [...byName.values()].map((d) => '-D' + d);
 }
 
-const DIAG = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:(\d+):)?\s+(fatal error|error|warning):\s+(.*)$/;
+const DIAG = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:(\d+):)?\s+(fatal error|error|warning):\s+(\S.*|)$/;
 
 function relTo(root: string): (abs: string) => string | undefined {
   return (abs) => {
@@ -267,7 +267,7 @@ export interface ElsewhereDiagnostic {
   via?: { file: string; line: number; col?: number };
 }
 
-const INCLUDED_FROM = /^(?:In file included from|from)\s+((?:[A-Za-z]:)?[^:\n]+):(\d+)(?::(\d+))?[:,]$/;
+const INCLUDED_FROM = /^(?:In file included from|from)\s+((?:[A-Za-z]:)?[^:\s][^:\n]*):(\d+)(?::(\d+))?[:,]$/;
 
 /**
  * gcc / clang diagnostics → workspace-relative Diagnostics. Diagnostics in files outside the workspace come back
@@ -352,7 +352,7 @@ export function parseLinkerErrors(text: string): string[] {
   const syms = new Set<string>();
   for (const m of text.matchAll(/undefined reference to [`'‘]([^'’`]+)['’`]/g)) syms.add(m[1]);
   for (const m of text.matchAll(/undefined symbol: (.+)$/gm)) syms.add(m[1].trim());
-  for (const m of text.matchAll(/^\s*"(.+?)", referenced from:/gm)) syms.add(m[1].replace(/^_/, ''));
+  for (const m of text.matchAll(/^[ \t]*"(.+?)", referenced from:/gm)) syms.add(m[1].replace(/^_/, ''));
   return [...syms];
 }
 

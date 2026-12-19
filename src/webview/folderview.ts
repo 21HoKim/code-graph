@@ -20,7 +20,7 @@ const PICKER_ROWS = 200;
  * it yet is analyzed too, when it fits under the limit: the user asked to see it.
  */
 export function setFolder(this: App, p: string | null): void {
-  const folder = p ? p.replace(/\/+$/, '') : null;
+  const folder = p ? p.replace(/(?<!\/)\/+$/, '') : null;
   if ((this.state.folder ?? null) === folder) return;
   this.state.folder = folder;
   this.state.focus = null;

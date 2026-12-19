@@ -729,7 +729,7 @@ function headerOf(text: string): Record<string, unknown> | undefined {
 
 /** Python traces record paths relative to their root (a container path, `/` for several): back to the workspace. */
 export function containerPaths(root: string, roots: ServicePlan['roots']): (f: string) => string {
-  const sorted = roots.map((r) => ({ rel: r.rel, target: r.target.replace(/\/+$/, '') })).sort((a, b) => b.target.length - a.target.length);
+  const sorted = roots.map((r) => ({ rel: r.rel, target: r.target.replace(/(?<!\/)\/+$/, '') })).sort((a, b) => b.target.length - a.target.length);
   return (f: string) => {
     const abs = path.posix.join(root || '/', f);
     const r = sorted.find((x) => abs === x.target || abs.startsWith(x.target + '/'));

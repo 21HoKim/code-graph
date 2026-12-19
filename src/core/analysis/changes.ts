@@ -208,7 +208,7 @@ function members(e: Entity): string {
 }
 
 function squash(s: string): string {
-  return s.replace(/\s+/g, ' ').replace(/\s*([*&,<>()[\]:])\s*/g, '$1').trim();
+  return s.replace(/\s+/g, ' ').replace(/ ?([*&,<>()[\]:]) ?/g, '$1').trim();
 }
 
 /** The code of a definition without comments and layout (Python: without its docstring). */
@@ -267,7 +267,10 @@ export function normalize(text: string, lang: Lang, doc: 'def' | 'module' | 'non
     .split('\n')
     .map((l) => l.trimEnd())
     .filter((l) => l.trim())
-    .map((l) => l.replace(/^(\s*)(.*)$/, (_, ind: string, rest: string) => ind + rest.replace(/[ \t]+/g, ' ')));
+    .map((l) => {
+      const code = l.trimStart();
+      return l.slice(0, l.length - code.length) + code.replace(/[ \t]+/g, ' ');
+    });
   // the docstring: where the header ends (a line ending in ":" outside brackets), or the module's first statement
   let at = doc === 'module' ? 0 : -1;
   if (doc === 'def') {

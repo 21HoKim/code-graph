@@ -66,7 +66,7 @@ export function parseDockerfile(text: string): Instruction[] {
       while (i + 1 < lines.length && lines[i + 1].trim() !== end) i++;
       if (i + 1 < lines.length) i++;
     }
-    const m = /^\s*(\w+)\s*(.*)$/s.exec(text);
+    const m = /^\s*(\w+)(.*)/s.exec(text);
     if (m) out.push({ keyword: m[1].toUpperCase(), args: m[2].trim(), first, last: i });
   }
   return out;

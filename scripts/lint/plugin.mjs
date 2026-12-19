@@ -7,6 +7,7 @@
 import langBranch from './rules/lang-branch.mjs';
 import nameTable from './rules/name-table.mjs';
 import rawHtml from './rules/raw-html.mjs';
+import regexTime from './rules/regex-time.mjs';
 
 export default {
   meta: { name: 'codegraph' },
@@ -14,5 +15,6 @@ export default {
     'lang-branch': langBranch,
     'name-table': nameTable,
     'raw-html': rawHtml,
+    'regex-time': regexTime,
   },
 };

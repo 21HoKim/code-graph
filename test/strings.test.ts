@@ -53,7 +53,7 @@ const NOUNS_IN_YO = ['필요', '중요', '주요', '개요', '소요', '수요']
 
 function informal(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/[가-힣]*요(?![가-힣])/g)) {
+  for (const m of text.matchAll(/(?<![가-힣])[가-힣]*요(?![가-힣])/g)) {
     const w = m[0];
     if (!w.endsWith('세요') && !NOUNS_IN_YO.some((n) => w.endsWith(n))) out.push(w);
   }

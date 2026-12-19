@@ -618,7 +618,7 @@ export function guessLibraries(symbols: string[]): LibraryGuess[] {
     if (!rule) continue;
     const g = by.get(rule.label) ?? by.set(rule.label, { label: rule.label, libs: rule.libs, flags: rule.flags ?? [], symbols: [], count: 0 }).get(rule.label)!;
     g.count++;
-    if (g.symbols.length < 3) g.symbols.push(name.replace(/\(.*$/, ''));
+    if (g.symbols.length < 3) g.symbols.push(name.replace(/\(.*/s, ''));
   }
   return [...by.values()].sort((a, b) => b.count - a.count);
 }

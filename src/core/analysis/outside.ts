@@ -850,7 +850,7 @@ function joinParts(values: string[], join: AddrExpr['join']): string {
   if (join === 'add' && values.length && values.every((v) => /^-?\d+$/.test(v))) return String(values.reduce((a, v) => a + Number(v), 0));
   if (join !== 'path') return values.join('');
   let out = '';
-  for (const v of values) out = v.startsWith('/') || !out ? v : `${out.replace(/\/+$/, '')}/${v.replace(/^\/+/, '')}`;
+  for (const v of values) out = v.startsWith('/') || !out ? v : `${out.replace(/(?<!\/)\/+$/, '')}/${v.replace(/^\/+/, '')}`;
   return out;
 }
 

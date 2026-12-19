@@ -137,7 +137,7 @@ describe('preprocessor chains', () => {
     assert.equal(one.length, SPLIT_BRACES.length);
     assert.deepEqual(one.split('\n').map((l) => l.trim()), ['int pick(int a) {', '', 'if (a > 0) {', '', '', '', 'return 1;', '}', 'return 0;', '}', 'int use_pick(void) { return pick(2); }', '']);
     // `#if 0` keeps the next branch
-    assert.match(oneBranchText('#if 0\nold();\n#else\nnew_();\n#endif\n')!, /^\s+\n\s+\n\s+\nnew_\(\);\n\s+\n$/);
+    assert.match(oneBranchText('#if 0\nold();\n#else\nnew_();\n#endif\n')!, /^ +\n +\n +\nnew_\(\);\n +\n$/);
     assert.equal(oneBranchText('int x;\n#ifdef A\nint y;\n#endif\n'), undefined);
   });
 });

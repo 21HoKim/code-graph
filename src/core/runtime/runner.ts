@@ -650,7 +650,7 @@ function symbolName(s: string): string {
   return s
     .replace(/^(non-virtual thunk to|typeinfo for|vtable for|VTT for|construction vtable for)\s+/, '')
     .replace(/\[abi:[^\]]*\]/g, '')
-    .replace(/\(.*$/, '')
+    .replace(/\(.*/s, '')
     .trim();
 }
 

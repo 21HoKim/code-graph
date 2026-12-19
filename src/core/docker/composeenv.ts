@@ -131,12 +131,12 @@ function readEnvFile(file: string): { key: string; value: string; line: number }
   }
   const out: { key: string; value: string; line: number }[] = [];
   text.split(/\r?\n/).forEach((raw, i) => {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=\s*(.*?)\s*$/.exec(raw);
+    const m = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=/.exec(raw);
     if (!m) return;
-    let v = m[2];
+    let v = raw.slice(m[0].length).trim();
     const q = /^(["'])(.*)\1$/.exec(v);
     if (q) v = q[2];
-    else v = v.replace(/\s+#.*$/, '');
+    else v = v.replace(/(?<!\s)\s+#.*/s, '');
     out.push({ key: m[1], value: v, line: i + 1 });
   });
   return out;
@@ -300,16 +300,16 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
     while (pos < lines.length && lines[pos].indent === indent && !lines[pos].text.startsWith('- ')) {
       const l = lines[pos];
       cur = l.no;
-      const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^:]+?)\s*:(?:\s+(.*))?$/.exec(l.text);
+      const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^:\s](?:[^:]*[^:\s])?)\s*:(?:\s+(\S.*|))?$/.exec(l.text);
       pos++;
       if (!m) continue;
       const key = keyText(scalar(m[1]));
       let rest = (m[2] ?? '').trim();
       let anchor: string | undefined;
-      const a = /^&([\w.-]+)\s*(.*)$/.exec(rest);
+      const a = /^&([\w.-]+)/.exec(rest);
       if (a) {
         anchor = a[1];
-        rest = a[2];
+        rest = rest.slice(a[0].length).trimStart();
       }
       let v: YValue;
       if (/^[|>][+-]?\d*$/.test(rest)) {

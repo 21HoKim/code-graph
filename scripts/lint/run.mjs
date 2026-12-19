@@ -56,7 +56,7 @@ function packageVersion(dir) {
 /** The version of an installed tool, as its `--version` says it, or undefined when it is not installed. */
 function toolVersion(cmd) {
   const r = run(cmd, ['--version']);
-  return r.missing ? undefined : (/\d+(?:\.\d+)+/.exec(r.stdout + r.stderr)?.[0] ?? '?');
+  return r.missing ? undefined : (/(?<!\d)\d+(?:\.\d+)+/.exec(r.stdout + r.stderr)?.[0] ?? '?');
 }
 
 /** The version of a Python tool that requirements.txt pins. */

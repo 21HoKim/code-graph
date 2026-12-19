@@ -52,7 +52,7 @@ function logicalLines(lines: string[]): { text: string; last: number }[] {
 
 /** Strip comments from a directive's condition. */
 function cleanCond(s: string): string {
-  return s.replace(/\/\*.*?\*\//g, ' ').replace(/\/\/.*$/, '').trim();
+  return s.replace(/\/\*.*?\*\//g, ' ').replace(/\/\/.*/s, '').trim();
 }
 
 /** Every conditional chain of the file, outermost first in source order. */

@@ -117,6 +117,8 @@
 - C·C++ 실행 추적: 경고 없이 빌드되는 프로그램이 추적할 때만 빌드에 실패할 수 있던 문제(`-Werror`를 쓰는 엄격한 빌드에서 추적기가 `-Wold-style-cast`, `-Wuseless-cast`, C89·C++98의 `-pedantic`, Clang의 `-Weverything` 경고를 더함), C++98/03 코드는 아예 빌드되지 않던 문제(`nullptr`) → C89·C++98부터 모든 표준에서 GCC·Clang 모두 추적기가 경고를 하나도 더하지 않음
 - Docker Compose 실행 추적: 서비스 이름이 객체의 기본 속성 이름(`constructor`, `toString`, `__proto__`)과 같으면 추적 실행에서 빠지거나 준 적 없는 설정을 받던 문제 → 모든 서비스 이름을 적힌 그대로 읽음
 - 변경 영향: Python 줄 끝에 공백이 길게 이어지면 비교에 몇 초가 걸리던 문제(시간이 길이의 제곱으로 늘어남) → 길이에 비례
+- Docker Compose 프로젝트 분석: env 파일 한 줄의 값에 공백이 길게 이어지고 캐리지 리턴이 있으면 읽는 데 몇 분이 걸리고(시간이 길이의 세제곱으로 늘어남) 그 변수가 빠지던 문제 → 바로 읽고 변수도 유지
+  - compose 파일, 컴파일러·링커 출력, 소스 파일의 긴 줄도 길이의 제곱으로 늘 수 있던 읽는 시간 → 길이에 비례
 - 외부 통신, 실행으로 확인: 프로그램이 파일과 소켓을 자기 객체로 감싸면 바이트가 집계되지 않거나 다른 함수 몫으로 집계되던 문제 → 어떻게 감싸든 바이트를 넘겨준 함수 몫으로 집계(모든 언어)
   - C: 한 글자씩 또는 서식으로 다루는 stdio(`fputc`, `getc`, `fscanf`, `printf`, `dprintf` …), 벡터·일괄 호출(`preadv`, `sendmmsg`, `splice`, `copy_file_range`), 임시 파일(`tmpfile`, `mkstemp`, `O_TMPFILE`) 집계. 나중에 `fclose`·`exit`가 비우는 버퍼는 더 이상 닫는 쪽 몫으로 집계하지 않음
   - C++: libstdc++ 스트림(`std::ofstream`, `std::ifstream`, `std::fstream`, `std::cout`의 `<<`, `>>`, `write`, `getline` …)은 `close`나 소멸자로 비우는 함수가 아니라 스트림에 쓴 함수 몫으로 집계. 생성자의 멤버 초기화 목록에서 연 파일·연결은 그 생성자 몫
