@@ -25,6 +25,8 @@ export const DATASETS = [
  * Opens the demo page (and a sample other than the first). Page errors and console errors are collected on
  * `errors`, so a test can check the view never threw.
  * @param {import('@playwright/test').Page} page
+ * @param {{ file?: string, sample?: number, errors?: string[] }} [options]
+ * @returns {Promise<string[]>} `errors`, which keeps filling while the page is open
  */
 export async function openDemo(page, { file = DEMO, sample = 0, errors = [] } = {}) {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));

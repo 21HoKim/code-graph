@@ -196,7 +196,7 @@ export class AnalysisSession {
 
   /** Forget the facts of files not in `live`. */
   private keepOnly(live: ReadonlySet<string>): void {
-    for (const k of [...this.cache.keys()]) if (!live.has(k)) this.cache.delete(k);
+    for (const k of this.cache.keys()) if (!live.has(k)) this.cache.delete(k);
   }
 
   /** Facts of every file, as last analyzed. */

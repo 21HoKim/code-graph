@@ -35,7 +35,7 @@ export class MemberIndex {
 
   /** Member name → where it is used, for one class. */
   of(cls: string): Map<string, MemberSite[]> {
-    return this.byClass.get(cls) ?? new Map();
+    return this.byClass.get(cls) ?? new Map<string, MemberSite[]>();
   }
 
   private walk(fn: Entity, u: MemberUse): void {

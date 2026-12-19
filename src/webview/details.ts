@@ -146,7 +146,7 @@ export function select(this: App, id: string | null, showPanel = true): void {
       touching.push(e);
     }
   }
-  for (const n of [...nodes]) for (let c = p.nodes.get(n)?.parent ?? null; c; c = p.nodes.get(c)?.parent ?? null) nodes.add(c);
+  for (const a of this.withAncestors(nodes)) nodes.add(a);
   // children of a selected container stay lit
   const own = new Set<string>([id]);
   const stack = [id];
@@ -174,7 +174,7 @@ export function selectEdge(this: App, id: string, showPanel = true): void {
   const e = p?.edges.find((x) => x.id === id);
   if (!p || !e) return;
   this.selectedEdge = id;
-  this.lit = { own: new Set(), nodes: new Set([e.src, e.dst, ...this.ancestorsVisible(e.src), ...this.ancestorsVisible(e.dst)]), edges: new Set([id]) };
+  this.lit = { own: new Set(), nodes: this.withAncestors([e.src, e.dst]), edges: new Set([id]) };
   this.renderer.highlight({ nodes: this.lit.nodes, edges: this.lit.edges });
   this.renderer.dataLabels([{ edge: e, text: this.wireText(e) }], this.measure);
   this.flow.setFocus(new Set([id]));
@@ -184,6 +184,13 @@ export function selectEdge(this: App, id: string, showPanel = true): void {
 export function ancestorsVisible(this: App, id: string): string[] {
   const out: string[] = [];
   for (let c = this.proj?.nodes.get(id)?.parent ?? null; c; c = this.proj?.nodes.get(c)?.parent ?? null) out.push(c);
+  return out;
+}
+
+/** `ids` and every block holding one of them, in the picture on screen (each holder walked up to once). */
+export function withAncestors(this: App, ids: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const id of ids) for (let c: string | null = id; c && !out.has(c); c = this.proj?.nodes.get(c)?.parent ?? null) out.add(c);
   return out;
 }
 

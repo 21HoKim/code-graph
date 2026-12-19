@@ -105,6 +105,12 @@
       "rules": { "eslint/no-console": "off" }
     },
     {
+      // TypeScript checks default and namespace imports itself, with the modules .d.ts files declare
+      // (src/webview/worker.d.ts: `?worker` imports), which these rules do not read
+      "files": ["**/*.ts", "**/*.mts", "**/*.cts"],
+      "rules": { "import/default": "off", "import/namespace": "off" }
+    },
+    {
       // JavaScript files carry no types to check against
       "files": ["**/*.mjs", "**/*.js"],
       "rules": {

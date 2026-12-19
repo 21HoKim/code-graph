@@ -84,14 +84,14 @@ export class AnswerBook implements Answers {
   forget(file: string): void {
     this.kinds.delete(file);
     const prefix = file + '\u0000';
-    for (const [k, to] of [...this.targets]) {
+    for (const [k, to] of this.targets) {
       if (k.startsWith(prefix)) this.targets.delete(k);
       else if (to.file === file) {
         this.targets.delete(k);
         this.asked.delete(k + '\u0000target');
       }
     }
-    for (const k of [...this.asked]) if (k.startsWith(prefix)) this.asked.delete(k);
+    for (const k of this.asked) if (k.startsWith(prefix)) this.asked.delete(k);
   }
 
   get size(): number {

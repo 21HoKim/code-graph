@@ -394,7 +394,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
       const traces = fs.readdirSync(path.join(cg, 'trace', svc)).filter((f) => f.endsWith('.jsonl'));
       assert.equal(traces.length, 1, `${svc}: one trace (${traces.join(', ')})`);
       const text = fs.readFileSync(path.join(cg, 'trace', svc, traces[0]), 'utf8');
-      const head = JSON.parse(text.slice(0, text.indexOf('\n')));
+      const head = JSON.parse(text.slice(0, text.indexOf('\n'))) as { root: string };
       const tr = parseTrace(text, g, { mapFile: containerPaths(head.root, [{ rel: '', target: work }]) });
       const ran = new Set(tr.spans.fn.map((f) => tr.fns[f]?.id ?? ''));
       for (const fn of ['Runner.start', 'SensorSource.read', 'detect_spikes']) assert.ok([...ran].some((id) => id.endsWith(fn)), `${svc}: ${fn} ran`);
@@ -754,7 +754,7 @@ if __name__ == "__main__":
         }),
       );
     const dc = (...args: string[]) => spawnSync('docker', ['compose', '-p', pname, '-f', file, ...args], { cwd: dir, encoding: 'utf8' });
-    const states = () => Object.fromEntries(dc('ps', '-a', '--format', '{{.Service}} {{.State}}').stdout.trim().split('\n').filter(Boolean).map((l) => l.split(' ')));
+    const states = () => Object.fromEntries(dc('ps', '-a', '--format', '{{.Service}} {{.State}}').stdout.trim().split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]));
     try {
       compose();
       assert.equal(dc('up', '-d').status, 0);

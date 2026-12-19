@@ -44,6 +44,7 @@ export function customRules(c: Record<string, unknown> | undefined): unknown[] {
     if (typeof v === 'string') rules.push({ scope, settings: { foreground: v } });
     else if (v && typeof v === 'object') rules.push({ scope, settings: v });
   }
-  if (Array.isArray(c.textMateRules)) rules.push(...c.textMateRules);
+  const more: unknown = c.textMateRules;
+  if (Array.isArray(more)) for (const r of more as unknown[]) if (r && typeof r === 'object') rules.push(r);
   return rules;
 }

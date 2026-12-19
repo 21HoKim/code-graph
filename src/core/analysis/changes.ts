@@ -141,8 +141,7 @@ export function compare(
   // what functions and classes take of a file (definitions and declarations): compared on their own
   const spans = (g: CodeGraph, file: string) =>
     g.entities
-      .filter((x) => x.kind === 'function' || x.kind === 'class')
-      .flatMap((x) => [x.def, x.decl])
+      .flatMap((x) => (x.kind === 'function' || x.kind === 'class' ? [x.def, x.decl] : []))
       .filter((l): l is NonNullable<typeof l> => !!l && l.file === file);
   const out: ChangedEntity[] = [];
   const where = (e: Entity) => e.def ?? e.decl!;
@@ -222,6 +221,8 @@ function outside(lines: string[] | undefined, spans: { line: number; endLine: nu
   return normalize(lines.filter((_, i) => !skip[i + 1]).join('\n'), lang, 'module');
 }
 
+// \u0000 and \u0001 mark where `normalize` took a string literal out: characters no source text holds
+// oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out
 const LIT = /\u0000(\d+)\u0001/g;
 
 /**
@@ -257,6 +258,7 @@ export function normalize(text: string, lang: Lang, doc: 'def' | 'module' | 'non
     }
   }
   const back = (s: string) => s.replace(LIT, (_, k: string) => lits[Number(k)]);
+  // oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out (LIT)
   if (!py) return back(out.replace(/\s+/g, ' ').replace(/ ?([^\w\s\u0000\u0001]) ?/g, '$1').trim());
   const rows = out
     .split('\n')
@@ -275,6 +277,7 @@ export function normalize(text: string, lang: Lang, doc: 'def' | 'module' | 'non
       }
     }
   }
+  // oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out (LIT)
   if (at >= 0 && at < rows.length && /^\s*[rRuUbBfF]{0,2}\u0000\d+\u0001$/.test(rows[at])) rows.splice(at, 1);
   return back(rows.join('\n'));
 }

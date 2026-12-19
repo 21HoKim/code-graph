@@ -124,7 +124,7 @@ export function showPanel(this: App, p: PanelRef): void {
     case 'trail':
       if (p.ref) this.setFollow(p.ref);
       break;
-    default:
+    case 'none':
       this.details.hidden = true;
       if (this.follow) this.setFollow(null);
   }

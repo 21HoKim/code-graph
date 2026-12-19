@@ -47,7 +47,7 @@ function highlighter(): Promise<HighlighterCore> {
       ready = true;
       return hl;
     })
-    .catch((e) => {
+    .catch((e: unknown) => {
       core = undefined;
       throw e;
     });

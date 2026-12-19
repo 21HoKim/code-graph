@@ -18,7 +18,7 @@ import { mergeTraces } from '../core/runtime/merge';
 import { loadCompileCommands } from '../core/verify/verify';
 import { endPauses, startPauses } from './hooks';
 import { CircuitPanel } from './panel';
-import { options, type Options } from './project';
+import { hasConfigFile, options, type Options } from './project';
 import type { AnalysisService } from './service';
 
 let running: AbortController | undefined;
@@ -62,7 +62,7 @@ function setTrace(svc: AnalysisService, trace: RunTrace | undefined, notes: stri
 
 /** After a run CodeGraph could not set up by itself: offer `.codegraph.json` (create or open) and the log. */
 async function offerConfig(root: string, message: string, also?: { label: string; command: string }): Promise<void> {
-  const exists = fs.existsSync(path.join(root, CONFIG_FILE));
+  const exists = await hasConfigFile(root);
   const act = exists ? vscode.l10n.t('Open {0}', CONFIG_FILE) : vscode.l10n.t('Create {0}', CONFIG_FILE);
   const out = vscode.l10n.t('Show output');
   const pick = await vscode.window.showWarningMessage(message, ...(also ? [also.label] : []), act, out);

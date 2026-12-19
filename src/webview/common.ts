@@ -18,7 +18,7 @@ export const api: VsApi =
         postMessage: () => undefined,
         getState: () => {
           try {
-            return JSON.parse(localStorage.getItem('code-graph-state') ?? 'null');
+            return JSON.parse(localStorage.getItem('code-graph-state') ?? 'null') as unknown;
           } catch {
             return undefined;
           }

@@ -19,6 +19,8 @@ const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const tc = detectToolchain();
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `cc-test-${name}-`));
+/** Number pairs in order (the default sort compares them as text: [0, 10] before [0, 2]). */
+const byPair = (a: readonly number[], b: readonly number[]) => a[0] - b[0] || a[1] - b[1];
 
 async function analyze(dir: string): Promise<{ g: CodeGraph; session: AnalysisSession; files: ReturnType<typeof walk>['files'] }> {
   const session = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
@@ -135,7 +137,7 @@ describe('traces of several processes', () => {
     for (let i = 0; i < m.spans.t.length; i++) if (m.spans.parent[i] >= 0) assert.equal(m.spans.th[m.spans.parent[i]], m.spans.th[i]);
     // the same address in two processes is two objects
     assert.deepEqual(m.objects.map((o) => o.id).sort(), ['node-a/0x10', 'node-b/0x10']);
-    assert.deepEqual(m.calls.sort(), [
+    assert.deepEqual(m.calls.sort(byPair), [
       [0, 2],
       [1, 4],
     ]);
@@ -162,7 +164,7 @@ describe('traces of several processes', () => {
     assert.ok(b.spans.th.every((th) => th === 2));
     assert.equal(b.durationNs, m.durationNs, 'the views share one time axis');
     assert.deepEqual(b.objects.map((o) => o.id), ['node-b/0x10']);
-    assert.deepEqual(b.calls.sort(), [
+    assert.deepEqual(b.calls.sort(byPair), [
       [0, 1],
       [1, 2],
     ]);

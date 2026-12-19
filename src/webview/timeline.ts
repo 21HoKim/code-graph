@@ -19,7 +19,8 @@ export interface TimelineHost {
   soloThread(th: number | null): void;
   close(): void;
   fnName(fn: number): string;
-  t(key: string, vars?: Record<string, string | number>): string;
+  /** Text in the view's language (a plain function: the timeline keeps it apart from the host). */
+  t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
 const NAME_W = 104;
@@ -329,7 +330,6 @@ export class Timeline {
       c.fillText(truncate(info?.name ?? `thread ${th}`, 14), 13, y0 + 13);
       const list = this.m.byThread.get(th) ?? [];
       const col = threadColor(th);
-      const wpx = (W - NAME_W - 8) / (this.v1 - this.v0);
       let lastX = -1;
       let lastD = -1;
       for (const i of list) {
@@ -346,7 +346,6 @@ export class Timeline {
         c.fillStyle = hl ? '#ffffff' : col;
         c.globalAlpha = (dim ? 0.25 : 1) * (hl ? 1 : Math.max(0.35, 0.9 - d * 0.1));
         c.fillRect(x0, y0 + 6 + d * ROW, wd, ROW - 1);
-        void wpx;
       }
       c.globalAlpha = 1;
       c.strokeStyle = border;

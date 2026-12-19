@@ -233,8 +233,14 @@ export function planServices(
   return { plans, skipped };
 }
 
+/** The part of an image's `.Config` (`docker image inspect`) that gives its command. */
+export interface ImageConfig {
+  Entrypoint?: string[] | null;
+  Cmd?: string[] | null;
+}
+
 /** What a container runs: [entrypoint…, command…] the way Docker combines compose and image settings. */
-export function effectiveCommand(s: ComposeService, image?: { Entrypoint?: string[] | null; Cmd?: string[] | null }): string[] | undefined {
+export function effectiveCommand(s: ComposeService, image?: ImageConfig): string[] | undefined {
   const entry = s.entrypoint ?? image?.Entrypoint ?? [];
   const cmd = s.command ?? (s.entrypoint ? [] : (image?.Cmd ?? []));
   const all = [...(entry ?? []), ...(cmd ?? [])];
@@ -754,17 +760,16 @@ function buildErrors(text: string, plans: ServicePlan[], mirror: string, project
   return plans.filter((p) => p.image).flatMap((p) => errorsIn(lines.join('\n'), p, mirror, project));
 }
 
-async function inspectImage(docker: string, image: string, cwd: string, signal?: AbortSignal): Promise<{ Entrypoint?: string[] | null; Cmd?: string[] | null } | undefined> {
+async function inspectImage(docker: string, image: string, cwd: string, signal?: AbortSignal): Promise<ImageConfig | undefined> {
   const r = await run(docker, ['image', 'inspect', image, '--format', '{{json .Config}}'], { cwd, timeoutMs: 30_000, signal });
   if (r.code !== 0) return undefined;
   try {
-    return JSON.parse(r.stdout);
+    return (JSON.parse(r.stdout) as ImageConfig | null) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
-/** Exit code and state of every container of the project (`docker compose ps -a`). */
 /** A running container, as `docker ps` lists it. */
 export interface RunningContainer {
   name: string;
@@ -913,6 +918,7 @@ function portState(port: number, proto: string, ip?: string): Promise<'free' | '
   });
 }
 
+/** Exit code and state of every container of the project (`docker compose ps -a`). */
 async function serviceStates(docker: string, files: string[], cwd: string): Promise<ServiceRun[]> {
   const r = await run(docker, [...files, 'ps', '-a', '--format', 'json'], { cwd, timeoutMs: 30_000 });
   if (r.code !== 0) return [];
@@ -920,7 +926,7 @@ async function serviceStates(docker: string, files: string[], cwd: string): Prom
   const text = r.stdout.trim();
   try {
     if (text.startsWith('[')) rows.push(...(JSON.parse(text) as typeof rows));
-    else for (const l of text.split('\n')) if (l.trim()) rows.push(JSON.parse(l));
+    else for (const l of text.split('\n')) if (l.trim()) rows.push(JSON.parse(l) as (typeof rows)[number]);
   } catch {
     return [];
   }

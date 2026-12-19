@@ -390,7 +390,7 @@ describe('where a class\'s objects live', () => {
     const pkt = g.entities.find((e) => e.kind === 'class' && e.qname === 'net::Packet')!;
     assert.deepEqual(pkt.aliases?.sort(), ['Datagram', 'Frame'], 'not FramePtr, a pointer');
     const u = typeUsages(g, pkt);
-    assert.deepEqual(u.holders.map((h) => h.name).sort(), ['first', 'last']);
+    assert.deepEqual(u.holders.map((h) => h.name ?? '').sort(), ['first', 'last']);
     assert.deepEqual(u.takers.map((t) => t.name), ['f']);
   });
 

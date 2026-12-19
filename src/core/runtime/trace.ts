@@ -289,6 +289,17 @@ type Line = Record<string, unknown> | unknown[];
 
 const isVal = (v: unknown): v is Val => Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string';
 
+/**
+ * A field of a runtime's record that holds text (a file, a name, a signal): the text, a number or boolean written
+ * out, or `or` when it is missing or no text, so that a record written wrong never shows as "[object Object]".
+ */
+export function textOf(v: unknown, or = ''): string {
+  return typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : or;
+}
+
+/** A field of a runtime's record that holds a list: its items, each still to be checked, or none. */
+const items = (v: unknown): readonly unknown[] => (Array.isArray(v) ? (v as unknown[]) : []);
+
 export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions = {}): RunTrace {
   const lines: Line[] = [];
   let bad = 0;
@@ -330,9 +341,10 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         header = l;
         break;
       case 'f': {
-        const file = opts.mapFile && l.file ? opts.mapFile(String(l.file)) : String(l.file ?? '');
+        const written = textOf(l.file);
+        const file = opts.mapFile && written ? opts.mapFile(written) : written;
         const line = Number(l.line ?? 0);
-        const name = String(l.name ?? '?');
+        const name = textOf(l.name, '?');
         const id = locator.locate(file, line, name, typeof l.q === 'string' ? l.q : undefined);
         pyFn.set(Number(l.id), fns.length);
         fns.push({ id, name: typeof l.q === 'string' ? l.q : name, file, line });
@@ -340,7 +352,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       }
       case 't': {
         const id = Number(l.id);
-        threads.set(id, { id, name: String(l.name ?? `thread-${id}`), parent: typeof l.parent === 'number' ? l.parent : undefined, start: Number(l.t ?? 0) });
+        threads.set(id, { id, name: textOf(l.name, `thread-${id}`), parent: typeof l.parent === 'number' ? l.parent : undefined, start: Number(l.t ?? 0) });
         if (typeof l.by === 'number') startedBy.set(id, l.by);
         break;
       }
@@ -349,8 +361,8 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
           t: Number(l.t ?? 0),
           th: Number(l.th ?? 0),
           fn: -1,
-          type: String(l.type ?? 'Exception'),
-          msg: String(l.msg ?? ''),
+          type: textOf(l.type, 'Exception'),
+          msg: textOf(l.msg),
           uncaught: !!l.uncaught,
           frames: Array.isArray(l.frames) ? (l.frames as [number, number][]) : undefined,
           file: typeof l.file === 'string' ? (opts.mapFile ? opts.mapFile(l.file) : l.file) : undefined,
@@ -371,11 +383,11 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         ioRaw = l;
         break;
       case 'crash':
-        crash = String(l.sig ?? 'crash');
+        crash = textOf(l.sig, 'crash');
         break;
       case 'stopped':
         // C/C++: the stop signal it received (Python writes it on its end record)
-        stopSignal = signalName(String(l.sig ?? '')) ?? stopSignal;
+        stopSignal = signalName(textOf(l.sig)) ?? stopSignal;
         break;
       case 'end':
         end = l;
@@ -454,14 +466,14 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       } else if (kind === 'x' && st.length) span = st[st.length - 1]; // C/C++ crash: still inside
       if (kind === 'r' && isVal(ev[4]) && span >= 0) rets[span] = ev[4];
       // a stop signal (Stop, time limit, docker stop): the run was stopped, not a failure — the spans end, nothing turns red
-      if (kind === 'x' && isStopSignal(String(ev[4] ?? ''), [stopSignal, opts.exit?.stopSignal])) continue;
+      if (kind === 'x' && isStopSignal(textOf(ev[4]), [stopSignal, opts.exit?.stopSignal])) continue;
       if (kind === 'x') {
         exceptions.push({
           t,
           th,
           fn,
-          type: String(ev[4] ?? 'error'),
-          msg: String(ev[5] ?? ''),
+          type: textOf(ev[4], 'error'),
+          msg: textOf(ev[5]),
           line: Number(ev[6] ?? 0) || undefined,
           span: span >= 0 ? span : undefined,
         });
@@ -566,17 +578,19 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   return trace;
 }
 
-const IO_KINDS = new Set(['tcp', 'udp', 'unix', 'file']);
-const IO_ROLES = new Set(['client', 'server', 'file']);
-const IO_OPS = new Set(['connect', 'listen', 'accept', 'send', 'recv', 'open', 'read', 'write']);
+// what the io record's fields may say, asked of whatever was read there
+const IO_KINDS: ReadonlySet<unknown> = new Set<IoEndpoint['kind']>(['tcp', 'udp', 'unix', 'file']);
+const IO_ROLES: ReadonlySet<unknown> = new Set<IoEndpoint['role']>(['client', 'server', 'file']);
+const IO_OPS: ReadonlySet<unknown> = new Set<IoOp>(['connect', 'listen', 'accept', 'send', 'recv', 'open', 'read', 'write']);
 
 /** The runtime's "io" record, its function ids mapped to the trace's table and file paths to the workspace's. */
 function readIo(l: Record<string, unknown>, F: (fid: unknown) => number, mapPath?: (abs: string) => string): RunIo | undefined {
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
   const eps: IoEndpoint[] = [];
   const epMap: number[] = [];
-  for (const e of Array.isArray(l.eps) ? l.eps : []) {
-    if (!Array.isArray(e) || !IO_KINDS.has(e[0]) || !IO_ROLES.has(e[1])) {
+  for (const item of items(l.eps)) {
+    const e = items(item);
+    if (!IO_KINDS.has(e[0]) || !IO_ROLES.has(e[1])) {
       epMap.push(-1);
       continue;
     }
@@ -591,8 +605,9 @@ function readIo(l: Record<string, unknown>, F: (fid: unknown) => number, mapPath
     eps.push(ep);
   }
   const rows: IoRow[] = [];
-  for (const r of Array.isArray(l.rows) ? l.rows : []) {
-    if (!Array.isArray(r) || r.length < 9 || !IO_OPS.has(r[2])) continue;
+  for (const item of items(l.rows)) {
+    const r = items(item);
+    if (r.length < 9 || !IO_OPS.has(r[2])) continue;
     const ep = epMap[Number(r[3])] ?? -1;
     const nums = [r[0], r[1], ...r.slice(4, 9)].map(Number);
     if (ep < 0 || !nums.every(Number.isFinite)) continue;
@@ -600,7 +615,7 @@ function readIo(l: Record<string, unknown>, F: (fid: unknown) => number, mapPath
     rows.push([fid >= 0 ? F(fid) : -1, nums[1], r[2] as IoOp, ep, nums[2], nums[3], nums[4], nums[5], nums[6]]);
   }
   if (!eps.length) return undefined;
-  const ips = Array.isArray(l.ips) ? l.ips.filter((x): x is string => typeof x === 'string' && !!x) : [];
+  const ips = items(l.ips).filter((x): x is string => typeof x === 'string' && !!x);
   return { eps, rows, ...(ips.length ? { ips } : {}), lost: Number(l.lost ?? 0) || 0 };
 }
 

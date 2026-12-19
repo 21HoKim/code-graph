@@ -665,15 +665,19 @@ export function libraryDirs(flags: string[], origin?: string): string[] {
     else if (f.startsWith('-L')) one(f.slice(2));
     else if (f === '-Xlinker') {
       const v = flags[++i] ?? '';
-      if (pending) (add(v), (pending = false));
-      else if (v === '-rpath' || v === '-R') pending = true;
+      if (pending) {
+        add(v);
+        pending = false;
+      } else if (v === '-rpath' || v === '-R') pending = true;
       else if (/^--?rpath=/.test(v)) add(v.slice(v.indexOf('=') + 1));
     } else if (f.startsWith('-Wl,')) {
       const parts = f.slice(4).split(',');
       for (let j = 0; j < parts.length; j++) {
         const x = parts[j];
-        if (pending) (add(x), (pending = false));
-        else if (x === '-rpath' || x === '--rpath' || x === '-R') {
+        if (pending) {
+          add(x);
+          pending = false;
+        } else if (x === '-rpath' || x === '--rpath' || x === '-R') {
           if (j + 1 < parts.length) add(parts[++j]);
           else pending = true;
         } else if (/^--?rpath=/.test(x)) add(x.slice(x.indexOf('=') + 1));

@@ -174,7 +174,7 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
         if (r.error) this.log.appendLine(`build: make -n: ${r.error}`);
         return r;
       },
-      (e) => {
+      (e: unknown) => {
         this.log.appendLine(`build: ${String((e as Error)?.message ?? e)}`);
         return { targets: [] };
       },
@@ -231,7 +231,7 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
     if (!wanted) this.unitDiags.clear();
     for (const f of files) this.unitDiags.delete(f.rel);
     for (const [u, d] of r.units) this.unitDiags.set(u, d);
-    for (const u of [...this.unitDiags.keys()]) if (!live.has(u)) this.unitDiags.delete(u);
+    for (const u of this.unitDiags.keys()) if (!live.has(u)) this.unitDiags.delete(u);
     const seen = new Set<string>();
     const diagnostics: Diagnostic[] = [];
     for (const list of this.unitDiags.values())

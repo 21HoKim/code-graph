@@ -137,7 +137,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
    *  right there (`asyncio.get_running_loop().create_connection(…)`). */
   const madeBy = (obj: Node, s: Scope, line: number): string | undefined => {
     if (obj.type === 'identifier') {
-      const def = (defsOf(s).get(obj.text) ?? []).filter((d) => d.line <= line).pop() ?? (s !== moduleScope ? (defsOf(moduleScope).get(obj.text) ?? []).slice(-1)[0] : undefined);
+      const def = (defsOf(s).get(obj.text) ?? []).findLast((d) => d.line <= line) ?? (s !== moduleScope ? (defsOf(moduleScope).get(obj.text) ?? []).slice(-1)[0] : undefined);
       obj = def?.value ?? obj;
       while (obj.type === 'await') obj = named(obj)[0] ?? obj;
     }
@@ -203,7 +203,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     let obj = f.childForFieldName('object');
     const via: { text: string; line: number }[] = [];
     if (obj?.type === 'identifier') {
-      const def = (defsOf(s).get(obj.text) ?? []).filter((d) => d.line <= line).pop();
+      const def = (defsOf(s).get(obj.text) ?? []).findLast((d) => d.line <= line);
       if (def) {
         via.push({ text: def.text, line: def.line });
         obj = def.value;

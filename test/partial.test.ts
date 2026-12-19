@@ -213,7 +213,7 @@ describe('partial analysis: the view', () => {
     assert.equal(node(t, 'other').partial, 'skipped');
     const rest = t.nodes.get('rest:pkg/core');
     assert.ok(rest?.rest && rest.partial === 'skipped');
-    assert.deepEqual(rest.children.map((id) => pathOfNode(t.nodes.get(id)!)).sort(), ['pkg/core/__init__.py', 'pkg/core/more.py', 'pkg/core/unused.py']);
+    assert.deepEqual(rest.children.map((id) => pathOfNode(t.nodes.get(id)!) ?? '').sort(), ['pkg/core/__init__.py', 'pkg/core/more.py', 'pkg/core/unused.py']);
     assert.equal(node(t, 'pkg/core/engine.py').parent, nodeOfPath(t, 'pkg/core'), 'what was read stays in its folder');
     assert.ok(!t.nodes.has('rest:'), 'one folder with nothing read is not gathered');
   });

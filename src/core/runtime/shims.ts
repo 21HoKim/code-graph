@@ -30,26 +30,26 @@ export const MOUNT = '/codegraph';
  */
 export const IO_FUNCTIONS: readonly string[] = [
   // sockets
-  ...['socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'send', 'sendto', 'sendmsg', 'recv', 'recvfrom', 'recvmsg'],
-  ...['getaddrinfo', 'gethostbyname'],
-  ...['sendmmsg', 'recvmmsg'],
+  'socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'send', 'sendto', 'sendmsg', 'recv', 'recvfrom', 'recvmsg',
+  'getaddrinfo', 'gethostbyname',
+  'sendmmsg', 'recvmmsg',
   // descriptors: sockets and files alike
-  ...['read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'preadv', 'pwritev', 'sendfile', 'sendfile64'],
-  ...['splice', 'copy_file_range', 'close', 'dup', 'dup2', 'dup3'],
+  'read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'preadv', 'pwritev', 'sendfile', 'sendfile64',
+  'splice', 'copy_file_range', 'close', 'dup', 'dup2', 'dup3',
   // files
-  ...['open', 'open64', 'openat', 'openat64', 'creat', 'creat64', 'rename', 'renameat'],
-  ...['tmpfile', 'mkstemp', 'mkostemp', 'mkstemps', 'mkostemps'],
-  ...['fopen', 'fopen64', 'freopen', 'freopen64', 'fclose', 'fread', 'fwrite', 'fgets', 'fputs', 'fprintf', 'vfprintf', 'getline', 'getdelim'],
-  ...['fputc', 'putc', 'fgetc', 'getc', 'fscanf', 'vfscanf', 'dprintf', 'vdprintf'],
-  ...['fputc_unlocked', 'putc_unlocked', 'fgetc_unlocked', 'getc_unlocked', 'fwrite_unlocked', 'fread_unlocked', 'fputs_unlocked', 'fgets_unlocked'],
+  'open', 'open64', 'openat', 'openat64', 'creat', 'creat64', 'rename', 'renameat',
+  'tmpfile', 'mkstemp', 'mkostemp', 'mkstemps', 'mkostemps',
+  'fopen', 'fopen64', 'freopen', 'freopen64', 'fclose', 'fread', 'fwrite', 'fgets', 'fputs', 'fprintf', 'vfprintf', 'getline', 'getdelim',
+  'fputc', 'putc', 'fgetc', 'getc', 'fscanf', 'vfscanf', 'dprintf', 'vdprintf',
+  'fputc_unlocked', 'putc_unlocked', 'fgetc_unlocked', 'getc_unlocked', 'fwrite_unlocked', 'fread_unlocked', 'fputs_unlocked', 'fgets_unlocked',
   // the standard streams, when they are a file or a socket
-  ...['printf', 'vprintf', 'puts', 'putchar', 'getchar', 'scanf', 'vscanf'],
+  'printf', 'vprintf', 'puts', 'putchar', 'getchar', 'scanf', 'vscanf',
   // glibc: what its headers turn some of the calls above into (_FORTIFY_SOURCE, large files, the C standard asked for)
-  ...['__open_2', '__open64_2', '__openat_2', '__openat64_2', '__getdelim', '__fread_chk', '__fgets_chk', '__fprintf_chk', '__vfprintf_chk'],
-  ...['__read_chk', '__pread_chk', '__pread64_chk', '__recv_chk', '__recvfrom_chk'],
-  ...['preadv64', 'pwritev64', 'preadv2', 'pwritev2', 'preadv64v2', 'pwritev64v2', 'tmpfile64', 'mkstemp64', 'mkostemp64', 'mkstemps64', 'mkostemps64'],
-  ...['_IO_putc', '_IO_getc', '__isoc99_fscanf', '__isoc99_vfscanf', '__isoc23_fscanf', '__isoc23_vfscanf'],
-  ...['__isoc99_scanf', '__isoc99_vscanf', '__isoc23_scanf', '__isoc23_vscanf', '__printf_chk', '__vprintf_chk', '__dprintf_chk', '__vdprintf_chk'],
+  '__open_2', '__open64_2', '__openat_2', '__openat64_2', '__getdelim', '__fread_chk', '__fgets_chk', '__fprintf_chk', '__vfprintf_chk',
+  '__read_chk', '__pread_chk', '__pread64_chk', '__recv_chk', '__recvfrom_chk',
+  'preadv64', 'pwritev64', 'preadv2', 'pwritev2', 'preadv64v2', 'pwritev64v2', 'tmpfile64', 'mkstemp64', 'mkostemp64', 'mkstemps64', 'mkostemps64',
+  '_IO_putc', '_IO_getc', '__isoc99_fscanf', '__isoc99_vfscanf', '__isoc23_fscanf', '__isoc23_vfscanf',
+  '__isoc99_scanf', '__isoc99_vscanf', '__isoc23_scanf', '__isoc23_vscanf', '__printf_chk', '__vprintf_chk', '__dprintf_chk', '__vdprintf_chk',
 ];
 
 /**
@@ -72,9 +72,9 @@ export const IO_STREAM_FUNCTIONS: readonly string[] = [
  * loaded — on macOS by telling the linker so (`-U`), which refuses undefined symbols in a library by default.
  */
 export const PROBE_FUNCTIONS = [
-  ...['cgt_enter', 'cgt_at', 'cgt_leave', 'cgt_values', 'cgt_rets', 'cgt_note_exception', 'cgt_cal_set'],
-  ...['cgt_arg_i', 'cgt_arg_u', 'cgt_arg_d', 'cgt_arg_b', 'cgt_arg_s', 'cgt_arg_p', 'cgt_arg_c', 'cgt_arg_o'],
-  ...['cgt_ret_i', 'cgt_ret_u', 'cgt_ret_d', 'cgt_ret_b', 'cgt_ret_s', 'cgt_ret_p', 'cgt_ret_c', 'cgt_ret_o'],
+  'cgt_enter', 'cgt_at', 'cgt_leave', 'cgt_values', 'cgt_rets', 'cgt_note_exception', 'cgt_cal_set',
+  'cgt_arg_i', 'cgt_arg_u', 'cgt_arg_d', 'cgt_arg_b', 'cgt_arg_s', 'cgt_arg_p', 'cgt_arg_c', 'cgt_arg_o',
+  'cgt_ret_i', 'cgt_ret_u', 'cgt_ret_d', 'cgt_ret_b', 'cgt_ret_s', 'cgt_ret_p', 'cgt_ret_c', 'cgt_ret_o',
 ];
 
 /**

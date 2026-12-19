@@ -233,8 +233,14 @@ function evaluate(e: Expr, d: Defines): number {
 function namesIn(e: Expr, out = new Set<string>()): Set<string> {
   if (e.k === 'name' || e.k === 'defined') out.add(e.n);
   else if (e.k === 'un') namesIn(e.a, out);
-  else if (e.k === 'bin') (namesIn(e.a, out), namesIn(e.b, out));
-  else if (e.k === 'cond') (namesIn(e.c, out), namesIn(e.a, out), namesIn(e.b, out));
+  else if (e.k === 'bin') {
+    namesIn(e.a, out);
+    namesIn(e.b, out);
+  } else if (e.k === 'cond') {
+    namesIn(e.c, out);
+    namesIn(e.a, out);
+    namesIn(e.b, out);
+  }
   return out;
 }
 
@@ -247,7 +253,11 @@ function valuesFor(e: Expr, out: Map<string, Set<number>>): void {
     valuesFor(e.a, out);
     valuesFor(e.b, out);
   } else if (e.k === 'un') valuesFor(e.a, out);
-  else if (e.k === 'cond') (valuesFor(e.c, out), valuesFor(e.a, out), valuesFor(e.b, out));
+  else if (e.k === 'cond') {
+    valuesFor(e.c, out);
+    valuesFor(e.a, out);
+    valuesFor(e.b, out);
+  }
 }
 
 /** The branch's condition as an expression (`#ifdef X` is `defined(X)`); `#else` has none. */
@@ -282,7 +292,10 @@ function solve(e: Expr, want: boolean, fixed: Given, max = 4): string[][] {
     if (++tries > MAX_TRIES || mine.size > best) return;
     if (k === names.length) {
       if (!!evaluate(e, new Map([...base, ...mine])) !== want) return;
-      if (mine.size < best) (best = mine.size), (found = []);
+      if (mine.size < best) {
+        best = mine.size;
+        found = [];
+      }
       // one solution per set of names: the first value that works
       const key = [...mine.keys()].join();
       if (found.length < max && !found.some((f) => [...f.keys()].join() === key)) found.push(new Map(mine));

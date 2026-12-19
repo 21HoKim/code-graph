@@ -128,8 +128,13 @@ export function parseCondition(src: string): ParsedCondition {
   let p = 0;
   const rpn: string[] = [];
   const names = new Set<string>();
-  class Fail {
-    constructor(readonly error: ConditionError, readonly at: number) {}
+  class Fail extends Error {
+    constructor(
+      readonly error: ConditionError,
+      readonly at: number,
+    ) {
+      super(error);
+    }
   }
   const peek = () => toks[p];
   const take = () => toks[p++];
@@ -273,7 +278,8 @@ function valOf(a: ArgVal | undefined): V {
       return { t: 'c', x: size ?? 0, s: '' };
     case 'n':
       return { t: 'n', x: 0, s: '' };
-    default:
+    case 'o':
+    default: // a kind a newer runtime writes reads as an object
       return text.startsWith('0x') ? { t: 'p', x: parseInt(text, 16), s: '' } : { t: 'o', x: 0, s: '' };
   }
 }

@@ -169,7 +169,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       return;
     }
     // the socket API is C's: `std::bind(f, this, _1)` binds a function, not a socket
-    const api = /^std::/.test(f?.text ?? '') ? undefined : lookup(SOCKET_API, name);
+    const api = f?.text.startsWith('std::') ? undefined : lookup(SOCKET_API, name);
     if (!api || !api.arity.includes(args.length)) return;
     const b: RawBoundary = { caller: s.key, line, api: name, role: api.role };
     if (api.sock !== undefined) b.on = sockRef(args[api.sock], s);
@@ -699,7 +699,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     const p = s && parts.get(s);
     if (!p) continue;
     used.add(s!);
-    const pick = (list: AddrExpr[]) => [...list].filter((x) => x.line <= b.line).pop() ?? list[0];
+    const pick = (list: AddrExpr[]) => list.findLast((x) => x.line <= b.line) ?? list[0];
     b.host = pick(p.host);
     b.port = pick(p.port);
     // the database's name: its file, for a database kept in one

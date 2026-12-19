@@ -150,6 +150,9 @@ interface YMap {
   [key: string]: YValue;
 }
 
+/** A mapping's key as text: a scalar as written; a list or a map as a key (YAML has them, Compose not) is none. */
+const keyText = (k: YValue): string | undefined => (k !== null && typeof k === 'object' ? undefined : String(k));
+
 interface Line {
   indent: number;
   text: string;
@@ -241,8 +244,11 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
           i++;
           v = item(',}');
         }
-        map[String(k)] = v;
-        at.set(String(k), cur);
+        const key = keyText(k);
+        if (key !== undefined) {
+          map[key] = v;
+          at.set(key, cur);
+        }
         ws();
         if (s[i] === ',') i++;
       }
@@ -297,7 +303,7 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
       const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^:]+?)\s*:(?:\s+(.*))?$/.exec(l.text);
       pos++;
       if (!m) continue;
-      const key = String(scalar(m[1]));
+      const key = keyText(scalar(m[1]));
       let rest = (m[2] ?? '').trim();
       let anchor: string | undefined;
       const a = /^&([\w.-]+)\s*(.*)$/.exec(rest);
@@ -326,6 +332,7 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
         }
         continue;
       }
+      if (key === undefined) continue;
       out[key] = v;
       at.set(key, l.no);
     }
