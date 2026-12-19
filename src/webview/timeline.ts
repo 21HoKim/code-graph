@@ -3,8 +3,11 @@
  * small flame chart, a playhead to scrub, exceptions marked in red. Drives the
  * replay on the circuit (the app listens to seek / play / select).
  */
+import { AXIS_H, axisColors, drawAxis } from './axis';
 import { timelineWheel } from './wheel';
 import type { TraceModel } from './traceview';
+import { endingOf } from '../core/runtime/ending';
+import { endingFlag } from './endflag';
 import { fmtNs, threadColor } from './traceview';
 
 export interface TimelineHost {
@@ -24,7 +27,23 @@ const ROW = 4;
 const ROWS = 6;
 const LANE = ROWS * ROW + 8;
 
-export const SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4, 10];
+/** Replay speeds: program time per wall-clock time (1× is real time, below 1 slowed down). */
+export const SPEEDS = [0.0001, 0.001, 0.01, 0.1, 0.25, 0.5, 1, 2, 4, 10, 100];
+
+/** A replay at the speed it starts at lasts at least this long: a shorter run starts slowed down. */
+const MIN_REPLAY_MS = 10_000;
+
+/** The speed a replay starts at: real time, or for a run shorter than ten seconds the fastest that lasts ten. */
+export function defaultSpeed(durationNs: number): number {
+  let best = SPEEDS[0];
+  for (const s of SPEEDS) if (s <= 1 && durationNs / 1e6 / s >= MIN_REPLAY_MS) best = s;
+  return best;
+}
+
+/** Program time (ns) a replay goes through per millisecond of wall-clock time at `speed`. */
+export function replayRate(speed: number): number {
+  return 1e6 * speed;
+}
 
 export class Timeline {
   readonly el: HTMLElement;
@@ -37,6 +56,11 @@ export class Timeline {
   private bar: HTMLElement;
   private thumb: HTMLElement;
   private barKey = '';
+  /**
+   * Width of the scrollbar's track, kept by a ResizeObserver: reading it from the element in `draw` (every frame of a
+   * replay) would make the browser lay the page out again after each frame's changes to the circuit.
+   */
+  private barW = 0;
   private v0 = 0;
   private v1: number;
   private now = 0;
@@ -48,13 +72,14 @@ export class Timeline {
   /** The view keeps the playhead in sight while playing, until the user moves the view away. */
   private follow = true;
   playing = false;
-  speed = 1;
+  speed: number;
 
   constructor(
     private m: TraceModel,
     private host: TimelineHost,
   ) {
     this.v1 = m.duration;
+    this.speed = defaultSpeed(m.duration);
     this.threads = m.tr.threads.map((t) => t.id);
     this.el = document.createElement('div');
     this.el.className = 'timeline ui';
@@ -79,6 +104,13 @@ export class Timeline {
     this.buildHead();
     this.body.style.height = `${Math.min(6, this.threads.length) * LANE + 18}px`;
     new ResizeObserver(() => this.resize()).observe(this.body);
+    new ResizeObserver((es) => {
+      this.barW = es[es.length - 1].contentRect.width;
+      this.barKey = '';
+      this.syncBar();
+    }).observe(this.bar);
+    // the axis stays on top of the lanes in view
+    this.body.addEventListener('scroll', () => this.draw(), { passive: true });
     this.bind();
     this.bindBar();
   }
@@ -88,20 +120,11 @@ export class Timeline {
     const tr = this.m.tr;
     const exc = tr.exceptions.filter((x) => x.uncaught || tr.lang !== 'python').length;
     const ex = tr.exit;
-    const status =
-      ex.crash && ex.crash !== 'SIGTERM'
-        ? `<span class="flag bad">✕ ${esc(ex.crash)}</span>`
-        : ex.stopped
-          ? `<span class="flag warn">■ ${esc(t('stoppedByYou'))}</span>`
-          : ex.timedOut
-          ? `<span class="flag warn">⏱ ${esc(t('stopped'))}</span>`
-          : ex.code
-            ? `<span class="flag bad">${esc(t('exitCode', { n: ex.code }))}</span>`
-            : `<span class="flag good">✓ ${esc(t('exitOk'))}</span>`;
+    const status = endingFlag(endingOf(ex), t, true);
     this.head.innerHTML =
       `<button class="btn" data-a="play" title="Space">▶</button>` +
       `<button class="btn" data-a="prev" title="←">⏮</button><button class="btn" data-a="next" title="→">⏭</button>` +
-      `<select data-a="speed" title="${esc(t('speed'))}">${SPEEDS.map((s) => `<option value="${s}"${s === 1 ? ' selected' : ''}>${s}×</option>`).join('')}</select>` +
+      `<select data-a="speed" title="${esc(t('speed'))}">${SPEEDS.map((s) => `<option value="${s}"${s === this.speed ? ' selected' : ''}>${s}×</option>`).join('')}</select>` +
       `<span class="tl-time mono"></span>` +
       status +
       (exc ? `<button class="chip bad" data-a="exc">✕ ${exc}</button>` : '') +
@@ -190,6 +213,12 @@ export class Timeline {
     this.draw();
   }
 
+  /** Times of the axis ticks in view. */
+  private ticks(W: number): number[] {
+    const n = Math.max(2, Math.min(6, Math.floor((W - NAME_W) / 120)));
+    return Array.from({ length: n + 1 }, (_, i) => this.v0 + ((this.v1 - this.v0) * i) / n);
+  }
+
   private x(t: number, w: number): number {
     return NAME_W + ((t - this.v0) / (this.v1 - this.v0)) * (w - NAME_W - 8);
   }
@@ -215,7 +244,7 @@ export class Timeline {
       const lane = this.threads.indexOf(x.th);
       if (lane < 0 || x.t < this.v0 || x.t > this.v1) continue;
       const px = this.x(x.t, W);
-      const y = 14 + lane * LANE;
+      const y = AXIS_H + lane * LANE;
       c.fillStyle = '#ff4d5e';
       c.beginPath();
       c.moveTo(px - 5, y - 1);
@@ -232,7 +261,7 @@ export class Timeline {
       const lane = this.threads.indexOf(mk.th);
       if (lane < 0 || mk.t < this.v0 || mk.t > this.v1) continue;
       const px = this.x(mk.t, W);
-      const y = 14 + lane * LANE + LANE - 6;
+      const y = AXIS_H + lane * LANE + LANE - 6;
       if (dense) {
         if (lane === lastLane && px - lastPx < 1) continue;
         lastPx = px;
@@ -247,6 +276,11 @@ export class Timeline {
       c.lineTo(px - 4, y);
       c.fill();
     }
+    // time axis, at the top of the lanes in view
+    const top = this.body.scrollTop;
+    const col = axisColors(this.el);
+    c.font = `11px ${getComputedStyle(document.body).getPropertyValue('--cc-font').trim() || 'sans-serif'}`;
+    drawAxis(c, top, W, this.ticks(W).map((tt) => ({ x: this.x(tt, W), label: fmtNs(tt) })), col.bg, col.ink, col.line);
     // playhead
     const px = this.x(this.now, W);
     if (px >= NAME_W) {
@@ -274,20 +308,18 @@ export class Timeline {
     c.fillStyle = muted;
     c.strokeStyle = border;
     c.lineWidth = 1;
-    const ticks = Math.max(2, Math.min(6, Math.floor((W - NAME_W) / 120)));
-    for (let i = 0; i <= ticks; i++) {
-      const tt = this.v0 + ((this.v1 - this.v0) * i) / ticks;
+    // grid lines; the labels are on the axis (drawn over the lanes, see draw)
+    for (const tt of this.ticks(W)) {
       const x = this.x(tt, W);
       c.globalAlpha = 0.35;
       c.beginPath();
-      c.moveTo(x, 10);
+      c.moveTo(x, AXIS_H);
       c.lineTo(x, H);
       c.stroke();
       c.globalAlpha = 1;
-      c.fillText(fmtNs(tt), x + 3, 9);
     }
     this.threads.forEach((th, lane) => {
-      const y0 = 14 + lane * LANE;
+      const y0 = AXIS_H + lane * LANE;
       const info = this.m.tr.threads.find((x) => x.id === th);
       const dim = this.solo !== null && this.solo !== th;
       c.globalAlpha = dim ? 0.3 : 1;
@@ -338,7 +370,7 @@ export class Timeline {
       this.follow = true;
       this.host.seek(Math.max(0, Math.min(this.m.duration, this.tAt(px, w))));
     };
-    const onPlayhead = (px: number, py: number, w: number) => py < 14 || Math.abs(px - this.x(this.now, w)) <= 5;
+    const onPlayhead = (px: number, py: number, w: number) => py - this.body.scrollTop < AXIS_H || Math.abs(px - this.x(this.now, w)) <= 5;
     this.over.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const p = at(e);
@@ -428,7 +460,7 @@ export class Timeline {
 
   /** Thumb position and length from the view; the bar keeps its place (hidden) when the whole run is in view. */
   private syncBar(): void {
-    const track = this.bar.clientWidth;
+    const track = this.barW;
     const th = scrollThumb(this.v0, this.v1, this.m.duration, track);
     const key = th ? `${th.x.toFixed(1)}|${th.w.toFixed(1)}` : '-';
     if (key === this.barKey) return;
@@ -496,11 +528,11 @@ export class Timeline {
   }
 
   private spanAt(px: number, py: number, w: number): number {
-    if (px < NAME_W) return -1;
-    const lane = Math.floor((py - 14) / LANE);
+    if (px < NAME_W || py - this.body.scrollTop < AXIS_H) return -1; // under the axis
+    const lane = Math.floor((py - AXIS_H) / LANE);
     const th = this.threads[lane];
     if (th === undefined) return -1;
-    const depth = Math.floor((py - 14 - lane * LANE - 6) / ROW);
+    const depth = Math.floor((py - AXIS_H - lane * LANE - 6) / ROW);
     if (depth < 0 || depth >= ROWS) return -1;
     const t = this.tAt(px, w);
     const tol = ((this.v1 - this.v0) / w) * 2;

@@ -5,9 +5,10 @@
  */
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { fallbackTheme } from '../core/fallbacktheme';
-import type { EditorTheme } from '../core/highlight';
-import { customRules, readThemeFile } from '../core/themefile';
+import { fallbackTheme } from '../core/source/fallbacktheme';
+import type { EditorTheme } from '../core/source/highlight';
+import { customRules, readThemeFile } from '../core/source/themefile';
+import { lookup, table } from '../shared/table';
 
 interface ThemeContribution {
   id?: string;
@@ -42,7 +43,7 @@ function kindOf(uiTheme: string | undefined): vscode.ColorThemeKind {
  * Older settings IDs of the built-in themes, as VS Code migrates them (workbenchThemeService.ts,
  * migrateThemeSettingsId): the "Default " prefix went away and the experimental themes became the 2026 ones.
  */
-const LEGACY_IDS: Record<string, string> = {
+const LEGACY_IDS: Record<string, string> = table({
   'Default Dark Modern': 'Dark Modern',
   'Default Light Modern': 'Light Modern',
   'Default Dark+': 'Dark+',
@@ -51,7 +52,7 @@ const LEGACY_IDS: Record<string, string> = {
   'VS Code Dark': 'Dark 2026',
   'Experimental Light': 'Light 2026',
   'VS Code Light': 'Light 2026',
-};
+});
 
 /** Theme settings IDs that may be the one in use: the setting, then the preferred theme for the active kind. */
 function candidates(): string[] {
@@ -80,7 +81,7 @@ function findTheme(): EditorTheme | string {
   const all = contributions();
   const names = candidates();
   for (const raw of names) {
-    const name = LEGACY_IDS[raw] ?? raw;
+    const name = lookup(LEGACY_IDS, raw) ?? raw;
     const hit = all.find(({ theme }) => (theme.id ?? theme.label) === name || theme.label === name);
     if (!hit?.theme.path || kindOf(hit.theme.uiTheme) !== kind) continue;
     const file = path.join(hit.ext.extensionPath, hit.theme.path);

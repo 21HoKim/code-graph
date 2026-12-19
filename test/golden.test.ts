@@ -13,13 +13,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { loadParsers } from '../src/core/extract';
-import type { CodeGraph } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
-import { findEntries, runAndTrace } from '../src/core/runner';
-import type { RunTrace } from '../src/core/trace';
-import { detectToolchain } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { loadParsers } from '../src/core/analysis/extract';
+import type { CodeGraph } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
+import { findEntries, runAndTrace } from '../src/core/runtime/runner';
+import type { RunTrace } from '../src/core/runtime/trace';
+import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -66,6 +66,7 @@ function graphText(dir: string, g: CodeGraph): string {
   const label = new Map<string, string>();
   for (const e of g.entities) label.set(e.id, `${e.kind} ${e.qname}`);
   for (const f of g.files) label.set(f.id, `file ${f.path}`);
+  for (const ep of g.outside ?? []) label.set(ep.id, `outside ${ep.label}`);
   const name = (id: string | undefined) => (id ? (label.get(id) ?? id) : '-');
   const { parseMs: _p, linkMs: _l, ...stats } = g.stats as unknown as Record<string, unknown>;
   const files = g.files.map((f) => `${f.path} ${f.lang} ${f.lines}${f.names ? ' names=' + stable(f.names) : ''}`).sort();
@@ -95,6 +96,9 @@ function graphText(dir: string, g: CodeGraph): string {
     `[relations] ${relations.length}`,
     ...relations,
     '',
+    ...(g.outside?.length
+      ? [`[outside] ${g.outside.length}`, ...g.outside.map(({ id: _id, label: l, ...rest }) => `${l}  ${stable(rest)}`).sort(), '']
+      : []),
   ].join('\n');
 }
 
@@ -147,7 +151,8 @@ function check(file: string, actual: string): void {
   }
   const shown = path.relative(ROOT, file);
   assert.ok(fs.existsSync(file), `${shown} is missing — run UPDATE_GOLDEN=1 npm test and commit it`);
-  const expected = fs.readFileSync(file, 'utf8');
+  // a checkout may turn the snapshots' line ends into CRLF (git on Windows): the lines are what is compared
+  const expected = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   if (expected === actual) return;
   const want = new Set(expected.split('\n'));
   const got = new Set(actual.split('\n'));

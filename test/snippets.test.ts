@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { codeOnly, returnStatements, statementAt } from '../src/core/snippets';
+import { codeOnly, returnStatements, statementAt } from '../src/core/source/snippets';
 import { placeLabel } from '../src/webview/layout';
 
 const cpp = [

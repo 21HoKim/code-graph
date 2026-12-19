@@ -2,10 +2,13 @@
  * SVG renderer: zones (expanded containers), wires, blocks, data labels.
  * Built as strings and swapped in one go — fast for thousands of elements.
  */
-import type { Overlay } from './overlay';
+import { fmtBytes } from '../core/runtime/runio';
+import type { HeatMark, HeatOverlay, Overlay } from './overlay';
+import { PIN_ROW, PIN_HEAD, inputText, outputText, rowParts, rowText, typeClass, type BlockPins, type PinGeometry } from './pins';
 import type { PEdge, PNode, Projection } from './projection';
 import { threadColor, type RuntimeOverlay } from './traceview';
 import { applyFit, play, type Fit } from './transition';
+import { Obstacles } from './route';
 import {
   clipLabel,
   HEADER_H,
@@ -24,6 +27,17 @@ import {
 } from './layout';
 
 const NS = 'http://www.w3.org/2000/svg';
+/** Height of a value label over a block (replay, live run), and how far a return value rises as it fades. */
+const LABEL_H = 15;
+const LABEL_RISE = 8;
+/** Badge of a changed block: rewritten, new parameters or return type, new, removed (a what-if). */
+const CHANGE_BADGE = { body: 'Δ', signature: 'Δ ( )', added: 'Δ +', removed: 'Δ −' } as const;
+
+/** A share of the run as a badge: 4.2%, 42%, 0.4% under 1% (shown in lists, not on blocks). */
+export function pctText(share: number): string {
+  const p = share * 100;
+  return p >= 9.95 ? `${Math.round(p)}%` : p >= 0.995 ? `${p.toFixed(1)}%` : `${p.toFixed(p >= 0.0995 ? 1 : 2)}%`;
+}
 
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -36,11 +50,71 @@ export interface Highlight {
   /** Blocks that read / write a chosen member (class panel): outlined in their own colours. */
   reads?: Set<string>;
   writes?: Set<string>;
+  /** A thread's path: its wires drawn in this colour (the thread's). */
+  color?: string;
+}
+
+/** A function block drawn with its pins (see pins.ts), and the text of its last line. */
+export interface PinnedBlock {
+  pins: BlockPins;
+  geo: PinGeometry;
+  moreText: string;
+}
+
+/** Replay values on a block's pins: by parameter name (`this` / `self` included), and the value returned. */
+export interface PinValues {
+  args: ReadonlyMap<string, string>;
+  ret?: string;
+  color: string;
+}
+
+/** Thinnest and thickest wire (px at 1:1). */
+export const WIRE_MIN = 1.2;
+export const WIRE_MAX = 2.6;
+
+/**
+ * Width of a wire that carried `v` (calls, call sites or bytes) when the busiest wire in view carried `top`: on a log
+ * scale between WIRE_MIN and WIRE_MAX, so a run's thousands of calls draw no thicker than the code's few call sites,
+ * and the picture keeps its look from the code to a live run to its replay.
+ */
+export function wireWidth(v: number, top: number): number {
+  const span = Math.log1p(Math.max(top, 16));
+  return WIRE_MIN + (WIRE_MAX - WIRE_MIN) * Math.min(1, Math.log1p(Math.max(0, v)) / span);
 }
 
 export function edgePath(pts: Pt[], style: LayoutStyle): string {
   return style === 'network' ? smoothPath(pts) : roundedPath(pts);
 }
+
+/**
+ * What wires and the charges on them pass under, hidden, as a cable under a box: every block, and the title bar of
+ * every open container. A block dimmed by a run or a selection is see-through, and no wire may show through it or
+ * run across a name.
+ */
+export function coverBoxes(proj: Projection, layout: LayoutResult): Box[] {
+  const out: Box[] = [];
+  for (const n of proj.nodes.values()) {
+    const b = layout.boxes.get(n.id);
+    if (b) out.push(n.container ? { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) } : b);
+  }
+  return out;
+}
+
+/** Room around a picture that wires may use (loops, wires around the edge): the clip below keeps all of it. */
+const MARGIN = 2000;
+
+/**
+ * The clip of the wire layers (even-odd): the picture and its margin, with a hole for every box. Bounded by the
+ * picture on purpose: an outer rectangle millions of units wide loses the holes in Chromium's clipping.
+ */
+export function coverClip(boxes: readonly Box[], width: number, height: number): string {
+  let d = `M${-MARGIN},${-MARGIN}H${Math.ceil(width) + MARGIN}V${Math.ceil(height) + MARGIN}H${-MARGIN}Z`;
+  for (const b of boxes) d += `M${b.x.toFixed(1)},${b.y.toFixed(1)}h${b.w.toFixed(1)}v${b.h.toFixed(1)}h${(-b.w).toFixed(1)}Z`;
+  return d;
+}
+
+/** How long a pan or zoom pauses before the circuit is drawn again at its new place (ms). */
+const SETTLE_MS = 140;
 
 export class Renderer {
   readonly svg: SVGSVGElement;
@@ -53,11 +127,15 @@ export class Renderer {
   private gNodes: SVGGElement;
   private gLabels: SVGGElement;
   private gLive: SVGGElement;
+  private gMarks: SVGGElement;
   private gGhosts: SVGGElement;
+  /** The wire layers' clip: a hole for every block. */
+  private cover: SVGPathElement;
   private els = new Map<string, Element[]>();
   /** Set by `transitionFrom`: the next `draw` animates from this picture. */
   private pending?: { boxes: Map<string, Box>; parent: (id: string) => string | null | undefined; world: Fit; maxMove: number };
-  private activeIds: string[] = [];
+  /** Blocks lit by `setActive`, with what they were lit with (`color|top`). */
+  private activeIds = new Map<string, string>();
   private current?: { proj: Projection; layout: LayoutResult; style: LayoutStyle };
 
   constructor(stage: HTMLElement) {
@@ -68,7 +146,7 @@ export class Renderer {
         <pattern id="cc-grid" width="24" height="24" patternUnits="userSpaceOnUse">
           <circle cx="1" cy="1" r="1" class="grid-dot"/>
         </pattern>
-        ${['call', 'spawn', 'instantiate', 'include', 'import']
+        ${['call', 'spawn', 'instantiate', 'include', 'import', 'net']
           .map(
             (k) => `<marker id="cc-a-${k}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
             <path d="M0,1.2 L9,5 L0,8.8 z" class="mk mk-${k}"/></marker>`,
@@ -76,11 +154,17 @@ export class Renderer {
           .join('')}
         <marker id="cc-a-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
           <path d="M1,1 L11,6 L1,11 z" class="mk mk-inherit"/></marker>
+        <clipPath id="cc-cover" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" d="${coverClip([], 0, 0)}"/></clipPath>
       </defs>
       <g class="world">
-        <g class="grid"></g><g class="zones"></g><g class="edges"></g><g class="breaks"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="live"></g>
+        <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="marks"></g><g class="live"></g>
       </g>`;
-    stage.appendChild(this.svg);
+    // moved as a whole during a pan or zoom: an HTML box, whose transform the compositor changes on its own (an SVG
+    // root's is laid out into layers again on every change, slower the more there is drawn)
+    this.pan = document.createElement('div');
+    this.pan.className = 'cc-pan';
+    this.pan.appendChild(this.svg);
+    stage.appendChild(this.pan);
     this.world = this.svg.querySelector('.world')!;
     this.gGrid = this.svg.querySelector('.grid')!;
     this.gZones = this.svg.querySelector('.zones')!;
@@ -90,7 +174,9 @@ export class Renderer {
     this.gNodes = this.svg.querySelector('.nodes')!;
     this.gLabels = this.svg.querySelector('.labels')!;
     this.gLive = this.svg.querySelector('.live')!;
+    this.gMarks = this.svg.querySelector('.marks')!;
     this.gGhosts = this.svg.querySelector('.ghosts')!;
+    this.cover = this.svg.querySelector('#cc-cover path')!;
   }
 
   /**
@@ -109,7 +195,38 @@ export class Renderer {
   /** How long the transition started by the last `draw` runs (0: none). */
   transitionMs = 0;
 
-  setTransform(x: number, y: number, k: number): void {
+  /**
+   * Where the world is on screen. `moving`: a pan or zoom in progress — the picture already drawn is moved and
+   * scaled as a whole by the compositor. Changing the SVG's own transform redraws every block and wire, too slow for
+   * every frame of a large view: it is drawn again only for a new scale (text and lines sharp at the new size), once
+   * the zoom pauses. A pan never draws again: the picture is the same, only moved — drawing it again whenever the
+   * hand paused for a moment made a large, zoomed-in view lag behind the pointer.
+   */
+  setTransform(x: number, y: number, k: number, moving = false): void {
+    if (!moving) {
+      this.commitTransform(x, y, k);
+      return;
+    }
+    const d = this.drawn;
+    const r = k / d.k;
+    this.pan.style.transform = r === 1 ? `translate(${x - d.x}px, ${y - d.y}px)` : `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
+    // a zoom (or a pan right after one, before it was drawn at its scale): drawn again once it pauses
+    if (r === 1 && !this.settleTimer) return;
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => this.commitTransform(x, y, k), SETTLE_MS);
+  }
+
+  /** The transform the SVG is drawn with (see `setTransform`). */
+  /** What the SVG sits in: moved and scaled during a pan or zoom (see `setTransform`). */
+  private pan: HTMLDivElement;
+  private drawn = { x: 0, y: 0, k: 1 };
+  private settleTimer = 0;
+
+  private commitTransform(x: number, y: number, k: number): void {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = 0;
+    this.drawn = { x, y, k };
+    this.pan.style.transform = '';
     this.world.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
     this.svg.classList.toggle('far', k < 0.5);
     this.svg.classList.toggle('veryfar', k < 0.24);
@@ -125,35 +242,57 @@ export class Renderer {
     overlay?: Overlay,
     extraClass?: (e: PEdge) => string,
     runtime?: RuntimeOverlay,
+    heat?: HeatOverlay,
+    pinned?: ReadonlyMap<string, PinnedBlock>,
   ): void {
     const tr = this.pending;
     this.pending = undefined;
+    this.svg.classList.toggle('impact', !!overlay?.impact);
+    this.svg.classList.toggle('heat', !!heat);
     const oldEls = tr ? new Map(this.els) : undefined;
     for (const g of this.gGhosts.querySelectorAll('.ghost')) g.remove();
     this.current = { proj, layout, style };
-    this.activeIds = [];
+    this.activeIds = new Map();
     this.gLive.innerHTML = '';
+    this.labelsShown = false;
+    this.gMarks.innerHTML = '';
     const zones: string[] = [];
     const nodes: string[] = [];
     const ordered = [...proj.nodes.values()].sort((a, b) => a.t.depth - b.t.depth);
     for (const n of ordered) {
       const b = layout.boxes.get(n.id);
       if (!b) continue;
-      if (n.container) zones.push(this.zone(n, b, measure, overlay));
-      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime));
+      if (n.container) zones.push(this.zone(n, b, measure, overlay, heat?.zones.get(n.id)));
+      else nodes.push(this.block(n, b, dir, measure, counts, overlay, runtime, heat?.blocks.get(n.id), pinned?.get(n.id)));
     }
     const edges: string[] = [];
     const hits: string[] = [];
     const breaks: string[] = [];
+    // how much went along each wire: its calls in the run (bytes for a wire to the outside), else its call sites
+    const amount = (e: PEdge): { v: number; bytes: boolean } => {
+      const rw = runtime?.wires.get(e.id);
+      return rw ? (rw.bytes ? { v: rw.bytes, bytes: true } : { v: rw.n, bytes: false }) : { v: e.count, bytes: false };
+    };
+    let topCalls = 0;
+    let topBytes = 0;
+    for (const e of proj.edges) {
+      const a = amount(e);
+      if (a.bytes) topBytes = Math.max(topBytes, a.v);
+      else topCalls = Math.max(topCalls, a.v);
+    }
     for (const e of proj.edges) {
       const pts = layout.routes.get(e.id);
       if (!pts || pts.length < 2) continue;
       const d = edgePath(pts, style);
       const rw = runtime?.wires.get(e.id);
-      const w = rw ? Math.min(6, 1.6 + Math.log2(1 + rw.n) * 0.6) : Math.min(4.5, 1.25 + Math.log2(1 + e.count) * 0.55);
+      // as thick as what went along it, against the most on any wire in view: the same range with or without a run
+      const a = amount(e);
+      const w = wireWidth(a.v, a.bytes ? topBytes : topCalls);
       const st = overlay?.wires.get(e.id);
       let extra = extraClass?.(e) ?? '';
       if (runtime) extra += rw ? (rw.observed ? ' ran observed' : ' ran') : ' cold';
+      const hw = heat?.wires.get(e.id);
+      if (hw?.level) extra += ` hw hw-${hw.level}`;
       edges.push(
         `<path class="e k-${e.kind} c-${e.conf}${st ? ' ' + st : ''}${extra ? ' ' + extra : ''}" data-id="${e.id}" d="${d}" style="stroke-width:${w.toFixed(2)}" marker-end="url(#cc-a-${e.kind})"/>`,
       );
@@ -167,9 +306,10 @@ export class Renderer {
         );
       }
     }
-    const m = 2000;
+    const m = MARGIN;
     this.gGrid.innerHTML = `<rect x="${-m}" y="${-m}" width="${layout.width + 2 * m}" height="${layout.height + 2 * m}" fill="url(#cc-grid)"/>`;
     this.gZones.innerHTML = zones.join('');
+    this.cover.setAttribute('d', coverClip(coverBoxes(proj, layout), layout.width, layout.height));
     this.gEdges.innerHTML = edges.join('');
     this.gBreaks.innerHTML = breaks.join('');
     this.gHits.innerHTML = hits.join('');
@@ -197,11 +337,11 @@ export class Renderer {
       : 0;
   }
 
-  private zone(n: PNode, b: { x: number; y: number; w: number; h: number }, measure: Measure, overlay?: Overlay): string {
+  private zone(n: PNode, b: { x: number; y: number; w: number; h: number }, measure: Measure, overlay?: Overlay, hz?: HeatMark): string {
     const t = n.t;
     const tw = tagWidth(t.tag, measure);
     const zs = overlay?.zones.get(n.id);
-    const cls = `z k-${t.kind}${t.fragment ? ' fragment' : ''}${zs?.self ? ' zs-broken' : ''}`;
+    const cls = `z k-${t.kind}${t.outside ? ' outside' : ''}${t.fragment ? ' fragment' : ''}${t.partial ? ' p-' + t.partial : ''}${zs?.self ? ' zs-broken' : ''}${hz?.level ? ` zh-${hz.level}${hz.waiting ? ' zwait' : ''}` : ''}`;
     const internalW = n.internal ? 7 * String(n.internal).length + 18 : 0;
     let errW = zs?.errors ? 7 * (2 + String(zs.errors).length) + 8 : 0;
     const room = (w: number) => Math.floor((b.w - tw - 50 - internalW - w) / 7);
@@ -214,6 +354,10 @@ export class Renderer {
         `<text x="${b.x + b.w - 30 - internalW / 2}" y="${b.y + 18}" text-anchor="middle">↻${n.internal}</text></g>`
       : '';
     if (errW) badge += `<text class="ze" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">✕ ${zs!.errors}</text>`;
+    else if (zs?.changed && room(7 * (2 + String(zs.changed).length) + 8) >= 6)
+      badge += `<text class="zc" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">Δ ${zs.changed}</text>`;
+    else if (hz?.level && room(7 * (2 + pctText(hz.share).length) + 8) >= 6)
+      badge += `<text class="zht" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">♨ ${pctText(hz.share)}</text>`;
     return (
       `<g class="${cls}" data-id="${esc(n.id)}">` +
       `<rect class="zb" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10"/>` +
@@ -236,10 +380,13 @@ export class Renderer {
     counts: (n: PNode) => string,
     overlay?: Overlay,
     runtime?: RuntimeOverlay,
+    hb?: HeatMark,
+    pb?: PinnedBlock,
   ): string {
     const t = n.t;
     const lab = labelOf(n, counts);
     const rb = runtime?.blocks.get(n.id);
+    const hot = hb && hb.level > 0 ? hb : undefined;
     const tw = tagWidth(t.tag, measure);
     const flags = t.entity?.flags ?? [];
     const thread = flags.includes('threadEntry');
@@ -254,14 +401,19 @@ export class Renderer {
       flags.includes('abstract') ? 'abstract' : '',
       t.children.length ? 'collapsed' : '',
       t.fragment ? 'fragment' : '',
-      // blocks without functions (plain structs, empty headers) neither run nor sit idle
-      runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',
+      t.outside ? 'outside' : '',
+      // a workspace analyzed in part: read only for what it declares, or not read
+      t.partial ? 'p-' + t.partial : '',
+      t.endpoint ? `endpoint ep-${t.endpoint.conf}${t.endpoint.run?.only ? ' ep-run' : ''}` : '',
+      // blocks without functions (plain structs, empty headers) neither run nor sit idle; the outside was used or not
+      runtime && t.outside ? (rb ? 'seen' : 'unseen') : runtime && t.fnCount > 0 ? (rb ? 'ran' : 'cold') : '',
+      hot ? `ht ht-${hot.level}${hot.waiting ? ' hwait' : ''}` : '',
     ]
       .filter(Boolean)
       .join(' ');
     const h = b.h;
     const w = b.w;
-    const y1 = lab.sub ? 17.5 : h / 2 + 4.2;
+    const y1 = pb ? PIN_HEAD / 2 + 4.2 : lab.sub ? 17.5 : h / 2 + 4.2;
     const pins =
       dir === 'RIGHT'
         ? `<circle class="pin" cx="0" cy="${h / 2}" r="2.6"/><circle class="pin" cx="${w}" cy="${h / 2}" r="2.6"/>`
@@ -276,19 +428,53 @@ export class Renderer {
     };
     if (st?.state === 'broken') badge(`✕ ${st.errors}`, 'bd-err');
     else if (st?.state === 'affected') badge(`⚠ +${st.dist}`, 'bd-imp');
-    if (rb) badge(`×${rb.n > 9999 ? Math.round(rb.n / 1000) + 'k' : rb.n}`, 'bd-run');
+    else if (st?.state === 'changed') badge(CHANGE_BADGE[st.change ?? 'body'], 'bd-chg');
+    else if (st?.state === 'cut') badge(`✂ +${st.dist}`, 'bd-err');
+    else if (st?.state === 'risk') badge(`⚠ +${st.dist}`, 'bd-imp');
+    else if (st?.state === 'behavior') badge(`~ +${st.dist}`, 'bd-beh');
+    if (hot) badge(pctText(hot.share), `bd-heat bh-${hot.level}${hot.waiting ? ' hwait' : ''}`);
+    if (rb) badge(t.outside && rb.bytes ? fmtBytes(rb.bytes) : `×${rb.n > 9999 ? Math.round(rb.n / 1000) + 'k' : rb.n}`, 'bd-run');
     // which threads ran this block: one colour stripe each along the bottom edge
     let strip = '';
     if (rb?.threads.length) {
       const sw = (w - 12) / rb.threads.length;
       strip = rb.threads.map((th, i) => `<rect class="ts" x="${6 + i * sw}" y="${h - 3.2}" width="${Math.max(1, sw - 1)}" height="2.4" rx="1.2" fill="${threadColor(th)}"/>`).join('');
     }
+    // a hot block's time along its top edge: on the CPU (solid) and waiting (pale)
+    let heatBar = '';
+    if (hot && hot.cpu !== undefined && hot.self > 0) {
+      const bw = w - 12;
+      const c = Math.max(0, Math.min(1, hot.cpu / hot.self));
+      heatBar =
+        `<g class="hbar"><rect class="hb-wait" x="6" y="2.2" width="${bw.toFixed(1)}" height="2.6" rx="1.3"/>` +
+        (c > 0 ? `<rect class="hb-cpu" x="6" y="2.2" width="${Math.max(1.3, bw * c).toFixed(1)}" height="2.6" rx="1.3"/>` : '') +
+        `</g>`;
+    }
     if (thread) badge('⚡ thread', 'bd-thread');
     if (t.children.length) badge(`+${n.t.children.length}`, 'bd-more', 'expand');
     if (n.internal) badge(`↻${n.internal}`, 'bd-int', 'internal');
+    // a function's pins: open (⊟ folds them), or offered when the pointer is on the block (⊞)
+    if (t.kind === 'function' && t.entity && !t.children.length) badge(pb ? '⊟' : '⊞', pb ? 'bd-pins' : 'bd-pins bd-hover', 'pins');
+    if (pb) {
+      return (
+        `<g class="${cls} pinned" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
+        `<rect class="nb" width="${w}" height="${h}" rx="6"/>` +
+        (hot ? `<rect class="hf" width="${w}" height="${h}" rx="6"/>` : '') +
+        `<rect class="na" width="3.5" height="${h}" rx="1.75"/>` +
+        `<rect class="tg" x="10" y="${y1 - 9.8}" width="${tw}" height="13" rx="3"/>` +
+        `<text class="tt" x="${10 + tw / 2}" y="${y1 - 0.4}" text-anchor="middle">${esc(t.tag)}</text>` +
+        `<text class="t1" x="${16 + tw}" y="${y1}">${esc(truncate(lab.title, 34))}</text>` +
+        pinContent(pb, w) +
+        badges +
+        strip +
+        heatBar +
+        `</g>`
+      );
+    }
     return (
       `<g class="${cls}" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
       `<rect class="nb" width="${w}" height="${h}" rx="6"/>` +
+      (hot ? `<rect class="hf" width="${w}" height="${h}" rx="6"/>` : '') +
       `<rect class="na" width="3.5" height="${h}" rx="1.75"/>` +
       pins +
       `<rect class="tg" x="10" y="${y1 - 9.8}" width="${tw}" height="13" rx="3"/>` +
@@ -297,12 +483,15 @@ export class Renderer {
       (lab.sub ? `<text class="t2" x="10" y="${h - 9}">${esc(lab.sub)}</text>` : '') +
       badges +
       strip +
+      heatBar +
       `</g>`
     );
   }
 
   highlight(h: Highlight | null): void {
     this.svg.classList.toggle('has-sel', !!h);
+    this.svg.classList.toggle('solo', !!h?.color);
+    if (h?.color) this.svg.style.setProperty('--solo', h.color);
     for (const el of this.svg.querySelectorAll('.hl, .sel')) el.classList.remove('hl', 'sel', 'hl-r', 'hl-w');
     this.gLabels.innerHTML = '';
     if (!h) return;
@@ -349,24 +538,51 @@ export class Renderer {
 
   /** Replay: blocks on some thread's call stack glow in that thread's colour (top of stack brightest). */
   setActive(active: Map<string, { color: string; top: boolean }>): void {
-    for (const id of this.activeIds) for (const el of this.els.get(id) ?? []) el.classList.remove('live', 'live-top');
-    this.activeIds = [];
+    // only the blocks that change: a replay calls this every frame, and touching every lit block each time makes the
+    // browser restyle them all
+    const was = this.activeIds;
+    for (const [id] of was) {
+      if (active.has(id)) continue;
+      for (const el of this.els.get(id) ?? []) el.classList.remove('live', 'live-top');
+    }
+    const now = new Map<string, string>();
     for (const [id, a] of active) {
+      const key = `${a.color}|${a.top ? 1 : 0}`;
+      now.set(id, key);
+      if (was.get(id) === key) continue;
       for (const el of this.els.get(id) ?? []) {
         if (!el.classList.contains('n')) continue;
         el.classList.add('live');
-        if (a.top) el.classList.add('live-top');
+        el.classList.toggle('live-top', a.top);
         (el as SVGElement).style.setProperty('--live', a.color);
-        this.activeIds.push(id);
       }
+    }
+    this.activeIds = now;
+  }
+
+  /**
+   * A call into this block just now: it blinks once in the calling thread's colour. A block called again while it
+   * still blinks keeps blinking, so a busy function blinks steadily and a rarely called one once per call.
+   */
+  blink(id: string, color: string): void {
+    for (const el of this.els.get(id) ?? []) {
+      if (!el.classList.contains('n') || el.classList.contains('blink')) continue;
+      (el as SVGElement).style.setProperty('--blink', color);
+      el.classList.add('blink');
+      el.addEventListener('animationend', () => el.classList.remove('blink'), { once: true });
+      // no animation to end it (reduced motion, hidden view): the next blink may come after a moment
+      setTimeout(() => el.classList.remove('blink'), 600);
     }
   }
 
   /** Replay: values riding into blocks (arguments in, return values out). */
   liveLabels(items: { node: string; text: string; color: string; age: number; up?: boolean }[], measure: Measure): void {
     if (!this.current) return;
+    if (!items.length && !this.labelsShown) return;
+    this.labelsShown = items.length > 0;
     const out: string[] = [];
     const stack = new Map<string, number>();
+    const taken: Box[] = [];
     // newest first, a few per block: values are read, not counted
     for (const it of [...items].reverse()) {
       if (out.length >= 10) break;
@@ -377,15 +593,115 @@ export class Renderer {
       if (k > 1) continue;
       const shown = clipLabel(it.text);
       const w = Math.ceil(measure(shown, '10px var(--cc-mono)')) + 12;
-      const x = b.x + b.w / 2 - w / 2;
-      const y = b.y - 20 - k * 17 - (it.up ? it.age * 8 : 0);
+      const rise = it.up ? it.age * LABEL_RISE : 0;
+      const spot = this.labelSpot(b, w, k, taken);
+      if (!spot) continue;
+      const { x, y } = spot;
+      taken.push({ x, y: y - LABEL_RISE, w, h: LABEL_H + LABEL_RISE });
       out.push(
-        `<g class="lv" style="opacity:${Math.max(0, 1 - it.age).toFixed(2)}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})">` +
+        `<g class="lv" style="opacity:${Math.max(0, 1 - it.age).toFixed(2)}" transform="translate(${x.toFixed(1)},${(y - rise).toFixed(1)})">` +
           (shown !== it.text ? `<title>${esc(it.text)}</title>` : '') +
-          `<rect width="${w}" height="15" rx="7.5" style="stroke:${it.color}"/><text x="${w / 2}" y="10.8" text-anchor="middle">${esc(shown)}</text></g>`,
+          `<rect width="${w}" height="${LABEL_H}" rx="7.5" style="stroke:${it.color}"/><text x="${w / 2}" y="10.8" text-anchor="middle">${esc(shown)}</text></g>`,
       );
     }
     this.gLive.innerHTML = out.join('');
+  }
+
+  /** Values are on screen (`liveLabels`): an empty list clears them once, then costs nothing. */
+  private labelsShown = false;
+
+  /**
+   * Where a value label of block `b` goes: above it (the `k`-th one higher up), else below it, else beside it, a row
+   * further out each round — the first place covering no other block, no container title and no label placed before
+   * (`taken`), with room for the label to rise as it fades. Undefined when there is none near the block: the value
+   * is not shown rather than drawn over the circuit (the details panel and the pins keep it).
+   */
+  private labelSpot(b: Box, w: number, k: number, taken: readonly Box[]): { x: number; y: number } | undefined {
+    const cx = b.x + b.w / 2 - w / 2;
+    const step = LABEL_H + 2;
+    const cover = this.coverOf();
+    const clear = (x: number, y: number) => {
+      const r = { x, y: y - LABEL_RISE, w, h: LABEL_H + LABEL_RISE };
+      return (
+        !taken.some((t) => r.x < t.x + t.w && t.x < r.x + r.w && r.y < t.y + t.h && t.y < r.y + r.h) &&
+        !cover.within(r.x, r.y, r.x + r.w, r.y + r.h).some((o) => o !== b)
+      );
+    };
+    for (let row = k; row < k + 4; row++) {
+      const spots = [
+        { x: cx, y: b.y - 20 - row * step },
+        { x: cx, y: b.y + b.h + 5 + LABEL_RISE + row * step },
+        { x: b.x + b.w + 6, y: b.y + (b.h - LABEL_H) / 2 + row * step },
+        { x: b.x - w - 6, y: b.y + (b.h - LABEL_H) / 2 + row * step },
+      ];
+      const spot = spots.find((p) => clear(p.x, p.y));
+      if (spot) return spot;
+    }
+    return undefined;
+  }
+
+  /** The blocks and container titles of the picture on screen, for placing labels (made once per picture). */
+  private coverOf(): Obstacles {
+    const cur = this.current!;
+    if (this.cover_?.layout !== cur.layout) {
+      const boxes = coverBoxes(cur.proj, cur.layout);
+      this.cover_ = { layout: cur.layout, ob: new Obstacles(boxes.map((bx, i) => [String(i), bx] as [string, Box])) };
+    }
+    return this.cover_.ob;
+  }
+  private cover_?: { layout: LayoutResult; ob: Obstacles };
+
+  /** Replay: the values on the pins of blocks with pins (blocks not in `values` are cleared); a new value flashes. */
+  pinValues(values: ReadonlyMap<string, PinValues>): void {
+    for (const g of this.gNodes.querySelectorAll<SVGGElement>('.n.pinned')) {
+      const v = values.get(g.getAttribute('data-id') ?? '');
+      for (const ts of g.querySelectorAll<SVGTSpanElement>('tspan.pv')) {
+        const raw = !v ? '' : ts.classList.contains('pv-ret') ? (v.ret ?? '') : (v.args.get(ts.getAttribute('data-pin') ?? '') ?? '');
+        const text = raw ? ` = ${clipLabel(raw, Number(ts.getAttribute('data-max') ?? 12))}` : '';
+        if (ts.textContent === text) continue;
+        ts.textContent = text;
+        ts.style.setProperty('--pv', v?.color ?? '');
+        // a new value flashes (an animation of its own: restarting a CSS one would make the browser lay out the page)
+        if (text) ts.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 600, easing: 'ease-out' });
+      }
+    }
+  }
+
+  /**
+   * Hooks: a dot on each block and wire a hook stops at (hollow when every hook there is switched off), and on the
+   * block of each stopped thread a badge with the thread's name (`paused`: stopped by a hook or a step, glowing;
+   * otherwise held while another thread is stopped).
+   */
+  hookMarks(blocks: ReadonlyMap<string, boolean>, wires: ReadonlyMap<string, boolean>, stopped: ReadonlyMap<string, { text: string; paused: boolean }>, measure: Measure): void {
+    for (const el of this.svg.querySelectorAll('.n.paused, .n.held')) el.classList.remove('paused', 'held');
+    const cur = this.current;
+    if (!cur) return;
+    const out: string[] = [];
+    const dot = (id: string, x: number, y: number, on: boolean, edge: boolean) =>
+      out.push(`<g class="hk${on ? '' : ' off'}" data-id="${esc(id)}"${edge ? ' data-edge="1"' : ''}><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5"/></g>`);
+    for (const [id, on] of blocks) {
+      const b = cur.layout.boxes.get(id);
+      if (b) dot(id, b.x + 5, b.y + 5, on, false);
+    }
+    for (const [id, on] of wires) {
+      const pts = cur.layout.routes.get(id);
+      if (!pts || pts.length < 2) continue;
+      const m = midpoint(pts);
+      dot(id, m.x, m.y, on, true);
+    }
+    for (const [id, s] of stopped) {
+      const b = cur.layout.boxes.get(id);
+      if (!b) continue;
+      for (const el of this.els.get(id) ?? []) if (el.classList.contains('n')) el.classList.add(s.paused ? 'paused' : 'held');
+      // a pause sign (two bars), then the threads
+      const text = clipLabel(s.text, 28);
+      const w = Math.ceil(measure(text, '600 10px var(--cc-font)')) + 22;
+      out.push(
+        `<g class="hk-stop${s.paused ? '' : ' held'}" data-id="${esc(id)}" transform="translate(${(b.x + b.w - w).toFixed(1)},${(b.y - 18).toFixed(1)})">` +
+          `<rect width="${w}" height="15" rx="4"/><path class="ps" d="M6 4h2v7H6zM10 4h2v7h-2z"/><text x="${(w + 10) / 2}" y="10.8" text-anchor="middle">${esc(text)}</text></g>`,
+      );
+    }
+    this.gMarks.innerHTML = out.join('');
   }
 
   pulseNode(id: string | null): void {
@@ -396,6 +712,57 @@ export class Renderer {
   elementsOf(id: string): Element[] {
     return this.els.get(id) ?? [];
   }
+}
+
+/**
+ * Inside a block with pins: calls come in at the title and feed the input pins below it; the output pin gives the
+ * return value back; each call row ends in the pin its wire leaves from (later calls to the same block joined to it).
+ * Values of a replay go into the empty `pv` spans (`Renderer.pinValues`).
+ */
+function pinContent(pb: PinnedBlock, w: number): string {
+  const { pins, geo } = pb;
+  const base = (cy: number) => (cy + 3.6).toFixed(1);
+  let out = `<circle class="pin pin-entry" cx="0" cy="${geo.entryY}" r="3"/>`;
+  if (geo.inY.length) out += `<path class="pbus" d="M0,${geo.entryY} V${geo.inY[geo.inY.length - 1]}"/>`;
+  pins.inputs.forEach((inp, i) => {
+    const cy = geo.inY[i];
+    const room = i === 0 ? geo.firstInChars : geo.rowChars;
+    const label = truncate(inputText(inp), room);
+    const max = room - label.length - 3;
+    out +=
+      `<circle class="pin pi ty-${typeClass(inp.type)}" cx="0" cy="${cy}" r="3.2"/>` +
+      `<text class="pl${inp.self ? ' pself' : ''}" x="10" y="${base(cy)}">${esc(label)}` +
+      (max >= 4 ? `<tspan class="pv" data-pin="${esc(inp.name ?? '')}" data-max="${max}"></tspan>` : '') +
+      `</text>`;
+  });
+  if (pins.output !== undefined && geo.outY !== undefined) {
+    const cy = geo.outY;
+    out +=
+      `<path class="po ty-${typeClass(pins.output)}" d="M${w - 3.8},${cy} L${w},${cy - 3.8} L${w + 3.8},${cy} L${w},${cy + 3.8} Z"/>` +
+      `<text class="pl pout" x="${w - 10}" y="${base(cy)}" text-anchor="end">${esc(outputText(pins.output))}<tspan class="pv pv-ret" data-max="14"></tspan></text>`;
+  }
+  if (geo.divY !== undefined) out += `<line class="pdiv" x1="8" x2="${w - 8}" y1="${geo.divY}" y2="${geo.divY}"/>`;
+  let prev: { edge: string; y: number } | undefined;
+  pins.rows.forEach((r, i) => {
+    const cy = geo.rowY[i];
+    const tip = `${rowText(r)}${r.qname ? `\n${r.qname}` : ''}${r.site ? `\n${r.site.file}:${r.site.line}` : ''}`;
+    const parts = rowParts(r, geo.rowChars)
+      .map((p) => (p.cls ? `<tspan class="${p.cls}">${esc(p.text)}</tspan>` : esc(p.text)))
+      .join('');
+    const same = prev?.edge === r.edge;
+    out +=
+      `<g class="prow k-${r.kind}" data-wire="${esc(r.edge)}"><title>${esc(tip)}</title>` +
+      `<rect class="prh" x="5" y="${cy - PIN_ROW / 2}" width="${w - 10}" height="${PIN_ROW}" rx="3"/>` +
+      `<text class="pr" x="10" y="${base(cy)}">${parts}</text>` +
+      (same ? `<line class="pjoin" x1="${w}" x2="${w}" y1="${prev!.y}" y2="${cy}"/>` : '') +
+      `<circle class="pin pc${same ? ' dup' : ''}" cx="${w}" cy="${cy}" r="${same ? 2.2 : 3}"/></g>`;
+    prev = { edge: r.edge, y: cy };
+  });
+  if (geo.moreY !== undefined) {
+    out += `<text class="pmore" x="10" y="${base(geo.moreY)}">${esc(pb.moreText)}</text>`;
+    if (pins.hidden.length) out += `<circle class="pin pc" cx="${w}" cy="${geo.moreY}" r="3"/>`;
+  }
+  return out;
 }
 
 /** Where along a cut wire the break is drawn (and where its current dies). */

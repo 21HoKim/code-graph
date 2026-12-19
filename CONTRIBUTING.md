@@ -34,9 +34,9 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 | folder | what is in it | rules |
 | --- | --- | --- |
-| `src/core/` | the analyzer and everything that runs without VS Code: extractors (`extract/`, one file per language, `cppnames.ts` for C/C++ names and library APIs), linker, compile check, Run & Trace (build, run, Compose, live), trace model | no `vscode` import: it runs in the CLI, worker threads and tests |
+| `src/core/` | the analyzer and everything that runs without VS Code, by folder: `analysis/` (extractors in `extract/`, one file per language, `cppnames.ts` for C/C++ names and library APIs, `net-*-apis.ts` for network and file APIs; linker, change impact), `verify/` (compile check), `runtime/` (Run & Trace: build, run, trace model, live, heat), `docker/` (Compose, Dockerfiles), `source/` (code for the panels and the hover preview), `config.ts` | no `vscode` import: it runs in the CLI, worker threads and tests |
 | `src/host/` | the VS Code side: commands, the circuit panel, Run & Trace and its messages, project settings | |
-| `src/webview/` | the circuit view: projection, layout, rendering, timeline, live lanes, container cards, panels | browser code, no Node APIs; UI strings in `i18n.ts` (English and Korean) |
+| `src/webview/` | the circuit view: projection, layout, rendering, timeline, live lanes, container cards; `main.ts` is the app, its larger areas in `details.ts`, `replay.ts`, `heatpanel.ts`, `tooltip.ts` (methods of the app, see docs/ARCHITECTURE.md) | browser code, no Node APIs; UI strings in `i18n.ts` (English and Korean) |
 | `src/shared/` | the messages between host and view (`protocol.ts`) | |
 | `src/extension.ts`, `src/cli.ts` | entry points of the extension and of `code-graph` on the command line | |
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
@@ -47,9 +47,10 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
 | `docs/` | [GUIDE](docs/GUIDE.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [VERSIONING](docs/VERSIONING.md), [ROADMAP](docs/ROADMAP.md) (English and Korean where users read them), `images/` for the README | |
-| `.github/` | `workflows/ci.yml` (`test`, `ui`) and `workflows/visual.yml` (`visual`): the checks every pull request needs; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
+| `.github/` | `workflows/ci.yml` (`test`, `ui`) and `workflows/visual.yml` (`visual`), `workflows/perf.yml` (`perf`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS and Windows; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
 
 - Docker Compose tests: real containers, skipped unless `CODE_GRAPH_DOCKER_TEST=1` and Docker running (set in CI) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
+- Tests that time things (`*.timing.test.ts`, the heat checks): run by `npm test` after the others, one at a time (`scripts/test.mjs`), so the other tests are not their load
 - README GIFs: recorded from code-server with Playwright (drawn cursor, segments cut with ffmpeg, compressed with gifsicle)
 
 ## Releases
@@ -70,18 +71,24 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 ## Pull requests
 
+- From outside: a branch of your fork, the pull request into `main`; `npm run typecheck && npm test` before you push
 - `main`: changes only through pull requests, merged only with the three required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
 - Required checks
   - `test` (`ci.yml`): type check, `npm test` — unit tests, the examples, golden snapshots, Docker Compose — and packaging
-  - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/behavior.spec.ts`) — levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds)
+  - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/*.spec.ts`)
+    - `behavior.spec.ts`: levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
+    - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample, with the full and the compact wiring (no wire round the picture, wires side by side 6 px apart or more, never on one line); work the view skips (a picture seen before not laid out again, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block
   - `visual` (`visual.yml`): screenshots of the view on the base branch and on the pull request, same data and browser, compared pixel by pixel
+  - `perf` (`perf.yml`): the view's speed on the base branch and on the pull request, same data, browser and machine, taking turns (`test/ui/perf.mjs`): the main thread's busy share while idle, hovered, panned, zoomed and replaying, and the time to pick levels and open blocks; slower than the base past the tolerance fails
+- Also run, not required: `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
 - Branch up to date with `main` before merging (strict checks): **Update branch** on the pull request, then the checks again
 - Merge method: a merge commit or a rebase to keep each commit, squash for a single change
-- Repository settings behind it, once by an admin, after `ci.yml` and `visual.yml` are on `main` (a required check has to exist before it can be required)
+- Repository settings behind it, once by an admin, after `ci.yml`, `visual.yml` and `perf.yml` are on `main` (a required check has to exist before it can be required)
 
 ```bash
 gh api -X PUT repos/21HoKim/code-graph/actions/permissions/workflow -F can_approve_pull_request_reviews=true  # Publish opens the changelog pull request
 gh label create ui-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how the circuit view looks"
+gh label create perf-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how quick the circuit view is"
 gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.json                          # the protection of main
 ```
 
@@ -94,8 +101,11 @@ gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.j
 - Look changed (`visual`)
   - The run's summary: the scenarios that differ; the `visual-report` artifact: before, after and difference for each
   - Meant: the `ui-change` label on the pull request → `visual` runs again and passes, the differences still listed
+- Slower (`perf`)
+  - The run's summary: each scenario on the base and on the pull request; the `perf-report` artifact: the same as JSON
+  - Meant (a feature that costs time): the `perf-change` label on the pull request → `perf` runs again and passes, the numbers still listed
 - Behavior changed (`ui`)
-  - `test/ui/behavior.spec.ts` updated with the change, in the same pull request — a test removed only with the feature it checks
+  - The test in `test/ui/` updated with the change, in the same pull request — a test removed only with the feature it checks
 
 ### Running the checks locally
 
@@ -115,6 +125,7 @@ node test/ui/build-page.mjs . out/visual/after.html
 node test/ui/visual.mjs shoot out/visual/before.html out/visual/before
 node test/ui/visual.mjs shoot out/visual/after.html out/visual/after
 node test/ui/visual.mjs compare out/visual/before out/visual/after out/visual/report   # → out/visual/report/index.html
+(cd test/ui && node perf.mjs ../../out/visual/before.html ../../out/visual/after.html ../../out/perf)   # perf: the same two pages
 ```
 
 ### Contents
@@ -123,4 +134,7 @@ node test/ui/visual.mjs compare out/visual/before out/visual/after out/visual/re
 - Uncertain links: marked `guess` rather than invented; no link the analyzer cannot justify
 - Instrumenter changes: stable line numbers (probes on the line of the `{`) plus a test in `test/trace.test.ts`
 - UI strings: through `src/webview/i18n.ts` (English + Korean)
+- Every language: a feature or fix for one of C, C++ and Python is made for the others it applies to, or the pull request says why not (C++ namespaces, for example, exist only in C++)
+- Generic names only: examples, tests, comments and messages use made-up names (`Server`, `Customer`, `f`), never code from private projects
+- Korean text (UI strings, `*.ko.md`): the formal style (합니다체) throughout, short labels as nouns, the terms already used in `i18n.ts` and the Korean guide
 - Docs other than READMEs: bullet points ending in noun phrases, as in the changelog

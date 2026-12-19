@@ -5,15 +5,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { targetsFor, type BuildTarget } from '../core/buildinfo';
-import { runComposeTrace } from '../core/compose';
+import { targetsFor, type BuildTarget } from '../core/verify/buildinfo';
+import { runComposeTrace } from '../core/docker/compose';
+import { endedBadly, endingOf } from '../core/runtime/ending';
 import { CONFIG_FILE } from '../core/config';
-import { loadParsers } from '../core/extract';
-import type { LiveProc } from '../core/live';
-import type { Diagnostic } from '../core/model';
-import { findEntries, runAndTrace, type EntryPoint } from '../core/runner';
-import { mergeTraces, parseTrace, traceDiagnostics, type RunTrace } from '../core/trace';
-import { loadCompileCommands } from '../core/verify';
+import { loadParsers } from '../core/analysis/extract';
+import type { LiveProc } from '../core/runtime/live';
+import type { Diagnostic } from '../core/analysis/model';
+import { findEntries, runAndTrace, type EntryPoint } from '../core/runtime/runner';
+import { parseTrace, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
+import { mergeTraces } from '../core/runtime/merge';
+import { loadCompileCommands } from '../core/verify/verify';
+import { endPauses, startPauses } from './hooks';
 import { CircuitPanel } from './panel';
 import { options, type Options } from './project';
 import type { AnalysisService } from './service';
@@ -172,7 +175,7 @@ function showRun(
 /** A program run here that exited badly in a workspace with a compose file: it may need its peers. */
 function offerCompose(svc: AnalysisService, label: string, tr: RunTrace): void {
   if (options(svc.root).compose.files.length === 0) return;
-  if (!tr.exit.code && !(tr.exit.crash && tr.exit.crash !== 'SIGTERM')) return;
+  if (!endedBadly(tr.exit)) return;
   const go = vscode.l10n.t('Run & Trace with Docker Compose');
   void vscode.window
     .showInformationMessage(vscode.l10n.t('{0} ran on this machine. If it needs its peers or its container, run the Compose project traced: every container on one timeline.', label), go)
@@ -230,13 +233,15 @@ function processItems(tr: RunTrace): (vscode.QuickPickItem & { name: string })[]
   return tr.procs!.map((p) => {
     const calls = p.threads.reduce((n, th) => n + (callsOf.get(th) ?? 0), 0);
     const e = p.exit;
-    const end = e.crash && e.crash !== 'SIGTERM' && e.crash !== 'SIGINT'
-      ? `$(error) ${e.crash}`
-      : e.code
-        ? `$(warning) ${vscode.l10n.t('exit code {0}', e.code)}`
-        : e.stopped || e.timedOut || e.signal
-          ? `$(debug-stop) ${vscode.l10n.t('stopped')}`
-          : `$(check) ${vscode.l10n.t('ended normally')}`;
+    const ending = endingOf(e);
+    const end =
+      ending.kind === 'crash'
+        ? `$(error) ${ending.detail}`
+        : ending.kind === 'failed'
+          ? `$(warning) ${vscode.l10n.t('exit code {0}', ending.detail ?? '')}`
+          : ending.kind === 'stopped' || ending.kind === 'timedOut' || e.signal
+            ? `$(debug-stop) ${vscode.l10n.t('stopped')}`
+            : `$(check) ${vscode.l10n.t('ended normally')}`;
     return {
       name: p.name,
       label: p.name,
@@ -291,6 +296,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
     panel.post({ type: 'task', task: kind, state, message, done, total });
   task('start', label, undefined, undefined, entry.kind === 'native' ? 'build' : 'run');
+  const pauses = startPauses(graph, true);
   try {
     const r = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'CodeGraph', cancellable: false },
@@ -312,13 +318,16 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
           customBuild: o.customBuild,
           runtimeDir: vscode.Uri.joinPath(ctx.extensionUri, 'dist', 'runtime').fsPath,
           workDir,
+          cacheDir: path.join(ctx.globalStorageUri.fsPath, 'cache'),
           parsers: () => loadParsers(wasm),
           timeoutMs: o.timeoutMs,
           maxEvents: o.maxEvents,
           values: o.values,
+          io: o.io,
           signal: ctl.signal,
           finish: fin.signal,
           live: (u) => CircuitPanel.publishLive(u),
+          pauses,
           log: (l) => out.appendLine(l),
           onStage: (stage, message, done, total) => {
             progress.report({ message: `${stage}${message ? ': ' + message : ''}${total ? ` ${done}/${total}` : ''}` });
@@ -337,6 +346,8 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
     out.appendLine('run failed: ' + ((e as Error)?.stack ?? msg));
     task('error', msg);
   } finally {
+    pauses.end();
+    endPauses(pauses);
     done(ctl, panel);
   }
 }
@@ -367,6 +378,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
   const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
     panel.post({ type: 'task', task: kind, state, message, done, total });
   task('start', label, undefined, undefined, 'build');
+  const pauses = startPauses(graph, false);
   try {
     const r = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: 'CodeGraph · Docker Compose', cancellable: true },
@@ -388,13 +400,15 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
           startTimeoutMs: o.compose.startTimeoutMs,
           maxEvents: o.maxEvents,
           values: o.values,
+          io: o.io,
           signal: ctl.signal,
           finish: fin.signal,
           live: (u) => CircuitPanel.publishLive(u),
+          pauses,
           confirmRecreate: async (up) => {
             const go = vscode.l10n.t('Restart with tracing');
             const pick = await vscode.window.showWarningMessage(
-              vscode.l10n.t('{0} of this Compose project are running. CodeGraph recreates them with tracing and takes the project down when the trace is done.', up.join(', ')),
+              vscode.l10n.t('{0} of this Compose project are running. A running program cannot be traced in place: CodeGraph recreates them with tracing, and starts them again as they were when the trace is done.', up.join(', ')),
               { modal: true },
               go,
             );
@@ -420,6 +434,8 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
     out.appendLine('run failed: ' + ((e as Error)?.stack ?? msg));
     task('error', msg);
   } finally {
+    pauses.end();
+    endPauses(pauses);
     done(ctl, panel);
   }
 }

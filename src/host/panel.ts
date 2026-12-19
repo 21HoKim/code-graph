@@ -1,13 +1,17 @@
 /** The "circuit" webview panel. */
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
-import { peekLines, type Peek } from '../core/peek';
-import { returnStatements, statementAt } from '../core/snippets';
-import { processTrace } from '../core/trace';
-import { liveForProc, type LiveUpdate } from '../core/live';
+import { peekLines, type Peek } from '../core/source/peek';
+import { returnStatements, statementAt } from '../core/source/snippets';
+import { processTrace } from '../core/runtime/merge';
+import { liveForProc, type LiveUpdate } from '../core/runtime/live';
+import { normalizePath } from '../core/analysis/partial';
+import { diffGraph } from '../shared/graphpatch';
+import type { CodeGraph } from '../core/analysis/model';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
 import { currentTheme } from './theme';
+import { debugPause, hooksNow, onHooksChanged, removeHooks, resumeRun, setHook, stepRun } from './hooks';
 
 export const VIEW_TYPE = 'codeGraph.circuit';
 /** Views of one process (container) of a trace: not restored after a reload (no serializer). */
@@ -52,7 +56,7 @@ function tidy(lines: string[], width = 140): string[] {
 async function colour(peek: Peek, file: string, log: (line: string) => void): Promise<void> {
   try {
     // loaded with the first view, not with the extension: the grammars are big
-    const { highlightLines, langOf } = await import('../core/highlight');
+    const { highlightLines, langOf } = await import('../core/source/highlight');
     const lang = langOf(file);
     if (!lang) return;
     const html = await highlightLines(peek.lines, lang, currentTheme(log));
@@ -66,7 +70,7 @@ async function colour(peek: Peek, file: string, log: (line: string) => void): Pr
 /** Load the grammars and find the theme while the view opens, so the first preview is not the slow one. */
 async function warmPreview(log: (line: string) => void): Promise<void> {
   try {
-    const { warmHighlighter } = await import('../core/highlight');
+    const { warmHighlighter } = await import('../core/source/highlight');
     currentTheme(log);
     await warmHighlighter();
   } catch (e) {
@@ -79,7 +83,7 @@ export function viewSettings(): ViewSettings {
   return {
     defaultLevel: c.get<LevelSetting>('defaultLevel', 'auto'),
     layout: c.get<'circuit' | 'network'>('layout', 'circuit'),
-    flow: c.get<'all' | 'focus' | 'off'>('flow.mode', 'all'),
+    flow: c.get<'run' | 'all' | 'focus' | 'off'>('flow.mode', 'run'),
     maxParticles: c.get<number>('flow.maxParticles', 2500),
     showGuesses: c.get<boolean>('showGuessedLinks', true),
     headerWrapsSource: c.get<boolean>('headerWrapsSource', true),
@@ -101,8 +105,20 @@ export class CircuitPanel implements vscode.Disposable {
   private disposables: vscode.Disposable[] = [];
   private ready = false;
   private queue: HostMessage[] = [];
+  /** The graph the view holds (as sent, numbered), which the next one is sent as a change of; the last graph sent. */
+  private held?: { seq: number; graph: CodeGraph };
+  private lastGraph?: Extract<HostMessage, { type: 'graph' }>;
+  private graphSeq = 0;
   private pendingFocus?: string;
+  /** A folder to show once the first graph is there (picked in the explorer while the view opened). */
+  private pendingReveal?: string;
+  /** A folder to draw alone (`showFolder`), once the view has its first graph. */
+  private pendingFolder?: string;
   private saved = new Set<string>();
+  /** Change impact on: the git version it compares with (recomputed after every analysis). */
+  private changeBase?: { base: string; mergeBase: boolean };
+  /** The comparison turned off last, for Back in the view to bring back. */
+  private lastChangeBase?: { base: string; mergeBase: boolean };
   private verifyAbort?: AbortController;
   /** Snippets for the details panel, from files of the analyzed graph only. */
   private async code(asks: CodeAsk[]): Promise<(CodeSnip[] | null)[]> {
@@ -235,6 +251,7 @@ export class CircuitPanel implements vscode.Disposable {
     this.disposables.push(
       panel.onDidDispose(() => this.dispose()),
       panel.webview.onDidReceiveMessage((m: WebviewMessage) => this.onMessage(m)),
+      onHooksChanged((h) => this.post({ type: 'hooks', ...h })),
     );
   }
 
@@ -259,7 +276,32 @@ export class CircuitPanel implements vscode.Disposable {
       this.queue.push(m);
       return;
     }
-    void this.panel.webview.postMessage(m);
+    this.send(m);
+  }
+
+  /** Post to the view; a graph goes as what changed since the one the view holds when that is smaller. */
+  private send(m: HostMessage): void {
+    if (m.type !== 'graph') {
+      void this.panel.webview.postMessage(m);
+      return;
+    }
+    this.lastGraph = m;
+    // what only the host uses (the language servers' questions) stays here
+    const { questions: _q, ...graph } = m.graph;
+    const seq = ++this.graphSeq;
+    const patch = this.held && diffGraph(this.held.graph, graph, this.held.seq);
+    const held = { seq, graph };
+    this.held = held;
+    const out: HostMessage = patch ? { type: 'graphPatch', patch, seq, settings: m.settings, reason: m.reason } : { ...m, graph, seq };
+    // not delivered (the view is being disposed): the next one goes whole
+    void this.panel.webview.postMessage(out).then(
+      (ok) => {
+        if (!ok && this.held === held) this.held = undefined;
+      },
+      () => {
+        if (this.held === held) this.held = undefined;
+      },
+    );
   }
 
   /** Remember a saved file so the next refresh re-checks only the units it affects. */
@@ -316,9 +358,111 @@ export class CircuitPanel implements vscode.Disposable {
     this.saved.clear();
   }
 
+  /** Change impact: compare with a git version (asked for when `pick`, or the one chosen before). */
+  async showChanges(pick: boolean): Promise<void> {
+    if (pick || !this.changeBase) {
+      const choice = await this.pickBase();
+      if (!choice) return;
+      this.changeBase = choice;
+    }
+    await this.postChanges();
+  }
+
+  private async postChanges(): Promise<void> {
+    const want = this.changeBase;
+    if (!want) return;
+    try {
+      const changes = await this.service.changes(want.base, want.mergeBase);
+      if (this.changeBase === want) this.post({ type: 'changes', changes });
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      this.service.log.appendLine('change impact failed: ' + msg);
+      this.changeBase = undefined;
+      this.post({ type: 'changes', changes: null, error: msg });
+    }
+  }
+
+  private async pickBase(): Promise<{ base: string; mergeBase: boolean } | undefined> {
+    type Item = vscode.QuickPickItem & { base?: string; mergeBase?: boolean };
+    const refs = await this.service.refs();
+    const current = await this.service.currentBranch();
+    const main = refs.filter((r) => /^(origin\/)?(main|master|dev|develop)$/.test(r) && r !== current).slice(0, 3);
+    const items: Item[] = [
+      { label: '$(git-commit) ' + vscode.l10n.t('Uncommitted changes'), description: vscode.l10n.t('against the last commit (HEAD)'), base: 'HEAD', mergeBase: false },
+      ...main.map((r) => ({
+        label: '$(git-pull-request) ' + vscode.l10n.t('This branch against {0}', r),
+        description: vscode.l10n.t('since it left {0}: what a pull request into it changes', r),
+        base: r,
+        mergeBase: true,
+      })),
+      { label: '$(git-branch) ' + vscode.l10n.t('Another branch, tag or commit…') },
+    ];
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: vscode.l10n.t('CodeGraph: compare with which version?') });
+    if (!pick) return undefined;
+    if (pick.base) return { base: pick.base, mergeBase: !!pick.mergeBase };
+    const ref = await vscode.window.showQuickPick(refs, { placeHolder: vscode.l10n.t('Branch or tag (or press Escape to type a commit)') });
+    const typed = ref ?? (await vscode.window.showInputBox({ prompt: vscode.l10n.t('Commit, branch or tag to compare with') }));
+    return typed?.trim() ? { base: typed.trim(), mergeBase: false } : undefined;
+  }
+
   focusFile(rel: string): void {
     if (this.service.graph) this.post({ type: 'focusFile', file: rel });
     else this.pendingFocus = rel;
+  }
+
+  /** Focus on a file; in a workspace analyzed in part, the file (with its folder) is analyzed first when it is not. */
+  async showFile(rel: string): Promise<void> {
+    this.service.wantFile(rel);
+    const g = this.service.graph;
+    if (!g?.partial || !g.files.find((f) => f.path === rel)?.partial) {
+      this.focusFile(rel);
+      return;
+    }
+    this.pendingFocus = rel;
+    await this.refresh('update');
+  }
+
+  /**
+   * Draw only one folder of the workspace (the explorer's "Show Folder in CodeGraph"). The view analyzes it first
+   * when the workspace is analyzed in part and nothing in it is yet (core/analysis/partial.ts), as it does for a
+   * folder picked inside it.
+   */
+  showFolder(path: string): void {
+    const rel = normalizePath(path);
+    if (this.service.graph) this.post({ type: 'showFolder', path: rel });
+    else this.pendingFolder = rel;
+  }
+
+  /**
+   * Analyze a folder or file next, in a workspace analyzed in part (double-clicked in the view, or picked in the
+   * explorer); the view then opens it with the other parts folded. In a workspace analyzed whole it is only shown.
+   * `explorer`: asked from outside the view, so a refusal is said in a message box too.
+   */
+  async analyzePath(path: string, explorer = false): Promise<void> {
+    const rel = normalizePath(path);
+    if (!this.service.graph) {
+      // the view is opening: its first analysis takes the path in
+      this.service.addAnalyzedPath(rel);
+      this.pendingReveal = rel;
+      return;
+    }
+    if (!this.service.partial) {
+      this.post({ type: 'revealPath', path: rel });
+      return;
+    }
+    const files = this.service.filesUnder(rel);
+    const max = this.service.maxFiles;
+    const refuse = (message: string) => {
+      this.post({ type: 'error', message });
+      if (explorer) void vscode.window.showWarningMessage(message);
+    };
+    if (!files) return refuse(vscode.l10n.t('CodeGraph: no C, C++ or Python source files in {0}', rel || '.'));
+    if (files > max) {
+      this.post({ type: 'revealPath', path: rel });
+      return refuse(vscode.l10n.t('CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.', rel || '.', files, max));
+    }
+    this.service.addAnalyzedPath(rel);
+    await this.refresh('update');
   }
 
   async refresh(reason: 'initial' | 'update', invalidate = false): Promise<void> {
@@ -335,10 +479,18 @@ export class CircuitPanel implements vscode.Disposable {
           }),
       );
       this.post({ type: 'graph', graph: g, settings: viewSettings(), reason });
+      if (this.pendingFolder !== undefined) {
+        this.post({ type: 'showFolder', path: this.pendingFolder });
+        this.pendingFolder = undefined;
+      }
+      if (this.changeBase) void this.postChanges();
       if (this.pendingFocus) {
         this.post({ type: 'focusFile', file: this.pendingFocus });
         this.pendingFocus = undefined;
       }
+      // analyzed in part, the view opens the newest part itself
+      if (this.pendingReveal !== undefined && !g.partial) this.post({ type: 'revealPath', path: this.pendingReveal });
+      this.pendingReveal = undefined;
       this.afterGraph(reason);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
@@ -351,11 +503,13 @@ export class CircuitPanel implements vscode.Disposable {
     switch (m.type) {
       case 'ready': {
         this.ready = true;
+        // a view (re)loaded holds no graph
+        this.held = undefined;
         // grammars and theme ready before the first hover
         void warmPreview(this.note);
         const q = this.queue;
         this.queue = [];
-        for (const msg of q) void this.panel.webview.postMessage(msg);
+        for (const msg of q) this.send(msg);
         if (this.service.graph) {
           this.post({ type: 'graph', graph: this.service.graph, settings: viewSettings(), reason: 'initial' });
           if (this.pendingFocus) {
@@ -368,10 +522,27 @@ export class CircuitPanel implements vscode.Disposable {
           const tr = this.service.lastTrace;
           if (this.scope) this.postScopedTrace();
           else if (tr) this.post({ type: 'trace', trace: tr.trace, notes: tr.notes });
+          if (this.changeBase) void this.postChanges();
         } else await this.refresh('initial');
         this.postEditorDiagnostics();
+        this.post({ type: 'hooks', ...hooksNow() });
         break;
       }
+      case 'needGraph':
+        this.held = undefined;
+        if (this.lastGraph) this.send({ ...this.lastGraph, reason: 'update' });
+        break;
+      case 'changes':
+        // off: the view turned it off itself (perhaps for a what-if of its own), nothing to send back
+        if (m.off) {
+          this.lastChangeBase = this.changeBase ?? this.lastChangeBase;
+          this.changeBase = undefined;
+        } else if (m.resume) {
+          // Back in the view brought a comparison back: the one turned off last, kept up to date again
+          this.changeBase = this.changeBase ?? this.lastChangeBase;
+          await this.postChanges();
+        } else await this.showChanges(m.pick || !this.changeBase);
+        break;
       case 'verify':
         await this.verify();
         break;
@@ -392,6 +563,21 @@ export class CircuitPanel implements vscode.Disposable {
       case 'stopRun':
         await vscode.commands.executeCommand('codeGraph.stopRun');
         break;
+      case 'setHook':
+        await setHook(m.hook);
+        break;
+      case 'removeHooks':
+        await removeHooks(m.ids);
+        break;
+      case 'resume':
+        resumeRun();
+        break;
+      case 'step':
+        stepRun(m.key);
+        break;
+      case 'debugPause':
+        await debugPause(m.key);
+        break;
       case 'replay':
         // views of one run play together: the containers' calls line up across them
         for (const p of [CircuitPanel.current, ...CircuitPanel.scoped.values()]) if (p && p !== this) p.post({ type: 'replay', t: m.t, playing: m.playing, speed: m.speed });
@@ -402,7 +588,7 @@ export class CircuitPanel implements vscode.Disposable {
         const text = abs ? await sourceText(abs) : undefined;
         const peek = text === undefined ? null : peekLines(text, m.line, { endLine: m.endLine, count: m.count, lead: m.count === 1 ? 0 : 4 });
         // grammars still loading (first hover right after opening): the plain lines now, the colours after
-        const h = peek ? await import('../core/highlight') : undefined;
+        const h = peek ? await import('../core/source/highlight') : undefined;
         if (peek && h?.langOf(m.file) && !h.highlighterReady()) this.post({ type: 'peek', req: m.req, peek: { ...peek }, final: false });
         if (peek) await colour(peek, m.file, this.note);
         this.post({ type: 'peek', req: m.req, peek, final: true });
@@ -428,6 +614,9 @@ export class CircuitPanel implements vscode.Disposable {
       }
       case 'reanalyze':
         await this.refresh('update', true);
+        break;
+      case 'analyzePath':
+        await this.analyzePath(m.path);
         break;
       case 'exportGraph':
         await vscode.commands.executeCommand('codeGraph.exportGraph');

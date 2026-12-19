@@ -4,15 +4,16 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { loadParsers } from '../src/core/extract';
-import { instrumentSources } from '../src/core/instrument';
-import type { CodeGraph } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
-import { libraryDirs, readMakeTargets } from '../src/core/buildinfo';
-import { findEntries, runAndTrace, selectUnits, type RunInput, type RunResult } from '../src/core/runner';
-import { mergeTraces, parseTrace, processTrace } from '../src/core/trace';
-import { detectToolchain } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { loadParsers } from '../src/core/analysis/extract';
+import { instrumentSources } from '../src/core/runtime/instrument';
+import type { CodeGraph } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
+import { libraryDirs, readMakeTargets } from '../src/core/verify/buildinfo';
+import { findEntries, runAndTrace, selectUnits, type RunInput, type RunResult } from '../src/core/runtime/runner';
+import { parseTrace } from '../src/core/runtime/trace';
+import { mergeTraces, processTrace } from '../src/core/runtime/merge';
+import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -178,7 +179,7 @@ describe('library folders of a link', () => {
         `-L${a}`,
         '-L',
         b,
-        `-Wl,-rpath,${c}:${a}`,
+        `-Wl,-rpath,${c}${path.delimiter}${a}`,
         '-Wl,-rpath',
         `-Wl,${d}`,
         `-Wl,--rpath=${e}`,
@@ -216,14 +217,38 @@ describe('C/C++ instrumentation', () => {
     const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'cpp' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
     const text = fs.readFileSync(path.join(out, 'a.cpp'), 'utf8');
     const lines = text.split('\n');
-    assert.equal(lines.length, 10, 'line numbers are preserved');
+    // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
+    assert.equal(lines.length, 12, 'line numbers are preserved');
+    assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u, nullptr\);/);
+    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(long long x\) \{ ::cgt::scope cgt_s_\(4u, nullptr\); ::cgt::arg\("x", x, 0\);.*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \}$/);
+    assert.equal(lines[11], '');
     assert.match(lines[1], /cgt_s_\(\d+u, nullptr\)/, 'static member: no this');
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);
     assert.doesNotMatch(lines[3], /cgt/, 'constexpr is left alone');
-    assert.match(lines[6], /cgt_s_\(\d+u, nullptr\); ::cgt::arg\("n", n, 0\);$/);
+    // the arguments are in: where a hook stops the call (runtime/c/cg_hook.c)
+    assert.match(lines[6], /cgt_s_\((\d+)u, nullptr\); ::cgt::arg\("n", n, 0\); \(void\)cgt_at\(\1u\);$/);
+    // each own `return e;` records its value first, on the same line
+    assert.match(lines[2], /CGT_RETURN\(0, \( o\.v \+ \*p \+ \(int\)d\)\);/);
+    assert.match(lines[7], /^  CGT_RETURN_NAME\(0, n\);$/, 'a name: returned as written, so it can still be moved');
+    assert.match(lines[3], /return 3;/, 'constexpr: left alone');
     assert.equal(r.fns.length, 4);
     assert.ok(r.skipped.some((s) => s.why === 'constexpr'));
     assert.ok(r.fns.every((f) => f.id), 'every probe maps to an entity');
+  });
+
+  it('adds the tracer\'s calibration once, to the file with the program\'s main, in the style of its language', async () => {
+    const dir = tmp('inst-cal');
+    fs.writeFileSync(path.join(dir, 'util.c'), 'int twice(int n) { return 2 * n; }\n');
+    fs.writeFileSync(path.join(dir, 'main.c'), 'int twice(int n);\nint main(void) { return twice(0); }\n');
+    fs.writeFileSync(path.join(dir, 'other.c'), 'static int main_like(void) { return 0; }\n');
+    const { g, files } = await analyze(dir);
+    const out = path.join(dir, 'out');
+    const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
+    const main = fs.readFileSync(path.join(out, 'main.c'), 'utf8').split('\n');
+    assert.equal(main.length, 4, 'two lines of the program, the calibration, the final newline');
+    assert.match(main[2], new RegExp(`cgt_cal_probed_\\(long long x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));
+    assert.match(main[2], /do \{ long long cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
+    for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(path.join(out, f), 'utf8'), /cgt_cal/, f);
   });
 
   it('selects the translation units main needs (and not other mains)', async () => {
@@ -238,6 +263,11 @@ describe('C/C++ instrumentation', () => {
 
 const native = !!(tc.cc && tc.cxx);
 const py = !!tc.python;
+/** The runtime sees who starts each thread through its pthread_create trampoline; on Windows that is guessed from the code. */
+const parentsSeen = process.platform !== 'win32';
+/** The C++ compiler finds this header (the network sample needs OpenSSL's). */
+const hasHeader = (h: string) => !!tc.cxx && spawnSync(tc.cxx, ['-fsyntax-only', '-x', 'c++', '-'], { input: `#include <${h}>\n`, stdio: ['pipe', 'ignore', 'ignore'] }).status === 0;
+const ssl = hasHeader('openssl/evp.h');
 
 describe('Run & Trace (C++ threads)', { skip: !native }, () => {
   it('records rx/tx threads, values and the shared router/queue', async () => {
@@ -273,8 +303,8 @@ describe('Run & Trace (C producer/consumer)', { skip: !native }, () => {
     assert.equal(tr.exit.code, 0);
     assert.deepEqual(tr.threads.map((t) => t.name).sort(), ['consumer', 'main', 'producer']);
     const rb = tr.objects.find((o) => o.label.includes('ringbuf'));
-    assert.ok(rb && rb.threads.length === 3);
-    for (const th of tr.threads.filter((t) => t.name !== 'main')) {
+    assert.ok(rb && rb.threads.length === 3, tr.objects.map((o) => `${o.label} ${o.threads.length}`).join(', '));
+    for (const th of parentsSeen ? tr.threads.filter((t) => t.name !== 'main') : []) {
       assert.equal(th.parent, 1, `${th.name}: started by main (seen by the runtime)`);
       assert.equal(tr.fns[th.by!]?.name, 'main');
     }
@@ -282,7 +312,7 @@ describe('Run & Trace (C producer/consumer)', { skip: !native }, () => {
 });
 
 describe('Run & Trace (who started each thread)', { skip: !native }, () => {
-  it('C++: every thread knows its parent and the function that started it, also through a pointer', async () => {
+  it('C++: every thread knows its parent and the function that started it, also through a pointer', { skip: !parentsSeen && 'no thread-start trampoline on Windows' }, async () => {
     const dir = tmp('spawn');
     fs.writeFileSync(
       path.join(dir, 'main.cpp'),
@@ -366,21 +396,157 @@ describe('Run & Trace (calls in a return)', { skip: !native }, () => {
   }
 });
 
+describe('Run & Trace (return values, every language)', () => {
+  // `return e;` records the value before returning it, as Python's tracer does; what cannot be summarised, or
+  // whose type the code does not write (`auto`, a template parameter), returns without a value
+  const rets = (tr: NonNullable<RunResult['trace']>) => {
+    const out = new Map<string, unknown>();
+    tr.spans.fn.forEach((f, i) => {
+      const name = tr.fns[f]?.name ?? '?';
+      if (!out.has(name)) out.set(name, tr.rets[i] ? tr.rets[i].slice(0, 2) : null);
+    });
+    return out;
+  };
+
+  it('C', { skip: !native }, async () => {
+    const dir = tmp('rets-c');
+    fs.writeFileSync(
+      path.join(dir, 'main.c'),
+      [
+        '#include <stdbool.h>',
+        '#include <stdint.h>',
+        '#include <stdio.h>',
+        'struct point { int x, y; };',
+        'enum color { RED, GREEN };',
+        'static int add(int a, int b) { return a + b; }',
+        'static double half(double v) { return v / 2; }',
+        'static bool positive(int v) { return v > 0; }',
+        'static const char *label(void) { return "label"; }',
+        'static struct point *first(struct point *ps) { return &ps[0]; }',
+        'static struct point make(int x) { struct point p = {x, x}; return p; }',
+        'static enum color pick(int g) { return g ? GREEN : RED; }',
+        'static uint32_t mask(uint32_t v) { return v & 0xffu; }',
+        'static void nothing(int early) { if (early) return; }',
+        'static int multi(int v) {',
+        '  return v',
+        '         + 1 /* a comment */',
+        '         + 2;',
+        '}',
+        'int main(void) {',
+        '  struct point ps[1] = {{1, 2}};',
+        '  int t = add(1, 2) + (int)half(3.0) + positive(2) + (label()[0] == 1) + first(ps)->x + make(1).x + pick(1) + (int)mask(0x1ff) + multi(1);',
+        '  nothing(1);',
+        '  printf("%d\\n", t);',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.notes.join('\n'));
+    const v = rets(tr);
+    assert.deepEqual(v.get('add'), ['i', '3']);
+    assert.deepEqual(v.get('half'), ['d', '1.5']);
+    assert.deepEqual(v.get('positive'), ['b', 'true']);
+    assert.deepEqual(v.get('label'), ['s', 'label']);
+    assert.equal((v.get('first') as string[])[0], 'o', 'a pointer: its address');
+    assert.deepEqual(v.get('pick'), ['i', '1']);
+    assert.deepEqual(v.get('mask'), ['i', '255']);
+    assert.deepEqual(v.get('multi'), ['i', '4'], 'a return over several lines');
+    assert.deepEqual(v.get('main'), ['i', '0']);
+    assert.equal(v.get('make'), null, 'a struct by value: nothing to summarise');
+    assert.equal(v.get('nothing'), null);
+  });
+
+  it('C++', { skip: !native }, async () => {
+    const dir = tmp('rets-cpp');
+    fs.writeFileSync(
+      path.join(dir, 'main.cpp'),
+      [
+        '#include <cstdio>',
+        '#include <memory>',
+        '#include <string>',
+        '#include <vector>',
+        'struct Point { int x, y; };',
+        'struct Only { std::unique_ptr<int> p; };',
+        'struct Counter {',
+        '  int n = 0;',
+        '  Counter &bump() { n++; return *this; }',
+        '  int &slot() { return n; }',
+        '};',
+        'int add(int a, int b) { return a + b; }',
+        'int same(int v) { return v; }',
+        'std::unique_ptr<int> boxed(int v) { auto p = std::make_unique<int>(v); return p; }',
+        'Only only() { Only o; o.p = std::make_unique<int>(1); return o; }',
+        'std::string greet(const std::string &who) { return "hi " + who; }',
+        'const char *label() { return "label"; }',
+        'std::vector<int> list() { std::vector<int> v{1, 2, 3}; return v; }',
+        'int at(Point p) { return p.x; }',
+        'template <class T> T ident(T v) { return v; }',
+        'auto deduced() { return 7; }',
+        'auto trailing() -> double { return 2.5; }',
+        'Point braced() { return {1, 2}; }',
+        'void nothing(bool early) { if (early) return; }',
+        'int viaLambda(int v) {',
+        '  auto f = [](int x) { return x + 1; };',
+        '  return f(v);',
+        '}',
+        'int main() {',
+        '  Counter c;',
+        '  int t = add(1, 2) + same(3) + *boxed(4) + *only().p + (int)greet("a").size() + (int)(label()[0] == 1) +',
+        '          (int)list().size() + at(Point{1, 2}) + ident(1) + deduced() + (int)trailing() + braced().x + viaLambda(1) + c.bump().bump().n + c.slot();',
+        '  nothing(true);',
+        '  std::printf("%d\\n", t);',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.notes.join('\n'));
+    const v = rets(tr);
+    assert.deepEqual(v.get('add'), ['i', '3']);
+    assert.deepEqual(v.get('same'), ['i', '3'], 'a name');
+    assert.equal((v.get('boxed') as string[])[0], 'o', 'a move-only local returned by name: still moved, its pointer recorded');
+    assert.deepEqual(v.get('only'), ['o', '{…}'], 'an object by value');
+    assert.deepEqual(v.get('greet'), ['s', 'hi a']);
+    assert.deepEqual(v.get('label'), ['s', 'label'], 'an array decays to its first element');
+    assert.deepEqual(v.get('list'), ['c', 'size 3']);
+    assert.deepEqual(v.get('trailing'), ['d', '2.5']);
+    assert.deepEqual(v.get('viaLambda'), ['i', '2'], "the lambda's return is the lambda's");
+    assert.equal((v.get('Counter::bump') as string[])[0], 'o', 'a reference: the object it refers to');
+    assert.deepEqual(v.get('Counter::slot'), ['i', '2']);
+    for (const f of ['ident', 'deduced', 'braced', 'nothing']) assert.equal(v.get(f), null, `${f}: no value recorded`);
+    // an object passed by value is a copy: no address, nothing more to say (not `null`)
+    const at = tr.spans.fn.findIndex((f) => tr.fns[f]?.name === 'at');
+    assert.deepEqual(tr.args[at]?.[0]?.slice(0, 3), ['p', 'o', '{…}']);
+  });
+
+  it('Python', { skip: !py }, async () => {
+    const dir = tmp('rets-py');
+    fs.writeFileSync(path.join(dir, 'main.py'), ['def add(a, b):', '    return a + b', '', 'def nothing():', '    return', '', 'if __name__ == "__main__":', '    add(1, 2)', '    nothing()'].join('\n'));
+    const { r } = await trace(dir);
+    const v = rets(r.trace!);
+    assert.deepEqual(v.get('add'), ['i', '3']);
+    assert.deepEqual(v.get('nothing'), ['n', 'None']);
+  });
+});
+
 describe('Run & Trace (build system)', { skip: !native }, () => {
   const PAIR = path.join(ROOT, 'examples', 'compose/net-pair');
 
-  it('builds the makefile program with its defines and libraries, and runs it where make links it', async () => {
+  it('builds the makefile program with its defines and libraries, and runs it where make links it', { skip: !ssl && 'needs the OpenSSL headers' }, async () => {
     const { targets } = await readMakeTargets(PAIR);
     const target = targets.find((t) => t.name === 'node-b')!;
     const { r } = await trace(PAIR, 'src/main.cpp', [], { target, timeoutMs: 2500 });
-    assert.ok(r.ok, r.notes.join('\n'));
+    assert.ok(r.ok, [...r.notes, ...r.buildDiagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`)].join('\n'));
     const ran = new Set(r.trace!.spans.fn.map((f) => r.trace!.fns[f]?.id ?? ''));
     // reading ../cfg/node-b.conf only works from src/, where make links node-b
     assert.ok([...ran].some((id) => id.endsWith('Config::load')), 'config loaded');
     assert.ok([...ran].some((id) => id.endsWith('Server::run')), 'ran as node-b');
   });
 
-  it('runs a program whose libraries load libraries of their own from the same folder', async () => {
+  it('runs a program whose libraries load libraries of their own from the same folder', { skip: process.platform === 'win32' && 'a library path is for ELF and Mach-O loaders' }, async () => {
     // liba.so needs libb.so: with -Wl,-rpath written as a RUNPATH (Ubuntu, Debian …) the loader finds
     // liba for the program but not libb for liba, unless the folder is on the library path
     const lib = tmp('libs');
@@ -399,7 +565,7 @@ describe('Run & Trace (build system)', { skip: !native }, () => {
     assert.match(r.trace!.output, /a=8/);
   });
 
-  it('guesses the library when a link without build info misses its symbols', async () => {
+  it('guesses the library when a link without build info misses its symbols', { skip: !ssl && 'needs the OpenSSL headers' }, async () => {
     const { r } = await trace(PAIR, 'src/main.cpp', [], { buildFlags: ['-DNODE_B'], timeoutMs: 2500 });
     assert.ok(r.ok, r.notes.join('\n'));
     assert.ok(r.notes.some((n) => n.includes('-lcrypto') && n.includes('OpenSSL')), r.notes.join('\n'));

@@ -9,20 +9,36 @@
  *                          in it become the process id and host name, so several processes (and
  *                          containers) can share one setting; an existing file is never overwritten
  *   CODE_GRAPH_MAX_EVENTS  detailed events to record (default 200000); call counts continue after that
- *   CODE_GRAPH_VALUES      0 = do not record argument values
+ *   CODE_GRAPH_VALUES      0 = do not record argument values (nor addresses and paths)
+ *   CODE_GRAPH_IO          0 = do not record files and sockets (Linux)
  *   CODE_GRAPH_LIVE        1 = every 200 ms, append what runs right now (each thread's call stack, call
  *                          counts, caller → callee counts) so a viewer can follow the program while it runs
+ *   CODE_GRAPH_CONTROL     a folder shared with the viewer: hooks that stop the program at a function (cg_hook.c)
  *
  * Threads started with pthread_create (std::thread and std::async end there too) are started through
  * a small trampoline, so each thread's record says which thread started it and in which function
  * ("parent", "by"). Not in static programs (built with CGT_NO_INTERPOSE), which keep the viewer's guess.
+ *
+ * Every call is also timed (the time this tracer spends in its own probes taken out), and every 5 ms
+ * each thread's CPU time since the last reading is given to the function it is in (Linux): the "prof"
+ * record at the end says, per function, its own and total time, its longest call and its CPU time, and
+ * per caller → callee the calls and their time — what the heat view shows. What a traced call costs outside
+ * the part the probes can time of themselves is measured once at the end (a function taking an argument and
+ * returning it, called in a loop with and without probes, its events not written, then written) and written
+ * along, for the viewer to take out of every call.
  *
  * Every thread buffers its own events and appends them to the file under one
  * mutex. A per-thread shadow stack (fids of the active calls) lets a crash be
  * attributed to the function that was running, in every thread. The header
  * records the monotonic and wall clock at time 0, so traces of processes that
  * ran side by side (e.g. containers of one Compose project) can be lined up.
+ *
+ * On Linux it also records what the program talks to outside itself: the addresses it connects to and serves on,
+ * the files it opens, and the bytes that go through them, per function (cg_io.c, included at the end; the "io"
+ * record). Not in static programs either.
  */
+/* cg_io.c defines read(), open() …: the C library's _FORTIFY_SOURCE inline versions of them must stay out */
+#undef _FORTIFY_SOURCE
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -34,20 +50,61 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #if !defined(_WIN32) && !defined(CGT_NO_INTERPOSE)
 #define CGT_INTERPOSE 1
 #include <dlfcn.h>
 #endif
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #ifndef CGT_NFN
 #define CGT_NFN 1
 #endif
 
+/* an address, as every system's trace writes it: 0x and lowercase hex, 0x0 for NULL (printf's %p is "(nil)" for
+   NULL on Linux and "000000000062FE1C" on Windows), so that the viewer tells objects apart the same way everywhere */
+#define CGT_PTR "0x%llx"
+#define CGT_P(p) ((unsigned long long)(uintptr_t)(const void *)(p))
+
+/* what the program talks to outside itself: cg_io.c (Linux, where the program can stand in for the C library) */
+#if defined(CGT_INTERPOSE) && defined(__linux__)
+#define CGT_IO 1
+static void cgt_io_init(void);
+static void cgt_io_untrack(int fd);
+static void cgt_io_record(FILE *out);
+#else
+#define cgt_io_init() ((void)0)
+#define cgt_io_untrack(fd) ((void)(fd))
+#define cgt_io_record(out) ((void)(out))
+#endif
+
 #define CGT_BUF (64 * 1024)
 #define CGT_DEPTH 256
+#define CGT_RV 360 /* a return value as written on its return line */
 #define CGT_MAX_THREADS 1024
+
+/* an argument of a call a hook watches, kept for its condition (cg_hook.c) */
+typedef struct {
+  const char *name;
+  char kind; /* i u d b s p c o n, as the cgt_arg_* that kept it */
+  long long i;
+  unsigned long long u, size;
+  double d;
+  const void *p;
+  char s[256];
+} cgt_av;
+#define CGT_ARGS 16
 
 typedef struct cgt_ts {
   int id;
@@ -55,7 +112,37 @@ typedef struct cgt_ts {
   int open; /* 0: no open call line · 1: open, no args yet · 2: open with args */
   int done;
   unsigned stack[CGT_DEPTH];
+  /* per open call: when its own time began (after its probes), its callees' own time, the time probes took
+     inside it, the time its own probes took, the traced calls made inside it, its caller → callee slot */
+  uint64_t t0[CGT_DEPTH];
+  uint64_t kids[CGT_DEPTH];
+  uint64_t ov[CGT_DEPTH];
+  uint64_t pin[CGT_DEPTH];
+  uint64_t inner[CGT_DEPTH];
+  int eslot[CGT_DEPTH];
+  unsigned char logged[CGT_DEPTH]; /* its call line was written: so may its return value be */
+  /* the value a call returns, from its `return` to its return line: slot depth % 4 holds depth + 1 (0: none) and
+     the value, so the calls a `return` still makes (a conversion, the destructors of locals) keep their own */
+  int rv_d[4];
+  char rv[4][CGT_RV];
+  volatile int busy; /* inside a probe: the CPU sampler leaves the thread to its next round */
+  volatile int cal;  /* calibrating: its CPU time is nobody's */
+  /* CPU time: the thread's clock, the last reading, the CPU time given out, this tracer's time (all probes)
+     and its value at the last reading */
+#ifdef __linux__
+  clockid_t cpu_clock;
+#endif
+  int cpu_ok;
+  uint64_t cpu_last, cpu_sum, tov, tov_last;
+  /* the scheduler's account of the thread (Linux schedstat): time on a CPU and time waiting for one, at its start
+     and over its life; how much a busy machine stretched its calls (src/core/runtime/trace.ts readProfile) */
+  int tid;
+  uint64_t run0, wait0, run, wait;
   char name[64];
+  /* hooks: the frame (depth) whose arguments are kept (0: none) and them; a "one step" going on (its generation) */
+  int cap, nav;
+  cgt_av av[CGT_ARGS];
+  unsigned step;
   size_t len;
   char buf[CGT_BUF];
 } cgt_ts;
@@ -72,13 +159,32 @@ static long long g_dropped;
 static uint64_t g_t0;
 static cgt_ts *g_threads[CGT_MAX_THREADS];
 static int g_nthreads;
-static unsigned long long g_calls[CGT_NFN];
+/* per function, and for the calibration's two (CGT_NFN, CGT_NFN + 1: the same work on entries of their own) */
+#define CGT_NALL (CGT_NFN + 2)
+static unsigned long long g_calls[CGT_NALL];
+/* profile per function: own time (callees excluded); total time, number and traced calls inside of its
+   outermost calls (a recursion counts once); its longest call and the traced calls inside it; CPU time; its
+   shortest call + 1 (0: none yet) */
+static unsigned long long g_self[CGT_NALL], g_tot[CGT_NALL], g_outer[CGT_NALL], g_oin[CGT_NALL];
+static unsigned long long g_tmax[CGT_NALL], g_maxin[CGT_NALL], g_cpu[CGT_NALL], g_tmin[CGT_NALL];
+static int g_cpu_sampling;
+/* calls whose call line was written, per function and per caller → callee: they cost more (cgt_calibrate) */
+static unsigned long long g_written[CGT_NALL];
+/* calibration: own time of its function's calls and of the loop calling it (fids CGT_NFN, CGT_NFN + 1);
+   the result, ns per call: what tracing adds inside the callee and in all, for calls not written, then written */
+static uint64_t g_cal_own[2];
+static double g_cal[4];
+static int g_cal_ok;
+static uint64_t g_ended; /* when the run ended: calibrating afterwards is not part of it (0: now) */
 static char g_exc[256];
 static int g_live;
-/* live mode: caller → callee call counts, an open-addressing table (key 0 = empty) */
+/* caller → callee: calls and their time, an open-addressing table (key 0 = empty) */
 #define CGT_EDGES 16384
 static uint64_t g_ekey[CGT_EDGES];
 static unsigned long long g_ecnt[CGT_EDGES];
+static unsigned long long g_etime[CGT_EDGES];
+static unsigned long long g_ein[CGT_EDGES];
+static unsigned long long g_ewritten[CGT_EDGES];
 static __thread cgt_ts *t_ts;
 static __thread int t_busy;
 /* set by the trampoline before a new thread runs: the id of the thread that started it and the function
@@ -86,11 +192,22 @@ static __thread int t_busy;
 static __thread int t_parent;
 static __thread unsigned t_by = 0xFFFFFFFFu;
 
+/* hooks (cg_hook.c): the process is stopped (threads stop at their next probe), its clock stands still at
+   g_frz_at, the functions a hook watches */
+static volatile int g_stop;
+static int g_frz;
+static uint64_t g_frz_at;
+static volatile unsigned char g_hooked[CGT_NALL];
+
 static uint64_t cgt_now(void) {
+  if (__builtin_expect(__atomic_load_n(&g_frz, __ATOMIC_ACQUIRE), 0)) return g_frz_at;
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec - g_t0;
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec - __atomic_load_n(&g_t0, __ATOMIC_RELAXED);
 }
+
+/* a thread's CPU time (ns) read from any thread; 0 when it cannot be read (the thread has ended) */
+static uint64_t cgt_thread_cpu(const struct cgt_ts *ts);
 
 static void cgt_write_locked(const char *s, size_t n) {
   if (g_out && n) fwrite(s, 1, n, g_out);
@@ -139,18 +256,18 @@ static void cgt_putf(cgt_ts *ts, const char *fmt, ...) {
   if (n > 0) cgt_put(ts, tmp, (size_t)(n < (int)sizeof tmp ? n : (int)sizeof tmp - 1));
 }
 
-/* JSON string body: quotes, backslashes and control characters escaped, at most `max` bytes */
-static void cgt_put_str(cgt_ts *ts, const char *s, size_t max) {
-  char tmp[400];
+/* JSON string into tmp (cap >= 16): quotes, backslashes and control characters escaped, at most `max` bytes of
+   s; returns its length */
+static size_t cgt_str(char *tmp, size_t cap, const char *s, size_t max) {
   size_t o = 0, i = 0;
   tmp[o++] = '"';
-  for (; s[i] && i < max && o < sizeof tmp - 12; i++) {
+  for (; s[i] && i < max && o < cap - 12; i++) {
     unsigned char c = (unsigned char)s[i];
     if (c == '"' || c == '\\') {
       tmp[o++] = '\\';
       tmp[o++] = (char)c;
     } else if (c < 0x20) {
-      o += (size_t)snprintf(tmp + o, sizeof tmp - o, "\\u%04x", c);
+      o += (size_t)snprintf(tmp + o, cap - o, "\\u%04x", c);
     } else
       tmp[o++] = (char)c;
   }
@@ -159,7 +276,13 @@ static void cgt_put_str(cgt_ts *ts, const char *s, size_t max) {
     o += 3;
   }
   tmp[o++] = '"';
-  cgt_put(ts, tmp, o);
+  tmp[o] = 0;
+  return o;
+}
+
+static void cgt_put_str(cgt_ts *ts, const char *s, size_t max) {
+  char tmp[400];
+  cgt_put(ts, tmp, cgt_str(tmp, sizeof tmp, s, max));
 }
 
 static void cgt_close(cgt_ts *ts) {
@@ -169,9 +292,53 @@ static void cgt_close(cgt_ts *ts) {
   }
 }
 
+static void cgt_sample_thread(cgt_ts *ts);
+static void cgt_close_frames(cgt_ts *ts, uint64_t end);
+
+/* Time a thread has been on a CPU and waiting for one, ns, from /proc/self/task/<tid>/schedstat; 0 when unknown. */
+static int cgt_sched(int tid, uint64_t *run, uint64_t *wait) {
+#ifdef __linux__
+  char path[64];
+  snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", tid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  char b[96];
+  ssize_t n = read(fd, b, sizeof b - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  b[n] = 0;
+  unsigned long long r = 0, w = 0;
+  if (sscanf(b, "%llu %llu", &r, &w) != 2) return 0;
+  *run = r;
+  *wait = w;
+  return 1;
+#else
+  (void)tid;
+  (void)run;
+  (void)wait;
+  return 0;
+#endif
+}
+
+/* The thread's time on a CPU and waiting for one since it started being traced. */
+static void cgt_sched_take(cgt_ts *ts) {
+  uint64_t r, w;
+  if (ts->tid && cgt_sched(ts->tid, &r, &w) && r >= ts->run0 && w >= ts->wait0) {
+    ts->run = r - ts->run0;
+    ts->wait = w - ts->wait0;
+  }
+}
+
+static void cgt_hook_thread_exit(cgt_ts *ts);
+
 static void cgt_thread_exit(void *p) {
   cgt_ts *ts = (cgt_ts *)p;
   if (!ts || ts->done) return;
+  cgt_hook_thread_exit(ts);
+  if (ts->cpu_ok) cgt_sample_thread(ts); /* its last CPU time, before the clock goes with the thread */
+  cgt_sched_take(ts);                    /* and its scheduler account, before its /proc entry goes */
+  if (g_on) cgt_close_frames(ts, cgt_now()); /* a thread ended in the middle of calls (pthread_exit) */
+  ts->depth = 0;
   if (g_on) {
     cgt_close(ts);
     cgt_putf(ts, "[\"e\",%llu,%d]\n", (unsigned long long)cgt_now(), ts->id);
@@ -183,15 +350,37 @@ static void cgt_thread_exit(void *p) {
 static void cgt_finish(void);
 static void cgt_finish_impl(int lock);
 static void cgt_on_signal(int sig);
+#ifdef _WIN32
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter;
+static LONG WINAPI cgt_on_fault(EXCEPTION_POINTERS *e);
+#endif
+static int cgt_is_stop(int sig);
+static int cgt_signum(const char *s);
+/* a stop signal besides SIGTERM, SIGINT and SIGHUP: CODE_GRAPH_STOP_SIGNAL (a Compose service's stop_signal) */
+static int g_stop_sig;
 static char g_main_name[64];
 static void *cgt_live_loop(void *arg);
+/* CODE_GRAPH_STOP_FILE: where the viewer cannot send a stop signal (Windows, where a kill ends a process at once and
+   its trace unfinished), it asks by creating this file; the run ends as SIGTERM would end it (runner.ts runProgram) */
+static char g_stop_file[1024];
+static volatile int g_stop_asked;
+static void *cgt_stop_loop(void *arg);
+#ifdef __linux__
+/* reads the threads' CPU clocks every 5 ms: where a thread's clock can be read by another (pthread_getcpuclockid) */
+static void *cgt_cpu_loop(void *arg);
+#endif
 
 /* CODE_GRAPH_TRACE with "{pid}" and "{host}" (the container's name, by default) replaced */
 static void cgt_trace_path(const char *in, char *out, size_t cap) {
   size_t n = 0;
   char host[128] = "host";
+#ifdef _WIN32
+  const char *h = getenv("COMPUTERNAME");
+  if (h && *h) snprintf(host, sizeof host, "%s", h);
+#else
   if (gethostname(host, sizeof host - 1) != 0) strcpy(host, "host");
   host[sizeof host - 1] = 0;
+#endif
   char *dot = strchr(host, '.');
   if (dot) *dot = 0;
   for (const char *p = in; *p && n + 1 < cap;) {
@@ -221,21 +410,36 @@ static FILE *cgt_open_new(const char *path) {
   return fopen(path, "w");
 }
 
+/* the program's file, its full path ("" when unknown): what a debugger attaching to the process is given */
+static void cgt_exe_path(char *out, size_t cap) {
+  out[0] = 0;
+#if defined(__linux__)
+  ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+  out[n > 0 ? n : 0] = 0;
+#elif defined(_WIN32)
+  char *p = 0;
+  if (_get_pgmptr(&p) == 0 && p && strlen(p) < cap) strcpy(out, p);
+#elif defined(__APPLE__)
+  char raw[4096];
+  uint32_t size = sizeof raw;
+  if (_NSGetExecutablePath(raw, &size) != 0) return;
+  char full[4096];
+  const char *p = realpath(raw, full) ? full : raw;
+  if (strlen(p) < cap) strcpy(out, p);
+#endif
+}
+
 /* program file name, for telling processes apart ("" when unknown) */
 static void cgt_exe_name(char *out, size_t cap) {
-  out[0] = 0;
-#ifdef __linux__
-  char buf[512];
-  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-  if (n <= 0) return;
-  buf[n] = 0;
-  const char *base = strrchr(buf, '/');
-  base = base ? base + 1 : buf;
+  char buf[1024];
+  cgt_exe_path(buf, sizeof buf);
+  const char *base = buf;
+  for (const char *p = buf; *p; p++)
+    if (*p == '/' || *p == '\\') base = p + 1;
   size_t k = 0;
   for (; *base && k + 1 < cap; base++)
     if ((*base >= 'a' && *base <= 'z') || (*base >= 'A' && *base <= 'Z') || (*base >= '0' && *base <= '9') || strchr("._+-", *base)) out[k++] = *base;
   out[k] = 0;
-#endif
 }
 
 static cgt_ts *cgt_thread(void);
@@ -327,6 +531,8 @@ __attribute__((weak)) int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *a
 #define cgt_create_thread(th, fn) pthread_create((th), 0, (fn), 0)
 #endif
 
+#include "cg_hook.c"
+
 static void cgt_init(void) {
   const char *path = getenv("CODE_GRAPH_TRACE");
   if (!path || !*path) return;
@@ -338,6 +544,8 @@ static void cgt_init(void) {
   cgt_trace_path(path, file, sizeof file);
   g_out = cgt_open_new(file);
   if (!g_out) return;
+  cgt_io_untrack(fileno(g_out));
+  cgt_io_init();
   struct timespec ts, wall;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   clock_gettime(CLOCK_REALTIME, &wall);
@@ -355,19 +563,54 @@ static void cgt_init(void) {
           (unsigned long long)wall.tv_sec * 1000000000ull + (unsigned long long)wall.tv_nsec, exe);
   pthread_key_create(&g_key, cgt_thread_exit);
   atexit(cgt_finish);
-  int sigs[] = {SIGSEGV, SIGFPE, SIGILL, SIGABRT, SIGTERM, SIGINT,
+  /* faults are crashes; SIGTERM, SIGINT, SIGHUP and CODE_GRAPH_STOP_SIGNAL are stops (src/core/runtime/ending.ts, the same
+     list as the Python tracer) */
+  g_stop_sig = cgt_signum(getenv("CODE_GRAPH_STOP_SIGNAL"));
+  int sigs[] = {
+#ifdef _WIN32
+      /* faults come to cgt_on_fault, from every thread */
+#else
+      SIGSEGV, SIGFPE, SIGILL,
+#endif
+      SIGABRT, SIGTERM, SIGINT,
+#ifdef SIGHUP
+      SIGHUP,
+#endif
 #ifdef SIGBUS
-                SIGBUS,
+      SIGBUS,
 #endif
   };
   for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) signal(sigs[i], cgt_on_signal);
+#ifdef _WIN32
+  g_prev_filter = SetUnhandledExceptionFilter(cgt_on_fault);
+#endif
+#ifdef SIGKILL
+  if (g_stop_sig == SIGKILL || g_stop_sig == SIGSTOP) g_stop_sig = 0; /* not caught */
+#endif
+  if (g_stop_sig > 0) signal(g_stop_sig, cgt_on_signal);
   const char *live = getenv("CODE_GRAPH_LIVE");
   g_live = live && *live && *live != '0';
   g_on = 1;
+  cgt_ctl_start();
+  const char *stop = getenv("CODE_GRAPH_STOP_FILE");
+  if (stop && *stop && strlen(stop) < sizeof g_stop_file) {
+    snprintf(g_stop_file, sizeof g_stop_file, "%s", stop);
+    pthread_t th;
+    if (cgt_create_thread(&th, cgt_stop_loop) == 0) pthread_detach(th); /* not through the trampoline */
+  }
   if (g_live) {
     pthread_t th;
     if (cgt_create_thread(&th, cgt_live_loop) == 0) pthread_detach(th); /* not through the trampoline */
   }
+#ifdef __linux__
+  {
+    pthread_t th;
+    if (cgt_create_thread(&th, cgt_cpu_loop) == 0) {
+      pthread_detach(th);
+      g_cpu_sampling = 1;
+    }
+  }
+#endif
 }
 
 static cgt_ts *cgt_thread(void) {
@@ -394,6 +637,14 @@ static cgt_ts *cgt_thread(void) {
   } else if (!name[0] || strcmp(name, g_main_name) == 0)
     snprintf(name, sizeof name, "thread-%d", ts->id);
   memcpy(ts->name, name, sizeof ts->name);
+#ifdef __linux__
+  if (pthread_getcpuclockid(pthread_self(), &ts->cpu_clock) == 0) {
+    ts->cpu_last = cgt_thread_cpu(ts);
+    ts->cpu_ok = 1;
+  }
+  ts->tid = (int)syscall(SYS_gettid);
+  if (!cgt_sched(ts->tid, &ts->run0, &ts->wait0)) ts->tid = 0;
+#endif
   cgt_putf(ts, "{\"k\":\"t\",\"id\":%d,\"t\":%llu,", ts->id, (unsigned long long)cgt_now());
   if (t_parent > 0) cgt_putf(ts, "\"parent\":%d,", t_parent);
   if (t_parent > 0 && t_by != 0xFFFFFFFFu) cgt_putf(ts, "\"by\":%u,", t_by);
@@ -411,8 +662,8 @@ static int cgt_take_event(void) {
   return 0;
 }
 
-/* live mode: one more call from `caller` (UINT_MAX = a thread's first) to `callee` */
-static void cgt_edge(unsigned caller, unsigned callee) {
+/* one more call from `caller` (UINT_MAX = a thread's first) to `callee`: its slot (-1 when the table is full) */
+static int cgt_edge(unsigned caller, unsigned callee) {
   uint64_t key = ((uint64_t)(caller + 1u) << 32) | (uint64_t)(callee + 1u);
   unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 40) & (CGT_EDGES - 1);
   for (int i = 0; i < 64; i++) {
@@ -425,91 +676,402 @@ static void cgt_edge(unsigned caller, unsigned callee) {
     }
     if (k == key) {
       __atomic_add_fetch(&g_ecnt[slot], 1, __ATOMIC_RELAXED);
-      return;
+      return (int)slot;
     }
   }
+  return -1;
+}
+
+/* is `fid` called further out on this thread's stack (a recursion: its total time counts once) */
+static int cgt_on_stack(const cgt_ts *ts, int below, unsigned fid) {
+  for (int i = below - 1; i >= 0; i--)
+    if (ts->stack[i] == fid) return 1;
+  return 0;
 }
 
 void cgt_enter(unsigned fid, const void *self) {
   if (t_busy) return;
-  cgt_ts *ts = cgt_thread();
+  cgt_ts *ts = cgt_thread(); /* the first call starts the tracer: the clock's zero is set there */
   if (!ts || !g_on || ts->done) return;
+  if (__builtin_expect(g_stop, 0)) cgt_hold(ts, fid, CGT_AT_ENTER); /* the process is stopped: before anything */
+  uint64_t a = cgt_now();
   t_busy = 1;
-  if (fid < CGT_NFN) __atomic_add_fetch(&g_calls[fid], 1, __ATOMIC_RELAXED);
-  if (g_live) cgt_edge(ts->depth > 0 && ts->depth <= CGT_DEPTH ? ts->stack[ts->depth - 1] : 0xFFFFFFFFu, fid);
-  if (ts->depth < CGT_DEPTH) ts->stack[ts->depth] = fid;
-  ts->depth++;
-  cgt_close(ts);
-  if (cgt_take_event()) {
-    if (self)
-      cgt_putf(ts, "[\"c\",%llu,%d,%u,\"%p\",[", (unsigned long long)cgt_now(), ts->id, fid, self);
-    else
-      cgt_putf(ts, "[\"c\",%llu,%d,%u,null,[", (unsigned long long)cgt_now(), ts->id, fid);
-    ts->open = 1;
+  ts->busy = 1;
+  int mine = fid < CGT_NFN; /* not one of the calibration's (which do the same work, on entries of their own) */
+  __atomic_add_fetch(&g_calls[fid], 1, __ATOMIC_RELAXED);
+  int d = ts->depth;
+  int slot = cgt_edge(d > 0 && d <= CGT_DEPTH ? ts->stack[d - 1] : 0xFFFFFFFFu, fid);
+  if (d < CGT_DEPTH) {
+    ts->stack[d] = fid;
+    ts->kids[d] = 0;
+    ts->ov[d] = 0;
+    ts->inner[d] = 0;
+    ts->eslot[d] = slot;
   }
+  ts->depth++;
+  /* a call a hook watches keeps its arguments for the condition (cgt_at), written or not; while the process is
+     stopped every call does (a thread stopping there shows them) */
+  if (__builtin_expect(g_hooked[fid] || g_stop, 0) && mine) {
+    ts->cap = ts->depth;
+    ts->nav = 0;
+  }
+  /* written: the program's calls while events are taken; the calibration's while it times written calls (its
+     events dropped afterwards, never counted) */
+  if (mine || ts->cal == 2) {
+    cgt_close(ts);
+    int logged = mine ? cgt_take_event() : 1;
+    if (logged) {
+      if (self)
+        cgt_putf(ts, "[\"c\",%llu,%d,%u,\"" CGT_PTR "\",[", (unsigned long long)a, ts->id, fid, CGT_P(self));
+      else
+        cgt_putf(ts, "[\"c\",%llu,%d,%u,null,[", (unsigned long long)a, ts->id, fid);
+      ts->open = 1;
+      __atomic_add_fetch(&g_written[fid], 1, __ATOMIC_RELAXED);
+      if (slot >= 0) __atomic_add_fetch(&g_ewritten[slot], 1, __ATOMIC_RELAXED);
+    }
+    if (d < CGT_DEPTH) ts->logged[d] = (unsigned char)logged;
+  } else if (d < CGT_DEPTH)
+    ts->logged[d] = 0;
+  if (d < CGT_DEPTH && ts->rv_d[d & 3] == d + 1) ts->rv_d[d & 3] = 0;
+  /* the call's own time starts now: this probe's time is the caller's to lose */
+  uint64_t b = cgt_now();
+  if (d < CGT_DEPTH) {
+    ts->t0[d] = b;
+    ts->pin[d] = b - a;
+  }
+  ts->tov += b - a;
+  ts->busy = 0;
   t_busy = 0;
+}
+
+/* frame d's call ends at `end` (or is still open when the trace ends): its time goes to the profile. Its own
+   time runs from the end of its probes to `end`, less the probes of its callees; its self time is less its
+   callees' own time too. */
+static uint64_t cgt_account(cgt_ts *ts, int d, uint64_t end) {
+  unsigned fid = ts->stack[d];
+  uint64_t span = end > ts->t0[d] ? end - ts->t0[d] : 0;
+  uint64_t own = span > ts->ov[d] ? span - ts->ov[d] : 0;
+  uint64_t in = ts->inner[d];
+  if (fid < CGT_NALL) {
+    __atomic_add_fetch(&g_self[fid], own > ts->kids[d] ? own - ts->kids[d] : 0, __ATOMIC_RELAXED);
+    if (!cgt_on_stack(ts, d, fid)) {
+      __atomic_add_fetch(&g_tot[fid], own, __ATOMIC_RELAXED);
+      __atomic_add_fetch(&g_outer[fid], 1, __ATOMIC_RELAXED);
+      __atomic_add_fetch(&g_oin[fid], in, __ATOMIC_RELAXED);
+    }
+    unsigned long long m = __atomic_load_n(&g_tmax[fid], __ATOMIC_RELAXED);
+    while (own > m) {
+      if (__atomic_compare_exchange_n(&g_tmax[fid], &m, own, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&g_maxin[fid], in, __ATOMIC_RELAXED);
+        break;
+      }
+    }
+    unsigned long long lo = __atomic_load_n(&g_tmin[fid], __ATOMIC_RELAXED);
+    while (!lo || own + 1 < lo)
+      if (__atomic_compare_exchange_n(&g_tmin[fid], &lo, own + 1, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+    if (ts->eslot[d] >= 0) {
+      __atomic_add_fetch(&g_etime[ts->eslot[d]], own, __ATOMIC_RELAXED);
+      __atomic_add_fetch(&g_ein[ts->eslot[d]], in, __ATOMIC_RELAXED);
+    }
+    if (fid >= CGT_NFN) g_cal_own[fid - CGT_NFN] += own;
+  }
+  return own;
+}
+
+/* frame d (d > 0) is done: its caller gets its own time as callees' time, its probes as probe time */
+static void cgt_pass_up(cgt_ts *ts, int d, uint64_t own, uint64_t probe) {
+  ts->kids[d - 1] += own;
+  ts->ov[d - 1] += ts->ov[d] + ts->pin[d] + probe;
+  ts->inner[d - 1] += 1 + ts->inner[d];
+}
+
+/* every call still open on a thread ends at `end` (a thread or the trace ending in the middle of them) */
+static void cgt_close_frames(cgt_ts *ts, uint64_t end) {
+  for (int d = (ts->depth < CGT_DEPTH ? ts->depth : CGT_DEPTH) - 1; d >= 0; d--) {
+    uint64_t own = cgt_account(ts, d, end);
+    if (d > 0) cgt_pass_up(ts, d, own, 0);
+  }
 }
 
 void cgt_leave(unsigned fid) {
   if (t_busy) return;
   cgt_ts *ts = t_ts;
   if (!ts || !g_on || ts->done) return;
+  /* calls above this one that never left (a constructor entered in its member initializers, one of which threw before
+     its body began; a longjmp over C functions): they end here first, so that this leave ends its own call */
+  int top = ts->depth;
+  if (top > 1 && top <= CGT_DEPTH && ts->stack[top - 1] != fid) {
+    for (int k = top - 2; k >= 0 && k >= top - 16; k--)
+      if (ts->stack[k] == fid) {
+        while (ts->depth > k + 1 && ts->depth <= CGT_DEPTH) cgt_leave(ts->stack[ts->depth - 1]);
+        break;
+      }
+  }
+  if (__builtin_expect(g_stop, 0)) cgt_hold(ts, fid, CGT_AT_LEAVE);
+  uint64_t a = cgt_now();
   t_busy = 1;
+  ts->busy = 1;
   if (ts->depth > 0) ts->depth--;
-  cgt_close(ts);
-  if (cgt_take_event()) cgt_putf(ts, "[\"r\",%llu,%d,%u]\n", (unsigned long long)cgt_now(), ts->id, fid);
+  if (ts->cap > ts->depth) ts->cap = 0; /* left before its arguments were all in (an exception) */
+  int d = ts->depth;
+  if (fid < CGT_NFN || ts->cal == 2) {
+    cgt_close(ts);
+    int rv = d < CGT_DEPTH && ts->rv_d[d & 3] == d + 1;
+    if (fid >= CGT_NFN || cgt_take_event()) {
+      if (rv)
+        cgt_putf(ts, "[\"r\",%llu,%d,%u,%s]\n", (unsigned long long)a, ts->id, fid, ts->rv[d & 3]);
+      else
+        cgt_putf(ts, "[\"r\",%llu,%d,%u]\n", (unsigned long long)a, ts->id, fid);
+    }
+    if (rv) ts->rv_d[d & 3] = 0;
+  }
+  uint64_t own = d < CGT_DEPTH && ts->stack[d] == fid ? cgt_account(ts, d, a) : 0;
+  uint64_t b = cgt_now();
+  ts->tov += b - a;
+  if (d > 0 && d < CGT_DEPTH && ts->stack[d] == fid) cgt_pass_up(ts, d, own, b - a);
+  ts->busy = 0;
   t_busy = 0;
 }
 
-int cgt_values(void) { return g_values && t_ts && t_ts->open; }
+/* arguments are wanted: the call's line is being written, or a hook watches the call (its condition is decided on
+   them even when values are not recorded) */
+static int cgt_keeping(const cgt_ts *ts) { return ts->cap && ts->cap == ts->depth; }
 
-static cgt_ts *cgt_arg_begin(const char *name) {
+int cgt_values(void) { return t_ts && ((g_values && t_ts->open) || cgt_keeping(t_ts)); }
+
+/* an argument: written when the call's line is open (*w), kept when a hook watches the call */
+static cgt_ts *cgt_arg_begin(const char *name, int *w) {
   cgt_ts *ts = t_ts;
-  if (!ts || !ts->open || !g_values) return 0;
-  if (ts->open == 2) cgt_put(ts, ",", 1);
-  ts->open = 2;
-  cgt_putf(ts, "[\"%s\",", name);
+  if (!ts) return 0;
+  *w = g_values && ts->open;
+  if (!*w && !cgt_keeping(ts)) return 0;
+  ts->busy = 1;
+  if (*w) {
+    if (ts->open == 2) cgt_put(ts, ",", 1);
+    ts->open = 2;
+    cgt_putf(ts, "[\"%s\",", name);
+  }
   return ts;
 }
 
+static cgt_av *cgt_keep(cgt_ts *ts, const char *name, char kind) {
+  if (!cgt_keeping(ts) || ts->nav >= CGT_ARGS) return 0;
+  cgt_av *a = &ts->av[ts->nav++];
+  a->name = name;
+  a->kind = kind;
+  a->i = 0;
+  a->u = a->size = 0;
+  a->d = 0;
+  a->p = 0;
+  a->s[0] = 0;
+  return a;
+}
+
+/* an argument written: the time since the call's probes ended (evaluating the argument, writing it) is the
+   tracer's, not the function's */
+static void cgt_arg_end(cgt_ts *ts) {
+  int d = ts->depth - 1;
+  if (d >= 0 && d < CGT_DEPTH) {
+    uint64_t b = cgt_now(), spent = b > ts->t0[d] ? b - ts->t0[d] : 0;
+    ts->pin[d] += spent;
+    ts->tov += spent;
+    ts->t0[d] = b;
+  }
+  ts->busy = 0;
+}
+
 void cgt_arg_i(const char *name, long long v) {
-  cgt_ts *ts = cgt_arg_begin(name);
-  if (ts) cgt_putf(ts, "\"i\",\"%lld\"]", v);
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
+  if (!ts) return;
+  if (w) cgt_putf(ts, "\"i\",\"%lld\"]", v);
+  cgt_av *a = cgt_keep(ts, name, 'i');
+  if (a) a->i = v;
+  cgt_arg_end(ts);
 }
 void cgt_arg_u(const char *name, unsigned long long v) {
-  cgt_ts *ts = cgt_arg_begin(name);
-  if (ts) cgt_putf(ts, "\"i\",\"%llu\"]", v);
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
+  if (!ts) return;
+  if (w) cgt_putf(ts, "\"i\",\"%llu\"]", v);
+  cgt_av *a = cgt_keep(ts, name, 'u');
+  if (a) a->u = v;
+  cgt_arg_end(ts);
 }
 void cgt_arg_d(const char *name, double v) {
-  cgt_ts *ts = cgt_arg_begin(name);
-  if (ts) cgt_putf(ts, "\"d\",\"%.6g\"]", v);
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
+  if (!ts) return;
+  if (w) cgt_putf(ts, "\"d\",\"%.6g\"]", v);
+  cgt_av *a = cgt_keep(ts, name, 'd');
+  if (a) a->d = v;
+  cgt_arg_end(ts);
 }
 void cgt_arg_b(const char *name, int v) {
-  cgt_ts *ts = cgt_arg_begin(name);
-  if (ts) cgt_putf(ts, "\"b\",\"%s\"]", v ? "true" : "false");
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
+  if (!ts) return;
+  if (w) cgt_putf(ts, "\"b\",\"%s\"]", v ? "true" : "false");
+  cgt_av *a = cgt_keep(ts, name, 'b');
+  if (a) a->i = v != 0;
+  cgt_arg_end(ts);
 }
 void cgt_arg_s(const char *name, const char *s) {
-  cgt_ts *ts = cgt_arg_begin(name);
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
   if (!ts) return;
-  if ((uintptr_t)s < 4096) {
-    cgt_put(ts, "\"n\",\"NULL\"]", 11);
-    return;
+  int null = (uintptr_t)s < 4096;
+  if (w) {
+    if (null) {
+      cgt_put(ts, "\"n\",\"NULL\"]", 11);
+    } else {
+      cgt_put(ts, "\"s\",", 4);
+      cgt_put_str(ts, s, 48);
+      cgt_putf(ts, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
+    }
   }
-  cgt_put(ts, "\"s\",", 4);
-  cgt_put_str(ts, s, 48);
-  cgt_putf(ts, ",\"%p\"]", (const void *)s);
+  cgt_av *a = cgt_keep(ts, name, null ? 'n' : 's');
+  if (a && null) a->i = 1; /* written NULL, as on the call's line */
+  if (a && !null) {
+    a->p = s;
+    size_t n = strnlen(s, sizeof a->s - 1);
+    memcpy(a->s, s, n);
+    a->s[n] = 0;
+  }
+  cgt_arg_end(ts);
 }
 void cgt_arg_p(const char *name, const void *p) {
-  cgt_ts *ts = cgt_arg_begin(name);
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
   if (!ts) return;
-  if (!p)
-    cgt_put(ts, "\"n\",\"null\"]", 11);
-  else
-    cgt_putf(ts, "\"o\",\"%p\",\"%p\"]", p, p);
+  if (w) {
+    if (!p)
+      cgt_put(ts, "\"n\",\"null\"]", 11);
+    else
+      cgt_putf(ts, "\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P(p), CGT_P(p));
+  }
+  cgt_av *a = cgt_keep(ts, name, p ? 'p' : 'n');
+  if (a) a->p = p;
+  cgt_arg_end(ts);
 }
 void cgt_arg_c(const char *name, const void *p, unsigned long long size) {
-  cgt_ts *ts = cgt_arg_begin(name);
-  if (ts) cgt_putf(ts, "\"c\",\"size %llu\",\"%p\",%llu]", size, p, size);
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
+  if (!ts) return;
+  if (w) cgt_putf(ts, "\"c\",\"size %llu\",\"" CGT_PTR "\",%llu]", size, CGT_P(p), size);
+  cgt_av *a = cgt_keep(ts, name, 'c');
+  if (a) a->p = p, a->size = size;
+  cgt_arg_end(ts);
+}
+/* an object passed by value: a copy, with no address worth following and nothing more to say */
+void cgt_arg_o(const char *name) {
+  int w;
+  cgt_ts *ts = cgt_arg_begin(name, &w);
+  if (!ts) return;
+  if (w) {
+    const char *t = "\"o\",\"{\xe2\x80\xa6}\"]";
+    cgt_put(ts, t, strlen(t));
+  }
+  cgt_keep(ts, name, 'o');
+  cgt_arg_end(ts);
+}
+
+/* The value the current call returns: the instrumenter makes `return e;` record it first. Kept for the call's
+   return line (cgt_leave); writing it is the tracer's time, not the function's. */
+static cgt_ts *cgt_ret_begin(uint64_t *a) {
+  cgt_ts *ts = t_ts;
+  if (!ts || !g_values || ts->done || t_busy) return 0;
+  int d = ts->depth - 1;
+  if (d < 0 || d >= CGT_DEPTH || !ts->logged[d]) return 0;
+  *a = cgt_now();
+  ts->busy = 1;
+  return ts;
+}
+
+static void cgt_ret_end(cgt_ts *ts, uint64_t a, const char *v, int n) {
+  int d = ts->depth - 1;
+  if (n > 0 && n < CGT_RV) {
+    memcpy(ts->rv[d & 3], v, (size_t)n + 1);
+    ts->rv_d[d & 3] = d + 1;
+  }
+  uint64_t b = cgt_now();
+  ts->ov[d] += b - a;
+  ts->tov += b - a;
+  ts->busy = 0;
+}
+
+int cgt_rets(void) {
+  cgt_ts *ts = t_ts;
+  int d = ts ? ts->depth - 1 : -1;
+  return g_values && d >= 0 && d < CGT_DEPTH && !ts->done && ts->logged[d];
+}
+
+void cgt_ret_i(long long v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[64];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"i\",\"%lld\"]", v));
+}
+void cgt_ret_u(unsigned long long v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[64];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"i\",\"%llu\"]", v));
+}
+void cgt_ret_d(double v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[64];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"d\",\"%.6g\"]", v));
+}
+void cgt_ret_b(int v) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  const char *t = v ? "[\"b\",\"true\"]" : "[\"b\",\"false\"]";
+  cgt_ret_end(ts, a, t, (int)strlen(t));
+}
+void cgt_ret_s(const char *s) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  if ((uintptr_t)s < 4096) {
+    cgt_ret_end(ts, a, "[\"n\",\"NULL\"]", (int)strlen("[\"n\",\"NULL\"]"));
+    return;
+  }
+  char t[CGT_RV];
+  size_t o = 5;
+  memcpy(t, "[\"s\",", 5);
+  o += cgt_str(t + o, sizeof t - o - 32, s, 48);
+  o += (size_t)snprintf(t + o, sizeof t - o, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
+  cgt_ret_end(ts, a, t, (int)o);
+}
+void cgt_ret_p(const void *p) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[80];
+  if (!p)
+    cgt_ret_end(ts, a, "[\"n\",\"null\"]", (int)strlen("[\"n\",\"null\"]"));
+  else
+    cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P(p), CGT_P(p)));
+}
+void cgt_ret_o(void) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  const char *t = "[\"o\",\"{\xe2\x80\xa6}\"]";
+  cgt_ret_end(ts, a, t, (int)strlen(t));
+}
+void cgt_ret_c(const void *p, unsigned long long size) {
+  uint64_t a;
+  cgt_ts *ts = cgt_ret_begin(&a);
+  if (!ts) return;
+  char t[96];
+  cgt_ret_end(ts, a, t, snprintf(t, sizeof t, "[\"c\",\"size %llu\",\"" CGT_PTR "\",%llu]", size, CGT_P(p), size));
 }
 
 void cgt_note_exception(const char *what) {
@@ -573,6 +1135,7 @@ static void *cgt_live_loop(void *arg) {
       uint64_t k = __atomic_load_n(&g_ekey[i], __ATOMIC_RELAXED);
       if (!k) continue;
       long long caller = (long long)(k >> 32) - 1, callee = (long long)(k & 0xFFFFFFFFu) - 1;
+      if (callee >= CGT_NFN) continue; /* the calibration's */
       fprintf(g_out, "%s[%lld,%lld,%llu]", first ? "" : ",", caller < 0xFFFFFFFFll ? caller : -1, callee, __atomic_load_n(&g_ecnt[i], __ATOMIC_RELAXED));
       first = 0;
     }
@@ -582,13 +1145,189 @@ static void *cgt_live_loop(void *arg) {
   }
 }
 
-static void cgt_finish(void) { cgt_finish_impl(1); }
+static uint64_t cgt_thread_cpu(const cgt_ts *ts) {
+#ifdef __linux__
+  struct timespec c;
+  if (clock_gettime(ts->cpu_clock, &c) == 0) return (uint64_t)c.tv_sec * 1000000000ull + (uint64_t)c.tv_nsec;
+#else
+  (void)ts;
+#endif
+  return 0;
+}
+
+/* every thread's CPU time since the last reading, less this tracer's own time meanwhile, to the function it is
+   in now (read without the thread's help, like the live loop: a statistical picture, right over many readings) */
+static void cgt_sample_thread(cgt_ts *ts) {
+  if (ts->busy || ts->cal) return; /* in a probe: a reading now would favour short, often called functions */
+  uint64_t c = cgt_thread_cpu(ts);
+  if (!c || c < ts->cpu_last) return;
+  uint64_t tov = ts->tov, spent = tov - ts->tov_last, d = c - ts->cpu_last;
+  d = d > spent ? d - spent : 0;
+  ts->cpu_last = c;
+  ts->tov_last = tov;
+  ts->cpu_sum += d;
+  int depth = ts->depth;
+  if (depth > 0 && depth <= CGT_DEPTH) {
+    unsigned top = ts->stack[depth - 1];
+    if (top < CGT_NFN) __atomic_add_fetch(&g_cpu[top], d, __ATOMIC_RELAXED);
+  }
+}
+
+static void cgt_sample_cpu(void) {
+  int n = g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS;
+  for (int i = 0; i < n; i++) {
+    cgt_ts *ts = g_threads[i];
+    if (ts && !ts->done && ts->cpu_ok) cgt_sample_thread(ts);
+  }
+}
+
+#ifdef __linux__
+static void *cgt_cpu_loop(void *arg) {
+  (void)arg;
+  struct timespec pause = {0, 5 * 1000 * 1000};
+  while (g_on) {
+    nanosleep(&pause, 0);
+    if (!g_on) break;
+    cgt_sample_cpu();
+  }
+  return 0;
+}
+#endif
+
+/*
+ * Calibration, once at the end: what a traced call costs beyond the part the probes time of themselves (calling
+ * them, reading the clock, caches cooled by writing events). A function that takes an argument and returns it, as
+ * most do, probed as the instrumenter probes one, is called in a loop with probes and without: the probed
+ * function's own time is what tracing adds inside a callee, the loop's own time less the plain loop's is what it
+ * adds in all. Twice: the calls' events not written, then written (to the thread's buffer, dropped after), as the
+ * program's first calls are. The two take turns, the first turn only warms up; best of the others. The viewer
+ * takes it out of every call, per call written or not. The Python tracer calibrates the same way.
+ */
+#define CGT_CAL_N 20000
+static volatile long long cgt_cal_sink;
+static long long __attribute__((noinline)) cgt_cal_plain(long long x) {
+  __asm__ __volatile__("" ::: "memory");
+  return x;
+}
+static long long __attribute__((noinline)) cgt_cal_probed(long long x) {
+  cgt_enter(CGT_NFN, 0);
+#ifdef CGT_LANG_CPP
+  /* C++: cgt::arg and cgt::ret ask first whether the call's values are recorded */
+  if (cgt_values()) cgt_arg_i("x", x);
+#else
+  cgt_arg_i("x", x);
+#endif
+  __asm__ __volatile__("" ::: "memory");
+#ifdef CGT_LANG_CPP
+  if (cgt_rets()) cgt_ret_i(x);
+#else
+  cgt_ret_i(x);
+#endif
+  cgt_leave(CGT_NFN);
+  return x;
+}
+
+/*
+ * The same two functions compiled with the program, by its compiler and with its flags, when the instrumenter added
+ * them to its source with main (they register before main runs): a program built without optimization calls the
+ * C++ probes' wrappers for real, which the runtime's own, built optimized and in C, would not count.
+ */
+typedef long long (*cgt_cal_fn)(long long);
+static cgt_cal_fn g_cal_plain_fn = 0, g_cal_probed_fn = 0;
+void cgt_cal_set(long long (*plain)(long long), long long (*probed)(long long)) {
+  if (!plain || !probed) return;
+  g_cal_plain_fn = plain;
+  g_cal_probed_fn = probed;
+}
+
+/* CGT_CAL_N calls, probed or not; what written calls leave in the buffer is dropped before it would fill */
+static void cgt_cal_loop(cgt_ts *ts, int probed) {
+  cgt_cal_fn f = g_cal_probed_fn ? (probed ? g_cal_probed_fn : g_cal_plain_fn) : (probed ? cgt_cal_probed : cgt_cal_plain);
+  long long sum = 0;
+  for (int i = 0; i < CGT_CAL_N; i++) {
+    sum += f(i);
+    if ((i & 127) == 127) ts->len = 0;
+  }
+  cgt_cal_sink = sum;
+}
+
+static void cgt_calibrate(void) {
+  cgt_ts *ts = t_ts;
+  if (!g_on || !ts || ts->done || t_busy || ts->depth >= CGT_DEPTH - 2) return;
+  int d = ts->depth;
+  /* the call the calibration runs inside (exit() called in the middle of one) keeps its numbers */
+  uint64_t keep[3] = {0, 0, 0};
+  if (d > 0) {
+    keep[0] = ts->kids[d - 1];
+    keep[1] = ts->ov[d - 1];
+    keep[2] = ts->inner[d - 1];
+  }
+  /* nor the values returns are about to write (the calibration's calls use the same slots) */
+  int rv_d[4];
+  char rv[4][CGT_RV];
+  memcpy(rv_d, ts->rv_d, sizeof rv_d);
+  memcpy(rv, ts->rv, sizeof rv);
+  /* what the thread has written so far goes out first: the calibration's events are dropped from the buffer */
+  cgt_close(ts);
+  cgt_flush(ts);
+  uint64_t plain = ~0ull, tov = ts->tov;
+  uint64_t best[2][2] = {{~0ull, ~0ull}, {~0ull, ~0ull}}; /* [written][inside the callee, in all] */
+  for (int r = 0; r < 6; r++)
+    for (int w = 0; w < 2; w++) {
+      ts->cal = 1 + w;
+      uint64_t a = cgt_now();
+      cgt_cal_loop(ts, 0);
+      uint64_t p = cgt_now() - a;
+      g_cal_own[0] = g_cal_own[1] = 0;
+      cgt_enter(CGT_NFN + 1, 0);
+      cgt_cal_loop(ts, 1);
+      cgt_leave(CGT_NFN + 1);
+      ts->open = 0;
+      ts->len = 0;
+      if (!r) continue; /* the first turn warms up */
+      if (p < plain) plain = p;
+      if (g_cal_own[0] < best[w][0]) best[w][0] = g_cal_own[0];
+      if (g_cal_own[1] < best[w][1]) best[w][1] = g_cal_own[1];
+    }
+  if (d > 0) {
+    ts->kids[d - 1] = keep[0];
+    ts->ov[d - 1] = keep[1];
+    ts->inner[d - 1] = keep[2];
+  }
+  memcpy(ts->rv_d, rv_d, sizeof rv_d);
+  memcpy(ts->rv, rv, sizeof rv);
+  ts->tov = tov; /* the calibration's probes are not the program's tracing */
+  if (ts->cpu_ok) { /* the calibration's CPU time goes to nobody */
+    ts->cpu_last = cgt_thread_cpu(ts);
+    ts->tov_last = ts->tov;
+  }
+  ts->cal = 0;
+  for (int w = 0; w < 2; w++)
+    if (!best[w][1] || best[w][1] == ~0ull) return; /* the probes did not run (another thread is ending the trace) */
+  for (int w = 0; w < 2; w++) {
+    double all = best[w][1] > plain ? (double)(best[w][1] - plain) / CGT_CAL_N : 0;
+    double in = (double)best[w][0] / CGT_CAL_N;
+    g_cal[2 * w] = in < all ? in : all;
+    g_cal[2 * w + 1] = all;
+  }
+  g_cal_ok = 1;
+}
+
+static void cgt_finish(void) {
+  if (g_on) g_ended = cgt_now();
+  cgt_calibrate();
+  cgt_finish_impl(1);
+}
 
 static void cgt_finish_impl(int lock) {
   if (!g_on) return;
   g_on = 0;
   if (lock) pthread_mutex_lock(&g_mu);
   int n = g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS;
+  /* calls still running (a server stopped, a thread blocked for good) count up to the end */
+  uint64_t now = g_ended ? g_ended : cgt_now();
+  for (int i = 0; i < n; i++)
+    if (g_threads[i] && !g_threads[i]->done) cgt_close_frames(g_threads[i], now);
   for (int i = 0; i < n; i++) {
     cgt_ts *ts = g_threads[i];
     if (!ts) continue;
@@ -601,6 +1340,40 @@ static void cgt_finish_impl(int lock) {
     ts->len = 0;
   }
   if (g_out) {
+    cgt_sample_cpu(); /* the CPU time since the last reading */
+    fputs("{\"k\":\"prof\",\"fns\":[", g_out);
+    int one = 1;
+    for (unsigned i = 0; i < CGT_NFN; i++) {
+      if (!g_calls[i]) continue;
+      /* the same columns as the Python tracer's */
+      fprintf(g_out, "%s[%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%lld]", one ? "" : ",", i, g_calls[i], g_self[i], g_tot[i],
+              g_outer[i], g_oin[i], g_tmax[i], g_maxin[i], g_cpu[i], g_written[i], (long long)g_tmin[i] - 1);
+      one = 0;
+    }
+    fputs("],\"edges\":[", g_out);
+    one = 1;
+    for (unsigned i = 0; i < CGT_EDGES; i++) {
+      uint64_t k = g_ekey[i];
+      if (!k) continue;
+      long long caller = (long long)(k >> 32) - 1, callee = (long long)(k & 0xFFFFFFFFu) - 1;
+      if (callee >= CGT_NFN) continue; /* the calibration's */
+      fprintf(g_out, "%s[%lld,%lld,%llu,%llu,%llu,%llu]", one ? "" : ",", caller, callee, g_ecnt[i], g_etime[i], g_ein[i], g_ewritten[i]);
+      one = 0;
+    }
+    fputs("],\"threads\":[", g_out);
+    one = 1;
+    for (int i = 0; i < n; i++) {
+      cgt_ts *ts = g_threads[i];
+      if (!ts) continue;
+      if (!ts->done) cgt_sched_take(ts);
+      fprintf(g_out, "%s[%d,%llu,%llu,%llu,%llu]", one ? "" : ",", ts->id, (unsigned long long)ts->cpu_sum, (unsigned long long)ts->tov,
+              (unsigned long long)ts->run, (unsigned long long)ts->wait);
+      one = 0;
+    }
+    fprintf(g_out, "],\"cpu\":%s,\"every\":5000000", g_cpu_sampling ? "true" : "false");
+    if (g_cal_ok) fprintf(g_out, ",\"cal\":[%.1f,%.1f,%.1f,%.1f]", g_cal[0], g_cal[1], g_cal[2], g_cal[3]);
+    fputs("}\n", g_out);
+    cgt_io_record(g_out);
     fputs("{\"k\":\"agg\",\"calls\":[", g_out);
     int first = 1;
     for (unsigned i = 0; i < CGT_NFN; i++) {
@@ -608,27 +1381,58 @@ static void cgt_finish_impl(int lock) {
       fprintf(g_out, "%s[%u,%llu]", first ? "" : ",", i, g_calls[i]);
       first = 0;
     }
-    fprintf(g_out, "]}\n{\"k\":\"end\",\"t\":%llu,\"events\":%lld,\"dropped\":%lld}\n", (unsigned long long)cgt_now(),
+    fprintf(g_out, "]}\n{\"k\":\"end\",\"t\":%llu,\"events\":%lld,\"dropped\":%lld", (unsigned long long)now,
             g_events < g_max ? g_events : g_max, g_dropped);
+    /* stopped by hooks: the time it stood still, not in any call's time (cg_hook.c) */
+    if (g_held_n) fprintf(g_out, ",\"held\":[%u,%llu]", g_held_n, g_held_ns);
+    fputs("}\n", g_out);
     fclose(g_out);
     g_out = 0;
   }
   if (lock) pthread_mutex_unlock(&g_mu);
 }
 
-static const char *cgt_signame(int sig) {
-  switch (sig) {
-  case SIGSEGV: return "SIGSEGV";
-#ifdef SIGBUS
-  case SIGBUS: return "SIGBUS";
+static const struct {
+  const char *name;
+  int sig;
+} cgt_signals[] = {
+    /* the C standard's, on every system */
+    {"SIGINT", SIGINT}, {"SIGILL", SIGILL}, {"SIGABRT", SIGABRT}, {"SIGFPE", SIGFPE}, {"SIGSEGV", SIGSEGV}, {"SIGTERM", SIGTERM},
+#ifdef SIGHUP /* POSIX (not Windows) */
+    {"SIGHUP", SIGHUP},   {"SIGQUIT", SIGQUIT}, {"SIGTRAP", SIGTRAP}, {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1},
+    {"SIGUSR2", SIGUSR2}, {"SIGPIPE", SIGPIPE}, {"SIGALRM", SIGALRM}, {"SIGSTOP", SIGSTOP},
 #endif
-  case SIGFPE: return "SIGFPE";
-  case SIGILL: return "SIGILL";
-  case SIGABRT: return "SIGABRT";
-  case SIGTERM: return "SIGTERM";
-  case SIGINT: return "SIGINT";
-  default: return "signal";
+#ifdef SIGBUS
+    {"SIGBUS", SIGBUS},
+#endif
+#ifdef SIGPWR
+    {"SIGPWR", SIGPWR},
+#endif
+};
+
+static const char *cgt_signame(int sig) {
+  for (size_t i = 0; i < sizeof cgt_signals / sizeof cgt_signals[0]; i++)
+    if (cgt_signals[i].sig == sig) return cgt_signals[i].name;
+  return "signal";
+}
+
+/* A signal as Compose writes it: `SIGQUIT`, `QUIT` or `3`; 0 when unknown. */
+static int cgt_signum(const char *s) {
+  if (!s || !*s) return 0;
+  if (*s >= '0' && *s <= '9') return atoi(s);
+  for (size_t i = 0; i < sizeof cgt_signals / sizeof cgt_signals[0]; i++) {
+    const char *n = cgt_signals[i].name;
+    if (!strcasecmp(s, n) || !strcasecmp(s, n + 3)) return cgt_signals[i].sig;
   }
+  return 0;
+}
+
+/* A request to end (src/core/runtime/ending.ts STOP_SIGNALS, and the service's own stop signal), not a fault. */
+static int cgt_is_stop(int sig) {
+#ifdef SIGHUP
+  if (sig == SIGHUP) return 1;
+#endif
+  return sig == SIGTERM || sig == SIGINT || (g_stop_sig > 0 && sig == g_stop_sig);
 }
 
 static const char *cgt_sigtext(int sig) {
@@ -642,21 +1446,21 @@ static const char *cgt_sigtext(int sig) {
   case SIGABRT: return "aborted";
   case SIGTERM: return "stopped (time limit)";
   case SIGINT: return "interrupted";
-  default: return "signal";
+  default: return cgt_is_stop(sig) ? "stopped" : "signal";
   }
 }
 
 /*
- * Crash / stop: record which function every thread was in, flush, then let the
- * default action happen. Not async-signal-safe in theory; good enough for a
- * diagnostic run whose process is about to die anyway.
+ * Crash / stop: record which function every thread was in and, on `me` (the thread the signal or fault landed on, or
+ * none), the fault itself; then close the trace. Not async-signal-safe in theory; good enough for a diagnostic run
+ * whose process is about to die anyway.
  */
-static void cgt_on_signal(int sig) {
-  signal(sig, SIG_DFL);
+static void cgt_end_by(int sig, cgt_ts *me) {
   if (g_on && g_out) {
-    int locked = pthread_mutex_trylock(&g_mu) == 0;
+    /* a signal may have stopped the thread that holds the lock: take it only if free; a stop asked by file runs on a
+       thread of its own, which waits for it and keeps it until the process ends (the trace file closes before) */
+    int locked = (g_stop_asked ? pthread_mutex_lock(&g_mu) : pthread_mutex_trylock(&g_mu)) == 0;
     uint64_t t = cgt_now();
-    cgt_ts *me = t_ts;
     int n = g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS;
     for (int i = 0; i < n; i++) {
       cgt_ts *ts = g_threads[i];
@@ -687,13 +1491,79 @@ static void cgt_on_signal(int sig) {
       }
       fputs("\",0]\n", g_out);
     }
-    fprintf(g_out, "{\"k\":\"%s\",\"sig\":\"%s\",\"th\":%d}\n", sig == SIGTERM || sig == SIGINT ? "stopped" : "crash", cgt_signame(sig),
+    fprintf(g_out, "{\"k\":\"%s\",\"sig\":\"%s\",\"th\":%d}\n", cgt_is_stop(sig) ? "stopped" : "crash", cgt_signame(sig),
             me ? me->id : 0);
+    /* a stop is how a server ends: its profile is worth correcting; after a crash, touch as little as possible */
+    g_ended = t;
+    if (cgt_is_stop(sig)) cgt_calibrate();
     cgt_finish_impl(0);
-    if (locked) pthread_mutex_unlock(&g_mu);
+    if (locked && !g_stop_asked) pthread_mutex_unlock(&g_mu);
   }
-  /* PID 1 (a container's main process) ignores signals left at their default action:
-     end the way a shell would report it instead of waiting to be killed */
-  if (getpid() == 1 && (sig == SIGTERM || sig == SIGINT)) _exit(128 + sig);
+}
+
+static void cgt_on_signal(int sig) {
+  signal(sig, SIG_DFL);
+  cgt_end_by(sig, g_stop_asked ? 0 : t_ts); /* the thread the signal landed on (a stop asked by file landed on none) */
+  /* PID 1 (a container's main process) ignores signals left at their default action, and a stop asked by file came
+     with no signal: end the way a shell would report it */
+  if ((getpid() == 1 || g_stop_asked) && cgt_is_stop(sig)) _exit(128 + sig);
   raise(sig);
 }
+
+#ifdef _WIN32
+/*
+ * Windows reports a fault as an exception. The C library turns it into SIGSEGV, SIGILL or SIGFPE only on a thread that
+ * set a handler for it itself (those three are kept per thread there), so a fault on any other thread would go
+ * unrecorded: a filter for the whole process sees every unhandled one, after the program's own handlers (the filter
+ * installed before, which also runs signal() handlers) declined it. The process then ends with the exception's code,
+ * as it would untraced (src/core/runtime/ending.ts reads it).
+ */
+/* the signal a POSIX system would send for a fault; 0 for an exception that is no fault (a C++ throw, a breakpoint) */
+static int cgt_fault_signal(DWORD code) {
+  switch (code) {
+  case EXCEPTION_ACCESS_VIOLATION:
+  case EXCEPTION_STACK_OVERFLOW:
+  case EXCEPTION_IN_PAGE_ERROR:
+  case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+  case EXCEPTION_DATATYPE_MISALIGNMENT:
+  case EXCEPTION_GUARD_PAGE: return SIGSEGV;
+  case EXCEPTION_ILLEGAL_INSTRUCTION:
+  case EXCEPTION_PRIV_INSTRUCTION: return SIGILL;
+  case EXCEPTION_INT_DIVIDE_BY_ZERO:
+  case EXCEPTION_INT_OVERFLOW:
+  case EXCEPTION_FLT_DIVIDE_BY_ZERO:
+  case EXCEPTION_FLT_INVALID_OPERATION:
+  case EXCEPTION_FLT_OVERFLOW:
+  case EXCEPTION_FLT_UNDERFLOW:
+  case EXCEPTION_FLT_INEXACT_RESULT:
+  case EXCEPTION_FLT_DENORMAL_OPERAND:
+  case EXCEPTION_FLT_STACK_CHECK: return SIGFPE;
+  default: return 0;
+  }
+}
+
+static LONG WINAPI cgt_on_fault(EXCEPTION_POINTERS *e) {
+  LONG r = g_prev_filter ? g_prev_filter(e) : EXCEPTION_CONTINUE_SEARCH;
+  if (r == EXCEPTION_CONTINUE_EXECUTION) return r; /* handled by the program */
+  int sig = cgt_fault_signal(e->ExceptionRecord->ExceptionCode);
+  if (sig) cgt_end_by(sig, t_ts);
+  return r;
+}
+#endif
+
+static void *cgt_stop_loop(void *arg) {
+  (void)arg;
+  struct timespec pause = {0, 50 * 1000 * 1000};
+  while (g_on && access(g_stop_file, F_OK) != 0) nanosleep(&pause, 0);
+  if (!g_on) return 0;
+  g_stop_asked = 1;
+  /* this thread runs none of the program's code: a state of its own, never in the trace, lets the stop calibrate the
+     tracing cost as a program thread a signal lands on does */
+  t_ts = (cgt_ts *)calloc(1, sizeof(cgt_ts));
+  cgt_on_signal(SIGTERM);
+  return 0;
+}
+
+#ifdef CGT_IO
+#include "cg_io.c"
+#endif

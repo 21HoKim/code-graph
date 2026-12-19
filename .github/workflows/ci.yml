@@ -3,7 +3,9 @@ name: CI
 # Required for every pull request into main (the ruleset in .github/rulesets/main.json):
 #   test — type check, unit tests, golden snapshots of every example's analysis and of the deterministic runs
 #          (test/golden/), Run & Trace with Docker Compose, packaging
-#   ui   — the circuit view in a browser: what people click, drag and read still works (test/ui/behavior.spec.ts)
+#   ui   — the circuit view in a browser: what people click, drag and read still works (test/ui/behavior.spec.ts), and
+#          the picture stays the same, quick and readable with or without a run (test/ui/view.spec.ts), and every
+#          change of view has a way back (test/ui/back.spec.ts); the sidebar's folder box and actions (test/ui/home.spec.ts)
 # How the view looks compared with the base branch is the third required check, `visual` (visual.yml).
 on:
   pull_request:
@@ -23,8 +25,8 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -35,7 +37,7 @@ jobs:
           # also run Run & Trace with Docker Compose on the network example, in real containers
           CODE_GRAPH_DOCKER_TEST: '1'
       - run: npx @vscode/vsce package --no-dependencies
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vsix
           path: '*.vsix'
@@ -44,8 +46,8 @@ jobs:
     name: ui
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -63,7 +65,7 @@ jobs:
       - name: Circuit view in a browser
         working-directory: test/ui
         run: npx playwright test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: ui-report

@@ -2,35 +2,53 @@
 /**
  * CodeGraph CLI – run the analyzer without VS Code (CI, debugging, tests).
  *
- *   node dist/cli.js <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [-I include/dir] [--quiet]
+ *   node dist/cli.js <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [--only PATH]… [-I include/dir] [--quiet]
  *
  *   --verify   also compile-check with the real toolchain (gcc/clang -fsyntax-only, python compile) and
  *              store the result in graph.compile; exits with code 2 when errors were found (handy in CI)
+ *   --only     analyze only this folder or file (repeatable; the last ones win when they exceed --max-files),
+ *              with the files it includes or imports; the other files are written by their path. A workspace with
+ *              more source files than --max-files (default 5000) is analyzed this way, nothing but paths without
+ *              --only (see src/core/analysis/partial.ts)
  *
- *   node dist/cli.js trace <dir> [--entry FILE] [--target NAME] [-o run.json] [--timeout S] [--max-events N] [--no-values] [-- ARGS…]
+ *   node dist/cli.js trace <dir> [--entry FILE] [--target NAME] [-o run.json] [--timeout S] [--max-events N] [--no-values] [--no-io] [-- ARGS…]
  *   node dist/cli.js trace <dir> --compose [FILE…] [--profile P]… [--service NAME]… [-o run.json] [--timeout S]
  *
  *              Run & Trace without VS Code: build (C/C++, instrumented) or start (Python) the program,
  *              record calls per thread with argument values, and write the trace model the viewer replays.
+ *              Also records the files and sockets it uses (what it talked to; --no-io: not).
  *              --target picks the program when the makefile / CMake builds the entry into several;
  *              --compose runs the directory's Compose project with every service whose code it reaches
  *              traced. <dir>/.codegraph.json is read as in VS Code; options given here win.
+ *
+ *   node dist/cli.js impact <dir> [--base REF] [--merge-base] [-o impact.json] [--quiet]
+ *
+ *              Change impact: what changed in the workspace (a git work tree) since REF (default HEAD: the
+ *              uncommitted changes), function by function, and every caller it reaches — cut (no longer fits a
+ *              new signature or a removed function), risk (above a cut) or behavior (may behave differently).
+ *              --merge-base compares with where the branch left REF (what a pull request into REF changes).
+ *              Prints a summary; -o writes the change set and the impact as JSON.
  */
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AnalysisSession, walk } from './core/analyze';
-import { ParsePool, defaultWorkerCount } from './core/pool';
-import { loadParsers } from './core/extract';
-import { readBuildTargets, targetsFor } from './core/buildinfo';
-import { findComposeFiles, runComposeTrace } from './core/compose';
+import { AnalysisSession, LIST_LIMIT, walk, type FileEntry } from './core/analysis/analyze';
+import { ParsePool, defaultWorkerCount } from './core/analysis/pool';
+import { loadParsers } from './core/analysis/extract';
+import { compileCommandsOf, readBuildTargets, targetsFor } from './core/verify/buildinfo';
+import { readChanges } from './core/analysis/changes';
+import { findComposeFiles, runComposeTrace } from './core/docker/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
-import { findEntries, runAndTrace, type RunResult } from './core/runner';
-import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify';
+import { ioSummary } from './core/runtime/runio';
+import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/runtime/heat';
+import { computeImpact, impactChain, impactCounts } from './core/analysis/impact';
+import { findEntries, runAndTrace, type RunResult } from './core/runtime/runner';
+import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify/verify';
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === 'trace') return traceMain(argv.slice(1));
+  if (argv[0] === 'impact') return impactMain(argv.slice(1));
   let dir: string | undefined;
   let out: string | undefined;
   let workers: number | undefined;
@@ -38,16 +56,18 @@ async function main(): Promise<void> {
   let quiet = false;
   let verify = false;
   const includes: string[] = [];
+  const only: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-o' || a === '--out') out = argv[++i];
     else if (a === '--workers') workers = Number(argv[++i]);
     else if (a === '--max-files') maxFiles = Number(argv[++i]);
+    else if (a === '--only') only.push(argv[++i]);
     else if (a === '-I') includes.push(argv[++i]);
     else if (a === '--quiet') quiet = true;
     else if (a === '--verify') verify = true;
     else if (a === '-h' || a === '--help') {
-      console.log('usage: code-graph <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [-I dir] [--quiet]');
+      console.log('usage: code-graph <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [--only PATH]… [-I dir] [--quiet]');
       return;
     } else dir = a;
   }
@@ -56,18 +76,33 @@ async function main(): Promise<void> {
   const wasmDir = path.join(__dirname, 'wasm');
   const pool = new ParsePool(wasmDir, path.join(__dirname, 'parseWorker.js'), workers ?? defaultWorkerCount());
   const t0 = Date.now();
-  const { files, truncated } = walk(root, { maxFiles });
+  const { files: listed, truncated } = walk(root, { maxFiles: LIST_LIMIT });
   const session = new AnalysisSession(root, pool, includes.length ? includes : undefined);
-  const graph = await session.analyze(files, (d, t) => {
+  const progress = (d: number, t: number) => {
     if (!quiet && process.stderr.isTTY) process.stderr.write(`\rparsing ${d}/${t}`);
-  });
+  };
+  const graph = only.length || listed.length > maxFiles ? await session.analyzePartial(listed, only, maxFiles, progress) : await session.analyze(listed, progress);
   pool.dispose();
   if (!quiet && process.stderr.isTTY) process.stderr.write('\n');
   const s = graph.stats;
   const pct = s.callSites ? Math.round((100 * s.resolvedCalls) / s.callSites) : 0;
+  const part = graph.partial;
+  // the files the compile check covers: those analyzed
+  const outside = new Set(graph.files.filter((x) => x.partial).map((x) => x.path));
+  const files = part ? listed.filter((f) => !outside.has(f.rel)) : listed;
   if (!quiet) {
+    if (truncated) console.error(`warn: stopped listing at ${LIST_LIMIT} source files`);
+    if (part && !part.paths.length) {
+      console.error(
+        `${part.total} source files, more than --max-files ${part.limit}: only their paths were written. ` +
+          `Pick what to analyze with --only DIR (repeatable).`,
+      );
+    } else if (part) {
+      console.error(`analyzed ${part.analyzed} of ${part.total} files (${part.paths.join(', ')}) and ${part.dependencies} they include or import`);
+    }
+    if (part?.dropped?.length) console.error(`left out (more than --max-files ${part.limit} with the paths after them, or by themselves): ${part.dropped.join(', ')}`);
     console.error(
-      `${s.files} files${truncated ? ' (truncated)' : ''} · ${s.classes} classes · ${s.functions} functions · ` +
+      `${s.files} files · ${s.classes} classes · ${s.functions} functions · ` +
         `${s.relations} relations · ${s.resolvedCalls}/${s.callSites} call sites resolved (${pct}%) · ` +
         `parse ${s.parseMs}ms (cpu) · link ${s.linkMs}ms · wall ${Date.now() - t0}ms`,
     );
@@ -75,12 +110,18 @@ async function main(): Promise<void> {
   }
   let exitCode = 0;
   if (verify) {
+    // the project's flags, as the extension takes them: compile_commands.json, else what its makefile passes
+    let compileCommands = loadCompileCommands(root);
+    if (!compileCommands) {
+      const bt = await readBuildTargets(root, {});
+      if (bt.targets.length) compileCommands = compileCommandsOf(bt.targets);
+    }
     const r = await verifyWorkspace({
       root,
       files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: (/\.py$/i.test(f.rel) ? 'python' : /\.c$/i.test(f.rel) ? 'c' : 'cpp') as 'c' | 'cpp' | 'python' })).filter((f) => !/\.pyi$/i.test(f.rel)),
       includePaths: session.includePaths,
       toolchain: detectToolchain({ cc: process.env.CC, cxx: process.env.CXX }),
-      compileCommands: loadCompileCommands(root),
+      compileCommands,
     });
     const { units: _units, diagnostics, ...info } = r;
     graph.compile = { diagnostics, info };
@@ -101,6 +142,13 @@ async function main(): Promise<void> {
   process.exitCode = exitCode;
 }
 
+/** Source files `trace` and `impact` analyze: the first 5,000 found, said so when there are more. */
+function listForRun(root: string): FileEntry[] {
+  const { files, truncated } = walk(root, { maxFiles: 5000 });
+  if (truncated) console.error(`warn: more than ${files.length} source files: only the first ${files.length} found are analyzed`);
+  return files;
+}
+
 async function traceMain(argv: string[]): Promise<void> {
   let dir: string | undefined;
   let out: string | undefined;
@@ -108,6 +156,7 @@ async function traceMain(argv: string[]): Promise<void> {
   let timeoutArg: number | undefined;
   let maxEvents = 200000;
   let values = true;
+  let io = true;
   let progArgs: string[] | undefined;
   let targetArg: string | undefined;
   let compose = false;
@@ -130,6 +179,7 @@ async function traceMain(argv: string[]): Promise<void> {
     else if (a === '--timeout') timeoutArg = Number(argv[++i]);
     else if (a === '--max-events') maxEvents = Number(argv[++i]);
     else if (a === '--no-values') values = false;
+    else if (a === '--no-io') io = false;
     else dir = a;
   }
   if (!dir) throw new Error('usage: code-graph trace <dir> [--entry FILE] [-o run.json] [-- ARGS…]');
@@ -140,7 +190,7 @@ async function traceMain(argv: string[]): Promise<void> {
   const cc = config.compose ?? {};
   const secs = (v: unknown) => (typeof v === 'number' && v >= 0 ? v : undefined);
   const pool = new ParsePool(path.join(__dirname, 'wasm'), path.join(__dirname, 'parseWorker.js'), defaultWorkerCount());
-  const { files } = walk(root, { maxFiles: 5000 });
+  const files = listForRun(root);
   const session = new AnalysisSession(root, pool);
   const graph = await session.analyze(files);
   const fileList = files
@@ -172,6 +222,7 @@ async function traceMain(argv: string[]): Promise<void> {
       startTimeoutMs: (secs(cc.startTimeoutSeconds) ?? 600) * 1000,
       maxEvents,
       values,
+      io,
       log: (l) => console.error(l),
     });
   } else {
@@ -217,6 +268,7 @@ async function traceMain(argv: string[]): Promise<void> {
       timeoutMs: (timeoutArg ?? secs(run.timeoutSeconds) ?? 20) * 1000,
       maxEvents,
       values,
+      io,
       log: (l) => console.error(l),
     });
   }
@@ -230,6 +282,23 @@ async function traceMain(argv: string[]): Promise<void> {
       `${label}: exit ${tr.exit.code ?? tr.exit.signal ?? '?'}${tr.exit.crash ? ` (${tr.exit.crash})` : ''}${tr.procs ? ` · ${tr.procs.length} processes` : ''} · ${tr.threads.length} threads · ${tr.spans.t.length} calls · ` +
         `${tr.objects.length} shared objects · ${(tr.durationNs / 1e6).toFixed(1)} ms traced · ${Date.now() - t0} ms total`,
     );
+    // where the time went: the functions taking 1% of the run or more, by self time
+    const heat = buildHeat(tr);
+    const hot = heat ? ranking(heat, 'self', 5).filter((h) => h.self / heat.span >= HEAT_LEVELS[0]) : [];
+    if (heat && hot.length)
+      console.error(
+        'hot (self time, share of the run): ' +
+          hot
+            .map((h) => {
+              const wait = waitOf(h);
+              const how = wait === undefined ? '' : wait > h.self / 2 ? ', mostly waiting' : ', mostly CPU';
+              return `${tr.fns[h.fn]?.name ?? '?'} ${((100 * h.self) / heat.span).toFixed(1)}%${how}`;
+            })
+            .join(' · '),
+      );
+    // what it talked to outside itself
+    const talked = ioSummary(tr);
+    if (talked) console.error('talked to: ' + talked);
     const json = JSON.stringify({ ...tr, diagnostics: [...r.buildDiagnostics, ...r.runtimeDiagnostics], notes: r.notes });
     if (out) {
       fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
@@ -238,6 +307,56 @@ async function traceMain(argv: string[]): Promise<void> {
   } else {
     process.exitCode = 2;
     if (r.output) console.error(r.output.slice(-4000));
+  }
+}
+
+async function impactMain(argv: string[]): Promise<void> {
+  let dir: string | undefined;
+  let out: string | undefined;
+  let base: string | undefined;
+  let mergeBase = false;
+  let quiet = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-o' || a === '--out') out = argv[++i];
+    else if (a === '--base') base = argv[++i];
+    else if (a === '--merge-base') mergeBase = true;
+    else if (a === '--quiet') quiet = true;
+    else if (a === '-h' || a === '--help') {
+      console.log('usage: code-graph impact <dir> [--base REF] [--merge-base] [-o impact.json] [--quiet]');
+      return;
+    } else dir = a;
+  }
+  if (!dir) throw new Error('missing <dir>');
+  const root = path.resolve(dir);
+  const pool = new ParsePool(path.join(__dirname, 'wasm'), path.join(__dirname, 'parseWorker.js'), defaultWorkerCount());
+  try {
+    const session = new AnalysisSession(root, pool);
+    const graph = await session.analyze(listForRun(root));
+    const cs = await readChanges({ root, session, pool, graph, base, mergeBase });
+    const imp = computeImpact(graph, cs);
+    const name = (id: string) => graph.entities.find((e) => e.id === id)?.qname ?? cs.changes.find((c) => c.id === id)?.qname ?? id.replace(/^f:/, '');
+    if (!quiet) {
+      const n = impactCounts(imp);
+      console.log(`against ${cs.label}: ${cs.files.length} source files · ${n.changed} changed · ${n.cut} cut · ${n.risk} at risk · ${n.behavior} may behave differently`);
+      for (const c of cs.changes) {
+        const more = c.kind === 'signature' ? `: ${c.before} → ${c.after}` : c.kind === 'removed' && c.callers?.length ? ` (used by ${c.callers.map(name).join(', ')})` : '';
+        console.log(`  ${c.kind.padEnd(9)} ${c.qname}  ${c.file}:${c.line}${more}`);
+      }
+      const order = { cut: 0, risk: 1, behavior: 2 };
+      const reached = [...imp.reached].filter(([id]) => !id.startsWith('f:')).sort((a, b) => order[a[1].level] - order[b[1].level] || a[1].dist - b[1].dist);
+      for (const [id, r] of reached.slice(0, 200)) {
+        const chain = impactChain(imp, graph, id).slice(1).map((s) => name(s.node));
+        console.log(`  ${r.level.padEnd(9)} +${r.dist} ${name(id)}  ← ${chain.join(' ← ')}`);
+      }
+      if (imp.entries.length) console.log(`entry points reached: ${imp.entries.map(name).join(', ')}`);
+    }
+    if (out) {
+      fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+      fs.writeFileSync(out, JSON.stringify({ changes: cs, reached: Object.fromEntries(imp.reached), cut: [...imp.cut], entries: imp.entries }, null, 2));
+    }
+  } finally {
+    pool.dispose();
   }
 }
 

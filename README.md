@@ -1,26 +1,64 @@
-# CodeGraph
+[![English](https://img.shields.io/badge/Language-English-blue?style=for-the-badge)](README.md)
+[![한국어](https://img.shields.io/badge/Language-한국어-red?style=for-the-badge)](README.ko.md)
 
-**See your C, C++ and Python code as a live circuit.** Blocks are your folders, classes and functions; wires are
-calls and threads. Break something and it turns red; run it and every thread lights up its own path, carrying real
-values.
+<p align="center"><img src="media/icon.png" alt="CodeGraph" width="112"></p>
 
-[한국어](README.ko.md) · [Guide](docs/GUIDE.md) · [GitHub](https://github.com/21HoKim/code-graph)
+<h1 align="center">CodeGraph</h1>
+
+<p align="center"><b>See your C, C++ and Python code as a live circuit.</b><br/>
+Blocks are your folders, classes and functions; wires are calls and threads. Break something and it turns red;
+run it and every thread lights up its own path, carrying real values.</p>
+
+<p align="center">
+  <a href="https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode"><img src="https://img.shields.io/badge/VS%20Code-Marketplace-007ACC?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="VS Code Marketplace"></a>
+  <a href="https://open-vsx.org/extension/21HoKim/code-graph-vscode"><img src="https://img.shields.io/open-vsx/v/21HoKim/code-graph-vscode?style=for-the-badge&label=Open%20VSX&color=C160EF" alt="Open VSX"></a>
+  <a href="https://github.com/21HoKim/code-graph/releases"><img src="https://img.shields.io/github/v/release/21HoKim/code-graph?style=for-the-badge&label=release&color=brightgreen" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/21HoKim/code-graph?style=for-the-badge&color=blue" alt="License: MIT"></a>
+  <br/>
+  <img src="https://img.shields.io/badge/C-A8B9CC?style=for-the-badge&logo=c&logoColor=black" alt="C">
+  <img src="https://img.shields.io/badge/C%2B%2B-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++">
+  <img src="https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.8+">
+  <img src="https://img.shields.io/badge/Docker%20Compose-v2-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Compose v2">
+</p>
+
+<p align="center"><a href="docs/GUIDE.md">Guide</a> · <a href="examples/README.md">Examples</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 
 ![Click CodeGraph in the activity bar, open the circuit view, current runs along the calls](docs/images/start.gif)
 
-## Use
+## Install
+
+| Where | How |
+| --- | --- |
+| **VS Code** | **CodeGraph** in the *Extensions* view, or `code --install-extension 21HoKim.code-graph-vscode` ([Marketplace](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)) |
+| **Cursor, VSCodium, Windsurf, Theia** | **CodeGraph** in their *Extensions* view, from [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode) |
+| **VSIX file** | a `.vsix` on every [release](https://github.com/21HoKim/code-graph/releases); *Extensions* view → `…` → *Install from VSIX…* |
+
+To build it yourself, see [Build from source](#build-from-source).
+
+## Usage
 
 1. Open a folder with C, C++ or Python code and click **CodeGraph** in the activity bar.
-2. **Open Circuit View**: the project as blocks and wires. Click a block to see what travels on its wires,
-   double-click it to open it; `1`–`5` change the level, `/` searches.
-3. **▶ Run & Trace**: CodeGraph builds the program and runs it. While it runs, every thread lights up the blocks it
-   is in and calls flow along the wires, live. When it ends (or you press **■ Stop**) the run is replayed with the
-   values on the wires, and a crash shows where each thread was.
-4. **Run & Trace with Docker Compose**: for programs that only work together with their peers. Every container
+2. **Open Circuit View**: the project appears as blocks and wires.
+   - **Explore**: click a block to see what travels on its wires; double-click it to open it.
+   - **Keys**: `1`–`5` change the level, `/` searches, `F` fits the view, `Esc` clears the selection.
+   - **Pins (P)**: on a function, shows the parameters it takes and what it returns, and for every call it makes which
+     argument goes to which parameter and where the result goes.
+   - **Outside**: sockets and HTTP calls lead to the **Outside** block, with the hosts and ports the program talks to
+     and where each address comes from.
+3. **▶ Run & Trace**: CodeGraph builds the program and runs it.
+   - **Live**: every thread lights up the blocks it is in, and calls flow along the wires.
+   - **Replay**: when the program ends (or you press **■ Stop**), the run is replayed with the values on the wires; a
+     crash shows where each thread was.
+   - **Heat (♨)**: shows where the time went. Functions that used a lot of CPU glow red; those mostly waiting turn
+     blue.
+   - **Hooks**: stop the run at a function or at one call, when a condition on its arguments holds; see the
+     arguments, the call stack and (Python) the local variables, then resume, go on to the next call or attach a
+     debugger.
+4. **Run & Trace with Docker Compose**: for programs that only work together with other services. Every container
    ends up on one timeline.
 
-Requirements: `gcc` or `clang` and/or Python 3.8+ for running and checking code, Docker with Compose v2 for
-containers. The circuit view itself needs nothing.
+Very large code bases (the Linux kernel, LLVM) stay light: past 3,000 source files CodeGraph shows every folder and
+analyzes the ones you double-click, together with the headers and modules they use.
 
 ## Examples
 
@@ -75,16 +113,56 @@ and each shows only what ran in its own container.
 
 ![The whole run with its container cards, and node-b and node-a in views of their own, replaying together](docs/images/per-container.png)
 
-### What is broken
+### Compile errors and their impact
 
 The compile check runs when the view opens and again on every save. What does not compile turns red, its callers
 turn orange, and blocks that can only be reached through it get no current.
 
 ![Broken C++: calibrate does not compile (red), read and main depend on it (orange)](docs/images/problems.png)
 
-## Unusual setup? Tell CodeGraph in `.codegraph.json`
+## Supported languages and platforms
 
-CodeGraph reads makefiles, CMake, Dockerfiles and compose files by itself. Some setups are beyond that: a build
+| Language | Circuit view | Compile check | Run & Trace | Outside (network, files) |
+| --- | :---: | :---: | :---: | :---: |
+| **C** | ✓ | ✓ `gcc` / `clang` | ✓ | ✓ |
+| **C++** | ✓ | ✓ `gcc` / `clang` | ✓ | ✓ |
+| **Python** 3.8+ | ✓ | ✓ | ✓ | ✓ |
+
+| | Linux | macOS | Windows |
+| --- | :---: | :---: | :---: |
+| Circuit view, compile check, change impact, command line | ✓ | ✓ | ✓ |
+| Run & Trace: Python | ✓ | ✓ | ✓ |
+| Run & Trace: C / C++ | ✓ | ✓ | ✓ MinGW-w64 |
+| Heat (CPU or waiting) for C / C++, files and sockets seen at run time | ✓ | — | — |
+| Docker Compose (Linux containers) | ✓ | ✓ Docker Desktop | ✓ Docker Desktop |
+
+- **Editors**: VS Code 1.85+ ([Marketplace](https://marketplace.visualstudio.com/items?itemName=21HoKim.code-graph-vscode)); Cursor,
+  VSCodium, Windsurf and Theia through [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)
+- **Auto-detected builds**: makefiles, CMake, Dockerfiles, compose files; anything else through
+  [`.codegraph.json`](#custom-build-setup-codegraphjson)
+- **Requirements**: `gcc` or `clang` and/or Python 3.8+ for running and checking code, Docker with Compose v2 for
+  containers. The circuit view itself needs nothing.
+- Every detail per system: [Platforms](docs/GUIDE.md#platforms)
+
+## Advanced usage
+
+### Command line (CLI)
+
+The same analysis without an editor, for scripts and CI (after `npm run build`):
+
+```bash
+node dist/cli.js path/to/project -o graph.json            # static graph
+node dist/cli.js path/to/project --verify -o graph.json   # + compile check, exit code 2 on errors (CI)
+node dist/cli.js trace path/to/project -o run.json        # build, run and trace
+node dist/cli.js trace path/to/project --compose -o run.json   # every container of a compose project
+node dist/cli.js impact path/to/project --base main -o impact.json   # change impact analysis
+```
+
+Every option: [Command line](docs/GUIDE.md#command-line).
+
+### Custom build setup (`.codegraph.json`)
+
+CodeGraph detects makefiles, CMake, Dockerfiles and compose files automatically. Some setups are beyond that: a build
 script, a container that only runs a program built elsewhere, code in an unexpected place. When CodeGraph runs into
 one, it says what it could not find and offers to create **`.codegraph.json`** at the workspace root. You can also
 create it yourself with **CodeGraph: Create / Open .codegraph.json**. Write down only what is missing; the editor
@@ -93,7 +171,7 @@ completes and explains every key.
 ```jsonc
 {
   "run": {
-    "build": "./build.sh",               // a build CodeGraph does not read by itself…
+    "build": "./build.sh",               // a build CodeGraph does not detect…
     "program": "out/app",                // …and the program it makes
     "args": ["--port", "7000"]
   },
@@ -109,3 +187,30 @@ completes and explains every key.
 ![Create .codegraph.json from the command palette: every key is commented out, the editor explains each one](docs/images/config.gif)
 
 [Guide](docs/GUIDE.md): every feature, setting and `.codegraph.json` key, the command line, and limitations.
+
+## Development and contributing
+
+### Build from source
+
+Needs Node.js and npm.
+
+```bash
+git clone https://github.com/21HoKim/code-graph && cd code-graph
+npm ci                 # dependencies
+npm run build          # dist/: extension, parse worker, webview, WASM grammars, runtime tracers
+npm test               # unit tests, examples, golden snapshots
+npm run package        # -> code-graph-vscode-<version>.vsix
+code --install-extension code-graph-vscode-*.vsix
+```
+
+- Try it without installing: `code --extensionDevelopmentPath="$PWD" examples/cpp/router` (`npm run watch` rebuilds on every save)
+
+### Contributing
+
+CodeGraph is open source (MIT), and contributions are welcome: bug reports, examples, fixes and new features.
+
+- Work on a branch of your fork and open a pull request into `main`; run `npm run typecheck && npm test` before you push.
+- A feature or fix for one of C, C++ and Python goes to the others it applies to, or the pull request says why not.
+- User-visible changes get a line in both changelogs ([CHANGELOG.md](CHANGELOG.md), [CHANGELOG.ko.md](CHANGELOG.ko.md)); examples and tests use generic names only.
+
+Folder layout, required checks, releases and running every check locally: [CONTRIBUTING.md](CONTRIBUTING.md).
