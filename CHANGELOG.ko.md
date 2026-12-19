@@ -138,6 +138,7 @@
   - `#if defined(A) … #elif defined(B) … #else #error "…" #endif`: 컴파일 체크가 빌드의 define 없이 돌아 `#error`가 발동; 이제 컴파일 명령이 그 매크로를 정하지 않으면 그 `#error`를 지나는 가장 적은 define으로 검사(검사 노트에 표시, 다른 설정은 `verify.extraFlags`), 빌드의 define으로 닿는 `#error`는 그대로 오류
   - 매크로에 대한 모든 조건(`#ifndef`, `&&`·`||`·`!`, `NODE == 2` 같은 값), 중첩된 조건문, 한 파일의 여러 가드, 워크스페이스 안팎 헤더의 가드; 빌드 파일에 나오는 define을 먼저 시도
   - 분기마다 같은 블록을 여는 코드(`#ifdef X  if (a) {  #else  if (b) {  #endif`)가 구문 오류로 읽히고 그 함수가 화면에서 빠지던 문제: 각 조건문의 한 분기만 남겨 다시 읽음(첫 분기들, 안 되면 마지막 분기들)
+  - Windows 줄 끝(CRLF) 파일도 다른 파일과 똑같이 읽음
   - `node dist/cli.js --verify`도 compile_commands.json이 없으면 확장처럼 makefile 플래그를 사용
 - macOS에서 CodeGraph가 읽지 못하는 빌드(`run.build`): 프로그램 링크에 GNU ld만 아는 옵션(`--dynamic-list`)을 넘겨 링크가 실패하던 문제
 - 추적 빌드가 워크스페이스 코드로 만드는 공유 라이브러리(프로그램 쪽 추적기를 부름): macOS에서는 Apple 링커가, Linux에서는 `-z defs`·`--no-undefined`로 링크하는 라이브러리를 링커가 거부하던 문제, `-dynamiclib`·`-bundle`로 만든 라이브러리에 별도 추적기가 들어가던 문제

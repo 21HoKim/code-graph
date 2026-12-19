@@ -138,6 +138,7 @@
   - `#if defined(A) … #elif defined(B) … #else #error "…" #endif`: the compile check ran without the build's defines, so the `#error` fired; now, when no compile command sets them, the file is checked with the fewest defines that get past it (said in the check's notes, `verify.extraFlags` checks another), and an `#error` the build's own defines reach still counts
   - Any condition on macros (`#ifndef`, `&&` / `||` / `!`, values like `NODE == 2`), nested chains, several guards in a file, guards in headers in or outside the workspace; defines the build files mention tried first
   - Branches that each open the same block (`#ifdef X  if (a) {  #else  if (b) {  #endif`) read as a syntax error, and the function lost from the view: the file is read again with one branch of each chain (the first ones, else the last ones)
+  - Files with Windows line endings (CRLF) read as the others
   - `node dist/cli.js --verify` now takes the makefile's flags too when there is no compile_commands.json, as the extension does
 - A build CodeGraph does not read (`run.build`) on macOS: programs linked with an option only GNU ld knows (`--dynamic-list`), so the link failed
 - Shared libraries a traced build makes of the workspace's code, which call the program's tracer: on macOS Apple's linker refused them, and on Linux so did a library linked with `-z defs` / `--no-undefined`; a library made with `-dynamiclib` or `-bundle` got a tracer of its own

@@ -31,7 +31,8 @@ export interface PreprocChain {
   parent?: { chain: PreprocChain; branch: number };
 }
 
-const DIRECTIVE = /^\s*#\s*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b(.*)$/;
+/** A conditional directive on one line split at `\n`: the line may end in the `\r` of a CRLF file. */
+const DIRECTIVE = /^\s*#\s*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b(.*)\r?$/;
 const NAME = /^[A-Za-z_]\w*$/;
 
 /** Logical lines: `\` continuations joined onto the line they start on. Returns per physical line. */
