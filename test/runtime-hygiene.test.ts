@@ -1,12 +1,16 @@
 /**
- * Run & Trace builds the user's program with the user's own compiler and flags, and adds the tracer: every source
- * gets `-include cg_trace.h` and a probe in each function (src/core/runtime/instrument.ts). A program that builds
- * without warnings must still build without them, also with the strictest warnings and -Werror, since the tracer
- * must not change how the program builds or behaves (CONTRIBUTING "Layout").
+ * The tracer must not change how the user's program builds or behaves (CONTRIBUTING "Layout").
  *
- * test/hygiene/user.c and user.cpp use every kind of argument and return value the probes summarise. Each is compiled
- * as written and as Run & Trace compiles it, in every C and C++ standard, by every compiler family found here (GCC
- * and Clang; MinGW is GCC, Apple's compiler is Clang), and the traced build must not add a single warning.
+ * C and C++: Run & Trace builds the program with the user's own compiler and flags, and adds the tracer: every source
+ * gets `-include cg_trace.h` and a probe in each function (src/core/runtime/instrument.ts). A program that builds
+ * without warnings must still build without them, also with the strictest warnings and -Werror. test/hygiene/user.c
+ * and user.cpp use every kind of argument and return value the probes summarise. Each is compiled as written and as
+ * Run & Trace compiles it, in every C and C++ standard, by every compiler family found here (GCC and Clang; MinGW is
+ * GCC, Apple's compiler is Clang), and the traced build must not add a single warning.
+ *
+ * Python: the program runs under the tracer (runtime/python/cg_tracer.py). test/hygiene/user.py runs clean under
+ * `-W error -X dev` (every warning an error, the checks of development mode on); traced the same way, by every Python
+ * version found here, it must print the same, warn of nothing and have every one of its functions recorded.
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -16,8 +20,11 @@ import * as path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
+import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { instrumentSources } from '../src/core/runtime/instrument';
+import { findEntries, runAndTrace } from '../src/core/runtime/runner';
+import { detectToolchain } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -120,13 +127,21 @@ function warnings(stderr: string): string[] {
 let traced: Promise<string> | undefined;
 const instrumented = () => (traced ??= instrument());
 
+/** The samples analysed as Run & Trace analyses a workspace (made once). */
+let analysed: Promise<{ graph: CodeGraph; files: ReturnType<typeof walk>['files'] }> | undefined;
+const analysis = () =>
+  (analysed ??= (async () => {
+    const session = new AnalysisSession(SAMPLES, new ParsePool(WASM, undefined, 0));
+    const { files } = walk(SAMPLES);
+    return { graph: await session.analyze(files), files };
+  })());
+
 async function instrument(): Promise<string> {
-  const session = new AnalysisSession(SAMPLES, new ParsePool(WASM, undefined, 0));
-  const { files } = walk(SAMPLES);
-  const graph = await session.analyze(files);
+  const { graph, files } = await analysis();
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-'));
+  const native = files.filter((f) => /\.(c|cpp)$/.test(f.rel));
   const r = instrumentSources({
-    files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: f.rel.endsWith('.c') ? ('c' as const) : ('cpp' as const) })),
+    files: native.map((f) => ({ abs: f.abs, rel: f.rel, lang: f.rel.endsWith('.c') ? ('c' as const) : ('cpp' as const) })),
     outDir: out,
     graph,
     parsers: await loadParsers(WASM),
@@ -170,5 +185,66 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
         );
       });
     }
+  }
+});
+
+/** One interpreter per Python version found: the one Run & Trace picks, then any other `python3.N` here. */
+function pythons(): { cmd: string; version: string }[] {
+  const out: { cmd: string; version: string }[] = [];
+  for (const cmd of [detectToolchain().python, ...Array.from({ length: 8 }, (_, i) => `python3.${8 + i}`)]) {
+    if (!cmd) continue;
+    const r = spawnSync(cmd, ['-c', 'import sys; print("%d.%d" % sys.version_info[:2])'], { encoding: 'utf8' });
+    const version = r.status === 0 ? r.stdout.trim() : '';
+    if (version && !out.some((p) => p.version === version)) out.push({ cmd, version });
+  }
+  return out;
+}
+
+const interpreters = pythons();
+const lines = (text: string) => text.replace(/\r\n/g, '\n');
+
+describe('Run & Trace keeps a Python program clean (-W error -X dev)', { skip: !interpreters.length && 'no Python 3' }, () => {
+  for (const py of interpreters) {
+    it(`Python ${py.version}: the tracer prints nothing, warns of nothing and records every function`, async () => {
+      const sample = path.join(SAMPLES, 'user.py');
+      const plain = spawnSync(py.cmd, ['-W', 'error', '-X', 'dev', sample], { cwd: SAMPLES, encoding: 'utf8' });
+      assert.equal(plain.status, 0, `user.py as written:\n${plain.stderr}`);
+      assert.equal(plain.stderr, '', 'user.py runs clean by itself');
+      const { graph, files } = await analysis();
+      const entry = findEntries(graph).find((e) => e.kind === 'python' && e.file === 'user.py');
+      assert.ok(entry, 'user.py is a program');
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-py-'));
+      try {
+        const r = await runAndTrace({
+          root: SAMPLES,
+          graph,
+          files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: graph.files.find((x) => x.path === f.rel)!.lang })),
+          entry,
+          args: [],
+          // -W error -X dev, as the interpreter reads them from the environment
+          env: { PYTHONWARNINGS: 'error', PYTHONDEVMODE: '1' },
+          toolchain: { ...detectToolchain(), python: py.cmd },
+          includePaths: [],
+          buildFlags: [],
+          linkFlags: [],
+          runtimeDir: path.join(ROOT, 'runtime'),
+          workDir,
+          parsers: () => loadParsers(WASM),
+          timeoutMs: 60_000,
+          maxEvents: 200_000,
+          values: true,
+        });
+        assert.ok(r.ok && r.trace, `traced run: ${r.notes.join('; ')}\n${r.output}`);
+        assert.equal(r.trace.exit.code, 0, r.output);
+        assert.equal(lines(r.output), lines(plain.stdout), 'the traced run prints what the program prints, nothing more');
+        // a warning turned error inside the tracer would stop it recording
+        const tr = r.trace;
+        const ran = new Set(tr.spans.fn.map((f) => tr.fns[f]?.id));
+        const missing = graph.entities.filter((e) => e.kind === 'function' && e.def?.file === 'user.py' && !ran.has(e.id)).map((e) => e.qname);
+        assert.deepEqual(missing, [], 'functions of user.py that ran but are not in the trace');
+      } finally {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
+    });
   }
 });

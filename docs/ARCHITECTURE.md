@@ -440,6 +440,7 @@
   - Event loops: a socket call that finds nothing ready (`BlockingIOError`) leaves its function waiting on that socket, and the loop's later send or receive there counts for it; asyncio's selector transports and `StreamReader` count for the protocol method or the coroutine that asked (`act` / `unact`, with `libcg_io.so` told through `cgio_quiet` / `cgio_moved`), patched when asyncio is first imported (`_after_import`)
   - Wrappers rather than audit hooks: a hook sees a call before it happens, neither its result (bytes, the accepted peer) nor its failure
   - `libcg_io.so` preloaded (Linux, built where a C compiler is at hand): it counts every socket of the process instead, those of C extensions (database drivers, gRPC) too; the tracer starts it (`cgio_start`) and writes the function running on each thread into its slots as calls begin and end
+- The program runs as it would alone: under `-W error -X dev` (every warning an error, development mode's checks on) a traced program prints the same, warns of nothing and has every function recorded, with every Python version found (`test/runtime-hygiene.test.ts` runs `test/hygiene/user.py`)
 
 **C/C++** (`instrument.ts` + `runtime/c`)
 - Sources and headers copied byte-exact (latin1) into the extension's storage
