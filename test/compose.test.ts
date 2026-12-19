@@ -17,6 +17,7 @@ import {
   type ComposeRunInput,
   type SourceFile,
 } from '../src/core/docker/compose';
+import type { ProjectConfig } from '../src/core/config';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { LiveUpdate } from '../src/core/runtime/live';
 import { instrumentSources } from '../src/core/runtime/instrument';
@@ -113,6 +114,29 @@ describe('Compose: plan', () => {
     assert.deepEqual(tools.env, { CXX: 'g++' });
     assert.deepEqual(skipped.map((s) => s.name).sort(), ['conf', 'db']);
     assert.match(skipped.find((s) => s.name === 'db')!.why, /sourcePath/);
+  });
+
+  it('keeps services named like built-in object properties, in the plan and in the override', () => {
+    // as `docker compose config` and `.codegraph.json` hand them over: parsed JSON
+    const names = ['__proto__', 'constructor', 'toString'];
+    const service = JSON.stringify({ command: ['./node-b'], volumes: [{ type: 'bind', source: PAIR, target: '/app' }] });
+    const odd = JSON.parse(`{"name":"pair","services":{${names.map((n) => `${JSON.stringify(n)}:${service}`).join(',')}}}`) as ComposeProject;
+    const config = JSON.parse('{"sourcePath":{"other":"/work"},"build":{"other":"make"},"env":{"other":{"CXX":"g++"}}}') as ProjectConfig['compose'];
+    const { plans, skipped } = planServices(odd, PAIR, { sources: sourcesOf(PAIR), config });
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(
+      plans.map((p) => [p.name, p.mounts, p.prebuild, p.env]),
+      names.map((n) => [n, [{ rel: '', target: '/app' }], undefined, undefined]),
+      'no setting is read from an object’s built-in properties',
+    );
+    const ov = JSON.parse(JSON.stringify(composeOverride(plans, { mirror: '/mirror', codegraph: '/cg', maxEvents: 10, values: false }))) as {
+      services: Record<string, { environment: Record<string, string> }>;
+    };
+    assert.deepEqual(Object.keys(ov.services), names);
+    assert.deepEqual(
+      Object.entries(ov.services).map(([n, s]) => [n, s.environment.CODE_GRAPH_SERVICE]),
+      names.map((n) => [n, n]),
+    );
   });
 
   it('combines entrypoint and command the way Docker does', () => {

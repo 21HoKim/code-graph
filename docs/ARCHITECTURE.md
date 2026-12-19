@@ -456,14 +456,15 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 ```cpp
 CGT_RETURN(0, (a + b));      // binds the value, cgt::ret, returns it as it was (a reference stays one)
 CGT_RETURN_NAME(0, result);  // `return x;`: records x, then `return x;` as written (still moved or elided)
-do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);  // C, the declared type
+do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (0);  // C, the declared type
 ```
 
   - Left as written: no value (`void`, constructors), return types not spelled out (`auto`, `decltype(auto)`, a template parameter: the value may be `void`), `return {…};`, a preprocessor line inside the value; in C, types without a summary (structs by value)
   - Lambdas and local classes inside keep their own returns (`ownReturnNodes`, shared with the extractors)
 - Skipped: constexpr functions, coroutines, function-try-blocks
 - `cg_trace.h` force-included (`-include`), no added `#include`
-  - ELF: every probe called through a weak reference test, so a shared library with probes loaded by a program without the runtime runs untraced instead of crashing
+  - ELF: every probe called through a weak reference test (an always-inlined wrapper per probe), so a shared library with probes loaded by a program without the runtime runs untraced instead of crashing
+  - The program's own flags stay, so the header and the probes add no warning to a build that has none, in every standard from C89 and C++98, under GCC's and Clang's strictest warnings (`test/runtime-hygiene.test.ts` compiles `test/hygiene/` with and without the tracer): C++ casts only where a strict build allows them, `cgt_ll` / `cgt_ull` instead of `long long`, no macro that names itself, a function without `this` entered as `::cgt::scope cgt_s_(fid)` (no `nullptr` before C++11)
 - `cgt_at(fid)` after the arguments: where a hook stops the call (one load and a branch when the function has no hook)
 - `cgt::arg` / `cgt::ret`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address, other objects by value as `{…}`; one classification for both, written to an argument or to the return value
 - Runtime (`cg_trace.c`)

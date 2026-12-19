@@ -260,7 +260,7 @@ export function normalize(text: string, lang: Lang, doc: 'def' | 'module' | 'non
   if (!py) return back(out.replace(/\s+/g, ' ').replace(/ ?([^\w\s\u0000\u0001]) ?/g, '$1').trim());
   const rows = out
     .split('\n')
-    .map((l) => l.replace(/\s+$/, ''))
+    .map((l) => l.trimEnd())
     .filter((l) => l.trim())
     .map((l) => l.replace(/^(\s*)(.*)$/, (_, ind: string, rest: string) => ind + rest.replace(/[ \t]+/g, ' ')));
   // the docstring: where the header ends (a line ending in ":" outside brackets), or the module's first statement

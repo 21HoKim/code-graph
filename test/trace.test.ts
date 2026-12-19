@@ -219,14 +219,14 @@ describe('C/C++ instrumentation', () => {
     const lines = text.split('\n');
     // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
     assert.equal(lines.length, 12, 'line numbers are preserved');
-    assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u, nullptr\);/);
-    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(long long x\) \{ ::cgt::scope cgt_s_\(4u, nullptr\); ::cgt::arg\("x", x, 0\);.*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \}$/);
+    assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u\);/);
+    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(cgt_ll x\) \{ ::cgt::scope cgt_s_\(4u\); ::cgt::arg\("x", x, 0\);.*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \}$/);
     assert.equal(lines[11], '');
-    assert.match(lines[1], /cgt_s_\(\d+u, nullptr\)/, 'static member: no this');
+    assert.match(lines[1], /cgt_s_\(\d+u\)/, 'static member: no this');
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);
     assert.doesNotMatch(lines[3], /cgt/, 'constexpr is left alone');
     // the arguments are in: where a hook stops the call (runtime/c/cg_hook.c)
-    assert.match(lines[6], /cgt_s_\((\d+)u, nullptr\); ::cgt::arg\("n", n, 0\); \(void\)cgt_at\(\1u\);$/);
+    assert.match(lines[6], /cgt_s_\((\d+)u\); ::cgt::arg\("n", n, 0\); \(void\)cgt_at\(\1u\);$/);
     // each own `return e;` records its value first, on the same line
     assert.match(lines[2], /CGT_RETURN\(0, \( o\.v \+ \*p \+ \(int\)d\)\);/);
     assert.match(lines[7], /^  CGT_RETURN_NAME\(0, n\);$/, 'a name: returned as written, so it can still be moved');
@@ -246,8 +246,8 @@ describe('C/C++ instrumentation', () => {
     const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
     const main = fs.readFileSync(path.join(out, 'main.c'), 'utf8').split('\n');
     assert.equal(main.length, 4, 'two lines of the program, the calibration, the final newline');
-    assert.match(main[2], new RegExp(`cgt_cal_probed_\\(long long x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));
-    assert.match(main[2], /do \{ long long cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
+    assert.match(main[2], new RegExp(`cgt_cal_probed_\\(cgt_ll x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));
+    assert.match(main[2], /do \{ cgt_ll cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
     for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(path.join(out, f), 'utf8'), /cgt_cal/, f);
   });
 

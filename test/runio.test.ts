@@ -125,7 +125,7 @@ describe('what the run talked to', () => {
         ['server', '*:8080', 7, 450, 0],
       ],
     );
-    assert.deepEqual([...eps[1].fns.keys()].sort(), [0, 2]);
+    assert.deepEqual([...eps[1].fns.keys()].sort((a, b) => a - b), [0, 2]);
     assert.match(ioSummary(tr)!, /server tcp \*:8080 ↓450 B/);
   });
 

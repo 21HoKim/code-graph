@@ -152,7 +152,7 @@ function entryProbe(fid: number, params: ParamProbe[], cStyle: boolean, member: 
     return ` __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(${fid}u, 0)${args.join('')}, cgt_at(${fid}u));`;
   }
   return (
-    ` ::cgt::scope cgt_s_(${fid}u, ${member ? 'this' : 'nullptr'});` +
+    ` ::cgt::scope cgt_s_(${fid}u${member ? ', this' : ''});` +
     params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('') +
     ` (void)cgt_at(${fid}u);`
   );
@@ -207,12 +207,12 @@ function isMain(fd: Node, decl: Node): boolean {
  */
 function calibration(fid: number, cStyle: boolean): string {
   const x: ParamProbe = { name: 'x', ref: false, c: cPut('arg', 'i', 'x') };
-  const ret = cStyle ? cReturn('long long', (v) => cPut('ret', 'i', v), 'x') : 'CGT_RETURN_NAME(0,x);';
+  const ret = cStyle ? cReturn('cgt_ll', (v) => cPut('ret', 'i', v), 'x') : 'CGT_RETURN_NAME(0,x);';
   const attrs = '__attribute__((noinline, used))';
   return [
     "/* CodeGraph Run & Trace: the tracer's calibration, compiled as the program is (not part of your sources) */",
-    `static long long ${attrs} cgt_cal_plain_(long long x) { __asm__ __volatile__("" ::: "memory"); return x; }`,
-    `static long long ${attrs} cgt_cal_probed_(long long x) {${entryProbe(fid, [x], cStyle, false)} __asm__ __volatile__("" ::: "memory"); ${ret} }`,
+    `static cgt_ll ${attrs} cgt_cal_plain_(cgt_ll x) { __asm__ __volatile__("" ::: "memory"); return x; }`,
+    `static cgt_ll ${attrs} cgt_cal_probed_(cgt_ll x) {${entryProbe(fid, [x], cStyle, false)} __asm__ __volatile__("" ::: "memory"); ${ret} }`,
     'static void __attribute__((constructor, used)) cgt_cal_mine_(void) { cgt_cal_set(cgt_cal_plain_, cgt_cal_probed_); }',
   ].join(' ');
 }
@@ -403,9 +403,9 @@ function cPut(to: 'arg' | 'ret', kind: CKind, v: string): string {
     case 'b':
       return `${head}(${v}) ? 1 : 0)`;
     case 'u':
-      return `${head}(unsigned long long)(${v}))`;
+      return `${head}(cgt_ull)(${v}))`;
     case 'i':
-      return `${head}(long long)(${v}))`;
+      return `${head}(cgt_ll)(${v}))`;
   }
 }
 

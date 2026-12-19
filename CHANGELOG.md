@@ -114,6 +114,9 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Run & Trace of C and C++: a program that builds without a warning could fail to build once traced, the tracer adding warnings of its own to a strict build with `-Werror` (`-Wold-style-cast`, `-Wuseless-cast`, `-pedantic` in C89 and C++98, Clang's `-Weverything`), and C++98/03 code did not build at all (`nullptr`). Now the tracer adds no warning in any standard from C89 and C++98, with GCC or Clang
+- Run & Trace with Docker Compose: a service named like a built-in property of objects (`constructor`, `toString`, `__proto__`) was left out of the traced run or took settings it was never given; now every service name is read as written
+- Change impact: a Python line ending in a long run of spaces took seconds to compare, the time growing with the square of its length; now it grows with the length
 - Outside, confirmed by a run: bytes went uncounted, or to the wrong function, whenever a program wrapped its files and sockets in its own objects. They now count for the function that hands them over, however it is wrapped (every language)
   - C: stdio one character at a time and by format (`fputc`, `getc`, `fscanf`, `printf`, `dprintf` …), vectored and batched calls (`preadv`, `sendmmsg`, `splice`, `copy_file_range`), temporary files (`tmpfile`, `mkstemp`, `O_TMPFILE`); a buffer flushed later by `fclose` or `exit` no longer counts for whoever closes it
   - C++: libstdc++ streams (`<<`, `>>`, `write`, `getline` … on `std::ofstream`, `std::ifstream`, `std::fstream`, `std::cout`) count for the function writing to the stream, not the one whose `close` or destructor flushes it; a file or connection opened in a constructor's member initializer list belongs to that constructor

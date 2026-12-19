@@ -40,6 +40,7 @@ import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
 import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces } from '../runtime/merge';
 import { parseCompilerOutput, placeElsewhere, run } from '../verify/verify';
+import { lookup, table } from '../../shared/table';
 
 export { mirrorWorkspace };
 
@@ -155,14 +156,17 @@ export function planServices(
   const cfg = o.config ?? {};
   for (const [name, s] of Object.entries(project.services)) {
     if (o.only?.length && !o.only.includes(name)) continue;
-    const asked = !!(o.only?.includes(name) || cfg.services?.includes(name) || cfg.build?.[name] || cfg.sourcePath?.[name] || cfg.env?.[name]);
+    // per-service settings are tables keyed by service names: a service may be called `constructor`
+    const prebuild = lookup(cfg.build ?? {}, name);
+    const configured = lookup(cfg.sourcePath ?? {}, name);
+    const env = lookup(cfg.env ?? {}, name);
+    const asked = !!(o.only?.includes(name) || cfg.services?.includes(name) || prebuild || configured || env);
     const mounts: ServicePlan['mounts'] = [];
     for (const v of s.volumes ?? []) {
       if (v.type !== 'bind' || !v.source) continue;
       const rel = inside(root, v.source);
       if (rel !== undefined) mounts.push({ rel, target: v.target, ...(v.bind && Object.keys(v.bind).length ? { bind: v.bind } : {}) });
     }
-    const configured = cfg.sourcePath?.[name];
     if (configured && !mounts.some((m) => m.target === configured)) mounts.push({ rel: '', target: configured });
     const mounted = (rel: string) => mounts.some((m) => m.rel === '' || rel === m.rel || rel.startsWith(m.rel + '/'));
 
@@ -217,8 +221,8 @@ export function planServices(
       name,
       mounts,
       image,
-      prebuild: cfg.build?.[name],
-      env: cfg.env?.[name],
+      prebuild,
+      env,
       roots,
       native: seen ? seen.some((f) => f.lang !== 'python') : true,
       python: seen ? seen.some((f) => f.lang === 'python') : true,
@@ -242,7 +246,7 @@ export function composeOverride(
   plans: ServicePlan[],
   o: { mirror: string; codegraph: string; maxEvents: number; values: boolean; io?: boolean; dockerfiles?: Map<string, string>; live?: boolean; control?: boolean },
 ): { services: Record<string, unknown> } {
-  const out: Record<string, unknown> = {};
+  const out = table<unknown>();
   for (const p of plans) {
     const selinux = p.mounts.find((m) => m.bind?.selinux)?.bind?.selinux;
     const svc: Record<string, unknown> = {
@@ -483,7 +487,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   // 5. what each wrapped container runs (the image's entrypoint/cmd when the compose file does not say)
   for (const p of plans) {
     if (!p.wrap) continue;
-    const svc = project.services[p.name];
+    const svc = lookup(project.services, p.name) ?? {};
     let cfg: { Entrypoint?: string[] | null; Cmd?: string[] | null } | undefined;
     if (!(svc.entrypoint && svc.command)) {
       const image = p.image?.tag ?? svc.image ?? `${pname}-${p.name}`;
@@ -731,7 +735,7 @@ export function containerPaths(root: string, roots: ServicePlan['roots']): (f: s
 /** Compiler errors in a container's output, with its paths mapped back to the workspace. */
 function errorsIn(text: string, p: ServicePlan, mirror: string, project: ComposeProject): Diagnostic[] {
   if (!text) return [];
-  const svc = project.services[p.name];
+  const svc = lookup(project.services, p.name) ?? {};
   const toMirror = (t: string) => {
     let out = t;
     for (const m of [...p.roots].sort((a, b) => b.target.length - a.target.length))

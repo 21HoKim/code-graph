@@ -235,5 +235,7 @@ describe('change impact', () => {
     assert.equal(body('    """Doc."""\n    return x  # same\n'), body('    return x\n'));
     assert.notEqual(body('    if x:\n        x += 1\n    return x\n'), body('    if x:\n        x += 1\n        return x\n'), 'indentation');
     assert.notEqual(body('    log(\n        "a"\n    )\n'), body('    log(\n        "b"\n    )\n'), 'a string inside a call is code');
+    // spaces at the end of a line never count, however many (a long run took quadratic time with /\s+$/)
+    assert.equal(body(`    return x${' '.repeat(100_000)}\t\n`), body('    return x\n'));
   });
 });
