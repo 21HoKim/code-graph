@@ -81,7 +81,7 @@ def _hostname():
         import socket
 
         return socket.gethostname().split(".")[0] or "host"
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - no host name: a generic one
         return "host"
 
 
@@ -191,7 +191,7 @@ def _counted_file_classes(io):
             return len(s)
         try:
             return len(s.encode(f.encoding or "utf-8", f.errors or "strict"))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - an encoding that fails on the text: counted in characters
             return len(s)
 
     def size(f, r):
@@ -335,7 +335,7 @@ class _Io:
             self.tracer.io_slots = self.slots
             try:
                 self.native.cgio_reset()
-            except Exception:
+            except Exception:  # noqa: BLE001 - never break the program
                 pass
 
     def start(self):
@@ -361,7 +361,7 @@ class _Io:
 
             dirs.update(site.getsitepackages())
             dirs.add(site.getusersitepackages())
-        except Exception:
+        except Exception:  # noqa: BLE001 - a site module without them (an old virtualenv's): sys.path alone
             pass
         return tuple(d.rstrip(os.sep) + os.sep for d in dirs if d)
 
@@ -458,7 +458,7 @@ class _Io:
             if fd is not None and ep >= 0:
                 self.fds[fd] = ep
             return ep
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             return None
 
     def moved_fd(self, fd, inbound, nbytes, failed=False):
@@ -649,7 +649,7 @@ class _Io:
 
         try:
             fam, typ = sock.family, sock.type
-        except Exception:
+        except Exception:  # noqa: BLE001 - not a socket of the standard library: not counted
             return None
         if fam in (S.AF_INET, S.AF_INET6):
             return "tcp" if typ == S.SOCK_STREAM else "udp" if typ == S.SOCK_DGRAM else None
@@ -724,7 +724,7 @@ class _Io:
             if not failed:
                 self.socks[sock] = ep
             self.count("connect", ep, 0, failed)
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def server(self, sock, kind):
@@ -748,7 +748,7 @@ class _Io:
                 ep = self.server(sock, kind)
                 if ep >= 0:
                     self.socks[sock] = ep
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def listening(self, sock, failed=False):
@@ -762,7 +762,7 @@ class _Io:
             if not failed:
                 self.socks[sock] = ep
             self.count("listen", ep, 0, failed)
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def accepted(self, sock, conn, address, failed=False):
@@ -787,7 +787,7 @@ class _Io:
                 ep = self.endpoint(kind, "server", own, peer=self.text(address)[1])
             self.socks[conn] = ep
             self.count("accept", ep, 0, False, self.waited(sock, True))
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def ep_of(self, sock):
@@ -820,7 +820,7 @@ class _Io:
             if w is None:
                 w = self.waiters[sock] = [None, None]
             w[1 if inbound else 0] = self.current_fid()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def waited(self, sock, inbound):
@@ -838,7 +838,7 @@ class _Io:
             ep = self.ep_of(sock)
             if ep >= 0:
                 self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def datagram(self, sock, inbound, address, nbytes, failed=False):
@@ -858,7 +858,7 @@ class _Io:
                 ep = self.endpoint(kind, "client", addr, host)
             if ep >= 0:
                 self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def looked_up(self, host, result):
@@ -873,7 +873,7 @@ class _Io:
                 ip = self.text(r[4])[1]
                 if ip:
                     self.names[ip] = name
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def patch_sockets(self):
@@ -1077,7 +1077,7 @@ class _Io:
             if fid is None:
                 try:
                     fd = sock.fileno() if sock is not None else -1
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 - a closed socket: no descriptor
                     fd = -1
                 if fd >= 0:
                     self.native.cgio_quiet(fd, 1)
@@ -1104,7 +1104,7 @@ class _Io:
         if self.native is not None:
             try:
                 self.native.cgio_moved(sock.fileno(), 1 if inbound else 0, nbytes)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - never break the program
                 pass
             return
         token = self.act(self.current_fid())
@@ -1120,7 +1120,7 @@ class _Io:
             return None
         try:
             return self.tracer.fid(code)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a function the tracer cannot place: none
             return None
 
     def patch_asyncio(self):
@@ -1135,7 +1135,7 @@ class _Io:
           accepts   the function that set the server up (create_server, start_server)"""
         try:
             from asyncio import base_events, selector_events as se, streams
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - an asyncio without these modules: left as it is
             return
         io = self
         ST, DT, Loop = se._SelectorSocketTransport, se._SelectorDatagramTransport, se.BaseSelectorEventLoop
@@ -1183,7 +1183,7 @@ class _Io:
                 if io.on:
                     try:
                         setattr(self, attr, io.current_fid())
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001 - an object that takes no new attribute (__slots__): not marked
                         pass
                 return orig(self, *a, **k)
 
@@ -1293,7 +1293,7 @@ class _Io:
         try:
             s = self.slots[t] = self.c_int.from_address(self.native.cgio_slot(t))
             return s
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             return None
 
     def native_dump(self):
@@ -1305,7 +1305,7 @@ class _Io:
                 return json.loads("{" + self.string_at(p).decode("utf-8", "replace") + "}")
             finally:
                 self.native.cgio_free(p)
-        except Exception:
+        except Exception:  # noqa: BLE001 - no counts from the native library: Python's own
             return None
 
     # -- the record -------------------------------------------------------------------------------------------------
@@ -1321,7 +1321,7 @@ class _Io:
                     parts = line.split("#")[0].split()
                     if len(parts) >= 2 and name in parts[1:] and not parts[0].startswith(("127.", "::1", "fe80:")):
                         out.append(parts[0])
-        except Exception:
+        except Exception:  # noqa: BLE001 - no host name or hosts file: no addresses of its own
             pass
         return out
 
@@ -1672,7 +1672,7 @@ class _Control:
         if lib is not None:
             try:
                 lib.cgio_shift(d)
-            except Exception:
+            except Exception:  # noqa: BLE001 - never break the program
                 pass
 
     def _ev(self, obj):
@@ -1684,7 +1684,7 @@ class _Control:
                                          separators=(",", ":")) + "\n")
             self.ev.write(json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n")
             self.ev.flush()
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def _fns(self, fids):
@@ -1744,7 +1744,7 @@ class _Control:
                     for name, v in list(f.f_locals.items())[:24]:
                         if not name.startswith("__"):
                             loc.append([name] + self.tr.summ(v))
-                except Exception:
+                except Exception:  # noqa: BLE001 - a value that fails to show (its own __repr__): the locals shown so far
                     pass
                 out.append([fid, f.f_lineno or 0, loc])
             f = f.f_back
@@ -1796,7 +1796,7 @@ class _Control:
             loc = frame.f_locals
             n = code.co_argcount + code.co_kwonlyargcount + (1 if code.co_flags & 0x04 else 0) + (1 if code.co_flags & 0x08 else 0)
             return {name: loc[name] for name in code.co_varnames[:n] if name in loc}
-        except Exception:
+        except Exception:  # noqa: BLE001 - locals that cannot be read: none
             return {}
 
 
@@ -1875,7 +1875,7 @@ class Tracer:
             self.flush()
             if self.out is not None and not self.out.closed:
                 self.out.flush()
-        except Exception:
+        except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def after_fork(self):
@@ -1910,7 +1910,7 @@ class Tracer:
             pause = 0.2
             try:
                 self.live_tick()
-            except Exception:
+            except Exception:  # noqa: BLE001 - the next tick tries again
                 pass
 
     def live_tick(self):
@@ -2037,7 +2037,7 @@ class Tracer:
                         preview = repr(v)
                 elif n <= 8 and all(type(x) in _PRIM for x in v):
                     preview = repr(v)
-            except Exception:
+            except Exception:  # noqa: BLE001 - a value that fails to show (its own __repr__): its type alone
                 preview = None
             if preview is not None and len(preview) > 60:
                 preview = preview[:59] + "…"
@@ -2056,7 +2056,7 @@ class Tracer:
         try:
             loc = frame.f_locals
             return [[name] + self.summ(loc[name]) for name in code.co_varnames[:n] if name in loc]
-        except Exception:
+        except Exception:  # noqa: BLE001 - locals that cannot be read: none
             return None
 
     # -- events -----------------------------------------------------------------
@@ -2334,7 +2334,7 @@ class Tracer:
             if fid is not None:
                 try:
                     line = getframe(1).f_lineno
-                except Exception:
+                except Exception:  # noqa: BLE001 - no frame to read: line 0
                     line = 0
                 self.leave(fid, exc=exc, line=line or 0)
 
@@ -2353,7 +2353,7 @@ class Tracer:
             try:
                 sys.monitoring.set_events(self.tool, 0)
                 sys.monitoring.free_tool_id(self.tool)
-            except Exception:
+            except Exception:  # noqa: BLE001 - monitoring already off
                 pass
             self.tool = None
         sys.setprofile(None)
@@ -2396,7 +2396,7 @@ class Tracer:
                 target = getattr(thread, "_target", None)
                 code = getattr(target, "__code__", None)
                 tracer.write(["s", _now() - _T0, thread._cc_parent, tracer.fid(code) if code is not None else None, thread.name])
-            except Exception:
+            except Exception:  # noqa: BLE001 - never break the program
                 pass
             return orig_start(thread, *a, **k)
 
@@ -2406,7 +2406,7 @@ class Tracer:
         def hook(args):
             try:
                 tracer.exception(args.exc_value, uncaught=True)
-            except Exception:
+            except Exception:  # noqa: BLE001 - the program's own hook runs next
                 pass
             orig_hook(args)
 
@@ -2421,7 +2421,7 @@ class Tracer:
                     try:
                         tracer.sched_take(tracer.th())
                         tracer.write(["e", _now() - _T0, tracer.th()])
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - never break the program
                         pass
             threading.Thread._bootstrap_inner = boot
 
@@ -2460,14 +2460,14 @@ class Tracer:
         if self.prof:
             try:
                 cal = self.calibrate()
-            except Exception:
+            except Exception:  # noqa: BLE001 - the trace ends without its calibration
                 cal = None
         self.done = True
         self.uninstall()
         if cal is not None:
             try:
                 cal = self.calibrated(cal)
-            except Exception:
+            except Exception:  # noqa: BLE001 - the trace ends without its calibration
                 cal = None
         self.close_frames(ended)
         for t in self.sched0:
@@ -2483,7 +2483,7 @@ class Tracer:
         self.write(prof)
         try:
             io = self.io.record()
-        except Exception:
+        except Exception:  # noqa: BLE001 - the trace ends without the files and sockets
             io = None
         if io is not None:
             self.write(io)
@@ -2507,7 +2507,7 @@ def _finish_on_hard_exit(tracer):
     def _exit(code):
         try:
             tracer.finish(code)
-        except Exception:
+        except Exception:  # noqa: BLE001 - the program exits whatever the trace does
             pass
         orig(code)
 
@@ -2587,7 +2587,7 @@ def main():
         if t is not main_thread and not t.daemon:
             try:
                 t.join()
-            except Exception:
+            except Exception:  # noqa: BLE001 - a thread that cannot be joined (never started): not waited for
                 pass
     tracer.finish(code)
     return code
@@ -2698,7 +2698,7 @@ def start_auto():
         tracer.exit_code = 1
         try:
             tracer.exception(v, uncaught=True)
-        except Exception:
+        except Exception:  # noqa: BLE001 - the program's own hook runs next
             pass
         orig_hook(t, v, tb)
 

@@ -7,6 +7,8 @@ extend-exclude = ["examples"]
 
 [lint]
 # F: names undefined or unused; E9: what does not parse; B: likely bugs (bugbear); PLE, PLW: Pylint's errors and
-# warnings; PERF: slow patterns, which matter in code that runs on every traced call.
+# warnings; PERF: slow patterns, which matter in code that runs on every traced call; BLE001: an exception caught
+# whatever it is, as the tracer does on purpose so as never to break the program, so each one says why; RUF100: an
+# excuse that excuses nothing.
 # An excused line says why: `# noqa: PERF203 - <reason>`.
-select = ["F", "E9", "B", "PLE", "PLW", "PERF"]
+select = ["F", "E9", "B", "PLE", "PLW", "PERF", "BLE001", "RUF100"]
