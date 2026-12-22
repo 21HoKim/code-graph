@@ -30,6 +30,8 @@ concurrency:
   group: publish
   cancel-in-progress: false
 
+permissions: {} # each job asks for what it needs
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -39,10 +41,11 @@ jobs:
       contents: write # create the release and its tag
       id-token: write # Marketplace Trusted Publishing
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # the release tags
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -97,10 +100,11 @@ jobs:
       actions: write # start CI and Visual on it (pushes by this token start no workflow)
       statuses: write # write their results on its commit
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # the release tags (release-notes.mjs)
-      - uses: actions/setup-node@v7
+          persist-credentials: true # changelog-pr.sh pushes the branch with them
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - name: Changelog pull request

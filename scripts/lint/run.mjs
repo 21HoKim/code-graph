@@ -14,6 +14,7 @@
  *   vermin      the Python tracer runs on Python 3.8, the oldest one it supports
  *   shellcheck  the shell scripts
  *   actionlint  the workflows and the shell in their steps
+ *   zizmor      what the workflows let others do: actions pinned to commits, no credentials kept after a checkout
  *   clang-tidy  the C and C++ tracer runtime (runtime/c/.clang-tidy), on Linux, where its every part builds
  * A tool that is not installed is skipped with a note; in CI (`CI` set) that fails instead. The Python-side tools
  * install with `python -m pip install -r scripts/lint/requirements.txt`, at the versions CI uses.
@@ -277,6 +278,20 @@ function checkActionlint() {
 }
 
 /**
+ * zizmor audits the workflows as something others can run code in: an action not pinned to a commit runs whatever its
+ * tag names that day (publish.yml signs releases), a checkout leaves its token behind for later steps. Offline: the
+ * same findings on every machine, with no token.
+ */
+function checkZizmor() {
+  if (!pythonTool('zizmor')) return notInstalled('zizmor', PIP);
+  const r = run('zizmor', ['--offline', '--no-progress', '--quiet', '--format', inActions ? 'github' : 'plain', '.'], { stdio: 'inherit' });
+  if (r.status === 0) return 'pass';
+  console.log('Pin an action to the commit of its tag, the tag in a comment (CONTRIBUTING.md "Lint" says how to find it).');
+  console.log('Where an audit is wrong about a line, excuse it there with the reason:  # zizmor: ignore[<audit>] <why>');
+  return 'fail';
+}
+
+/**
  * The runtime's builds that clang-tidy reads: together they hold all of its code, compiled as Run & Trace compiles it
  * for a C++ program (the C part with the C++ one) and for the Python tracer (libcg_io.so). test/runtime-hygiene.test.ts
  * compiles every build, with every compiler found.
@@ -320,6 +335,7 @@ await check('ruff', checkRuff);
 await check('vermin', checkVermin);
 await check('shellcheck', checkShellcheck);
 await check('actionlint', checkActionlint);
+await check('zizmor', checkZizmor);
 await check('clang-tidy', checkClangTidy);
 
 console.log('\n── lint');
