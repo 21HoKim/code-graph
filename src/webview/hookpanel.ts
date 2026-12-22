@@ -10,6 +10,7 @@
 import type { Entity, Relation } from '../core/analysis/model';
 import { parseCondition, type ConditionError, type Hook } from '../core/runtime/hooks';
 import type { Pause } from '../core/runtime/pauses';
+import { familyTraits } from '../shared/langs';
 import type { RunPauses } from '../shared/protocol';
 import { api } from './common';
 import { t, type Strings } from './i18n';
@@ -25,12 +26,9 @@ const COND_ERROR: Record<ConditionError, keyof Strings> = {
   number: 'hookErrNumber',
 };
 
-/** Languages whose runtimes stop at hooks. */
-const HOOK_LANGS = new Set(['c', 'cpp', 'python']);
-
 /** A function a hook can stop at: its body is in the workspace (so a run traces it). */
 function hookable(e: Entity | undefined): e is Entity {
-  return !!e && e.kind === 'function' && !!e.def && HOOK_LANGS.has(e.lang);
+  return !!e && e.kind === 'function' && !!e.def;
 }
 
 function paramNames(e: Entity): string[] {
@@ -344,7 +342,7 @@ export function pauseItem(this: App, p: Pause, local: boolean, open: Set<string>
     `<span class="flag${p.why === 'hold' ? '' : ' hk'}">${esc(why)}</span><span class="q">${esc(at)}</span><span class="spacer"></span>` +
     `<button class="btn" data-act="pause-step" data-key="${esc(p.key)}" title="${esc(t('pauseStepHint'))}">⤼ ${esc(t('pauseStep'))}</button>` +
     // a debugger takes the whole process: offered once, on the thread that stopped it
-    (p.why !== 'hold' && p.lang !== 'python' && local && !p.proc
+    (p.why !== 'hold' && p.lang && familyTraits(p.lang).native && local && !p.proc
       ? `<button class="btn" data-act="pause-debug" data-key="${esc(p.key)}" title="${esc(t('pauseDebugHint'))}">${esc(t('pauseDebug'))}</button>`
       : '') +
     '</div>';
@@ -372,7 +370,7 @@ export function pauseItem(this: App, p: Pause, local: boolean, open: Set<string>
           const file = f.fn ? this.entities.get(f.fn)?.def?.file : undefined;
           const where = file ? this.locLink(file, f.line) : `<span class="q">:${f.line}</span>`;
           const vars = f.vars.length
-            ? f.vars.map((v) => `<span><b>${esc(v[0])}</b> = <code>${esc(valText(v[1], v[2], 'python', 80))}</code></span>`).join('')
+            ? f.vars.map((v) => `<span><b>${esc(v[0])}</b> = <code>${esc(valText(v[1], v[2], p.lang, 80))}</code></span>`).join('')
             : `<span class="q">${esc(t('pauseNoLocals'))}</span>`;
           return `<div class="pb-frame"><div>${fnLink(f.fn || undefined)} ${where}</div><div class="pb-args">${vars}</div></div>`;
         })

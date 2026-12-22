@@ -12,9 +12,9 @@ import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
 import { ReplayCards } from './replaycards';
-import { TraceModel, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
+import { TraceModel, argsBesideSelf, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
 import type { LiveUpdate } from '../core/runtime/live';
-import type { RunTrace } from '../core/runtime/trace';
+import { receiverArg, type RunTrace } from '../core/runtime/trace';
 import { buildHeat } from '../core/runtime/heat';
 import { api, readPalette, h } from './common';
 import type { App } from './main';
@@ -486,7 +486,7 @@ export function fire(this: App, t0: number, t1: number): void {
     }
     if (readable) {
       const node = rt.fnNode[f];
-      const txt = argsText(tr.args[i], tr.lang);
+      const txt = argsText(tr.args[i], m.langOf(i));
       if (node && txt) this.live.push({ node, text: txt, color, born: now });
     }
   }
@@ -507,7 +507,7 @@ export function fire(this: App, t0: number, t1: number): void {
   if (ends.length <= 6) {
     const ret = readPalette().ret;
     for (const i of ends) {
-      const v = retText(tr.rets[i], tr.lang);
+      const v = retText(tr.rets[i], m.langOf(i));
       if (!v) continue;
       const p = s.parent[i];
       const edge = p >= 0 ? rt.edgeOf(s.fn[p], s.fn[i]) : undefined;
@@ -584,11 +584,11 @@ export function pinReplayValues(this: App, m: TraceModel, t: number): Map<string
     const span = m.lastCallOf(f, t, (i) => this.showsThread(tr.spans.th[i]));
     if (span < 0) continue;
     const args = new Map<string, string>();
-    for (const a of tr.args[span] ?? []) args.set(a[0], valText(a[1], a[2], tr.lang, 40));
+    const lang = m.langOf(span);
+    for (const a of tr.args[span] ?? []) args.set(a[0], valText(a[1], a[2], lang, 40));
     const self = tr.selfs[span];
-    const selfName = tr.lang === 'python' ? 'self' : 'this';
-    if (self && !args.has(selfName)) args.set(selfName, valText('o', self, tr.lang));
-    const ret = tr.spans.end[span] <= t ? retText(tr.rets[span], tr.lang) : '';
+    if (self && receiverArg(lang) === undefined) args.set(m.selfName(span), valText('o', self, lang));
+    const ret = tr.spans.end[span] <= t ? retText(tr.rets[span], lang) : '';
     out.set(id, { args, ret: ret || undefined, color: threadColor(tr.spans.th[span]) });
   }
   return out;
@@ -628,7 +628,8 @@ export function step(this: App, dir: 1 | -1): void {
   const node = this.rtmap?.fnNode[s.fn[target]];
   if (node) this.renderer.pulseNode(node);
   this.status.dataset.task = '';
-  this.showNotice(`${this.fnName(s.fn[target])}${argsText(m.tr.args[target], m.tr.lang, 3) ? ' (' + argsText(m.tr.args[target], m.tr.lang, 3) + ')' : ''}`, 2500);
+  const args = argsText(m.tr.args[target], m.langOf(target), 3);
+  this.showNotice(`${this.fnName(s.fn[target])}${args ? ` (${args})` : ''}`, 2500);
 }
 
 export function selectSpan(this: App, span: number): void {
@@ -719,7 +720,7 @@ export function setFollow(this: App, id: string | null): void {
     const e = byFn.get(f) ?? byFn.set(f, { n: 0, th: new Set(), first: x.span, roles: new Set() }).get(f)!;
     e.n++;
     e.th.add(s.th[x.span]);
-    e.roles.add(x.role === 'ret' ? t('returned') : x.role === 'self' ? 'self' : x.name ?? 'arg');
+    e.roles.add(x.role === 'ret' ? t('returned') : x.name ?? 'arg');
   }
   html += `<h3>${esc(t('passedThrough'))} (${byFn.size})</h3><ul class="lst">`;
   for (const [f, e] of [...byFn].sort((a, b) => s.t[a[1].first] - s.t[b[1].first])) {
@@ -739,7 +740,7 @@ export function setFollow(this: App, id: string | null): void {
   }
   for (const { x, n } of rows.slice(0, 16)) {
     const f = s.fn[x.span];
-    const role = x.role === 'ret' ? t('returned') : x.role === 'self' ? 'self' : x.name ?? 'arg';
+    const role = x.role === 'ret' ? t('returned') : x.name ?? 'arg';
     html +=
       `<li><span class="dot" style="background:${threadColor(s.th[x.span])}"></span><a data-entity="${esc(m.tr.fns[f]?.id ?? '')}">${esc(this.fnName(f))}</a>` +
       `<span class="cnt">${esc(role)}${n > 1 ? ' ×' + n : ''}</span><span class="args"><a data-span="${x.span}">${fmtNs(s.t[x.span])}</a></span></li>`;
@@ -783,21 +784,22 @@ export function runtimeSection(this: App, n: PNode): string {
   if (recent.length) {
     html += `<h3>${esc(t('recentCalls'))}</h3><ul class="lst">`;
     for (const i of recent) {
-      const args = (tr.args[i] ?? []).filter((a) => a[0] !== 'self');
+      const lang = m.langOf(i);
+      const args = argsBesideSelf(tr.args[i], lang);
       const argHtml = args
         .slice(0, 4)
         .map((a) => {
-          const v = esc(valText(a[1], a[2], tr.lang, 28));
+          const v = esc(valText(a[1], a[2], lang, 28));
           return `${esc(a[0])}=${a[3] && (a[1] === 'o' || a[1] === 'c') ? `<a data-follow="${esc(a[3])}">${v}</a>` : v}`;
         })
         .join(', ');
       const rv = tr.rets[i];
-      const ret = rv && rv[0] !== 'n' ? ` → ${rv[2] && (rv[0] === 'o' || rv[0] === 'c') ? `<a data-follow="${esc(rv[2])}">${esc(valText(rv[0], rv[1], tr.lang, 28))}</a>` : esc(valText(rv[0], rv[1], tr.lang, 28))}` : '';
+      const ret = rv && rv[0] !== 'n' ? ` → ${rv[2] && (rv[0] === 'o' || rv[0] === 'c') ? `<a data-follow="${esc(rv[2])}">${esc(valText(rv[0], rv[1], lang, 28))}</a>` : esc(valText(rv[0], rv[1], lang, 28))}` : '';
       const self = tr.selfs[i];
       html +=
         `<li><span class="dot" style="background:${threadColor(s.th[i])}"></span><span class="mono">(${argHtml || ''})${ret}</span>` +
         `<span class="cnt"><a data-span="${i}">${fmtNs(s.t[i])}</a></span>` +
-        (self ? `<span class="args">self <a data-follow="${esc(self)}">@${esc(self.slice(-6))}</a> · ${fmtNs(s.end[i] - s.t[i])}</span>` : `<span class="args">${fmtNs(s.end[i] - s.t[i])}</span>`) +
+        (self ? `<span class="args">${esc(m.selfName(i))} <a data-follow="${esc(self)}">@${esc(self.slice(-6))}</a> · ${fmtNs(s.end[i] - s.t[i])}</span>` : `<span class="args">${fmtNs(s.end[i] - s.t[i])}</span>`) +
         `</li>`;
     }
     html += '</ul>';

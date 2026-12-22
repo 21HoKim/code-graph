@@ -12,8 +12,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CodeGraph } from '../analysis/model';
+import { langNamed, type Lang } from '../../shared/langs';
 import { controlText, placeHooks, type ControlHook, type Hook } from './hooks';
-import { EntityLocator, textOf, type ArgVal, type TraceFn } from './trace';
+import { EntityLocator, numbersFunctions, textOf, type ArgVal, type TraceFn } from './trace';
 
 export interface PauseFrame {
   /** The function (entity id, '' when not in the graph) and the line it is at. */
@@ -28,14 +29,15 @@ export interface Pause {
   /** The process (container service) when the run has several. */
   proc?: string;
   pid: number;
-  /** C/C++: the process's program file, its full path, when the system tells it (a debugger attaching is given it). */
+  /** The process's program file, its full path, when its runtime says (a debugger attaching is given it). */
   exe?: string;
   /** The OS thread id, when known (a debugger names threads by it). */
   tid?: number;
   /** The runtime's thread number and name. */
   th: number;
   thread: string;
-  lang: 'c' | 'cpp' | 'python';
+  /** The process's language, as its runtime names it. */
+  lang?: Lang;
   /** hook: a hook stopped it · step: one step ended · hold: another thread is stopped. */
   why: 'hook' | 'step' | 'hold';
   hook?: string;
@@ -47,7 +49,7 @@ export interface Pause {
   /** The thread's calls, outermost first (entity ids). */
   stack: string[];
   args?: ArgVal[];
-  /** Python: the workspace's frames, innermost first, with their local variables. */
+  /** The workspace's frames, innermost first, with their local variables, where the runtime can read them (Python). */
   frames?: PauseFrame[];
   /** When it was seen (ms since the epoch). */
   since: number;
@@ -67,12 +69,12 @@ export interface PauseState {
 interface Proc {
   tok: string;
   pid: number;
-  lang: Pause['lang'];
+  lang: Lang | undefined;
   exe?: string;
   proc?: string;
   map?: (file: string) => string;
-  /** Python: fid → entity. */
-  py: Map<number, string>;
+  /** The functions its own records name: number → entity. */
+  told: Map<number, string>;
 }
 
 interface EvFile {
@@ -110,9 +112,9 @@ export class PauseSession {
     private o: {
       graph: CodeGraph;
       hooks: readonly Hook[];
-      /** C/C++: the instrumenter's function table (`setFunctions` when it is known later). */
+      /** The instrumenter's function table, for programs whose functions are its numbers (`setFunctions` when it is known later). */
       fns?: TraceFn[];
-      /** Python: the tracer's file paths → workspace paths, from a process's hello record (its root). */
+      /** The files a process's records name → workspace paths, from its hello record (its root). */
       mapFile?: (hello: Record<string, unknown>) => ((file: string) => string) | undefined;
       onChange: (s: PauseState) => void;
       intervalMs?: number;
@@ -247,9 +249,8 @@ export class PauseSession {
     if (r.k === 'hello') {
       const tok = textOf(r.tok);
       file.tok = tok;
-      const lang = r.lang === 'python' ? 'python' : r.lang === 'cpp' ? 'cpp' : 'c';
       const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
-      this.procs.set(tok, { tok, pid: Number(r.pid ?? 0), lang, exe: str(r.path), proc: str(r.svc), map: this.o.mapFile?.(r), py: new Map() });
+      this.procs.set(tok, { tok, pid: Number(r.pid ?? 0), lang: langNamed(r.lang), exe: str(r.path), proc: str(r.svc), map: this.o.mapFile?.(r), told: new Map() });
       return false;
     }
     const proc = file.tok ? this.procs.get(file.tok) : undefined;
@@ -265,17 +266,15 @@ export class PauseSession {
       return was;
     }
     if (r.k !== 'pause') return false;
-    if (proc.lang === 'python' && r.fns && typeof r.fns === 'object') {
+    if (r.fns && typeof r.fns === 'object') {
       for (const [fid, v] of Object.entries(r.fns as Record<string, unknown[]>)) {
-        if (proc.py.has(Number(fid)) || !Array.isArray(v)) continue;
+        if (proc.told.has(Number(fid)) || !Array.isArray(v)) continue;
         const file = proc.map ? proc.map(textOf(v[0])) : textOf(v[0]);
-        proc.py.set(Number(fid), this.locator.locate(file, Number(v[1] ?? 0), textOf(v[2], '?'), typeof v[3] === 'string' ? v[3] : undefined));
+        proc.told.set(Number(fid), this.locator.locate(file, Number(v[1] ?? 0), textOf(v[2], '?'), typeof v[3] === 'string' ? v[3] : undefined));
       }
     }
-    const ent = (fid: unknown): string => {
-      const n = Number(fid);
-      return proc.lang === 'python' ? (proc.py.get(n) ?? '') : (this.fns?.[n]?.id ?? '');
-    };
+    const numbered = numbersFunctions(proc.lang);
+    const ent = (fid: unknown): string => (numbered ? this.fns?.[Number(fid)]?.id : proc.told.get(Number(fid))) ?? '';
     const stack = Array.isArray(r.stack) ? (r.stack as number[]).map(ent) : [];
     const at = r.at === 'enter' || r.at === 'leave' ? r.at : 'call';
     const fn = ent(r.fid);
@@ -312,9 +311,9 @@ export class PauseSession {
   private place(): void {
     const p = placeHooks(this.hooks, this.o.graph, this.fns);
     this.placed = p.hooks;
-    // a C/C++ hook can only be placed once the build's function table is known
+    // a function the instrumenter numbers can only be found once the build's table is known: until then nothing is said of it
     const lang = new Map(this.hooks.map((h) => [h.id, this.o.graph.entities.find((e) => e.id === h.fn)?.lang]));
-    this.unplaced = this.fns ? p.unplaced : p.unplaced.filter((id) => lang.get(id) === 'python' || !lang.get(id));
+    this.unplaced = this.fns ? p.unplaced : p.unplaced.filter((id) => !numbersFunctions(lang.get(id)));
   }
 
   /** Writes the control file, if it does not say how things stand; when that fails, the next `tick` tries again. */

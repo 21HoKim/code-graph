@@ -188,6 +188,8 @@ interface Scope {
   /** RawEntity key of the enclosing class, if directly inside a class body. */
   classKey?: string;
   className?: string;
+  /** Inside `extern "C"`: a function declared here has its bare name as its symbol (a class's methods never have). */
+  cLinkage?: boolean;
 }
 
 /** How a function reference is handed to another thread. */
@@ -457,6 +459,7 @@ class CppExtractor {
         const inner: Scope = {
           names: [...scope.names, ...parts],
           kinds: [...scope.kinds, ...parts.map(() => 'namespace' as ScopeKind)],
+          cLinkage: scope.cLinkage,
         };
         const body = n.childForFieldName('body');
         this.names.enter();
@@ -467,8 +470,9 @@ class CppExtractor {
       case 'linkage_specification': {
         const body = n.childForFieldName('body');
         if (!body) return;
-        if (body.type === 'declaration_list') this.decls(named(body), scope, flags);
-        else this.decl(body, scope, flags);
+        const inner: Scope = { ...scope, cLinkage: n.childForFieldName('value')?.text === '"C"' }; // or `"C++"` again
+        if (body.type === 'declaration_list') this.decls(named(body), inner, flags);
+        else this.decl(body, inner, flags);
         return;
       }
       case 'template_declaration':
@@ -757,6 +761,7 @@ class CppExtractor {
     const params = parseParams(fd.childForFieldName('parameters'));
     const fl = new Set<string>(flags ?? []);
     collectFlags(n, fd, fl);
+    if (scope.cLinkage && !fl.has('static')) fl.add('extern "C"');
     const dv = n.childForFieldName('default_value');
     if (dv && dv.text.trim() === '0') fl.add('abstract');
     const key = this.keys.unique(`${[...scope.names, ...qualifier, name].join('::')}(${params.map((p) => p.type ?? '').join(',')})`);
@@ -801,6 +806,7 @@ class CppExtractor {
     const params = parseParams(fd.childForFieldName('parameters'));
     const fl = new Set<string>(flags ?? []);
     collectFlags(n, fd, fl);
+    if (scope.cLinkage && !fl.has('static')) fl.add('extern "C"');
     const key = this.keys.unique(`${[...scope.names, ...qualifier, name].join('::')}(${params.map((p) => p.type ?? '').join(',')})`);
     if (!scope.classKey && !qualifier.length) this.names.declare(name);
     this.entities.push({

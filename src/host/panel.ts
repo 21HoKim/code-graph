@@ -2,11 +2,13 @@
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { peekLines, type Peek } from '../core/source/peek';
+import { codeLines, type CodeLines } from '../core/source/lexical';
 import { returnStatements, statementAt } from '../core/source/snippets';
 import { processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { normalizePath } from '../core/analysis/partial';
 import { diffGraph } from '../shared/graphpatch';
+import { languageNames, languageOf, type Lang } from '../shared/langs';
 import type { CodeGraph } from '../core/analysis/model';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
@@ -53,12 +55,11 @@ function tidy(lines: string[], width = 140): string[] {
   });
 }
 
-async function colour(peek: Peek, file: string, log: (line: string) => void): Promise<void> {
+async function colour(peek: Peek, lang: Lang | undefined, log: (line: string) => void): Promise<void> {
+  if (!lang) return;
   try {
     // loaded with the first view, not with the extension: the grammars are big
-    const { highlightLines, langOf } = await import('../core/source/highlight');
-    const lang = langOf(file);
-    if (!lang) return;
+    const { highlightLines } = await import('../core/source/highlight');
     const html = await highlightLines(peek.lines, lang, currentTheme(log));
     if (html) peek.html = html;
     else log('source preview colours: the theme could not be loaded — plain text');
@@ -122,36 +123,35 @@ export class CircuitPanel implements vscode.Disposable {
   private verifyAbort?: AbortController;
   /** Snippets for the details panel, from files of the analyzed graph only. */
   private async code(asks: CodeAsk[]): Promise<(CodeSnip[] | null)[]> {
-    const texts = new Map<string, string | undefined>();
+    const sources = new Map<string, CodeLines | undefined>();
     const out: (CodeSnip[] | null)[] = [];
     for (const a of asks) {
       if (a.what === 'text') {
         // a signature or member list put together by the view: colours only
         const lines = (a.text ?? '').split('\n').slice(0, 60);
         const peek: Peek = { first: 1, lines, more: false };
-        await colour(peek, a.lang === 'python' ? 'x.py' : a.lang === 'c' ? 'x.c' : 'x.cpp', this.note);
+        await colour(peek, a.lang, this.note);
         out.push([{ first: 1, last: lines.length, lines, html: peek.html }]);
         continue;
       }
-      if (!texts.has(a.file)) {
+      if (!sources.has(a.file)) {
         const abs = this.service.abs(a.file);
-        texts.set(a.file, abs ? await sourceText(abs) : undefined);
+        const lang = this.service.graph?.files.find((f) => f.path === a.file)?.lang;
+        const text = abs && lang ? await sourceText(abs) : undefined;
+        sources.set(a.file, text === undefined || !lang ? undefined : codeLines(text, lang));
       }
-      const text = texts.get(a.file);
-      const lang = this.service.graph?.files.find((f) => f.path === a.file)?.lang;
-      if (text === undefined || !lang) {
+      const src = sources.get(a.file);
+      if (!src) {
         out.push(null);
         continue;
       }
       const snips =
-        a.what === 'returns'
-          ? returnStatements(text, a.lines ?? [], lang)
-          : [statementAt(text, a.line, lang)].filter((s): s is NonNullable<typeof s> => !!s);
+        a.what === 'returns' ? returnStatements(src, a.lines ?? []) : [statementAt(src, a.line)].filter((s): s is NonNullable<typeof s> => !!s);
       const shown: CodeSnip[] = [];
       for (const s of snips) {
         const c: CodeSnip = { first: s.first, last: s.last, lines: tidy(s.lines) };
         const peek: Peek = { first: c.first, lines: c.lines, more: false };
-        await colour(peek, a.file, this.note);
+        await colour(peek, languageOf(a.file), this.note);
         c.html = peek.html;
         shown.push(c);
       }
@@ -456,7 +456,7 @@ export class CircuitPanel implements vscode.Disposable {
       this.post({ type: 'error', message });
       if (explorer) void vscode.window.showWarningMessage(message);
     };
-    if (!files) return refuse(vscode.l10n.t('CodeGraph: no C, C++ or Python source files in {0}', rel || '.'));
+    if (!files) return refuse(vscode.l10n.t('CodeGraph: no {0} source files in {1}', languageNames(vscode.env.language), rel || '.'));
     if (files > max) {
       this.post({ type: 'revealPath', path: rel });
       return refuse(vscode.l10n.t('CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.', rel || '.', files, max));
@@ -591,8 +591,9 @@ export class CircuitPanel implements vscode.Disposable {
         const peek = text === undefined ? null : peekLines(text, m.line, { endLine: m.endLine, count: m.count, lead: m.count === 1 ? 0 : 4 });
         // grammars still loading (first hover right after opening): the plain lines now, the colours after
         const h = peek ? await import('../core/source/highlight') : undefined;
-        if (peek && h?.langOf(m.file) && !h.highlighterReady()) this.post({ type: 'peek', req: m.req, peek: { ...peek }, final: false });
-        if (peek) await colour(peek, m.file, this.note);
+        const lang = languageOf(m.file);
+        if (peek && lang && !h?.highlighterReady()) this.post({ type: 'peek', req: m.req, peek: { ...peek }, final: false });
+        if (peek) await colour(peek, lang, this.note);
         this.post({ type: 'peek', req: m.req, peek, final: true });
         break;
       }

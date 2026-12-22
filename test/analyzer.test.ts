@@ -291,6 +291,22 @@ describe('threads started through every spelling of the API (every language)', (
     assert.equal(rel(g, 'call', 'cc:b', 'cc:other::send'), undefined);
   });
 
+  it('C++: a `using namespace` of a header counts in a file defining methods of its classes too', async () => {
+    const helper = (ns: string) => [`#include "${ns}.hpp"`, `int ${ns}::helper(int n) { return n; }`];
+    const g = await analyze(
+      project({
+        'net.hpp': ['#pragma once', 'namespace net { struct Router { void start(); }; int helper(int n); }', 'using namespace net;'],
+        'alt.hpp': ['#pragma once', 'namespace alt { int helper(int n); }'],
+        'net.cpp': helper('net'),
+        'alt.cpp': helper('alt'),
+        // what `Router` is takes the header's directive, and so does `helper` below
+        'router.cpp': ['#include "net.hpp"', 'void Router::start() { helper(1); }', 'int total() { return helper(2); }'],
+      }),
+    );
+    assert.equal(rel(g, 'call', 'cc:net::Router::start', 'cc:net::helper')?.conf, 'exact');
+    assert.equal(rel(g, 'call', 'cc:total', 'cc:net::helper')?.conf, 'exact');
+  });
+
   it('Python: threading and asyncio under any import name', async () => {
     const g = await analyze(
       project({

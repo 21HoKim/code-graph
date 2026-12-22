@@ -4,14 +4,15 @@
  * Tracers (runtime/python/cg_tracer.py, runtime/c/cg_trace.c) write JSON lines:
  *
  *   {"k":"h", schema, lang, clock:"ns", pid, root?}       header
- *   {"k":"f", id, file, line, name, q}                     function table (Python; C/C++ ids come from the instrumenter)
+ *   {"k":"f", id, file, line, name, q}                     function table (Python; C/C++ ids come from the instrumenter,
+ *                                                          see FamilyTraits.functions in shared/langs.ts)
  *   {"k":"t", id, name, parent?, by?, t}                   thread first seen; parent: the thread that started it,
  *                                                          by: the function (fid) that thread was in
  *   ["c", t, th, fid, args]              Python call       args: [[name, kind, repr, id?, size?], …]
  *   ["c", t, th, fid, self, args]        C/C++ call        self: "0x…" (this) or null
  *   ["r", t, th, fid, value?]            return            value: [kind, repr, id?, size?]
  *   ["x", t, th, fid, type, message, line]   exception leaving fid (Python; type and message null: not known, before
- *                                        Python 3.12) / crash inside fid (C/C++)
+ *                                        Python 3.12) / fault inside fid (C/C++; type: its signal, `SIGSEGV`)
  *   ["s", t, th, entryFid, name]         thread started by th (Python)
  *   ["e", t, th]                         thread finished
  *   {"k":"exc", t, th, type, msg, frames:[[fid,line]…], uncaught}   uncaught exception with its traceback
@@ -39,6 +40,7 @@
  */
 import { isStopSignal, signalName, type ExitInfo } from './ending';
 import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
+import { familyTraits, langNamed, languageOf, LANGS, type Lang } from '../../shared/langs';
 
 export type ValKind = 'i' | 'd' | 'b' | 's' | 'n' | 'c' | 'o';
 /** [kind, repr, identity?, size?] */
@@ -71,6 +73,8 @@ export interface TraceThread {
 /** One program of a multi-process trace (e.g. one container of a Compose project). */
 export interface TraceProcess {
   name: string;
+  /** Its language, as its runtime names it: not the others' where a client in one talks to a server in another. */
+  lang?: Lang;
   pid?: number;
   exit: RunTrace['exit'];
   /** Its threads (ids in the merged trace). */
@@ -89,6 +93,7 @@ export interface TraceException {
   line?: number;
   /** Set when the error is located in a file rather than a traced function (e.g. a SyntaxError on import). */
   file?: string;
+  /** The program (or its thread) ended by it: an exception no one caught, a fault. */
   uncaught?: boolean;
   /** Call path, outermost first: [fn, line]. */
   frames?: [number, number][];
@@ -181,7 +186,8 @@ export interface Spans {
 
 export interface RunTrace {
   schema: 1;
-  lang: 'python' | 'c' | 'cpp';
+  /** The program's language, as its runtime names it (of several: the first one's, see `langOfThread`). */
+  lang?: Lang;
   command: string;
   started: string;
   durationNs: number;
@@ -232,11 +238,28 @@ export interface ParseTraceOptions {
   started?: string;
 }
 
+/** The language each thread's program is written in: what its values and receivers are read by. */
+export function langOfThread(tr: Pick<RunTrace, 'lang' | 'procs'>): (th: number) => Lang | undefined {
+  const { procs } = tr;
+  if (!procs) return () => tr.lang;
+  const own = new Map(procs.flatMap((p) => p.threads.map((th) => [th, p.lang] as const)));
+  return (th) => own.get(th);
+}
+
+/** The argument that is the object a method runs on, in a language that passes it as one (`self`). */
+export function receiverArg(lang: Lang | undefined): string | undefined {
+  const receiver = lang && LANGS[lang].receiver;
+  return receiver?.param ? receiver.name : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // function → entity
 // ---------------------------------------------------------------------------
 
-/** Finds the static entity a traced Python function belongs to. */
+/** Whether a program's runtime calls its functions by the instrumenter's numbers; otherwise its own records name them. */
+export const numbersFunctions = (lang: Lang | undefined): boolean => !!lang && familyTraits(lang).functions === 'numbered';
+
+/** Finds the static entity of a function a runtime names by where it is. */
 export class EntityLocator {
   private byId = new Map<string, Entity>();
   private byDef = new Map<string, Entity>();
@@ -284,6 +307,11 @@ export class EntityLocator {
     return best?.id ?? exact?.id ?? '';
   }
 
+  /** What the entity of an id is called; a file by its name. */
+  nameOf(id: string): string {
+    return this.byId.get(id)?.name ?? id.slice(Math.max(id.indexOf(':'), id.lastIndexOf('/')) + 1);
+  }
+
   /**
    * A traced function's name with the classes and functions around it, as the interpreter has it since Python 3.11
    * (`Class.method`, `outer.<locals>.inner`); before, it knows the name alone. `id`: what `locate` found for it.
@@ -328,8 +356,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       bad++; // a line cut off by a crash or a kill
     }
   }
-  let lang: RunTrace['lang'] = 'python';
-  const fns: TraceFn[] = opts.fns ? opts.fns.map((f) => ({ ...f })) : [];
+  /** The functions the trace's own records name, and where in here the one of a number is. */
+  const told: TraceFn[] = [];
+  const toldAt = new Map<number, number>();
   const threads = new Map<number, TraceThread>();
   const events: unknown[][] = [];
   const exceptions: TraceException[] = [];
@@ -343,7 +372,6 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   let stopSignal: string | undefined;
   let header: Record<string, unknown> = {};
   const locator = new EntityLocator(g);
-  const pyFn = new Map<number, number>();
   /** thread id → fid of the function that started it, as written (mapped once the function table is complete) */
   const startedBy = new Map<number, number>();
 
@@ -354,7 +382,6 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     }
     switch (l.k) {
       case 'h':
-        lang = l.lang === 'cpp' ? 'cpp' : l.lang === 'c' ? 'c' : 'python';
         header = l;
         break;
       case 'f': {
@@ -364,8 +391,8 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         const name = textOf(l.name, '?');
         const qual = typeof l.q === 'string' ? l.q : name;
         const id = locator.locate(file, line, name, qual);
-        pyFn.set(Number(l.id), fns.length);
-        fns.push({ id, name: qual === name ? locator.qualname(id, name) : qual, file, line });
+        toldAt.set(Number(l.id), told.length);
+        told.push({ id, name: qual === name ? locator.qualname(id, name) : qual, file, line });
         break;
       }
       case 't': {
@@ -414,12 +441,15 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         break;
     }
   }
-  // Python fids are dense per run and already in table order; C/C++ fids index opts.fns directly
+  const lang = langNamed(header.lang);
+  const numbered = numbersFunctions(lang);
+  const fns = numbered ? (opts.fns ?? []).map((f) => ({ ...f })) : told;
   const F = (fid: unknown): number => {
     const n = Number(fid);
-    if (lang === 'python') return pyFn.get(n) ?? -1;
+    if (!numbered) return toldAt.get(n) ?? -1;
     return n >= 0 && n < fns.length ? n : -1;
   };
+  const self = receiverArg(lang);
   for (const [id, fid] of startedBy) {
     const th = threads.get(id);
     const f = F(fid);
@@ -456,18 +486,12 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       spans.parent.push(parent);
       spans.depth.push(st.length);
       st.push(i);
-      let a: unknown;
-      if (lang === 'python') a = ev[4];
-      else {
-        if (typeof ev[4] === 'string') selfs[i] = ev[4];
-        a = ev[5];
-      }
-      if (Array.isArray(a) && a.length) {
-        const list = (a as unknown[]).filter((x): x is ArgVal => Array.isArray(x) && typeof x[0] === 'string');
-        if (list.length) {
-          args[i] = list;
-          if (lang === 'python' && list[0][0] === 'self' && list[0][3]) selfs[i] = String(list[0][3]);
-        }
+      // the arguments; before them, where it is none of them, the object the method runs on
+      if (typeof ev[4] === 'string') selfs[i] = ev[4];
+      const list = items(Array.isArray(ev[4]) ? ev[4] : ev[5]).filter((x): x is ArgVal => Array.isArray(x) && typeof x[0] === 'string');
+      if (list.length) {
+        args[i] = list;
+        if (self !== undefined && list[0][0] === self && list[0][3]) selfs[i] = String(list[0][3]);
       }
       const th0 = threads.get(th)!;
       if (th0.entry === undefined && parent === -1) th0.entry = fn;
@@ -495,6 +519,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         if (stop) continue;
         if (!type && leaving.has(th)) continue;
         const x: TraceException = { t, th, fn, type, msg: textOf(ev[5]), line: Number(ev[6] ?? 0) || undefined, span: span >= 0 ? span : undefined };
+        if (isFault(x)) x.uncaught = true;
         exceptions.push(x);
         if (!type) leaving.set(th, x);
       }
@@ -545,9 +570,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       same.push(x);
     }
   }
-  // C/C++ crash: the frames are the shadow stack of the crashing thread
+  // a fault has no traceback: its frames are the calls its thread was in
   for (const x of merged) {
-    if (lang !== 'python' && !x.frames) {
+    if (isFault(x) && !x.frames) {
       const s = stacks.find((st) => st.th === x.th);
       if (s) x.frames = s.fns.map((f) => [F(f), 0] as [number, number]).filter(([f]) => f >= 0);
     }
@@ -610,6 +635,26 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   };
   trace.objects = collectObjects(trace, objectLabeler(trace, g));
   return trace;
+}
+
+/** Whether a failure is a fault the runtime caught (a crash), not an exception of the language: it is named by its signal. */
+const isFault = (x: Pick<TraceException, 'type'>): boolean => signalName(x.type) === x.type;
+
+/**
+ * A run as `code-graph trace` saved it. What earlier versions left to the run's language is said here as this version's
+ * runs say it: that a fault ended the program, and each program's own language in a run of several.
+ */
+export function savedRun(tr: RunTrace): RunTrace {
+  const langOfCalls = (threads: readonly number[]): Lang | undefined => {
+    const mine = new Set(threads);
+    const span = tr.spans.th.findIndex((th) => mine.has(th));
+    return languageOf(tr.fns[tr.spans.fn[span]]?.file ?? '');
+  };
+  return {
+    ...tr,
+    exceptions: tr.exceptions.map((x) => (isFault(x) ? { ...x, uncaught: true } : x)),
+    ...(tr.procs && { procs: tr.procs.map((p) => ({ ...p, lang: p.lang ?? langOfCalls(p.threads) })) }),
+  };
 }
 
 /** An uncaught exception names those of unknown type that left the functions on its way out, the last ones of its thread. */
@@ -820,6 +865,9 @@ function inferParents(threads: Map<number, TraceThread>, spans: Spans, fns: Trac
   }
 }
 
+/** The label of an object known only as what a method ran on, until a better one is found. */
+const SELF = 'self';
+
 /** Values that carry an identity and travel: seen in ≥ 2 functions or threads. */
 export function collectObjects(
   tr: RunTrace,
@@ -827,7 +875,7 @@ export function collectObjects(
 ): TraceObject[] {
   const m = new Map<string, TraceObject & { fnSet: Set<number>; thSet: Set<number> }>();
   // an address, `self`, or an untyped pointer (`void*` in a thread's start function): a typed sighting names it better
-  const vague = (l: string) => l === 'self' || /^(0x|\(nil\))/.test(l) || /^(const\s+)?void\s*\*$/.test(l.trim());
+  const vague = (l: string) => l === SELF || /^(0x|\(nil\))/.test(l) || /^(const\s+)?void\s*\*$/.test(l.trim());
   const see = (id: string | null | undefined, label: string, kind: ValKind, span: number, role: 'arg' | 'ret' | 'self' = 'arg', name?: string) => {
     if (!id || id === '0x0' || id === '(nil)') return;
     let o = m.get(id);
@@ -847,12 +895,16 @@ export function collectObjects(
       o.label = label;
     }
   };
+  const langOf = langOfThread(tr);
+  /** What the object a call runs on is called among its arguments, where it is one of them. */
+  const selfArg = (span: number) => receiverArg(langOf(tr.spans.th[span]));
   for (const [k, list] of Object.entries(tr.args)) {
     const span = Number(k);
-    for (const a of list) if (a[3] && (a[1] === 'o' || a[1] === 'c')) see(a[3], a[2], a[1], span, a[0] === 'self' ? 'self' : 'arg', a[0]);
+    const self = selfArg(span);
+    for (const a of list) if (a[3] && (a[1] === 'o' || a[1] === 'c')) see(a[3], a[2], a[1], span, a[0] === self ? 'self' : 'arg', a[0]);
   }
   for (const [k, v] of Object.entries(tr.rets)) if (v[2] && (v[0] === 'o' || v[0] === 'c')) see(v[2], v[1], v[0], Number(k), 'ret');
-  for (const [k, id] of Object.entries(tr.selfs)) see(id, 'self', 'o', Number(k), 'self');
+  for (const [k, id] of Object.entries(tr.selfs)) if (selfArg(Number(k)) === undefined) see(id, SELF, 'o', Number(k), 'self');
   const out: TraceObject[] = [];
   for (const o of m.values()) {
     if (o.fnSet.size < 2 && o.thSet.size < 2) continue;
@@ -871,9 +923,7 @@ export function traceDiagnostics(tr: RunTrace, g: CodeGraph): Diagnostic[] {
       out.push({ file: x.file, line: x.line ?? 1, severity: 'error', source: 'runtime', message: `${x.type}: ${x.msg}`, target: 'f:' + x.file });
       continue;
     }
-    if (x.fn < 0) continue;
-    const crash = tr.lang !== 'python';
-    if (!crash && !x.uncaught) continue;
+    if (x.fn < 0 || !x.uncaught) continue;
     const f = tr.fns[x.fn];
     const e = f?.id ? byId.get(f.id) : undefined;
     const loc = e?.def ?? e?.decl;
@@ -883,7 +933,7 @@ export function traceDiagnostics(tr: RunTrace, g: CodeGraph): Diagnostic[] {
     const where = th && tr.threads.length > 1 ? ` (thread ${th.name})` : '';
     out.push({
       file: loc?.file ?? file!,
-      line: (crash ? undefined : x.line) ?? loc?.line ?? f?.line ?? 1,
+      line: x.line ?? loc?.line ?? f?.line ?? 1,
       severity: 'error',
       source: 'runtime',
       message: `${x.type}: ${x.msg}${where}`,
@@ -891,10 +941,4 @@ export function traceDiagnostics(tr: RunTrace, g: CodeGraph): Diagnostic[] {
     });
   }
   return out;
-}
-
-/** Compact one-line description of a value for labels. */
-export function showVal(kind: ValKind, repr: string, lang: RunTrace['lang']): string {
-  if (kind === 's' && lang !== 'python' && !/^["']/.test(repr)) return `"${repr}"`;
-  return repr;
 }

@@ -7,6 +7,7 @@
  * Pure functions, no DOM: unit-tested in Node. layout.ts gives the wires their ports, render.ts draws the rows.
  */
 import type { CallSite, Entity, Lang, Param, RelationKind } from '../core/analysis/model';
+import { LANGS } from '../shared/langs';
 import { FONT_TITLE, tagWidth, truncate, type Measure } from './layout';
 import type { PNode, Projection } from './projection';
 
@@ -73,11 +74,12 @@ export interface PinLookup {
 }
 
 /**
- * Arguments bound to parameters, by the language's rules: by position, and in Python by keyword (`timeout=2`).
- * After an unpacked argument (`*xs`) positions are unknown; arguments a variadic parameter takes (`*args`, `...`)
- * are shown as written.
+ * Arguments bound to parameters, by the language's rules: by position, and by name where a call can give one
+ * (`timeout=2`). After an unpacked argument (`*xs`) positions are unknown; arguments a variadic parameter takes
+ * (`*args`, `...`) are shown as written.
  */
 export function bindArgs(args: string[] | undefined, params: readonly Param[], lang: Lang): PinArg[] {
+  const { named, spread } = LANGS[lang].args;
   const out: PinArg[] = [];
   let next = 0;
   let unsure = false;
@@ -86,17 +88,15 @@ export function bindArgs(args: string[] | undefined, params: readonly Param[], l
       out.push({ text: '…' });
       break;
     }
-    if (lang === 'python') {
-      const kw = /^([A-Za-z_]\w*)\s*=(?!=)\s*/.exec(a);
-      if (kw) {
-        out.push({ param: kw[1], text: a.slice(kw[0].length) });
-        continue;
-      }
-      if (a.startsWith('*')) {
-        unsure = true;
-        out.push({ text: a });
-        continue;
-      }
+    const kw = named?.exec(a);
+    if (kw) {
+      out.push({ param: kw[1], text: a.slice(kw[0].length) });
+      continue;
+    }
+    if (spread && a.startsWith(spread)) {
+      unsure = true;
+      out.push({ text: a });
+      continue;
     }
     const p = unsure ? undefined : params[next];
     if (p && variadic(p)) {
@@ -120,21 +120,23 @@ function variadic(p: Param): boolean {
 
 /** A method's own object: `this` in C++, `self` (`cls` in a class method) in Python; none for static ones. */
 function selfPin(e: Entity, look: PinLookup): PinInput | undefined {
-  if (e.sub !== 'method' && e.sub !== 'ctor' && e.sub !== 'dtor') return undefined;
+  const { receiver } = LANGS[e.lang];
+  if (!receiver || (e.sub !== 'method' && e.sub !== 'ctor' && e.sub !== 'dtor')) return undefined;
   const fl = e.flags ?? [];
   if (fl.includes('static') || fl.includes('staticmethod')) return undefined;
   const cls = e.parent ? look.entity(e.parent) : undefined;
   if (cls?.kind !== 'class') return undefined;
-  const name = e.lang === 'python' ? (fl.includes('classmethod') ? 'cls' : 'self') : 'this';
-  return { name, type: e.lang === 'python' ? cls.name : `${cls.name}*`, self: true };
+  const name = (fl.includes('classmethod') ? receiver.ofType : undefined) ?? receiver.name;
+  return { name, type: receiver.type(cls.name), self: true };
 }
 
 /** What a function gives back, as its output pin says it. */
 function outputOf(e: Entity): string | undefined {
   if (e.sub === 'ctor' || e.sub === 'dtor') return undefined;
-  if (e.returns) return e.returns === 'void' || e.returns === 'None' ? undefined : e.returns;
-  // Python without an annotation: something comes back when the function has a `return` (or `yield`)
-  return e.lang === 'python' && e.rets?.length ? '' : undefined;
+  const { nothing, untyped } = LANGS[e.lang].returns;
+  if (e.returns) return e.returns === nothing ? undefined : e.returns;
+  // no type written (Python without an annotation): something comes back when the function has a `return` (or `yield`)
+  return untyped && e.rets?.length ? '' : undefined;
 }
 
 /** The pins of a function block, or undefined for any other block. */

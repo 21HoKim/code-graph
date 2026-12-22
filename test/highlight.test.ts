@@ -4,8 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import darkPlus from 'shiki/dist/themes/dark-plus.mjs';
-import { forgetThemes, highlightLines, langOf, setHighlightWasm, type EditorTheme } from '../src/core/source/highlight';
+import { forgetThemes, highlightLines, setHighlightWasm, type EditorTheme } from '../src/core/source/highlight';
 import { customRules, readThemeFile } from '../src/core/source/themefile';
+import { ALL_LANGS } from '../src/shared/langs';
 
 setHighlightWasm(path.resolve(__dirname, '..', 'dist', 'wasm', 'onig.wasm'));
 
@@ -27,6 +28,14 @@ describe('highlightLines', () => {
     assert.match(html[0], /<span style="color:#00ff00;font-style:italic">[^<]*see &lt;map&gt; &amp; co/);
     assert.match(html[1], /<span style="color:#ff0000">return<\/span>/);
     assert.match(html[1], /color:#0000ff/);
+  });
+
+  it('colours every language', async () => {
+    for (const lang of ALL_LANGS) {
+      const html = await highlightLines(['return "x"'], lang, tiny);
+      assert.match(html![0], /<span style="color:#ff0000">return<\/span>/, lang);
+      assert.match(html![0], /<span style="color:#0000ff">[^<]*x/, lang);
+    }
   });
 
   it('leaves text in the default foreground uncoloured', async () => {
@@ -58,13 +67,6 @@ describe('highlightLines', () => {
     const green = await highlightLines(['return 1;'], 'c', { ...tiny, tokenColors: [{ scope: 'keyword', settings: { foreground: '#00ff00' } }] });
     assert.match(red![0], /#ff0000/);
     assert.match(green![0], /#00ff00/);
-  });
-
-  it('knows the language from the file name', () => {
-    assert.equal(langOf('src/a.c'), 'c');
-    assert.equal(langOf('include/net/queue.h'), 'cpp');
-    assert.equal(langOf('pkg/mod.py'), 'python');
-    assert.equal(langOf('README.md'), undefined);
   });
 });
 

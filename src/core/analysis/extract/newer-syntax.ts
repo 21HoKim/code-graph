@@ -14,11 +14,12 @@
  * Code that a grammar reads is never touched, so an entry stops applying by itself once its grammar learns the
  * syntax: remove it with that grammar's upgrade (`upstream` says where the grammar's own support stands).
  *
- * To add one: an entry with the languages it applies to and `edits`, which looks only where the parse failed and
- * returns same-length edits; and a case in test/newer-syntax.test.ts with the syntax, what is read from it, and a
- * real error beside it still reported.
+ * To add one: an entry whose `edits` looks only where the parse failed and returns same-length edits, in the list of
+ * its language in NEWER_SYNTAX; and a case in test/newer-syntax.test.ts with the syntax, what is read from it, and
+ * a real error beside it still reported.
  */
 import type { Node, Parser, Tree } from 'web-tree-sitter';
+import { closing, pieces } from '../../source/lexical';
 import type { Lang } from '../model';
 
 /** `text[start, end)` becomes `to`: just as long, line breaks where they were. */
@@ -31,6 +32,8 @@ export interface Edit {
 /** A file whose parse failed, as an entry sees it. */
 export interface Failed {
   text: string;
+  /** The file's language. */
+  lang: Lang;
   /** How many places failed: ERROR and MISSING nodes, outermost only. */
   count: number;
   /** The ERROR nodes, outermost only. */
@@ -46,7 +49,6 @@ export interface Failed {
 export interface NewerSyntax {
   /** The syntax, with the language version that brought it. */
   name: string;
-  langs: readonly Lang[];
   /** Where the grammar's own support stands. */
   upstream: string;
   edits(f: Failed): Edit[];
@@ -55,7 +57,6 @@ export interface NewerSyntax {
 /** Python 3.13 (PEP 696): `class C[T = int]`, `def f[T: B = B]()`, `type A[*Ts = *tuple[int]] = …`. */
 const typeParameterDefaults: NewerSyntax = {
   name: 'type parameter defaults (Python 3.13, PEP 696)',
-  langs: ['python'],
   upstream: 'tree-sitter-python 0.25.0 and its main branch: not read (issue #346, pull request #366)',
   edits(f) {
     const out: Edit[] = [];
@@ -96,35 +97,23 @@ function defaultsIn(f: Failed, open: number, close: number): Edit[] {
     if (value.trim() && f.parses(`_(${value})\n`)) out.push({ start: eq, end: at, to: blank(t.slice(eq, at)) });
     eq = -1;
   };
-  for (let i = open + 1; i < close; i++) {
-    const c = t[i];
-    if (c === '#') i = t.indexOf('\n', i) < 0 ? close : t.indexOf('\n', i) - 1;
-    else if (c === '"' || c === "'") i = skipPyString(t, i) - 1;
-    else if (c === '(' || c === '[' || c === '{') depth++;
-    else if (c === ')' || c === ']' || c === '}') depth--;
-    else if (depth === 0 && c === ',') end(i);
-    else if (depth === 0 && c === '=' && !'=!<>:'.includes(t[i - 1]) && t[i + 1] !== '=') eq = i;
+  for (const p of pieces(t, f.lang, open + 1)) {
+    if (p.from >= close) break;
+    for (let i = p.from; p.kind === 'code' && i < Math.min(p.to, close); i++) {
+      const c = t[i];
+      if (c === '(' || c === '[' || c === '{') depth++;
+      else if (c === ')' || c === ']' || c === '}') depth--;
+      else if (depth === 0 && c === ',') end(i);
+      else if (depth === 0 && c === '=' && !'=!<>:'.includes(t[i - 1]) && t[i + 1] !== '=') eq = i;
+    }
   }
   end(close);
   return out;
 }
 
-/** The index after the Python string literal opening at `i` (a quote; prefixes come before it). */
-function skipPyString(t: string, i: number): number {
-  const q = t[i];
-  const close = t.startsWith(q + q + q, i) ? q + q + q : q;
-  for (let j = i + close.length; j < t.length; j++) {
-    if (t[j] === '\\') j++;
-    else if (t.startsWith(close, j)) return j + close.length;
-    else if (close.length === 1 && t[j] === '\n') return j;
-  }
-  return t.length;
-}
-
 /** C++20 modules: `export module m;`, `module m:part;`, `import x;`, `export import x;`, `export` before declarations. */
 const modules: NewerSyntax = {
   name: 'modules (C++20)',
-  langs: ['cpp'],
   upstream: 'tree-sitter-cpp 0.23.4: not read; read on its main branch, not released yet',
   edits(f) {
     const out: Edit[] = [];
@@ -145,7 +134,7 @@ const modules: NewerSyntax = {
       const brace = /^\s*\{/.exec(f.text.slice(start + 6, start + 6 + 200));
       if (!brace) continue;
       const open = start + 6 + brace[0].length - 1;
-      const close = matchingBrace(f.text, open);
+      const close = closing(f.text, open, f.lang, '{', '}');
       if (close < 0) continue;
       out.push({ start: open, end: open + 1, to: ' ' }, { start: close, end: close + 1, to: ' ' });
     }
@@ -156,7 +145,6 @@ const modules: NewerSyntax = {
 /** C++23: `void f(this S& self)`, the object a member function is called on as its first parameter. */
 const explicitObjectParameter: NewerSyntax = {
   name: 'explicit object parameters (C++23)',
-  langs: ['cpp'],
   upstream: 'tree-sitter-cpp 0.23.4: not read; read on its main branch, not released yet',
   edits: (f) => onRows(f, /\(\s*(this)\s+(?=[A-Za-z_:])/g, () => '    '),
 };
@@ -164,7 +152,6 @@ const explicitObjectParameter: NewerSyntax = {
 /** C++23: `if consteval { … }`, `if !consteval { … }`: both branches are code that can run, read as `if (true)`. */
 const ifConsteval: NewerSyntax = {
   name: 'if consteval (C++23)',
-  langs: ['cpp'],
   upstream: 'tree-sitter-cpp 0.23.4: not read; read on its main branch, not released yet',
   edits: (f) => onRows(f, /\bif\s+((?:!\s*|not\s+)?consteval)\b/g, (s) => '(true)'.padEnd(s.length)),
 };
@@ -172,7 +159,6 @@ const ifConsteval: NewerSyntax = {
 /** C23: `_BitInt(N)`, read as `int`. */
 const bitPreciseIntegers: NewerSyntax = {
   name: 'bit-precise integers (C23)',
-  langs: ['c'],
   upstream: 'tree-sitter-c 0.24.1 and its main branch: not read',
   edits: (f) => onRows(f, /\b(_BitInt\s*\([^()\n]*\))/g, (s) => 'int'.padEnd(s.length)),
 };
@@ -180,7 +166,6 @@ const bitPreciseIntegers: NewerSyntax = {
 /** C23: `auto x = f();`, a type inferred from the value, read as `int`. */
 const autoType: NewerSyntax = {
   name: 'auto type inference (C23)',
-  langs: ['c'],
   upstream: 'tree-sitter-c 0.24.1 and its main branch: not read',
   edits: (f) => onRows(f, /\b(auto)(?=\s+[A-Za-z_]\w*\s*=[^=])/g, () => 'int '),
 };
@@ -188,7 +173,6 @@ const autoType: NewerSyntax = {
 /** C23 and C++26: `#embed "file"`, a file's bytes as an initializer: left out (an empty initializer). */
 const embed: NewerSyntax = {
   name: '#embed (C23, C++26)',
-  langs: ['c', 'cpp'],
   upstream: 'tree-sitter-c 0.24.1, tree-sitter-cpp 0.23.4 and their main branches: not read',
   edits(f) {
     const out: Edit[] = [];
@@ -205,21 +189,24 @@ const embed: NewerSyntax = {
   },
 };
 
-/** Every entry, in the order they are tried. */
-export const NEWER_SYNTAX: readonly NewerSyntax[] = [typeParameterDefaults, modules, explicitObjectParameter, ifConsteval, bitPreciseIntegers, autoType, embed];
+/** Each language's entries, in the order they are tried. */
+export const NEWER_SYNTAX: Readonly<Record<Lang, readonly NewerSyntax[]>> = {
+  c: [bitPreciseIntegers, autoType, embed],
+  cpp: [modules, explicitObjectParameter, ifConsteval, embed],
+  python: [typeParameterDefaults],
+};
 
 /**
  * Parse `text`, reading syntax newer than the grammar as the language reads it (see the top of this file): where the
- * parse fails, each entry for `lang` rewrites its syntax, and the rewrite is kept when the file has fewer errors.
+ * parse fails, each entry of `lang` rewrites its syntax, and the rewrite is kept when the file has fewer errors.
  */
 export function parseNewer(parser: Parser, lang: Lang, text: string): Tree | null {
   let tree = parser.parse(text);
   if (!tree || !tree.rootNode.hasError) return tree;
   let src = text;
   let seen: Failed | undefined;
-  for (const syntax of NEWER_SYNTAX) {
-    if (!syntax.langs.includes(lang)) continue;
-    const f = (seen ??= failed(parser, src, failedNodes(tree.rootNode)));
+  for (const syntax of NEWER_SYNTAX[lang]) {
+    const f = (seen ??= failed(parser, lang, src, failedNodes(tree.rootNode)));
     if (!f.count) break;
     const edits = syntax.edits(f);
     if (!edits.length) continue;
@@ -231,13 +218,13 @@ export function parseNewer(parser: Parser, lang: Lang, text: string): Tree | nul
       tree.delete();
       tree = again;
       src = next;
-      seen = failed(parser, src, left);
+      seen = failed(parser, lang, src, left);
     } else again.delete();
   }
   return tree;
 }
 
-function failed(parser: Parser, text: string, nodes: Node[]): Failed {
+function failed(parser: Parser, lang: Lang, text: string, nodes: Node[]): Failed {
   const rows = new Set<number>();
   for (const n of nodes) for (let r = Math.max(0, n.startPosition.row - 1); r <= n.endPosition.row; r++) rows.add(r);
   const lineStarts = [0];
@@ -245,6 +232,7 @@ function failed(parser: Parser, text: string, nodes: Node[]): Failed {
   return {
     count: nodes.length,
     text,
+    lang,
     errors: nodes.filter((n) => n.isError),
     rows: [...rows].sort((a, b) => a - b),
     lineStarts,
@@ -289,21 +277,6 @@ function lineOf(f: Failed, row: number): string {
 /** Spaces for every character but line breaks. */
 function blank(s: string): string {
   return s.replace(/[^\n\r]/g, ' ');
-}
-
-/** The `}` closing the `{` at `open` (C, C++: strings, characters and comments skipped), or -1. */
-function matchingBrace(t: string, open: number): number {
-  let depth = 0;
-  for (let i = open; i < t.length; i++) {
-    const c = t[i];
-    if (c === '/' && t[i + 1] === '/') i = t.indexOf('\n', i) < 0 ? t.length : t.indexOf('\n', i);
-    else if (c === '/' && t[i + 1] === '*') i = t.indexOf('*/', i + 2) < 0 ? t.length : t.indexOf('*/', i + 2) + 1;
-    else if (c === '"' || c === "'") {
-      for (i++; i < t.length && t[i] !== c && t[i] !== '\n'; i++) if (t[i] === '\\') i++;
-    } else if (c === '{') depth++;
-    else if (c === '}' && --depth === 0) return i;
-  }
-  return -1;
 }
 
 /** `text` with `edits` made: those that overlap one before them, or would move a line, are left out. */

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { AnalysisSession, sourceFiles, walk } from '../src/core/analysis/analyze';
 import {
   composeOverride,
   conflictsWith,
@@ -15,7 +15,6 @@ import {
   runComposeTrace,
   type ComposeProject,
   type ComposeRunInput,
-  type SourceFile,
 } from '../src/core/docker/compose';
 import type { ProjectConfig } from '../src/core/config';
 import { loadParsers } from '../src/core/analysis/extract';
@@ -52,11 +51,10 @@ async function analyze(dir: string) {
   const session = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
   const { files } = walk(dir);
   const g = await session.analyze(files);
-  return { g, files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: g.files.find((x) => x.path === f.rel)!.lang })) };
+  return { g, files: sourceFiles(files, g) };
 }
 
-const sourcesOf = (dir: string): SourceFile[] =>
-  walk(dir).files.map((f) => ({ rel: f.rel, lang: f.rel.endsWith('.py') ? 'python' : f.rel.endsWith('.c') ? 'c' : 'cpp' }));
+const sourcesOf = (dir: string) => sourceFiles(walk(dir).files, undefined);
 
 const project: ComposeProject = {
   name: 'pair',
@@ -86,11 +84,11 @@ describe('Compose: plan', () => {
   it('traces the services whose containers see workspace sources, mounted or copied in', () => {
     const { plans, skipped } = planServices(project, PAIR, { sources: sourcesOf(PAIR) });
     assert.deepEqual(
-      plans.map((p) => [p.name, p.mounts.map((m) => `${m.rel || '.'}→${m.target}`), !!p.image, p.native, p.python]),
+      plans.map((p) => [p.name, p.mounts.map((m) => `${m.rel || '.'}→${m.target}`), !!p.image, p.families]),
       [
-        ['node-b', ['.→/app'], false, true, false],
-        ['node-a', ['.→/app'], false, true, false],
-        ['baked', [], true, true, false],
+        ['node-b', ['.→/app'], false, ['cc']],
+        ['node-a', ['.→/app'], false, ['cc']],
+        ['baked', [], true, ['cc']],
       ],
     );
     assert.deepEqual(skipped, []);
@@ -327,8 +325,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     const mirror = path.join(dir, 'src');
     const cg = path.join(dir, 'codegraph');
     mirrorWorkspace(PAIR, mirror);
-    const native = files.filter((f): f is { abs: string; rel: string; lang: 'c' | 'cpp' } => f.lang !== 'python');
-    const inst = instrumentSources({ files: native, outDir: mirror, graph: g, parsers: await loadParsers(WASM) });
+    const inst = await instrumentSources({ files, outDir: mirror, graph: g, parsers: await loadParsers(WASM) });
     writeCodegraphDir(cg, path.join(ROOT, 'runtime'), inst.fns.length, ['node-a', 'node-b'], cg);
     const env = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims'), CODE_GRAPH_SERVICE: 'node-a' };
     // the service command, as the container would run it (make calls plain `g++`)

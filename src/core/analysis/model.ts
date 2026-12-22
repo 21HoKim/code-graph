@@ -16,9 +16,9 @@
  */
 
 import type { Question } from './langserver';
-import { table } from '../../shared/table';
+import type { Family, Lang } from '../../shared/langs';
 
-export type Lang = 'c' | 'cpp' | 'python';
+export type { Lang };
 export type EntityKind = 'namespace' | 'class' | 'function';
 /** `net`: data crossing the program's edge — from a function to an outside endpoint (connecting, sending,
  *  requesting, writing a file) or from one to a function (listening, accepting, receiving, reading a file); see
@@ -104,7 +104,7 @@ export interface Entity {
   fields?: Param[];
   /** Classes: other names of the same type (C typedef names). */
   aliases?: string[];
-  /** static, virtual, override, async, template, threadEntry, abstract, property ... */
+  /** static, virtual, override, async, template, extern "C", threadEntry, abstract, property ... */
   flags?: string[];
 }
 
@@ -256,11 +256,10 @@ export interface EndpointRun {
   peers?: string[];
 }
 
+/** What the compile check covered (verify/verify.ts). */
 export interface VerifyInfo {
-  cChecked: boolean;
-  pyChecked: boolean;
-  checkedC: number;
-  checkedPython: number;
+  /** How many units each family's own tool checked; none of a family with no files, no tool, or a tool that failed. */
+  checked: Partial<Record<Family, number>>;
   notes: string[];
   ms: number;
 }
@@ -612,25 +611,4 @@ export interface FileFacts {
   wildcardImport?: boolean;
   /** Python: has `if __name__ == "__main__":` — a program entry point. */
   mainGuard?: boolean;
-}
-
-export const SOURCE_EXTENSIONS: Record<string, Lang | 'header'> = table({
-  '.c': 'c',
-  '.h': 'header',
-  '.cc': 'cpp',
-  '.cpp': 'cpp',
-  '.cxx': 'cpp',
-  '.c++': 'cpp',
-  '.hpp': 'cpp',
-  '.hh': 'cpp',
-  '.hxx': 'cpp',
-  '.h++': 'cpp',
-  '.ipp': 'cpp',
-  '.inl': 'cpp',
-  '.py': 'python',
-  '.pyi': 'python',
-});
-
-export function langFamily(lang: Lang): 'cc' | 'py' {
-  return lang === 'python' ? 'py' : 'cc';
 }

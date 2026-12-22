@@ -25,6 +25,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Node } from 'web-tree-sitter';
+import { ofFamily, roleOf, type LangOf } from '../../shared/langs';
+import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
 import { named, ownReturnNodes } from '../analysis/extract/common';
 import { CPP_RETURNS, findFnDeclarator } from '../analysis/extract/cpp';
@@ -32,8 +34,8 @@ import type { CodeGraph, Entity } from '../analysis/model';
 import type { TraceFn } from './trace';
 
 export interface InstrumentInput {
-  /** Every C/C++ source and header of the workspace. */
-  files: { abs: string; rel: string; lang: 'c' | 'cpp' }[];
+  /** The workspace's source files: its C and C++ sources and headers get probes, the others none. */
+  files: readonly SourceFile[];
   outDir: string;
   graph: CodeGraph;
   parsers: Parsers;
@@ -57,12 +59,15 @@ interface ParamProbe {
   c?: string;
 }
 
+/** Built by a C compiler: probes in C, without the runtime's C++ classes. */
+const BUILT_AS_C: Readonly<Record<LangOf<'cc'>, boolean>> = { c: true, cpp: false };
+
 /** Where a definition starts; without a column (a graph from an older version), the first one on its line. */
 function defKey(file: string, line: number, col?: number): string {
   return col === undefined ? `${file}:${line}` : `${file}:${line}:${col}`;
 }
 
-export function instrumentSources(o: InstrumentInput): InstrumentResult {
+export async function instrumentSources(o: InstrumentInput): Promise<InstrumentResult> {
   // definitions by where they start: file, line and column, so that several on one line (`void a() {} void b() {}`,
   // overloads, macros expanding to several) each get their own
   const defs = new Map<string, Entity>();
@@ -73,19 +78,19 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
   let instrumented = 0;
   const mains: { file: string; cStyle: boolean }[] = [];
   const outs = new Map<string, string>();
+  const files = ofFamily(o.files, 'cc');
 
-  for (const f of o.files) {
+  for (const f of files) {
     let text: string;
     try {
       text = fs.readFileSync(f.abs, 'latin1');
     } catch {
       continue;
     }
-    const isHeader = !/\.(c|cc|cpp|cxx|c\+\+)$/i.test(f.rel);
+    const isHeader = roleOf(f.rel) === 'header';
     // a header that any C file includes must stay valid C
-    const cStyle = f.lang === 'c' || (isHeader && cHeaders.has(f.rel));
-    const parser = f.lang === 'c' ? o.parsers.c : o.parsers.cpp;
-    const tree = parser.parse(text);
+    const cStyle = BUILT_AS_C[f.lang] || (isHeader && cHeaders.has(f.rel));
+    const tree = (await o.parsers.of(f.lang)).parse(text);
     const edits: Edit[] = [];
     if (tree) {
       for (const fd of tree.rootNode.descendantsOfType('function_definition')) {
@@ -139,7 +144,7 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, out, 'latin1');
   }
-  return { fns, files: o.files.length, instrumented, skipped };
+  return { fns, files: files.length, instrumented, skipped };
 }
 
 /**
@@ -420,7 +425,7 @@ function headersIncludedByC(g: CodeGraph): Set<string> {
     (out.get(a) ?? out.set(a, []).get(a)!).push(r.to.slice(2));
   }
   const seen = new Set<string>();
-  const stack = g.files.filter((f) => f.lang === 'c' && /\.c$/i.test(f.path)).map((f) => f.path);
+  const stack = ofFamily(g.files, 'cc').filter((f) => BUILT_AS_C[f.lang] && roleOf(f.path) === 'source').map((f) => f.path);
   while (stack.length) {
     const f = stack.pop()!;
     for (const h of out.get(f) ?? []) {

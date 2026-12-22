@@ -32,7 +32,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AnalysisSession, LIST_LIMIT, walk, type FileEntry } from './core/analysis/analyze';
+import { AnalysisSession, LIST_LIMIT, sourceFiles, walk, type FileEntry } from './core/analysis/analyze';
 import { ParsePool, defaultWorkerCount } from './core/analysis/pool';
 import { loadParsers } from './core/analysis/extract';
 import { compileCommandsOf, readBuildTargets, targetsFor } from './core/verify/buildinfo';
@@ -44,7 +44,9 @@ import { ioSummary } from './core/runtime/runio';
 import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/runtime/heat';
 import { computeImpact, impactChain, impactCounts } from './core/analysis/impact';
 import { findEntries, runAndTrace, type RunResult } from './core/runtime/runner';
-import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify/verify';
+import { loadCompileCommands } from './core/verify/compiledb';
+import { checkedText, detectToolchain, verifyWorkspace } from './core/verify/verify';
+import { FAMILIES } from './shared/langs';
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
@@ -119,7 +121,7 @@ async function main(): Promise<void> {
     }
     const r = await verifyWorkspace({
       root,
-      files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: (/\.py$/i.test(f.rel) ? 'python' : /\.c$/i.test(f.rel) ? 'c' : 'cpp') as 'c' | 'cpp' | 'python' })).filter((f) => !/\.pyi$/i.test(f.rel)),
+      files: sourceFiles(files, graph),
       includePaths: session.includePaths,
       toolchain: detectToolchain({ cc: process.env.CC, cxx: process.env.CXX }),
       compileCommands,
@@ -128,7 +130,7 @@ async function main(): Promise<void> {
     graph.compile = { diagnostics, info };
     const errors = diagnostics.filter((d) => d.severity === 'error');
     if (!quiet) {
-      console.error(`verify: ${r.checkedC} C/C++ units · ${r.checkedPython} Python files · ${errors.length} errors · ${diagnostics.length - errors.length} warnings · ${r.ms}ms`);
+      console.error(`verify: ${checkedText(r.checked, ' · ')} · ${errors.length} errors · ${diagnostics.length - errors.length} warnings · ${r.ms}ms`);
       for (const d of diagnostics.slice(0, 50)) console.error(`  ${d.file}:${d.line}${d.col ? ':' + d.col : ''}: ${d.severity}: ${d.message}`);
       for (const n of r.notes) console.error('  note:', n);
     }
@@ -212,9 +214,7 @@ async function traceMain(argv: string[]): Promise<void> {
   const files = listForRun(root);
   const session = new AnalysisSession(root, pool);
   const graph = await session.analyze(files);
-  const fileList = files
-    .filter((f) => !/\.pyi$/i.test(f.rel))
-    .map((f) => ({ abs: f.abs, rel: f.rel, lang: (/\.py$/i.test(f.rel) ? 'python' : graph.files.find((x) => x.path === f.rel)?.lang === 'c' ? 'c' : 'cpp') as 'c' | 'cpp' | 'python' }));
+  const fileList = sourceFiles(files, graph);
   const t0 = Date.now();
   const workDir = path.join(os.tmpdir(), `code-graph-run-${process.pid}`);
   let r: Omit<RunResult, 'stage'>;
@@ -254,10 +254,11 @@ async function traceMain(argv: string[]): Promise<void> {
       pool.dispose();
       throw new Error(`no entry point${want ? ` matching ${want}` : ''}; found: ${entries.map((e) => e.label).join(', ') || 'none'}`);
     }
+    const isBuilt = FAMILIES[entry.family].built;
     const customBuild = run.build && run.program ? { command: run.build, program: run.program } : undefined;
     const compileCommands = loadCompileCommands(root);
     const built =
-      entry.kind === 'native' && !customBuild ? targetsFor((await readBuildTargets(root, { compileCommands })).targets, path.join(root, ...entry.file.split('/'))) : [];
+      isBuilt && !customBuild ? targetsFor((await readBuildTargets(root, { compileCommands })).targets, path.join(root, ...entry.file.split('/'))) : [];
     const wantTarget = targetArg ?? run.target;
     const target = wantTarget ? built.find((t) => t.name === wantTarget) : built[0];
     if (wantTarget && built.length && !target) {
@@ -265,7 +266,7 @@ async function traceMain(argv: string[]): Promise<void> {
       throw new Error(`no program "${wantTarget}" is built from ${entry.file}; found: ${built.map((t) => t.name).join(', ')}`);
     }
     if (!wantTarget && built.length > 1) console.error(`note: ${entry.file} goes into ${built.map((t) => t.name).join(', ')} — running ${target!.name} (--target to choose)`);
-    label = customBuild && entry.kind === 'native' ? `${entry.label} · ${customBuild.program}` : target ? `${entry.label} · ${target.name}` : entry.label;
+    label = customBuild && isBuilt ? `${entry.label} · ${customBuild.program}` : target ? `${entry.label} · ${target.name}` : entry.label;
     r = await runAndTrace({
       root,
       graph,

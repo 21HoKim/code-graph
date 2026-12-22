@@ -1,12 +1,13 @@
 /**
  * Hooks in VS Code: kept with the workspace, set from the circuit, followed by the run in progress
  * (core/runtime/pauses.ts). A stopped thread is shown on the circuit; it goes on from there (resume, one step) or
- * a debugger attaches to its process (C/C++ on this machine).
+ * a debugger attaches to its process (native programs on this machine).
  */
 import * as vscode from 'vscode';
 import type { CodeGraph } from '../core/analysis/model';
 import { newHookId, type Hook } from '../core/runtime/hooks';
-import { PauseSession, type PauseState } from '../core/runtime/pauses';
+import { PauseSession, type Pause, type PauseState } from '../core/runtime/pauses';
+import { ALL_FAMILIES, FAMILIES, familyOf, type Family } from '../shared/langs';
 import type { RunPauses } from '../shared/protocol';
 
 const KEY = 'codeGraph.hooks';
@@ -64,7 +65,7 @@ async function save(next: Hook[]): Promise<void> {
 
 /**
  * A run starts: it follows the workspace's hooks. `onRun`: on this machine (a debugger can attach), not in containers.
- * `mapFile`: Python files of a container as the workspace names them.
+ * `mapFile`: the files a container's programs name, as the workspace names them.
  */
 export function startPauses(graph: CodeGraph, onRun: boolean, mapFile?: (hello: Record<string, unknown>) => ((f: string) => string) | undefined): PauseSession {
   session?.end();
@@ -103,37 +104,57 @@ export function stepRun(key: string): void {
   session?.step(key);
 }
 
+/** An extension whose debugger attaches to a running process, and what it is started with. */
+interface Debugger {
+  id: string;
+  name: string;
+  config: (p: Pause) => { type: string } & Record<string, unknown>;
+}
+
+/** The debuggers for each family's programs, the first one installed taking the process; none where a stop shows all there is. */
+const DEBUGGERS: Readonly<Record<Family, readonly Debugger[]>> = {
+  cc: [
+    { id: 'vadimcn.vscode-lldb', name: 'CodeLLDB', config: (p) => ({ type: 'lldb', pid: p.pid }) },
+    {
+      id: 'ms-vscode.cpptools',
+      name: 'C/C++',
+      // it needs the program's file to attach (its launch.json reference: `program`, required)
+      config: (p) => ({ type: 'cppdbg', processId: String(p.pid), ...(p.exe ? { program: p.exe } : {}), MIMode: process.platform === 'darwin' ? 'lldb' : 'gdb' }),
+    },
+  ],
+  py: [],
+};
+
 /**
- * A debugger attaches to the process of a stopped thread: CodeLLDB or the C/C++ extension, whichever is installed.
- * In the debugger, continue (or detach) before resuming in CodeGraph: a process held by a debugger reads no
- * hooks.
+ * A debugger attaches to the process of a stopped thread. In the debugger, continue (or detach) before resuming in
+ * CodeGraph: a process held by a debugger reads no hooks.
  */
 export async function debugPause(key: string): Promise<void> {
   const p = state?.paused.find((x) => x.key === key);
   if (!p) return;
-  if (p.lang === 'python' || !local || p.proc) {
+  const family = p.lang && familyOf(p.lang);
+  const debuggers = family ? DEBUGGERS[family] : [];
+  if (!debuggers.length || !local || p.proc) {
     void vscode.window.showInformationMessage(
-      p.lang === 'python'
-        ? vscode.l10n.t('A stopped Python thread shows its local variables on the circuit; attaching a debugger is for C and C++.')
-        : vscode.l10n.t('A debugger attaches to programs on this machine only, not inside containers.'),
+      debuggers.length
+        ? vscode.l10n.t('A debugger attaches to programs on this machine only, not inside containers.')
+        : vscode.l10n.t(
+            'A stopped {0} thread shows its local variables on the circuit; a debugger attaches to {1} programs.',
+            family ? FAMILIES[family].name : '?',
+            ALL_FAMILIES.filter((f) => FAMILIES[f].native).map((f) => FAMILIES[f].name).join(', '),
+          ),
     );
     return;
   }
-  const folder = vscode.workspace.workspaceFolders?.[0];
-  const name = vscode.l10n.t('CodeGraph: thread {0} stopped', p.thread);
-  let config: vscode.DebugConfiguration | undefined;
-  if (vscode.extensions.getExtension('vadimcn.vscode-lldb')) config = { type: 'lldb', request: 'attach', name, pid: p.pid };
-  else if (vscode.extensions.getExtension('ms-vscode.cpptools')) {
-    // the C/C++ extension needs the program's file to attach (its launch.json reference: `program`, required)
-    config = { type: 'cppdbg', request: 'attach', name, processId: String(p.pid), ...(p.exe ? { program: p.exe } : {}), MIMode: process.platform === 'darwin' ? 'lldb' : 'gdb' };
-  }
-  if (!config) {
-    const lldb = 'CodeLLDB';
-    const cpp = 'C/C++';
-    const pick = await vscode.window.showInformationMessage(vscode.l10n.t('Attaching a debugger needs the CodeLLDB or the C/C++ extension.'), lldb, cpp);
-    if (pick) await vscode.commands.executeCommand('workbench.extensions.search', pick === lldb ? 'vadimcn.vscode-lldb' : 'ms-vscode.cpptools');
+  const debug = debuggers.find((d) => vscode.extensions.getExtension(d.id));
+  if (!debug) {
+    const names = debuggers.map((d) => d.name);
+    const pick = await vscode.window.showInformationMessage(vscode.l10n.t('Attaching a debugger needs one of these extensions: {0}', names.join(', ')), ...names);
+    const chosen = debuggers.find((d) => d.name === pick);
+    if (chosen) await vscode.commands.executeCommand('workbench.extensions.search', chosen.id);
     return;
   }
-  const ok = await vscode.debug.startDebugging(folder, config);
+  const name = vscode.l10n.t('CodeGraph: thread {0} stopped', p.thread);
+  const ok = await vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { request: 'attach', name, ...debug.config(p) });
   if (ok) void vscode.window.showInformationMessage(vscode.l10n.t('In the debugger, continue or detach before resuming in CodeGraph: a process held by a debugger cannot go on.'));
 }

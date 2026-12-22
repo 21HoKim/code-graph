@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { attachDiagnostics, computeHealth, impactPath } from '../src/core/verify/health';
 import type { CodeGraph, Diagnostic } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import { detectToolchain, parseCompilerOutput, parseLinkerErrors, splitCommand, syntaxOnly, verifyWorkspace } from '../src/core/verify/verify';
+import { splitCommand } from '../src/core/verify/compiledb';
+import { parseCompilerOutput, parseLinkerErrors, syntaxOnly } from '../src/core/verify/compiler';
+import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const tc = detectToolchain();
@@ -92,6 +96,47 @@ describe('broken C++ sample', () => {
   });
 });
 
+describe('broken C sample', () => {
+  let g: CodeGraph;
+  let diags: Diagnostic[];
+  before(async () => {
+    const a = await analyze('c/features/problems');
+    g = a.g;
+    const v = tc.cc ? await verify(g, a.dir, a.session) : undefined;
+    diags = attachDiagnostics(g, [...(g.diagnostics ?? []), ...(v?.diagnostics ?? [])]);
+  });
+
+  it('finds the missing implementation statically', () => {
+    assert.equal(diags.find((x) => x.source === 'incomplete')?.target, 'cc:log_flush');
+  });
+
+  it('what is broken, what depends on it, and what only it reaches', { skip: !tc.cc && 'no C compiler' }, () => {
+    const names = (ids: Iterable<string>) => [...ids].map((id) => g.entities.find((e) => e.id === id)!.name).sort();
+    const h = computeHealth(g, diags);
+    assert.deepEqual(names(h.broken.keys()), ['calibrate', 'log_flush']);
+    assert.deepEqual(names(h.affected.keys()), ['main', 'sensor_read']);
+    assert.deepEqual(names(h.unpowered.keys()), ['clamp']);
+  });
+});
+
+describe('a checker that cannot run', () => {
+  it('Python ending before it has read which files to check: said in the notes, the other languages checked', { skip: (process.platform === 'win32' || !tc.cc) && 'needs a shell script as the interpreter and a C compiler' }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-health-'));
+    try {
+      const python = path.join(dir, 'python3');
+      fs.writeFileSync(python, '#!/bin/sh\necho "no Python here" >&2\nexit 9\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(dir, 'a.c'), 'int f(void) { return 1; }\n');
+      // more names than a pipe holds: they cannot all be written before it ends
+      const py = Array.from({ length: 4000 }, (_, i) => ({ abs: path.join(dir, `package_with_a_long_name/module_${i}.py`), rel: `m${i}.py`, lang: 'python' as const }));
+      const r = await verifyWorkspace({ root: dir, files: [{ abs: path.join(dir, 'a.c'), rel: 'a.c', lang: 'c' }, ...py], includePaths: [], toolchain: { ...tc, python } });
+      assert.deepEqual([r.checked, r.diagnostics], [{ cc: 1 }, []]);
+      assert.deepEqual(r.notes, ['python check failed: no Python here']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('broken Python sample', () => {
   let g: CodeGraph;
   let diags: Diagnostic[];
@@ -100,7 +145,7 @@ describe('broken Python sample', () => {
     g = a.g;
     const v = tc.python ? await verify(g, a.dir, a.session) : undefined;
     // the interpreter's verdict replaces tree-sitter's coarse one
-    const stat = (g.diagnostics ?? []).filter((d) => !(v?.pyChecked && d.source === 'syntax'));
+    const stat = (g.diagnostics ?? []).filter((d) => !(v?.checked.py && d.source === 'syntax'));
     diags = attachDiagnostics(g, [...stat, ...(v?.diagnostics ?? [])]);
   });
 

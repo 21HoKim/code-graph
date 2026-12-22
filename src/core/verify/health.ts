@@ -12,6 +12,7 @@
  *
  * Pure functions over the CodeGraph: no Node or DOM dependencies (used by the webview and tests).
  */
+import { roleOf } from '../../shared/langs';
 import type { CodeGraph, Diagnostic, Relation } from '../analysis/model';
 
 export interface Affected {
@@ -23,7 +24,10 @@ export interface Affected {
 }
 
 export interface Health {
+  /** Problems by what they are in. A module and its file break together: one list under both ids. */
   broken: Map<string, Diagnostic[]>;
+  /** The modules of `broken` that have the list of their file: the same problems, to be counted once. */
+  sameAsFile: Set<string>;
   warnings: Map<string, Diagnostic[]>;
   affected: Map<string, Affected>;
   unpowered: Set<string>;
@@ -35,7 +39,6 @@ export interface Health {
 }
 
 const DEPENDENCY: ReadonlySet<string> = new Set(['call', 'spawn', 'instantiate', 'inherit', 'include', 'import']);
-const HEADER = /\.(h|hh|hpp|hxx|h\+\+|inl|ipp)$/i;
 /** Problems that stop a file from compiling (so everything including it fails too). */
 const COMPILE_BREAKING: ReadonlySet<string> = new Set(['compiler', 'syntax', 'editor']);
 /** Failures that take a whole file down (the module cannot be imported / the TU cannot start). */
@@ -86,15 +89,20 @@ export function computeHealth(g: CodeGraph, diags: Diagnostic[]): Health {
   const moduleOfFile = new Map<string, string>();
   for (const e of g.entities) if (e.kind === 'namespace' && e.sub === 'module' && e.def) moduleOfFile.set('f:' + e.def.file, e.id);
   // a broken file breaks its python module too (and vice versa), so both edge kinds see it
+  const sameAsFile = new Set<string>();
   for (const [fid, mid] of moduleOfFile) {
-    if (broken.has(fid) && !broken.has(mid)) broken.set(mid, broken.get(fid)!);
-    else if (broken.has(mid) && !broken.has(fid)) broken.set(fid, broken.get(mid)!);
+    const ofFile = broken.get(fid);
+    const ofModule = broken.get(mid);
+    if (!ofFile === !ofModule) continue;
+    if (ofFile) broken.set(mid, ofFile);
+    if (ofModule) broken.set(fid, ofModule);
+    sameAsFile.add(mid);
   }
 
   // where the break propagates from: broken blocks, plus headers that no longer compile
   const seeds = new Set<string>(broken.keys());
   for (const ds of broken.values()) {
-    for (const d of ds) if (COMPILE_BREAKING.has(d.source) && HEADER.test(d.file)) seeds.add('f:' + d.file);
+    for (const d of ds) if (COMPILE_BREAKING.has(d.source) && roleOf(d.file) === 'header') seeds.add('f:' + d.file);
   }
   // a file that fails as a whole takes every symbol defined in it down with it
   const brokenFiles = new Set([...seeds].filter((id) => id.startsWith('f:')));
@@ -177,7 +185,7 @@ export function computeHealth(g: CodeGraph, diags: Diagnostic[]): Health {
     for (const r of g.relations) if (CURRENT.has(r.kind) && (seeds.has(r.from) || unpowered.has(r.from))) dead.add(r.id);
   }
 
-  return { broken, warnings, affected, unpowered, cut, dead, entries, errors, warningCount };
+  return { broken, sameAsFile, warnings, affected, unpowered, cut, dead, entries, errors, warningCount };
 }
 
 /** Walk the impact chain from an affected block back to the break: [block, next, …, broken]. */

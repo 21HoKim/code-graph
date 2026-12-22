@@ -125,6 +125,18 @@
 
 ### Fixed
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
+- A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too
+- Data trail: an object a Python method runs on counted twice per call; the one a C++ method runs on was called `self`, now `this`
+- Replay: C and C++ text that starts with a quote was shown without the quotes around it
+- Run & Trace of C++: a function of the program's own, declared `extern "C"` under the name of a file or socket function (`getline`, `dup2`), could be called by the libraries the program loads, only when traced; now left to the program, as in C. A function's details say `extern "C"`
+- Problems panel: what was checked names only the languages that have files, instead of "0 Python files" in a C++ project
+- Compile check: a Python interpreter that ends before it has read which files to check (a broken install, a stand-in that only prints a hint) raised an error of its own (`write EPIPE`) in a workspace with many Python files; now the check's notes say what the interpreter said, and C and C++ are checked as usual
+- Files ending in `.c++`, `.h++`, `.ipp` and `.inl` were analyzed but not watched: a change made outside the editor showed only after the next analysis. **Show in Circuit View** was missing for them and for `.pyi` in the explorer's menu
+- Details panel and Change impact, C++ and C: a digit separator (`1'000`) was taken for the start of a character, and a quote inside a raw string (`R"(…)"`) for its end. The code shown for a call then ran on into the statements below it, a changed comment counted as a change, and a change behind a raw string could go unseen
+  - A statement holding a text over several lines (a raw string, Python's `"""…"""`) was shown cut off at its first line
+- Circuit view, C++: in a file that defines methods apart from their class (`void Router::start() {…}`), a `using namespace` of an included header was not seen, so calls through it were drawn as guesses, or led to a function of the same name in another namespace
+- Change impact, C and C++: `static` functions with overloads, and names defined in several files, showed as removed and added when their file was only renamed
+- Live view: a thread running an overloaded function was called after its parameters (`string)`) instead of the function
 - Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
 - Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen
 - Run & Trace: a program stopped at an unlucky moment (**■ Stop**, the time limit, a `SIGTERM`) crashed, hung until it was killed, or left a trace without its last calls and its end, as the stop had landed while the tracer was recording a call. Now one thread ends the trace once the others are out of its way: the run ends at once, whatever it was doing, with everything recorded (C, C++, Python)

@@ -5,11 +5,13 @@
  *   - l10n/bundle.l10n.ko.json: the Korean of every `vscode.l10n.t('…')` message of the extension
  *   - src/webview/i18n.ts: the circuit view's strings
  *   - the Korean documents (`*.ko.md`)
+ * And the languages CodeGraph reads: a text that names several of them leaves none out.
  */
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
+import { ALL_FAMILIES, ALL_LANGS, FAMILIES, familyOf, LANGS } from '../src/shared/langs';
 import { table } from '../src/shared/table';
 import { LANGUAGES } from '../src/webview/i18n';
 
@@ -111,5 +113,57 @@ describe('strings in English and Korean', () => {
   it('tells the informal style from the formal one', () => {
     assert.deepEqual(informal('실행해요. 없어요! 같아요 블록이에요 함수예요 하네요 할까요? 할게요 고쳐요'), ['실행해요', '없어요', '같아요', '블록이에요', '함수예요', '하네요', '할까요', '할게요', '고쳐요']);
     assert.deepEqual(informal('실행합니다. 확인하세요. 필요 없음, 불필요. 주요 경로, 요약, 소요 시간, 하시기 바랍니다'), []);
+  });
+});
+
+describe('the languages CodeGraph reads, in its texts', () => {
+  /** `C` in `C, C++`, not in `Ctrl+C`: a name with nothing of a longer word around it. */
+  const has = (text: string, name: string): boolean => new RegExp(`(?<![\\w+#])${name.replace(/[+#]/g, '\\$&')}(?![\\w+#])`).test(text);
+  /** The families a text names, each by one of its languages or by its own name. */
+  const families = (text: string) => ALL_FAMILIES.filter((f) => [FAMILIES[f].name, ...ALL_LANGS.filter((l) => familyOf(l) === f).map((l) => LANGS[l].name)].some((n) => has(text, n)));
+
+  /** The paragraphs of a document; a heading, a list item and a table's row are one each. */
+  function paragraphs(text: string): string[] {
+    const out: string[] = [];
+    let open = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (open && line.trim() && !/^ *(?:[-|]|#+|\d+\.) /.test(line)) out[out.length - 1] += `\n${line}`;
+      else if (line.trim()) out.push(line);
+      open = !!line.trim();
+    }
+    return out;
+  }
+
+  /** Every text a user meets before running anything, and where it is: strings one by one, documents by the paragraph. */
+  function texts(): [string, string][] {
+    const out: [string, string][] = [];
+    for (const f of ['package.nls.json', 'package.nls.ko.json']) for (const [k, v] of Object.entries(strings(f))) out.push([`${f} ${k}`, v]);
+    for (const [k, v] of Object.entries(strings('l10n/bundle.l10n.ko.json'))) out.push(['vscode.l10n.t', k], ['l10n/bundle.l10n.ko.json', v]);
+    for (const [lang, s] of Object.entries(LANGUAGES)) for (const [k, v] of Object.entries(s)) out.push([`src/webview/i18n.ts ${lang} ${k}`, v]);
+    for (const m of read('schemas/codegraph.schema.json').matchAll(/"(?:markdownD|d)escription": "((?:[^"\\]|\\.)*)"/g)) out.push(['schemas/codegraph.schema.json', m[1]]);
+    for (const f of ['README.md', 'README.ko.md', 'examples/README.md', 'examples/README.ko.md']) for (const p of paragraphs(read(f))) out.push([f, p]);
+    return out;
+  }
+
+  // (with two families there is nothing to leave out: the test speaks from the third on)
+  it('a text about more than one family of languages names them all', () => {
+    const some = texts().filter(([, text]) => ![0, 1, ALL_FAMILIES.length].includes(families(text).length));
+    assert.deepEqual(some.map(([where, text]) => `${where}: ${text}`), [], 'the languages it leaves out');
+    // the ones a new language has to be written into are found: the description in the Marketplace, the README's first lines
+    const all = new Set(texts().filter(([, text]) => families(text).length === ALL_FAMILIES.length).map(([where]) => where));
+    for (const where of ['package.nls.json description', 'package.nls.ko.json description', 'README.md', 'README.ko.md']) assert.ok(all.has(where), where);
+  });
+
+  it('every language has its row in the table of what works, and its badge', () => {
+    for (const f of ['README.md', 'README.ko.md']) {
+      const text = read(f);
+      // `C++`, `Python 3.8+`
+      const badges = [...text.matchAll(/ alt="([^"]+)"/g)].map((m) => m[1]);
+      for (const lang of ALL_LANGS) {
+        const { name } = LANGS[lang];
+        assert.ok(text.includes(`| **${name}**`), `${f}: a row for ${name}`);
+        assert.ok(badges.some((b) => b === name || b.startsWith(`${name} `)), `${f}: a badge for ${name}`);
+      }
+    }
   });
 });

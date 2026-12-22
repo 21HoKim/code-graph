@@ -10,9 +10,11 @@ import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AnalysisSession } from './analyze';
+import { movedId } from './ids';
 import type { ChangeSet, ChangedEntity, ChangedFile } from './impact';
-import { lookup } from '../../shared/table';
-import { SOURCE_EXTENSIONS, type CodeGraph, type Entity, type FileFacts, type Lang } from './model';
+import { fileKind, LANGS } from '../../shared/langs';
+import { normalize } from '../source/lexical';
+import type { CodeGraph, Entity, FileFacts, Lang } from './model';
 import { isUnder } from './partial';
 import type { ParsePool } from './pool';
 
@@ -52,8 +54,7 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
   const inWorkspace = new Set(o.graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path));
   const part = o.graph.partial;
   const wasRead = (p: string) => !part || part.paths.some((q) => isUnder(p, q));
-  const source = (p: string) => !!lookup(SOURCE_EXTENSIONS, path.extname(p).toLowerCase());
-  const relevant = files.filter((f) => source(f.path) && (f.status === 'deleted' ? wasRead(f.path) : inWorkspace.has(f.path)));
+  const relevant = files.filter((f) => fileKind(f.path) && (f.status === 'deleted' ? wasRead(f.path) : inWorkspace.has(f.path)));
   const local = (rel: string) => rel.slice(pre.length);
 
   // the base version of every changed file it had, parsed as if it were in the workspace today
@@ -118,16 +119,18 @@ export function compare(
 ): ChangedEntity[] {
   const nowFiles = new Set(files.filter((f) => f.status !== 'deleted').map((f) => f.path));
   const baseFiles = new Set(files.filter((f) => f.status !== 'added').map((f) => (f.status === 'renamed' ? f.from! : f.path)));
-  const renamed = files.filter((f) => f.status === 'renamed');
-  // an id as it reads after the renames (Python ids and file-local C/C++ names carry their file)
-  const later = (id: string) => {
-    for (const f of renamed) {
-      if (id === `py:mod:${f.from}`) return `py:mod:${f.path}`;
-      if (id.startsWith(`py:${f.from}:`)) return `py:${f.path}:` + id.slice(f.from!.length + 4);
-      if (id.endsWith('@' + f.from)) return id.slice(0, -f.from!.length) + f.path;
+  // ids of the base version as they read after the renames: some carry their file (core/analysis/ids.ts)
+  const renamed = new Map(files.flatMap((f) => (f.from === undefined || f.status !== 'renamed' ? [] : [[f.from, f.path]])));
+  const laterIds = new Map<string, string>();
+  for (const e of before.entities) {
+    let id = e.id;
+    for (const file of new Set([e.def?.file, e.decl?.file])) {
+      const to = file === undefined ? undefined : renamed.get(file);
+      if (to !== undefined) id = movedId(id, file!, to);
     }
-    return id;
-  };
+    if (id !== e.id) laterIds.set(e.id, id);
+  }
+  const later = (id: string) => laterIds.get(id) ?? id;
   const touched = (e: Entity, set: Set<string>) => [e.def, e.decl].some((l) => l && set.has(l.file));
   const kept = (e: Entity) => e.kind !== 'namespace' || e.sub === 'module';
   const all = new Map(before.entities.filter(kept).map((e) => [later(e.id), e]));
@@ -184,11 +187,12 @@ export function compare(
     ];
     out.push({ id, kind: 'removed', qname: e.qname, file: where(e).file, line: where(e).line, callers });
   }
-  // C and C++ files: code outside functions and classes (macros, globals, includes, declarations)
+  // files that are no module, compared above (C, C++): code outside functions and classes (macros, globals, includes)
+  const modules = new Set(now.entities.filter((e) => e.sub === 'module').map((e) => where(e).file));
   for (const f of files) {
-    if (f.status === 'deleted' || f.status === 'added' || /\.pyi?$/i.test(f.path)) continue;
+    const lang = now.files.find((x) => x.path === f.path)?.lang;
+    if (f.status === 'deleted' || f.status === 'added' || !lang || modules.has(f.path)) continue;
     const from = f.status === 'renamed' ? f.from! : f.path;
-    const lang = now.files.find((x) => x.path === f.path)?.lang ?? 'cpp';
     if (outside(lines('b', from), spans(before, from), lang) !== outside(lines('n', f.path), spans(now, f.path), lang)) {
       out.push({ id: 'f:' + f.path, kind: 'body', qname: f.path, file: f.path, line: 1 });
     }
@@ -196,10 +200,10 @@ export function compare(
   return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 }
 
-/** What a caller has to match: parameters (with their names in Python, keywords) and the return type. */
+/** What a caller has to match: parameters (with their names where a call can use them) and the return type. */
 function signature(e: Entity): string {
-  const py = e.lang === 'python';
-  const params = (e.params ?? []).map((p) => squash([p.type ?? '', py ? (p.name ?? '') : ''].filter(Boolean).join(' '))).join(', ');
+  const { named } = LANGS[e.lang].args;
+  const params = (e.params ?? []).map((p) => squash([p.type ?? '', named ? (p.name ?? '') : ''].filter(Boolean).join(' '))).join(', ');
   return `${e.name}(${params})${e.returns ? ' → ' + squash(e.returns) : ''}`;
 }
 
@@ -222,70 +226,6 @@ function outside(lines: string[] | undefined, spans: { line: number; endLine: nu
   const skip = new Uint8Array(lines.length + 1);
   for (const s of spans) for (let i = s.line; i <= s.endLine && i <= lines.length; i++) skip[i] = 1;
   return normalize(lines.filter((_, i) => !skip[i + 1]).join('\n'), lang, 'module');
-}
-
-// \u0000 and \u0001 mark where `normalize` took a string literal out: characters no source text holds
-// oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out
-const LIT = /\u0000(\d+)\u0001/g;
-
-/**
- * Code as the compiler reads it: comments gone, whitespace squeezed (C/C++: none around punctuation, one space
- * between words; Python: indentation kept, blank lines gone), string literals exactly as written. Python: the
- * docstring — a string standing alone as the first statement of a module (`doc: 'module'`) or right after a
- * `def`/`class` header (`doc: 'def'`) — gone too.
- */
-export function normalize(text: string, lang: Lang, doc: 'def' | 'module' | 'none' = 'none'): string {
-  const py = lang === 'python';
-  const lits: string[] = [];
-  let out = '';
-  let i = 0;
-  const n = text.length;
-  while (i < n) {
-    const c = text[i];
-    if (py ? c === '#' : c === '/' && text[i + 1] === '/') {
-      while (i < n && text[i] !== '\n') i++;
-    } else if (!py && c === '/' && text[i + 1] === '*') {
-      const e = text.indexOf('*/', i + 2);
-      out += text.slice(i, e < 0 ? n : e).includes('\n') ? '\n' : ' ';
-      i = e < 0 ? n : e + 2;
-    } else if (c === '"' || c === "'") {
-      const close = py && text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
-      let j = i + close.length;
-      while (j < n && !text.startsWith(close, j) && !(close.length === 1 && text[j] === '\n')) j += text[j] === '\\' ? 2 : 1;
-      const end = Math.min(n, j + (text.startsWith(close, j) ? close.length : 0));
-      out += `\u0000${lits.push(text.slice(i, end)) - 1}\u0001`;
-      i = end;
-    } else {
-      out += c;
-      i++;
-    }
-  }
-  const back = (s: string) => s.replace(LIT, (_, k: string) => lits[Number(k)]);
-  // oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out (LIT)
-  if (!py) return back(out.replace(/\s+/g, ' ').replace(/ ?([^\w\s\u0000\u0001]) ?/g, '$1').trim());
-  const rows = out
-    .split('\n')
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim())
-    .map((l) => {
-      const code = l.trimStart();
-      return l.slice(0, l.length - code.length) + code.replace(/[ \t]+/g, ' ');
-    });
-  // the docstring: where the header ends (a line ending in ":" outside brackets), or the module's first statement
-  let at = doc === 'module' ? 0 : -1;
-  if (doc === 'def') {
-    let depth = 0;
-    for (let k = 0; k < rows.length; k++) {
-      depth += (rows[k].match(/[([{]/g)?.length ?? 0) - (rows[k].match(/[)\]}]/g)?.length ?? 0);
-      if (depth <= 0 && rows[k].endsWith(':')) {
-        at = k + 1;
-        break;
-      }
-    }
-  }
-  // oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out (LIT)
-  if (at >= 0 && at < rows.length && /^\s*[rRuUbBfF]{0,2}\u0000\d+\u0001$/.test(rows[at])) rows.splice(at, 1);
-  return back(rows.join('\n'));
 }
 
 function run(cmd: string, args: string[], cwd: string): Promise<string> {

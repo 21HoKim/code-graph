@@ -250,7 +250,7 @@
       "explorer/context": [
         {
           "command": "codeGraph.showFile",
-          "when": "resourceExtname =~ /^\\.(c|h|cc|cpp|cxx|hpp|hh|hxx|py)$/",
+          "when": "resourceExtname =~ /^\\.(c|h|cpp|cc|cxx|c\\+\\+|hpp|hh|hxx|h\\+\\+|ipp|inl|py|pyi)$/i",
           "group": "navigation@90"
         },
         {

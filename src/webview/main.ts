@@ -8,9 +8,10 @@ import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
 import { applyGraphPatch } from '../shared/graphpatch';
+import { familyOf, languageOf, LANGS } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
-import { setLang, t } from './i18n';
+import { langs, setLang, t } from './i18n';
 import { runLayout, samplePath, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure, type Placement } from './layout';
 import {
   ALL_KINDS,
@@ -473,7 +474,7 @@ export class App {
     }
     if (g.compile && !this.diagSets.has('compile')) this.diagSets.set('compile', { diags: g.compile.diagnostics, info: g.compile.info });
     this.empty.hidden = g.files.length > 0;
-    if (!g.files.length) this.empty.innerHTML = `<div>${esc(t('empty'))}</div>`;
+    if (!g.files.length) this.empty.innerHTML = `<div>${esc(t('empty', { langs: langs() }))}</div>`;
     if (first && !(api.getState() as UIState | undefined)) {
       this.state.style = settings.layout;
       this.state.flow = settings.flow;
@@ -749,10 +750,14 @@ export class App {
 
   /** Merge problem sets: the compiler / interpreter verdict replaces tree-sitter's coarse parse errors. */
   mergedDiagnostics(): Diagnostic[] {
-    const info = this.diagSets.get('compile')?.info;
+    const checked = this.diagSets.get('compile')?.info?.checked;
+    const checkedFile = (file: string) => {
+      const lang = languageOf(file);
+      return !!lang && checked?.[familyOf(lang)] !== undefined;
+    };
     const out: Diagnostic[] = [];
     for (const d of this.graph?.diagnostics ?? []) {
-      if (d.source === 'syntax' && (/\.pyi?$/.test(d.file) ? info?.pyChecked : info?.cChecked)) continue;
+      if (d.source === 'syntax' && checkedFile(d.file)) continue;
       out.push(d);
     }
     for (const set of this.diagSets.values()) out.push(...set.diags);
@@ -782,7 +787,7 @@ export class App {
     // the same comparison again after a save: the panel only follows if it is open
     const fresh = !was || was.base !== cs?.base || was.label !== cs?.label || !!was.whatIf !== !!cs?.whatIf;
     if (error) this.showNotice(t('changesError', { msg: error }), 7000);
-    else if (cs && !cs.changes.length && fresh) this.showNotice(t('noChanges', { base: cs.label }), 5000);
+    else if (cs && !cs.changes.length && fresh) this.showNotice(t('noChanges', { base: cs.label, langs: langs() }), 5000);
     if (cs && (open || (fresh && cs.changes.length))) this.showChanges();
     else if (!cs && open) this.select(null);
   }
@@ -1044,12 +1049,11 @@ export class App {
     this.updateToolbarState();
   }
 
-  /** Python-only code bases call folders and files packages and modules. */
+  /** Folders and files by the words of the language: packages and modules where all the code calls them so (Python). */
   levelLabel(l: ViewKind): ViewKind | 'package' | 'module' {
-    const py = !!this.graph && this.graph.files.length > 0 && this.graph.files.every((f) => f.lang === 'python');
-    if (py && l === 'dir') return 'package';
-    if (py && l === 'file') return 'module';
-    return l;
+    if (l !== 'dir' && l !== 'file') return l;
+    const words = new Set(this.graph?.files.map((f) => LANGS[f.lang].levels?.[l] ?? l));
+    return words.size === 1 ? [...words][0] : l;
   }
 
   /**

@@ -21,6 +21,11 @@ export function inside(base: string, p: string): string | undefined {
   return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel) ? undefined : rel;
 }
 
+/** Files under `root` by their paths in the graph, written with `/` on every system; undefined for a file elsewhere. */
+export function relativeTo(root: string): (abs: string) => string | undefined {
+  return (abs) => inside(root, abs)?.split(path.sep).join('/');
+}
+
 /**
  * Spells a path a tool printed as `base` spells it, when it is inside `base` by either spelling: the same folder by
  * the same string, wherever paths are compared. A path elsewhere comes back resolved against the current folder.

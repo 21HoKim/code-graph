@@ -20,47 +20,74 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { AnalysisSession, sourceFiles, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { instrumentSources } from '../src/core/runtime/instrument';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
-import { detectToolchain } from '../src/core/verify/verify';
+import { COMPILED_AS } from '../src/core/verify/compiler';
+import { LANGS, langsOf, type LangOf } from '../src/shared/langs';
+import { sourceName, tc } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const SAMPLES = path.join(ROOT, 'test', 'hygiene');
 const HEADER = path.join(ROOT, 'runtime', 'c', 'cg_trace.h');
 
-type Lang = 'c' | 'cpp';
-type Family = 'gcc' | 'clang';
+type Lang = LangOf<'cc'>;
+type Compilers = 'gcc' | 'clang';
 
-/** What strict builds turn on: GCC's warnings by name, Clang's all at once. */
-const STRICT: Record<Family, Record<Lang, string[]>> = (() => {
-  const gcc = ['-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wcast-align=strict', '-Wconversion', '-Wsign-conversion', '-Wdouble-promotion'];
-  gcc.push('-Wformat=2', '-Wundef', '-Wnull-dereference', '-Wredundant-decls', '-Wmissing-declarations', '-Wduplicated-cond', '-Wlogical-op');
-  // every warning but the ones about other standards than the one compiled and about layout: not defects
-  const clang = ['-Weverything', '-Wno-padded', '-Wno-unsafe-buffer-usage', '-Wno-poison-system-directories'];
-  return {
-    gcc: {
-      c: [...gcc, '-Wmissing-prototypes', '-Wstrict-prototypes', '-Wold-style-definition', '-Wbad-function-cast', '-Wnested-externs', '-Wdeclaration-after-statement', '-Wjump-misses-init'],
-      cpp: [...gcc, '-Wold-style-cast', '-Wuseless-cast', '-Wzero-as-null-pointer-constant', '-Wnon-virtual-dtor', '-Woverloaded-virtual', '-Wextra-semi', '-Wsign-promo', '-Wctor-dtor-privacy', '-Wstrict-null-sentinel'],
+/** How a language is built here. */
+interface Builds {
+  /** The drivers of GCC, of Clang, and the machine's own by its plain name. */
+  drivers: readonly [gcc: string, clang: string, plain: string];
+  /** Every standard, oldest first; a newest one the compiler does not know yet goes by its earlier name. */
+  standards: readonly (readonly string[])[];
+  /** What strict builds turn on in it: GCC's warnings by name, Clang's all at once. */
+  strict: Readonly<Record<Compilers, readonly string[]>>;
+  /** The strict warnings the runtime's own sources in it are built with: C99 for the C part, C++11 for the C++ part. */
+  gate: readonly string[];
+  /** What one compiler's gate leaves out. */
+  gateOff?: Readonly<Partial<Record<Compilers, readonly string[]>>>;
+}
+
+const GCC = [
+  '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wcast-align=strict', '-Wconversion', '-Wsign-conversion', '-Wdouble-promotion',
+  '-Wformat=2', '-Wundef', '-Wnull-dereference', '-Wredundant-decls', '-Wmissing-declarations', '-Wduplicated-cond', '-Wlogical-op',
+];
+/** Every warning but the ones about other standards than the one compiled and about layout: not defects. */
+const CLANG = ['-Weverything', '-Wno-padded', '-Wno-unsafe-buffer-usage', '-Wno-poison-system-directories'];
+
+const BUILDS: Readonly<Record<Lang, Builds>> = {
+  c: {
+    drivers: ['gcc', 'clang', 'cc'],
+    standards: [['c89'], ['c99'], ['c11'], ['c17'], ['c23', 'c2x']],
+    strict: {
+      gcc: [...GCC, '-Wmissing-prototypes', '-Wstrict-prototypes', '-Wold-style-definition', '-Wbad-function-cast', '-Wnested-externs', '-Wdeclaration-after-statement', '-Wjump-misses-init'],
+      clang: [...CLANG, '-Wno-pre-c23-compat'],
     },
-    clang: { c: [...clang, '-Wno-pre-c23-compat'], cpp: [...clang, '-Wno-c++98-compat', '-Wno-c++98-compat-pedantic'] },
-  };
-})();
-
-/** Every standard, oldest first; a newest one the compiler does not know yet goes by its earlier name. */
-const STANDARDS: Record<Lang, string[][]> = {
-  c: [['c89'], ['c99'], ['c11'], ['c17'], ['c23', 'c2x']],
-  cpp: [['c++98'], ['c++11'], ['c++17'], ['c++20'], ['c++23', 'c++2b']],
+    gate: ['-std=c99', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wstrict-prototypes', '-Wmissing-prototypes', '-Wformat=2'],
+    // glibc 2.43 and later define strchr and its kind as C23 macros built on `_Generic`, also in the runtime's C99
+    // build (its _GNU_SOURCE asks for every feature), and Clang reports that C11 keyword where the macro is used, in
+    // the runtime's own lines. GCC builds the same C99 and still reports any C11 the runtime's code would use.
+    gateOff: { clang: ['-Wno-c11-extensions'] },
+  },
+  cpp: {
+    drivers: ['g++', 'clang++', 'c++'],
+    standards: [['c++98'], ['c++11'], ['c++17'], ['c++20'], ['c++23', 'c++2b']],
+    strict: {
+      gcc: [...GCC, '-Wold-style-cast', '-Wuseless-cast', '-Wzero-as-null-pointer-constant', '-Wnon-virtual-dtor', '-Woverloaded-virtual', '-Wextra-semi', '-Wsign-promo', '-Wctor-dtor-privacy', '-Wstrict-null-sentinel'],
+      clang: [...CLANG, '-Wno-c++98-compat', '-Wno-c++98-compat-pedantic'],
+    },
+    gate: ['-std=c++11', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wmissing-declarations', '-Wformat=2'],
+  },
 };
 
 interface Compiler {
-  family: Family;
+  family: Compilers;
   /** Command per language. */
-  cmd: Record<Lang, string>;
+  cmd: ReadonlyMap<Lang, string>;
   /** Why Run & Trace does not build with it here (left out, listed as skipped). */
   not?: string;
 }
@@ -77,17 +104,15 @@ const versionOf = (cmd: string): string | undefined => {
  */
 function compilers(): Compiler[] {
   const out: Compiler[] = [];
-  for (const [c, cxx] of [
-    ['gcc', 'g++'],
-    ['clang', 'clang++'],
-    ['cc', 'c++'],
-  ]) {
-    const v = versionOf(c);
-    if (!v || !versionOf(cxx)) continue;
-    const family: Family = /clang/i.test(v) ? 'clang' : 'gcc';
+  for (const i of [0, 1, 2] as const) {
+    const cmd = new Map(langsOf('cc').map((lang) => [lang, BUILDS[lang].drivers[i]]));
+    const versions = [...cmd.values()].map(versionOf);
+    if (versions.some((v) => !v)) continue;
+    const family = /clang/i.test(versions[0]!) ? 'clang' : 'gcc';
     if (out.some((x) => x.family === family)) continue;
-    const target = spawnSync(c, ['-dumpmachine'], { encoding: 'utf8' }).stdout?.trim() ?? '';
-    out.push({ family, cmd: { c, cpp: cxx }, not: target.endsWith('-msvc') ? `${c} targets ${target} (MSVC), which Run & Trace does not build with` : undefined });
+    const [first] = cmd.values();
+    const target = spawnSync(first, ['-dumpmachine'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+    out.push({ family, cmd, not: target.endsWith('-msvc') ? `${first} targets ${target} (MSVC), which Run & Trace does not build with` : undefined });
   }
   return out;
 }
@@ -105,17 +130,19 @@ function compile(cmd: string, args: string[], input?: string): Promise<Built> {
     p.stderr.on('data', (d: string) => (stderr += d));
     p.on('error', (e) => resolve({ status: null, stderr: String(e) }));
     p.on('close', (status) => resolve({ status, stderr }));
+    // a compiler that refuses its options ends without reading the source (EPIPE)
+    p.stdin.on('error', () => undefined);
     p.stdin.end(input ?? '');
   });
 }
 
 /** The flags of `wanted` this compiler knows (an older GCC lacks some), and the standards it builds. */
-async function supported(cmd: string, lang: Lang, wanted: string[]): Promise<{ flags: string[]; stds: string[] }> {
-  const x = lang === 'c' ? 'c' : 'c++';
+async function supported(cmd: string, lang: Lang, wanted: readonly string[]): Promise<{ flags: string[]; stds: string[] }> {
+  const { x } = COMPILED_AS[lang];
   const probe = await compile(cmd, ['-fsyntax-only', '-x', x, ...wanted, '-'], 'int cgt_probe_;\n');
   const unknown = new Set([...probe.stderr.matchAll(/(?:unrecognized|unknown)[^'‘"]*['‘"](-W[^'’"]+)['’"]/g)].map((m) => m[1]));
   const stds: string[] = [];
-  for (const names of STANDARDS[lang]) {
+  for (const names of BUILDS[lang].standards) {
     for (const std of names) {
       if ((await compile(cmd, ['-fsyntax-only', '-x', x, `-std=${std}`, '-'], 'int cgt_probe_;\n')).status === 0) {
         stds.push(std);
@@ -149,9 +176,8 @@ const analysis = () =>
 async function instrument(): Promise<string> {
   const { graph, files } = await analysis();
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-'));
-  const native = files.filter((f) => /\.(c|cpp)$/.test(f.rel));
-  const r = instrumentSources({
-    files: native.map((f) => ({ abs: f.abs, rel: f.rel, lang: f.rel.endsWith('.c') ? ('c' as const) : ('cpp' as const) })),
+  const r = await instrumentSources({
+    files: sourceFiles(files, graph),
     outDir: out,
     graph,
     parsers: await loadParsers(WASM),
@@ -167,12 +193,12 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
     if (traced) fs.rmSync(await traced, { recursive: true, force: true });
   });
   for (const c of found) {
-    for (const lang of ['c', 'cpp'] as const) {
-      it(`${c.family}, ${lang === 'c' ? 'C' : 'C++'}: the tracer adds no warning`, { skip: c.not }, async () => {
+    for (const [lang, cmd] of c.cmd) {
+      it(`${c.family}, ${LANGS[lang].name}: the tracer adds no warning`, { skip: c.not }, async () => {
         const dir = await instrumented();
-        const file = lang === 'c' ? 'user.c' : 'user.cpp';
-        const { flags, stds } = await supported(c.cmd[lang], lang, STRICT[c.family][lang]);
-        assert.ok(stds.length >= 3, `${c.cmd[lang]} builds ${stds.join(', ')}`);
+        const file = sourceName('user', lang);
+        const { flags, stds } = await supported(cmd, lang, BUILDS[lang].strict[c.family]);
+        assert.ok(stds.length >= 3, `${cmd} builds ${stds.join(', ')}`);
         const obj = path.join(dir, `${c.family}-${lang}.o`);
         // every build ends before the first check fails: none is left writing into the folder `after` removes
         const builds = await Promise.all(
@@ -181,8 +207,8 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
             const mode = i === stds.length - 1 ? ['-O2', '-c', '-o', `${obj}.${i}`] : ['-fsyntax-only'];
             const args = [`-std=${std}`, ...flags, ...mode];
             const [plain, withTracer] = await Promise.all([
-              compile(c.cmd[lang], [...args, path.join(SAMPLES, file)]),
-              compile(c.cmd[lang], [...args, '-include', HEADER, path.join(dir, file)]),
+              compile(cmd, [...args, path.join(SAMPLES, file)]),
+              compile(cmd, [...args, '-include', HEADER, path.join(dir, file)]),
             ]);
             return { std, plain, withTracer };
           }),
@@ -195,25 +221,11 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
           const more = warnings(withTracer.stderr).filter((w) => !before.has(w));
           if (more.length) added.push(`-std=${std}:\n  ${more.join('\n  ')}`);
         }
-        assert.deepEqual(added, [], `warnings only the traced build has (with -Werror, its build fails): ${c.cmd[lang]} ${flags.join(' ')}`);
+        assert.deepEqual(added, [], `warnings only the traced build has (with -Werror, its build fails): ${cmd} ${flags.join(' ')}`);
       });
     }
   }
 });
-
-/** The strict warnings the runtime's own sources are built with: C99 for the C part, C++11 for the C++ part. */
-const GATE: Record<Lang, string[]> = {
-  c: ['-std=c99', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wstrict-prototypes', '-Wmissing-prototypes', '-Wformat=2'],
-  cpp: ['-std=c++11', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wmissing-declarations', '-Wformat=2'],
-};
-
-/**
- * What one family's gate leaves out, and why. Clang, C: glibc 2.43 and later define strchr and its kind as C23 macros
- * built on `_Generic`, also in the runtime's C99 build (its _GNU_SOURCE asks for every feature), and Clang reports
- * that C11 keyword where the macro is used, in the runtime's own lines. GCC builds the same C99 and still reports any
- * C11 the runtime's code would use.
- */
-const GATE_OFF: Record<Family, Partial<Record<Lang, string[]>>> = { gcc: {}, clang: { c: ['-Wno-c11-extensions'] } };
 
 /** Every build Run & Trace makes of the runtime (src/core/runtime/runner.ts), with the options that build adds. */
 const RUNTIME_BUILDS: { name: string; lang: Lang; file: string; flags: string[]; only?: NodeJS.Platform }[] = [
@@ -230,17 +242,17 @@ describe('the tracer runtime builds clean under strict warnings, in every build 
     it(`${c.family}: no warning with -Werror`, { skip: c.not }, async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-runtime-'));
       try {
-        const gate = async (lang: Lang) => [...(await supported(c.cmd[lang], lang, GATE[lang])).flags, ...(GATE_OFF[c.family][lang] ?? [])];
-        const flags = { c: await gate('c'), cpp: await gate('cpp') };
+        const gates = [...c.cmd].map(async ([lang, cmd]) => [lang, [...(await supported(cmd, lang, BUILDS[lang].gate)).flags, ...(BUILDS[lang].gateOff?.[c.family] ?? [])]] as const);
+        const flags = new Map(await Promise.all(gates));
         const builds = RUNTIME_BUILDS.filter((b) => !b.only || b.only === process.platform);
         const failed = await Promise.all(
           builds.map(async (b, i) => {
             const src = path.join(ROOT, 'runtime', 'c', b.file);
-            const r = await compile(c.cmd[b.lang], [...flags[b.lang], '-Werror', '-O2', ...b.flags, '-c', src, '-o', path.join(dir, `${i}.o`)]);
+            const r = await compile(c.cmd.get(b.lang)!, [...flags.get(b.lang)!, '-Werror', '-O2', ...b.flags, '-c', src, '-o', path.join(dir, `${i}.o`)]);
             return r.status === 0 ? [] : [`${b.name} (${b.file} ${b.flags.join(' ')}):\n${r.stderr}`];
           }),
         );
-        assert.deepEqual(failed.flat(), [], `${c.cmd.c} / ${c.cmd.cpp} ${flags.c.join(' ')}`);
+        assert.deepEqual(failed.flat(), [], [...c.cmd].map(([lang, cmd]) => `${cmd} ${flags.get(lang)!.join(' ')}`).join('\n'));
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -251,7 +263,7 @@ describe('the tracer runtime builds clean under strict warnings, in every build 
 /** One interpreter per Python version found: the one Run & Trace picks, then any other `python3.N` here. */
 function pythons(): { cmd: string; version: string }[] {
   const out: { cmd: string; version: string }[] = [];
-  for (const cmd of [detectToolchain().python, ...Array.from({ length: 8 }, (_, i) => `python3.${8 + i}`)]) {
+  for (const cmd of [tc.python, ...Array.from({ length: 8 }, (_, i) => `python3.${8 + i}`)]) {
     if (!cmd) continue;
     const r = spawnSync(cmd, ['-c', 'import sys; print("%d.%d" % sys.version_info[:2])'], { encoding: 'utf8' });
     const version = r.status === 0 ? r.stdout.trim() : '';
@@ -271,7 +283,7 @@ describe('Run & Trace keeps a Python program clean (-W error -X dev)', { skip: !
       assert.equal(plain.status, 0, `user.py as written:\n${plain.stderr}`);
       assert.equal(plain.stderr, '', 'user.py runs clean by itself');
       const { graph, files } = await analysis();
-      const entry = findEntries(graph).find((e) => e.kind === 'python' && e.file === 'user.py');
+      const entry = findEntries(graph).find((e) => e.file === 'user.py');
       assert.ok(entry, 'user.py is a program');
       const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-py-'));
       try {
@@ -283,7 +295,7 @@ describe('Run & Trace keeps a Python program clean (-W error -X dev)', { skip: !
           args: [],
           // -W error -X dev, as the interpreter reads them from the environment
           env: { PYTHONWARNINGS: 'error', PYTHONDEVMODE: '1' },
-          toolchain: { ...detectToolchain(), python: py.cmd },
+          toolchain: { ...tc, python: py.cmd },
           includePaths: [],
           buildFlags: [],
           linkFlags: [],

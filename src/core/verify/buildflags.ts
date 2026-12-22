@@ -13,7 +13,7 @@
  *                    compiler searches (`/usr/include/<lib>/x.h`) — is a folder the real build adds: the check retries
  *                    with it instead of reporting the file broken
  *
- * The same for C and C++; verify.ts (the compile check) and runtime/runner.ts (Run & Trace builds) both use it.
+ * The same for C and C++; the compile check (checkers/cc.ts) and the builds of Run & Trace (runtime/runners/cc.ts) use it.
  * Node-only (child_process).
  */
 import { spawnSync } from 'child_process';

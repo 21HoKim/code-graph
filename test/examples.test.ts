@@ -12,13 +12,13 @@ import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import type { RunTrace } from '../src/core/runtime/trace';
-import { detectToolchain } from '../src/core/verify/verify';
+import { ALL_LANGS, LANGS, languageOf } from '../src/shared/langs';
+import { tc } from './toolchain';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
-const tc = detectToolchain();
 /** The runtime sees who starts each thread through its pthread_create trampoline; on Windows that is guessed from the code. */
 const parentsSeen = process.platform !== 'win32';
 /** C11 <threads.h> is optional in the standard: Apple's C library has none. */
@@ -112,6 +112,37 @@ async function runtimeWires(g: CodeGraph, tr: RunTrace): Promise<string[]> {
     .map((r) => `${r.kind} ${q.get(r.from)} → ${q.get(r.to)}`)
     .sort();
 }
+
+describe('the same examples in every language', () => {
+  const folders = (dir: string) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? [d.name] : [])).sort();
+  for (const readme of ['README.md', 'README.ko.md']) {
+    const text = fs.readFileSync(path.join(ROOT, 'examples', readme), 'utf8');
+    for (const lang of ALL_LANGS) {
+      const { name } = LANGS[lang];
+      const dir = path.join(ROOT, 'examples', lang);
+
+      it(`${name}: a folder for every feature examples/${readme} lists, each with what to look for and code to see it in`, () => {
+        // `| `<lang>/features/classes` (C: `structs`) | …`: the languages in brackets call theirs so
+        const rows = [...text.matchAll(/^\| `<[^>]+>\/features\/(\w+)`(?: \((.+?)`(\w+)`\))? \|/gm)];
+        assert.ok(rows.length > 9, `${rows.length} features listed`);
+        const listed = rows.map(([, feature, whose, own]) => (whose?.split(/[^\w+#]+/).includes(name) ? own : feature));
+        assert.deepEqual(folders(path.join(dir, 'features')), listed.sort());
+        for (const feature of listed) {
+          assert.ok(fs.existsSync(path.join(dir, 'features', feature, 'README.md')), `${feature}/README.md`);
+          assert.ok(walk(path.join(dir, 'features', feature)).files.some((f) => languageOf(f.rel) === lang), `${feature}: a ${name} file`);
+        }
+      });
+
+      it(`${name}: its folder and its programs, listed in examples/${readme}`, () => {
+        assert.ok(new RegExp(`^[├└]─ ${lang}/ `, 'm').test(text), `examples/${lang} in the tree of folders`);
+        const listed = [...text.matchAll(/^\| `(\w+)\/(\w+)` \| ([^|]+?) \|/gm)].filter((m) => m[1] === lang);
+        assert.ok(listed.length, 'a program that looks like real code');
+        assert.deepEqual(listed.map((m) => m[2]).sort(), folders(dir).filter((d) => d !== 'features'));
+        assert.deepEqual(listed.filter((m) => m[3] !== name), []);
+      });
+    }
+  }
+});
 
 describe('examples: C', () => {
   it('calls', async () => {

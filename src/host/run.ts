@@ -13,9 +13,10 @@ import { loadParsers } from '../core/analysis/extract';
 import type { LiveProc } from '../core/runtime/live';
 import type { Diagnostic } from '../core/analysis/model';
 import { findEntries, runAndTrace, type EntryPoint } from '../core/runtime/runner';
-import { parseTrace, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
+import { parseTrace, savedRun, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
 import { mergeTraces } from '../core/runtime/merge';
-import { loadCompileCommands } from '../core/verify/verify';
+import { loadCompileCommands } from '../core/verify/compiledb';
+import { ALL_FAMILIES, FAMILIES, type Family } from '../shared/langs';
 import { endPauses, startPauses } from './hooks';
 import { CircuitPanel } from './panel';
 import { hasConfigFile, options, type Options } from './project';
@@ -71,6 +72,12 @@ async function offerConfig(root: string, message: string, also?: { label: string
   else if (also && pick === also.label) await vscode.commands.executeCommand(also.command);
 }
 
+/** What CodeGraph can start of each family (core/runtime/runners/), for a workspace that has none. */
+const ENTRY: Readonly<Record<Family, () => string>> = {
+  cc: () => vscode.l10n.t('a C or C++ main()'),
+  py: () => vscode.l10n.t('a Python file with if __name__ == "__main__"'),
+};
+
 async function pickEntry(ctx: vscode.ExtensionContext, svc: AnalysisService, entries: EntryPoint[], want: string): Promise<EntryPoint | undefined> {
   if (want) {
     const hit = entries.find((e) => e.file === want || e.label === want || e.module === want || e.file.endsWith('/' + want));
@@ -83,7 +90,7 @@ async function pickEntry(ctx: vscode.ExtensionContext, svc: AnalysisService, ent
   if (mine) return mine;
   if (entries.length === 1) return entries[0];
   const last = ctx.workspaceState.get<string>('codeGraph.lastEntry');
-  const items = entries.map((e) => ({ label: e.label, description: e.kind === 'python' ? 'Python' : 'C/C++', entry: e }));
+  const items = entries.map((e) => ({ label: e.label, description: FAMILIES[e.family].name, entry: e }));
   items.sort((a, b) => (a.entry.label === last ? -1 : b.entry.label === last ? 1 : 0));
   const pick = await vscode.window.showQuickPick(items, { title: vscode.l10n.t('CodeGraph: what should run?'), placeHolder: vscode.l10n.t('Entry point') });
   if (pick) await ctx.workspaceState.update('codeGraph.lastEntry', pick.entry.label);
@@ -95,7 +102,7 @@ async function pickEntry(ctx: vscode.ExtensionContext, svc: AnalysisService, ent
  * (e.g. node-a and node-b from one main.cpp with different -D) → ask. null = cancelled.
  */
 async function pickTarget(ctx: vscode.ExtensionContext, svc: AnalysisService, entry: EntryPoint, o: Options): Promise<BuildTarget | undefined | null> {
-  if (entry.kind !== 'native' || !o.useBuildSystem || o.customBuild) return undefined;
+  if (!FAMILIES[entry.family].built || !o.useBuildSystem || o.customBuild) return undefined;
   const { targets } = await svc.buildTargets();
   const mine = targetsFor(targets, path.join(svc.root, ...entry.file.split('/')));
   if (!mine.length) return undefined;
@@ -267,7 +274,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   const graph = svc.graph ?? (await svc.analyze());
   const entries = findEntries(graph);
   if (!entries.length) {
-    void vscode.window.showInformationMessage(vscode.l10n.t('No entry point found: a C/C++ main() or a Python file with if __name__ == "__main__".'));
+    void vscode.window.showInformationMessage(vscode.l10n.t('No entry point found: {0}', ALL_FAMILIES.map((f) => ENTRY[f]()).join(', ')));
     return;
   }
   const o = options(svc.root);
@@ -291,7 +298,8 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
 
   const target = await pickTarget(ctx, svc, entry, o);
   if (target === null) return;
-  const label = o.customBuild && entry.kind === 'native' ? `${entry.label} · ${o.customBuild.program}` : target ? `${entry.label} · ${target.name}` : entry.label;
+  const { built } = FAMILIES[entry.family];
+  const label = o.customBuild && built ? `${entry.label} · ${o.customBuild.program}` : target ? `${entry.label} · ${target.name}` : entry.label;
 
   const { ctl, fin } = begin();
   const cfg = vscode.workspace.getConfiguration('codeGraph');
@@ -301,7 +309,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   const wasm = vscode.Uri.joinPath(ctx.extensionUri, 'dist', 'wasm').fsPath;
   const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
     panel.post({ type: 'task', task: kind, state, message, done, total });
-  task('start', label, undefined, undefined, entry.kind === 'native' ? 'build' : 'run');
+  task('start', label, undefined, undefined, built ? 'build' : 'run');
   const pauses = startPauses(graph, true);
   try {
     const r = await vscode.window.withProgress(
@@ -467,7 +475,7 @@ export async function loadTraceCommand(ctx: vscode.ExtensionContext, svc: Analys
       const first = text.trimStart();
       const trace =
         first.startsWith('{"schema":1') || (first.startsWith('{') && !first.includes('\n') && first.includes('"spans"'))
-          ? (JSON.parse(text) as RunTrace)
+          ? savedRun(JSON.parse(text) as RunTrace)
           : parseTrace(text, graph, { command: path.basename(uri.fsPath) });
       parts.push({ name, trace });
     } catch (e) {
