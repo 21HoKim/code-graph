@@ -5,8 +5,8 @@
 //
 //   node test/ui/perf.mjs <before.html> <after.html> <report-dir> [--allow] [--runs N]
 //
-// Writes report-dir/summary.md and results.json, and exits 1 when a scenario got slower than the base by more than
-// the tolerance (unless --allow, which CI passes when the pull request has the `perf-change` label) or passed its limit.
+// Writes report-dir/view.md and view.json, and exits 1 when a scenario got slower than the base by more than the
+// tolerance (unless --allow, which CI passes when the pull request has the `perf-change` label) or passed its limit.
 //
 // What is measured, on a HiDPI screen (devicePixelRatio 2, where a full-size canvas costs four times as much):
 //   busy  share of the wall-clock time the page's main thread was busy (Chrome's TaskDuration), while the view is
@@ -21,13 +21,14 @@
 // A scenario with `most` also has a limit of its own, whatever the base does and whatever the label: far above what it
 // takes (runners differ), far below what made people wait.
 import { chromium } from '@playwright/test';
-import fs from 'node:fs';
 import path from 'node:path';
+import { judge, report as write } from '../compare.mjs';
 import { openDemo, pickSample, relayout, SAMPLE, settle, spotOf } from './demo.mjs';
 
 /** A scenario got slower when its value passed before × RATIO + SLACK (per unit; repeated runs on one machine differ by a few percent). */
 const RATIO = { busy: 1.25, ms: 1.15, layout: 1.2, lag: 1.3 };
 const SLACK = { busy: 5, ms: 100, layout: 50, lag: 15 };
+const UNIT = { busy: '%', ms: ' ms', layout: ' ms', lag: ' ms' };
 /** How long an idle or replaying view is watched (ms). */
 const WATCH_MS = 2500;
 
@@ -267,8 +268,6 @@ async function measure(browser, file, s) {
   }
 }
 
-const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-
 async function main() {
   const args = process.argv.slice(2);
   const allow = args.includes('--allow');
@@ -296,46 +295,17 @@ async function main() {
           got[side].push({ error: String(err).split('\n')[0] });
         }
       }
+    const errors = [...got.before, ...got.after].map((m) => m.error).filter(Boolean);
     for (const unit of s.ms ? ['ms', 'layout'] : s.lag ? ['lag'] : ['busy']) {
-      const val = (side) => {
-        const ok = got[side].filter((m) => m[unit] !== undefined).map((m) => m[unit]);
-        return ok.length ? median(ok) : undefined;
-      };
-      const b = val('before');
-      const a = val('after');
-      const limit = b === undefined ? undefined : b * RATIO[unit] + SLACK[unit];
-      // a scenario the base cannot run (older page) is reported, not compared
-      const status = a === undefined ? 'broken' : a > (s.most ?? Infinity) ? 'over' : b === undefined ? 'new' : a > limit ? 'slower' : 'ok';
+      const of = (side) => got[side].map((m) => m[unit]).filter((v) => v !== undefined);
       const name = unit === 'layout' ? `${s.name} (layout)` : s.name;
-      results.push({ name, unit, before: b, after: a, limit, status, errors: [...got.before, ...got.after].map((m) => m.error).filter(Boolean) });
-      console.log(`${status.padEnd(7)} ${name}: ${fmt(b, unit)} → ${fmt(a, unit)}`);
+      results.push(judge({ name, unit: UNIT[unit], before: of('before'), after: of('after'), ratio: RATIO[unit], slack: SLACK[unit], most: s.most, errors }));
     }
   }
   await browser.close();
-  fs.mkdirSync(report, { recursive: true });
-  fs.writeFileSync(path.join(report, 'results.json'), JSON.stringify(results, null, 2));
-  const over = results.filter((r) => r.status === 'over');
-  const bad = results.filter((r) => r.status === 'slower' || r.status === 'broken');
-  const lines = [
-    '## Circuit view speed, compared with the base branch',
-    '',
-    `Main thread busy (share of wall time), time until the picture stands still and its layout part, how late a dragged view follows the pointer; median of ${runs} runs each, taking turns. Slower: past before × ${RATIO.busy} + ${SLACK.busy} points, × ${RATIO.ms} + ${SLACK.ms} ms, × ${RATIO.layout} + ${SLACK.layout} ms (layout), × ${RATIO.lag} + ${SLACK.lag} ms (lag).`,
-    '',
-    '| Scenario | Base | This branch | |',
-    '|---|---:|---:|---|',
-    ...results.map((r) => `| ${r.name} | ${fmt(r.before, r.unit)} | ${fmt(r.after, r.unit)} | ${{ ok: '✓', new: 'new', slower: '✗ slower', broken: '✗ failed', over: '✗ over its limit' }[r.status]} |`),
-    '',
-    bad.length ? (allow ? `${bad.length} slower or failing, allowed by the \`perf-change\` label.` : `${bad.length} slower or failing. If it is intended, add the \`perf-change\` label.`) : over.length ? 'Nothing else got slower.' : 'Nothing got slower.',
-  ];
-  for (const r of over) lines.push('', `${r.name}: over its limit of ${SCENARIOS.find((s) => s.name === r.name)?.most} ms, which no label lifts.`);
-  for (const r of results) if (r.errors.length) lines.push('', `${r.name}: ${r.errors[0]}`);
-  fs.writeFileSync(path.join(report, 'summary.md'), lines.join('\n') + '\n');
-  process.exit(over.length || (bad.length && !allow) ? 1 : 0);
-}
-
-function fmt(v, unit) {
-  if (v === undefined) return '–';
-  return unit === 'busy' ? `${Math.round(v)}%` : `${Math.round(v)} ms`;
+  const slower = Object.keys(RATIO).map((unit) => `× ${RATIO[unit]} + ${SLACK[unit]}${UNIT[unit]} (${unit})`);
+  const how = `Main thread busy (share of wall time), time until the picture stands still and what of it the view waited for the layout, how late a dragged view follows the pointer; median of ${runs} runs each, taking turns. Slower: past the base ${slower.join(', ')}.`;
+  process.exit(write(report, 'view', { title: 'Circuit view speed', how, results, allow }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) await main();

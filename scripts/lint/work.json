@@ -1,5 +1,5 @@
 {
-  "$comment": "How much the view does to lay out and draw what it shows, counted (test/work.ts): `npm run lint` fails when a count grows, and when it falls until `npm run lint -- --lower-work` has lowered it. A count is raised by hand alone, the reason in the pull request (scripts/lint/work.mjs).",
+  "$comment": "How much is done to read and link a program, to lay it out and to draw it, and how large the extension is, counted (scripts/lint/work.mjs): `npm run lint` fails when a count grows, and when it falls until `npm run lint -- --lower-work` has lowered it. A count is raised by hand alone, the reason in the pull request.",
   "60 blocks, 128 wires": {
     "graphs ELK lays out for the picture": 1,
     "blocks and wires in them": 201,
@@ -50,5 +50,69 @@
     "things drawn in a frame of a slide to another picture": 1191.6,
     "screens drawn for one screen panned across": 1.3,
     "times drawn anew in 20 steps of a zoom": 4
+  },
+  "20 files of C": {
+    "thousand steps to read them": 2195.2,
+    "thousand steps to link them": 8.9,
+    "thousand steps when one is saved": 207.6,
+    "thousand steps to read a run of 20000 calls": 581.1,
+    "thousand steps to show the run": 335.8,
+    "thousand steps to show its functions": 7.5
+  },
+  "240 files of C": {
+    "thousand steps to read them": 26524.6,
+    "thousand steps to link them": 110.6,
+    "thousand steps when one is saved": 388.1,
+    "thousand steps to read a run of 20000 calls": 588.7,
+    "thousand steps to show the run": 511.1,
+    "thousand steps to show its functions": 120.1
+  },
+  "20 files of C++": {
+    "thousand steps to read them": 1798.3,
+    "thousand steps to link them": 8.4,
+    "thousand steps when one is saved": 170.7,
+    "thousand steps to read a run of 20000 calls": 561,
+    "thousand steps to show the run": 336.3,
+    "thousand steps to show its functions": 7.5
+  },
+  "240 files of C++": {
+    "thousand steps to read them": 21747.9,
+    "thousand steps to link them": 104.7,
+    "thousand steps when one is saved": 328.8,
+    "thousand steps to read a run of 20000 calls": 567.6,
+    "thousand steps to show the run": 504.7,
+    "thousand steps to show its functions": 110.1
+  },
+  "10 files of Python": {
+    "thousand steps to read them": 1921.1,
+    "thousand steps to link them": 5.4,
+    "thousand steps when one is saved": 199.2,
+    "thousand steps to read a run of 20000 calls": 401.4,
+    "thousand steps to show the run": 332.7,
+    "thousand steps to show its functions": 3.7
+  },
+  "120 files of Python": {
+    "thousand steps to read them": 23463.6,
+    "thousand steps to link them": 66.8,
+    "thousand steps when one is saved": 290.5,
+    "thousand steps to read a run of 20000 calls": 413.1,
+    "thousand steps to show the run": 453.1,
+    "thousand steps to show its functions": 46.5
+  },
+  "the extension, in kilobytes": {
+    "cli.js": 460.8,
+    "extension.js": 1594.3,
+    "parseWorker.js": 232.1,
+    "runtime": 337.3,
+    "wasm/onig.wasm": 466.6,
+    "wasm/tree-sitter-c.wasm": 625.9,
+    "wasm/tree-sitter-cpp.wasm": 3434.9,
+    "wasm/tree-sitter-python.wasm": 457.9,
+    "wasm/web-tree-sitter.wasm": 210.7,
+    "webview/elk-worker.js": 1631.9,
+    "webview/home.css": 4.6,
+    "webview/home.js": 55.9,
+    "webview/main.css": 26.5,
+    "webview/main.js": 419.3
   }
 }

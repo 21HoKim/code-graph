@@ -14,7 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
 import { compare, lowered, withRule, type BaselineJson, type Finding } from '../scripts/lint/baseline.mjs';
-import { compareWork, loweredWork, type WorkJson } from '../scripts/lint/work.mjs';
+import { compareWork, loweredWork, sizesOf, type WorkJson } from '../scripts/lint/work.mjs';
 
 const ROOT = path.resolve(__dirname, '..');
 const LINT = path.join(ROOT, 'scripts', 'lint');
@@ -169,7 +169,7 @@ describe('lint baseline', () => {
 
 describe('counts of work', () => {
   const json: WorkJson = { $comment: 'note', small: { pan: 0, sheet: 100 }, large: { sheet: 1000 } };
-  const keys = (rows: { picture: string; what: string }[]) => rows.map((r) => `${r.picture} ${r.what}`);
+  const keys = (rows: { of: string; what: string }[]) => rows.map((r) => `${r.of} ${r.what}`);
 
   it('pass as they are, and a little off', () => {
     for (const sheet of [100, 104, 91]) assert.deepEqual(compareWork({ small: { pan: 0, sheet }, large: { sheet: 1000 } }, json), { grown: [], shrunk: [], fresh: [] });
@@ -193,5 +193,40 @@ describe('counts of work', () => {
     const { fresh, shrunk } = compareWork(now, json);
     assert.deepEqual([keys(fresh), keys(shrunk)], [['small zoom'], ['large sheet']]);
     assert.deepEqual(loweredWork(json, now), { $comment: 'note', small: { pan: 0, sheet: 100, zoom: 3 } });
+  });
+
+  it('steps: the calls of functions, and the turns of a loop after the first', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-steps-'));
+    try {
+      const bundle = path.join(dir, 'tasks.cjs');
+      fs.writeFileSync(
+        bundle,
+        `const add = (a, b) => a + b;
+const sum = (n) => { let s = 0; for (let i = 0; i < n; i++) { if (i % 2) s++; for (let k = 0; k < 3; k++) s = add(s, k); } return s; };
+exports.tasks = async function* (name) {
+  yield { of: name, what: 'calls', run: () => { for (const x of Array(5000).fill(1)) add(x, x); } };
+  yield { of: name, what: 'loops in loops', run: () => sum(10000) };
+  yield { of: name, what: 'nothing', run: () => {} };
+};
+`,
+      );
+      const r = spawnSync(process.execPath, ['--no-opt', path.join(ROOT, 'scripts', 'lint', 'steps.mjs'), bundle, 'made up'], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      // 5,000 calls and as many turns; 10,000 turns, in each of them two more of the inner loop and three calls
+      assert.deepEqual(JSON.parse(r.stdout), { 'made up': { calls: 10, 'loops in loops': 60, nothing: 0 } });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sizes: every file that ships, the tracers together', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-sizes-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'runtime', 'c'), { recursive: true });
+      for (const [file, bytes] of Object.entries({ 'main.js': 1540, 'main.js.map': 9000, 'main.js.LEGAL.txt': 100, 'runtime/a.py': 1000, 'runtime/c/b.c': 2000 })) fs.writeFileSync(path.join(dir, file), 'x'.repeat(bytes));
+      assert.deepEqual(sizesOf(dir), { 'main.js': 1.5, runtime: 3 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
