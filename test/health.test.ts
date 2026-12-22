@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
@@ -89,6 +91,24 @@ describe('broken C++ sample', () => {
     assert.ok(cut.includes('cc:telemetry::Sensor::read>cc:telemetry::Sensor::calibrate'));
     const p = impactPath(h, g, 'cc:main');
     assert.ok(h.broken.has(p[p.length - 1].node));
+  });
+});
+
+describe('a checker that cannot run', () => {
+  it('Python ending before it has read which files to check: said in the notes, the other languages checked', { skip: (process.platform === 'win32' || !tc.cc) && 'needs a shell script as the interpreter and a C compiler' }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-health-'));
+    try {
+      const python = path.join(dir, 'python3');
+      fs.writeFileSync(python, '#!/bin/sh\necho "no Python here" >&2\nexit 9\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(dir, 'a.c'), 'int f(void) { return 1; }\n');
+      // more names than a pipe holds: they cannot all be written before it ends
+      const py = Array.from({ length: 4000 }, (_, i) => ({ abs: path.join(dir, `package_with_a_long_name/module_${i}.py`), rel: `m${i}.py`, lang: 'python' as const }));
+      const r = await verifyWorkspace({ root: dir, files: [{ abs: path.join(dir, 'a.c'), rel: 'a.c', lang: 'c' }, ...py], includePaths: [], toolchain: { ...tc, python } });
+      assert.deepEqual([r.cChecked, r.checkedC, r.pyChecked, r.checkedPython, r.diagnostics], [true, 1, false, 0, []]);
+      assert.deepEqual(r.notes, ['python check failed: no Python here']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

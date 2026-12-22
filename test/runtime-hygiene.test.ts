@@ -105,6 +105,8 @@ function compile(cmd: string, args: string[], input?: string): Promise<Built> {
     p.stderr.on('data', (d: string) => (stderr += d));
     p.on('error', (e) => resolve({ status: null, stderr: String(e) }));
     p.on('close', (status) => resolve({ status, stderr }));
+    // a compiler that refuses its options ends without reading the source (EPIPE)
+    p.stdin.on('error', () => undefined);
     p.stdin.end(input ?? '');
   });
 }

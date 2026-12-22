@@ -393,8 +393,9 @@ export function run(
       opts.signal?.removeEventListener('abort', abort);
       resolve({ code, stdout, stderr, timedOut });
     });
-    if (opts.input !== undefined) child.stdin.end(opts.input);
-    else child.stdin.end();
+    // a program that ends before it has read all of its input (EPIPE) says why by how it ends
+    child.stdin.on('error', () => undefined);
+    child.stdin.end(opts.input ?? '');
   });
 }
 
