@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import type { CodeGraph } from '../analysis/model';
 import { langNamed } from '../../shared/langs';
+import { headerIn, processNames, type TraceHeader } from './processes';
 import { EntityLocator, numbersFunctions, textOf, type TraceFn } from './trace';
 
 export interface LiveThread {
@@ -64,12 +65,12 @@ export function liveForProc(u: LiveUpdate, proc: string): LiveUpdate {
 
 export interface LiveSource {
   file: string;
-  /** Process label (e.g. the container's service). Several files with one label get `/pid` after it. */
+  /** The container it runs in; none on this machine. Several processes of one are told apart by `processNames`. */
   proc?: string;
   /** The instrumenter's function table, for programs whose functions are its numbers. */
   fns?: TraceFn[];
   /** Maps the files its records name (relative to the root in its header) to workspace paths. */
-  mapFile?: (header: Record<string, unknown>) => ((file: string) => string) | undefined;
+  mapFile?: (header: TraceHeader) => ((file: string) => string) | undefined;
 }
 
 interface LiveRecord {
@@ -83,7 +84,7 @@ interface FileState {
   offset: number;
   rest: string;
   decoder: StringDecoder;
-  header?: Record<string, unknown>;
+  header?: TraceHeader;
   /** Its functions are the instrumenter's numbers (by the header's language). */
   numbered?: boolean;
   map?: (file: string) => string;
@@ -144,6 +145,7 @@ export class LiveTail {
   }
 
   private read(st: FileState): void {
+    if (st.ended) return; // nothing follows a trace's end
     let fd: number;
     try {
       fd = fs.openSync(st.src.file, 'r');
@@ -176,15 +178,13 @@ export class LiveTail {
 
   private line(st: FileState, l: string): void {
     if (!l) return;
-    if (!st.header && /^\{"k": ?"h"/.test(l)) {
-      try {
-        st.header = JSON.parse(l) as Record<string, unknown>;
+    if (!st.header) {
+      st.header = headerIn(l);
+      if (st.header) {
         st.numbered = numbersFunctions(langNamed(st.header.lang));
         st.map = st.src.mapFile?.(st.header);
-      } catch {
-        /* not a header after all */
+        return;
       }
-      return;
     }
     if (/^\{"k": ?"f"/.test(l)) {
       try {
@@ -212,6 +212,18 @@ export class LiveTail {
     }
   }
 
+  /** What each file's process is called: as in the trace read at the end; nothing while the run has one on this machine. */
+  private processes(): Map<FileState, string | undefined> {
+    const groups = new Map<string | undefined, FileState[]>();
+    for (const st of this.files.values()) (groups.get(st.src.proc) ?? groups.set(st.src.proc, []).get(st.src.proc)!).push(st);
+    const out = new Map<FileState, string | undefined>();
+    for (const [label, list] of groups) {
+      const names = label === undefined && this.files.size === 1 ? [undefined] : processNames(label, list.map((st) => st.header));
+      list.forEach((st, i) => out.set(st, names[i]));
+    }
+    return out;
+  }
+
   private update(): LiveUpdate {
     const threads: LiveThread[] = [];
     const stacks: LiveUpdate['stacks'] = [];
@@ -219,14 +231,12 @@ export class LiveTail {
     const edges = new Map<string, number>();
     const procs = new Map<string, LiveProc>();
     let calls = 0;
-    const perProc = new Map<string, number>();
-    for (const st of this.files.values()) if (st.src.proc !== undefined) perProc.set(st.src.proc, (perProc.get(st.src.proc) ?? 0) + 1);
+    const names = this.processes();
     for (const st of this.files.values()) {
       const live = st.live;
       if (!live) continue;
       const ent = (f: number) => (st.numbered ? st.src.fns?.[f]?.id : st.told.get(f)) ?? '';
-      const proc =
-        st.src.proc !== undefined && (perProc.get(st.src.proc) ?? 0) > 1 ? `${st.src.proc}/${textOf(st.header?.pid, '?')}` : st.src.proc;
+      const proc = names.get(st);
       const gone = st.ended === 'shown';
       if (st.ended === 'now') st.ended = 'shown';
       const pr = proc === undefined ? undefined : (procs.get(proc) ?? procs.set(proc, { name: proc, calls: 0, recent: 0, threads: 0 }).get(proc)!);

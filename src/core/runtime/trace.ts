@@ -3,11 +3,14 @@
  *
  * Tracers (runtime/python/cg_tracer.py, runtime/c/cg_trace.c) write JSON lines:
  *
- *   {"k":"h", schema, lang, clock:"ns", pid, root?}       header
+ *   {"k":"h", schema, lang, clock:"ns", pid, ppid?, exe?, root?, mono, wall}   header of one process; ppid: the process
+ *                                                          that started it
  *   {"k":"f", id, file, line, name, q}                     function table (Python; C/C++ ids come from the instrumenter,
  *                                                          see FamilyTraits.functions in shared/langs.ts)
- *   {"k":"t", id, name, parent?, by?, t}                   thread first seen; parent: the thread that started it,
- *                                                          by: the function (fid) that thread was in
+ *   {"k":"t", id, name, parent?, by?, t, in?}              thread first seen; parent: the thread that started it,
+ *                                                          by: the function (fid) that thread was in; in: the calls
+ *                                                          (fids, outermost first) the thread is in when its trace begins,
+ *                                                          made by the process that `fork`ed it
  *   ["c", t, th, fid, args]              Python call       args: [[name, kind, repr, id?, size?], …]
  *   ["c", t, th, fid, self, args]        C/C++ call        self: "0x…" (this) or null
  *   ["r", t, th, fid, value?]            return            value: [kind, repr, id?, size?]
@@ -28,12 +31,15 @@
  *                                        whose events were written; per thread its CPU time and the time the
  *                                        tracer timed of itself. `cal`: what one traced call costs beyond
  *                                        that, inside the callee and in all (ns; then for written calls) —
- *                                        taken out here, per call
+ *                                        taken out here, per call; a `fork`ed process writes none, its parent's
+ *                                        holds for it (see processes.ts)
  *   {"k":"io", eps:[[kind,role,addr,host,local,peer,mode]…], rows:[[fid,th,op,ep,n,bytes,first,last,errors]…], ips, lost}
  *                                        what the program talked to outside itself: the sockets and files it used
  *                                        (endpoints) and, per function, thread and operation on each, the calls,
  *                                        bytes, first and last time and failures (see RunIo; runtime/c/cg_io.c)
- *   {"k":"end", t, exit?, events, dropped}
+ *   {"k":"end", t, exit?, events, dropped, stopped?, crash?, held?}   stopped: the signal that asked for it (Python);
+ *                                        crash: the exception no one caught (Python); held: [how often, ns] hooks held
+ *                                        the program, which no time of the trace counts
  *
  * Value kinds: i int · d float · b bool · s string · n null/None · c container (size) · o object/pointer (identity).
  * Lines may arrive out of time order (per-thread buffers); the parser sorts.
@@ -73,6 +79,8 @@ export interface TraceThread {
 /** One program of a multi-process trace (e.g. one container of a Compose project). */
 export interface TraceProcess {
   name: string;
+  /** What it ran on, its container ('': the machine of the run itself): processes on one share addresses and files. */
+  machine?: string;
   /** Its language, as its runtime names it: not the others' where a client in one talks to a server in another. */
   lang?: Lang;
   pid?: number;
@@ -182,6 +190,22 @@ export interface Spans {
   /** Calling span, -1 for a thread's outermost call. */
   parent: number[];
   depth: number[];
+  /**
+   * The spans (indices) that are no calls of their process: those its first thread was in when the process was made by
+   * `fork`. What it does from then on happens inside them; the parent made the calls and counts them.
+   */
+  inherited?: number[];
+}
+
+/** The calls recorded in detail: every span but the ones a `fork`ed process began in. */
+export const recordedCalls = (s: Spans): number => s.t.length - (s.inherited?.length ?? 0);
+
+/** Those of each thread. */
+export function callsByThread(s: Spans): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const th of s.th) out.set(th, (out.get(th) ?? 0) + 1);
+  for (const i of s.inherited ?? []) out.set(s.th[i], out.get(s.th[i])! - 1);
+  return out;
 }
 
 export interface RunTrace {
@@ -213,7 +237,9 @@ export interface RunTrace {
   objects: TraceObject[];
   output: string;
   pid?: number;
-  /** Program file name (C/C++ runtime). */
+  /** The process that started it, as its runtime knows it. */
+  ppid?: number;
+  /** The program's file name. */
   exe?: string;
   /** Monotonic and wall clock (ns) at time 0, for lining up traces of processes that ran side by side. */
   clock?: { mono?: number; wall?: number };
@@ -234,8 +260,14 @@ export interface ParseTraceOptions {
   mapPath?: (abs: string) => string;
   command?: string;
   exit?: RunTrace['exit'];
+  /** When the run was stopped (`exit.stopped`, `exit.timedOut`), in ms since 1970: a process that had ended by then ended by itself. */
+  stoppedAt?: number;
   output?: string;
   started?: string;
+  /** What a traced call costs, for a trace that does not say it itself: its parent's (`calibrationOf`). */
+  cal?: number[];
+  /** Finds the functions a trace names; given when many traces are read on one graph, which it indexes once. */
+  locator?: EntityLocator;
 }
 
 /** The language each thread's program is written in: what its values and receivers are read by. */
@@ -371,9 +403,11 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   let crash: string | undefined;
   let stopSignal: string | undefined;
   let header: Record<string, unknown> = {};
-  const locator = new EntityLocator(g);
+  let locator = opts.locator;
   /** thread id → fid of the function that started it, as written (mapped once the function table is complete) */
   const startedBy = new Map<number, number>();
+  /** The calls threads were in when the trace began, as events of their own: ['in', t, th, fid]. */
+  const within: unknown[][] = [];
 
   for (const l of lines) {
     if (Array.isArray(l)) {
@@ -390,6 +424,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         const line = Number(l.line ?? 0);
         const name = textOf(l.name, '?');
         const qual = typeof l.q === 'string' ? l.q : name;
+        locator ??= new EntityLocator(g);
         const id = locator.locate(file, line, name, qual);
         toldAt.set(Number(l.id), told.length);
         told.push({ id, name: qual === name ? locator.qualname(id, name) : qual, file, line });
@@ -397,8 +432,10 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       }
       case 't': {
         const id = Number(l.id);
-        threads.set(id, { id, name: textOf(l.name, `thread-${id}`), parent: typeof l.parent === 'number' ? l.parent : undefined, start: Number(l.t ?? 0) });
+        const start = Number(l.t ?? 0);
+        threads.set(id, { id, name: textOf(l.name, `thread-${id}`), parent: typeof l.parent === 'number' ? l.parent : undefined, start });
         if (typeof l.by === 'number') startedBy.set(id, l.by);
+        for (const fid of items(l.in)) within.push(['in', start, id, fid]);
         break;
       }
       case 'exc':
@@ -443,7 +480,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   }
   const lang = langNamed(header.lang);
   const numbered = numbersFunctions(lang);
-  const fns = numbered ? (opts.fns ?? []).map((f) => ({ ...f })) : told;
+  const fns = numbered ? (opts.fns ?? []) : told;
   const F = (fid: unknown): number => {
     const n = Number(fid);
     if (!numbered) return toldAt.get(n) ?? -1;
@@ -457,8 +494,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   }
 
   // events → spans (per-thread stacks); per-thread buffers arrive out of order
-  events.sort((a, b) => Number(a[1]) - Number(b[1]));
+  const timeline = (within.length ? [...within, ...events] : events).sort((a, b) => Number(a[1]) - Number(b[1]));
   const spans: Spans = { t: [], end: [], th: [], fn: [], parent: [], depth: [] };
+  const inherited: number[] = [];
   const args: Record<number, ArgVal[]> = {};
   const rets: Record<number, Val> = {};
   const selfs: Record<number, string> = {};
@@ -467,7 +505,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   /** Per thread, an exception of unknown type that has just left a call: the caller it leaves next is one it passes. */
   const leaving = new Map<number, TraceException>();
   let tMax = 0;
-  for (const ev of events) {
+  for (const ev of timeline) {
     const kind = ev[0];
     const t = Number(ev[1]);
     const th = Number(ev[2]);
@@ -475,7 +513,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     if (!threads.has(th)) threads.set(th, { id: th, name: th === 1 ? 'main' : `thread-${th}`, start: t });
     const st = stack.get(th) ?? stack.set(th, []).get(th)!;
     if (kind !== 'x') leaving.delete(th);
-    if (kind === 'c') {
+    if (kind === 'c' || kind === 'in') {
       const fn = F(ev[3]);
       const i = spans.t.length;
       const parent = st.length ? st[st.length - 1] : -1;
@@ -486,6 +524,12 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       spans.parent.push(parent);
       spans.depth.push(st.length);
       st.push(i);
+      const th0 = threads.get(th)!;
+      if (th0.entry === undefined && parent === -1) th0.entry = fn;
+      if (kind === 'in') {
+        inherited.push(i);
+        continue;
+      }
       // the arguments; before them, where it is none of them, the object the method runs on
       if (typeof ev[4] === 'string') selfs[i] = ev[4];
       const list = items(Array.isArray(ev[4]) ? ev[4] : ev[5]).filter((x): x is ArgVal => Array.isArray(x) && typeof x[0] === 'string');
@@ -493,8 +537,6 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         args[i] = list;
         if (self !== undefined && list[0][0] === self && list[0][3]) selfs[i] = String(list[0][3]);
       }
-      const th0 = threads.get(th)!;
-      if (th0.entry === undefined && parent === -1) th0.entry = fn;
       const key = `${parent >= 0 ? spans.fn[parent] : -1}|${fn}|${th}`;
       derivedEdges.set(key, (derivedEdges.get(key) ?? 0) + 1);
     } else if (kind === 'r' || kind === 'x') {
@@ -531,7 +573,11 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     }
   }
   const endT = Math.max(tMax, Number(end?.t ?? 0));
+  // the trace's clock stood still while a hook held the program
+  const held = Number(items(end?.held)[1] ?? 0);
+  const before = opts.stoppedAt !== undefined && !!end && typeof header.wall === 'number' && (header.wall + endT + held) / 1e6 < opts.stoppedAt;
   for (let i = 0; i < spans.t.length; i++) if (spans.end[i] < 0) spans.end[i] = endT;
+  if (inherited.length) spans.inherited = inherited;
   for (const th of threads.values()) {
     if (th.end === undefined) th.end = endT;
   }
@@ -589,14 +635,15 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     : (() => {
         const m = new Map<number, number>();
         for (const f of spans.fn) m.set(f, (m.get(f) ?? 0) + 1);
-        return [...m];
+        for (const i of inherited) m.set(spans.fn[i], m.get(spans.fn[i])! - 1);
+        return [...m].filter(([, n]) => n > 0);
       })();
 
   inferParents(threads, spans, fns, g);
   nameThreads(threads, fns);
   const threadCalls = new Map<number, number>();
   for (const [, , th, n] of finalEdges) threadCalls.set(th, (threadCalls.get(th) ?? 0) + n);
-  const prof = profRaw ? readProfile(profRaw, F, threadCalls) : undefined;
+  const prof = profRaw ? readProfile(profRaw, F, threadCalls, opts.cal) : undefined;
   const io = ioRaw ? readIo(ioRaw, F, opts.mapPath) : undefined;
 
   const trace: RunTrace = {
@@ -607,6 +654,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     durationNs: endT,
     exit: {
       ...opts.exit,
+      ...(before ? { stopped: undefined, timedOut: undefined } : {}),
       // as the process's runner knows it, else as the runtime wrote it (Python; one of several processes of a container)
       code: opts.exit?.code ?? (typeof end?.exit === 'number' && !opts.exit?.signal ? end.exit : null),
       crash: crash ?? opts.exit?.crash,
@@ -627,7 +675,8 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     stacks: stacks.length ? stacks.map((s) => ({ th: s.th, fns: s.fns.map(F).filter((f) => f >= 0) })) : undefined,
     objects: [],
     output: opts.output ?? '',
-    pid: typeof header.pid === 'number' ? header.pid : undefined,
+    pid: num(header.pid),
+    ppid: num(header.ppid),
     exe: typeof header.exe === 'string' && header.exe ? header.exe : undefined,
     clock: typeof header.mono === 'number' || typeof header.wall === 'number' ? { mono: num(header.mono), wall: num(header.wall) } : undefined,
     prof,
@@ -722,7 +771,7 @@ function readIo(l: Record<string, unknown>, F: (fid: unknown) => number, mapPath
  * function loses `in` per call and `all` − `in` per call it made, and a total loses `in` and then `all` per traced
  * call inside it. CPU time loses as much as self time, and never exceeds it.
  */
-function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, threadCalls: Map<number, number>): TraceProfile | undefined {
+function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, threadCalls: Map<number, number>, parents?: number[]): TraceProfile | undefined {
   const rows = (v: unknown, min: number): number[][] =>
     Array.isArray(v)
       ? v.filter((r): r is unknown[] => Array.isArray(r) && r.length >= min).map((r) => r.map(Number)).filter((r) => r.every(Number.isFinite))
@@ -731,8 +780,7 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
   const fnRows = rows(l.fns, 9);
   const edgeRows = rows(l.edges, 5);
   if (!fnRows.length) return undefined;
-  const raw = Array.isArray(l.cal) ? l.cal.map(Number) : [];
-  const cal = raw.length >= 2 && raw.every((x) => Number.isFinite(x) && x >= 0) ? raw : undefined;
+  const cal = readCalibration(l) ?? parents;
   // a call is never shorter than what tracing adds inside it: a shorter call than the calibration's means the
   // machine ran slower while calibrating (a busy core, a lower clock), by at least that much
   const shortest = Math.min(...fnRows.map((r) => (r.length > 10 && r[10] >= 0 ? r[10] : Infinity)));
@@ -790,6 +838,25 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
   };
 }
 
+/** What the runtime's "prof" record says a traced call costs: [in, all, inW?, allW?]. */
+function readCalibration(l: Record<string, unknown>): number[] | undefined {
+  const raw = items(l.cal).map(Number);
+  return raw.length >= 2 && raw.every((x) => Number.isFinite(x) && x >= 0) ? raw : undefined;
+}
+
+/** What a trace's runtime measured a traced call to cost, for the processes its program `fork`ed (`ParseTraceOptions.cal`). */
+export function calibrationOf(text: string): number[] | undefined {
+  // one of the last records: no need to read the others
+  const at = text.search(/^\{"k": ?"prof"/m);
+  if (at < 0) return undefined;
+  const end = text.indexOf('\n', at);
+  try {
+    return readCalibration(JSON.parse(text.slice(at, end < 0 ? undefined : end)) as Record<string, unknown>);
+  } catch {
+    return undefined; // cut off
+  }
+}
+
 /**
  * How much a busy machine stretched the traced calls: the calibration times the tracer's cost on a CPU it has to
  * itself (the shortest of several rounds), while every call of the program also waits its turn for a CPU, in
@@ -813,8 +880,9 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
 
 /** Labels for objects from what the static graph knows: `this` → its class, a pointer argument → its declared type. */
 export function objectLabeler(tr: RunTrace, g: CodeGraph): (span: number, role: 'arg' | 'ret' | 'self', name?: string) => string | undefined {
-  const ent = new Map(g.entities.map((e) => [e.id, e]));
+  let ent: Map<string, Entity> | undefined;
   return (span, role, name) => {
+    ent ??= new Map(g.entities.map((e) => [e.id, e]));
     const e = ent.get(tr.fns[tr.spans.fn[span]]?.id ?? '');
     if (!e) return undefined;
     if (role === 'self') {
@@ -850,11 +918,12 @@ function nameThreads(threads: Map<number, TraceThread>, fns: TraceFn[]): void {
  * rxLoop) when it started.
  */
 function inferParents(threads: Map<number, TraceThread>, spans: Spans, fns: TraceFn[], g: CodeGraph): void {
+  const orphans = [...threads.values()].filter((th) => th.parent === undefined && th.id !== 1 && th.entry !== undefined);
+  if (!orphans.length) return;
   const spawners = new Map<string, string[]>();
   for (const r of g.relations) if (r.kind === 'spawn') (spawners.get(r.to) ?? spawners.set(r.to, []).get(r.to)!).push(r.from);
-  for (const th of threads.values()) {
-    if (th.parent !== undefined || th.id === 1 || th.entry === undefined) continue;
-    const from = new Set(spawners.get(fns[th.entry]?.id ?? '') ?? []);
+  for (const th of orphans) {
+    const from = new Set(spawners.get(fns[th.entry!]?.id ?? '') ?? []);
     let best = -1;
     for (let i = 0; i < spans.t.length && spans.t[i] <= th.start; i++) {
       if (spans.th[i] === th.id || spans.end[i] < th.start) continue;

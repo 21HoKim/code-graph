@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import type { CodeGraph } from '../analysis/model';
 import { langNamed, type Lang } from '../../shared/langs';
 import { controlText, placeHooks, type ControlHook, type Hook } from './hooks';
+import { processName, type TraceHeader } from './processes';
 import { EntityLocator, numbersFunctions, textOf, type ArgVal, type TraceFn } from './trace';
 
 export interface PauseFrame {
@@ -26,7 +27,7 @@ export interface PauseFrame {
 export interface Pause {
   /** `<process>.<pause>`: what resume and step name. */
   key: string;
-  /** The process (container service) when the run has several. */
+  /** What its process is called, where the run has several (processes.ts processName). */
   proc?: string;
   pid: number;
   /** The process's program file, its full path, when its runtime says (a debugger attaching is given it). */
@@ -71,7 +72,9 @@ interface Proc {
   pid: number;
   lang: Lang | undefined;
   exe?: string;
-  proc?: string;
+  /** The container it runs in (its service). */
+  service?: string;
+  hello: TraceHeader;
   map?: (file: string) => string;
   /** The functions its own records name: number → entity. */
   told: Map<number, string>;
@@ -82,6 +85,19 @@ interface EvFile {
   rest: string;
   /** Its process (from its hello record: one process writes each file). */
   tok?: string;
+}
+
+export interface PauseOptions {
+  graph: CodeGraph;
+  hooks: readonly Hook[];
+  /** The instrumenter's function table, for programs whose functions are its numbers (`setFunctions` when it is known later). */
+  fns?: TraceFn[];
+  /** The files a process's records name → workspace paths, from its hello record (its root). */
+  mapFile?: (hello: Record<string, unknown>) => ((file: string) => string) | undefined;
+  /** Whether the run has several processes, or this container has: a stopped thread then says which one it is in. */
+  several?: (service?: string) => boolean;
+  onChange: (s: PauseState) => void;
+  intervalMs?: number;
 }
 
 export class PauseSession {
@@ -108,18 +124,7 @@ export class PauseSession {
   /** The folder shared with the programs (`begin`). */
   private dir = '';
 
-  constructor(
-    private o: {
-      graph: CodeGraph;
-      hooks: readonly Hook[];
-      /** The instrumenter's function table, for programs whose functions are its numbers (`setFunctions` when it is known later). */
-      fns?: TraceFn[];
-      /** The files a process's records name → workspace paths, from its hello record (its root). */
-      mapFile?: (hello: Record<string, unknown>) => ((file: string) => string) | undefined;
-      onChange: (s: PauseState) => void;
-      intervalMs?: number;
-    },
-  ) {
+  constructor(private o: PauseOptions) {
     this.hooks = [...o.hooks];
     this.fns = o.fns;
     this.locator = new EntityLocator(o.graph);
@@ -128,11 +133,12 @@ export class PauseSession {
 
   /**
    * Writes the first control file in `dir` and follows the programs. They are told the folder with
-   * CODE_GRAPH_CONTROL (in a container, where it is mounted); `mapFile`: as in the constructor, known now.
+   * CODE_GRAPH_CONTROL (in a container, where it is mounted). `mapFile`: as in the constructor, known now. `several`:
+   * as there.
    */
-  begin(dir: string, mapFile?: (hello: Record<string, unknown>) => ((file: string) => string) | undefined): void {
+  begin(dir: string, now: Pick<PauseOptions, 'mapFile' | 'several'> = {}): void {
     this.dir = dir;
-    if (mapFile) this.o.mapFile = mapFile;
+    Object.assign(this.o, now);
     fs.mkdirSync(dir, { recursive: true });
     try {
       fs.chmodSync(dir, 0o777); // programs in containers may run as another user
@@ -250,7 +256,7 @@ export class PauseSession {
       const tok = textOf(r.tok);
       file.tok = tok;
       const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
-      this.procs.set(tok, { tok, pid: Number(r.pid ?? 0), lang: langNamed(r.lang), exe: str(r.path), proc: str(r.svc), map: this.o.mapFile?.(r), told: new Map() });
+      this.procs.set(tok, { tok, pid: Number(r.pid ?? 0), lang: langNamed(r.lang), exe: str(r.path), service: str(r.svc), hello: r, map: this.o.mapFile?.(r), told: new Map() });
       return false;
     }
     const proc = file.tok ? this.procs.get(file.tok) : undefined;
@@ -282,7 +288,7 @@ export class PauseSession {
     const below = at === 'enter' ? stack.at(-1) : stack.at(-2);
     const p: Pause = {
       key,
-      proc: proc.proc,
+      proc: this.called(proc),
       pid: proc.pid,
       exe: proc.exe,
       tid: typeof r.tid === 'number' && r.tid > 0 ? r.tid : undefined,
@@ -306,6 +312,11 @@ export class PauseSession {
     if (p.why !== 'hold') this.held.n++;
     this.paused.set(key, p);
     return true;
+  }
+
+  /** A process as the user knows it: undefined for the only one of a run on this machine. */
+  private called(p: Proc): string | undefined {
+    return this.o.several?.(p.service) ? processName(p.service, p.hello) : p.service;
   }
 
   private place(): void {
