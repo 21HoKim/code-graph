@@ -27,7 +27,8 @@
 | **analysis/** | *reading the code: per-file facts, the linked graph, change impact* |
 | `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads |
 | `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
-| `analysis/link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess) |
+| `analysis/link/` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess): `index.ts` links what is the same for every language, `draft.ts` holds the graph in the making and its lookups, `cc.ts` and `python.ts` say what a name means in the files of a family of languages (`rules.ts`: what a family has to answer) |
+| `analysis/ids.ts` | ids of entities (§ 2): made here, and followed here when a file is renamed; no other place takes one apart |
 | `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses and sessions (while the files are unchanged), `askInRounds` |
 | `analysis/outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analysis/urls.ts` | addresses as libraries write them: URLs and schemes, `host:port`, connection strings, databases named by a library, file databases |
@@ -39,13 +40,14 @@
 | `analysis/impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
 | `analysis/model.ts` | shared types |
 | **verify/** | *the compile check and what it breaks* |
-| `verify/verify.ts` | compile check with `gcc`/`clang -fsyntax-only` and Python `compile()` |
+| `verify/verify.ts`, `verify/checkers/` | the compile check: the compilers and interpreters found, each family's files checked, the results together; in `checkers/` what a check is for a family (`cc.ts`: `gcc`/`clang -fsyntax-only`, `python.ts`: `compile()`; `checker.ts`: what a family has to answer) |
+| `verify/compiler.ts` | C/C++ compilers: what each language's files are compiled as, what a compiler prints read into problems |
 | `verify/health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
 | `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake (its link scripts, Ninja's `-t compdb`, or a dry run of its makefiles, which keep the links in their rules on Windows); response files (`@file`), `.exe` names, Windows paths; libraries behind undefined symbols |
 | `verify/buildflags.ts` | include folders and flags the build gives a file without a build command: flag queries (`pkg-config`, `*-config`), build files, headers looked up on this machine |
 | **runtime/** | *Run & Trace: build, run, the trace and what it shows* |
 | `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
-| `runtime/runner.ts` | build (C/C++) or start (Python) of the program with a tracer, result collection |
+| `runtime/runner.ts`, `runtime/runners/` | Run & Trace of a program on this machine: the programs of the workspace, one of them run under its tracer, its trace read; in `runners/` how a family's program is made ready (`cc.ts`: the instrumented build, `python.ts`: the interpreter with the tracer; `launcher.ts`: what a family has to answer) |
 | `runtime/shims.ts`, `runtime/mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `runtime/trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out) |
 | `runtime/merge.ts` | traces of several processes on one clock (`mergeTraces`), and one process's part of such a trace (`processTrace`) |
@@ -60,7 +62,8 @@
 | `docker/composeenv.ts` | the environment Compose gives each service (`environment:`, `env_file:`, `.env`), read without Docker |
 | `docker/dockerfile.ts` | where a Dockerfile copies and builds workspace files; the traced Dockerfile |
 | **source/** | *source text for the panels and the hover preview* |
-| `source/snippets.ts` | the details panel's code: the whole statement a call sits in, every `return` of a function (a light scanner, not a parser) |
+| `source/lexical.ts` | comments, text literals and the code between them, for every language and without a parser (`LEXIS`): what the next file, the comparison of code with an older version of it and `newer-syntax.ts` read text by |
+| `source/snippets.ts` | the details panel's code: the whole statement a call sits in, every `return` of a function |
 | `source/peek.ts` | the hover preview's lines: the comment above a definition, its header and the start of its body, or the line of a call |
 | `source/highlight.ts` | syntax colours for those lines in the user's colour theme (TextMate grammars + the theme JSON), HTML out; no VS Code API, the host hands the theme over |
 | `source/themefile.ts` | a VS Code colour theme file with its `include` chain merged, plus the user's token colour customizations |
@@ -121,6 +124,7 @@
 
 | file | role |
 | --- | --- |
+| `langs.ts` | the languages and their families, a row each: what the rest of the code has to know of them (§ 10) |
 | `protocol.ts` | the messages between the extension host and the webview |
 | `graphpatch.ts` | a graph sent as what changed since the one the view holds (see "Opening the view") |
 | `table.ts` | tables keyed by names from the code (see the end of this document) |
@@ -128,7 +132,7 @@
 **Opening the view**
 
 1. `host/service.ts`: source file list, parsing on worker threads (`extract/`)
-2. `link.ts`: names resolved across files, endpoints outside the program (`outside.ts`) → `CodeGraph`, posted to the webview by the panel
+2. `link/`: names resolved across files, endpoints outside the program (`outside.ts`) → `CodeGraph`, posted to the webview by the panel
    - Each graph numbered; after the first, the panel sends what changed since the one the view holds (`diffGraph`: entities, relations and files as runs of the view's items kept and new items, everything else whole; relations numbered by place get their ids again), or the whole graph when most of it changed. A save in a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB
    - The view rebuilds the graph from its own (`applyGraphPatch`), equal to the one sent; a patch of a graph it does not hold (reloaded in between) → `needGraph`, the whole graph again
    - What only the host uses (the language servers' questions) is not sent
@@ -201,8 +205,8 @@
 
 ## 2. Linking (whole workspace)
 
-- `link.ts`: entities built, relations resolved
-- Identity rules
+- `link/`: entities built, relations resolved; what a name means by the rules of its family of languages (`cc.ts`, `python.ts`), everything else once for all of them (`index.ts`)
+- Identity rules (`ids.ts`)
 
 | entity | id |
 | --- | --- |
@@ -257,7 +261,7 @@
 - Every source file listed (paths only, no `stat`): the whole tree drawn, nothing parsed yet
 - `partial.ts` `planPartial`: the folders picked, newest first, while they fit under the limit together; a folder over it by itself, or once the newer ones fill it, dropped (named in `partial.dropped`)
 - `analyze.ts` `analyzePartial`
-  - The planned files parsed; `link.ts` `fileDependencies`: what they include or import, among all listed paths
+  - The planned files parsed; `link/` `fileDependencies`: what they include or import, among all listed paths
   - Those dependencies parsed too, the most used first, up to the limit; what they include or import not followed
   - Linked with every other file as path-only facts: a file node for each, `FileInfo.partial` = `dependency` / `skipped`
   - Problems: only those of the files analyzed; no "declared but never defined" check (the definition may be in a file not read)
@@ -376,13 +380,13 @@
 | `syntax` | tree-sitter parse failure (file level, coarse; dropped once a compiler/interpreter checked the file) |
 | `incomplete` | called C/C++ functions declared but never defined; called, non-overridden `raise NotImplementedError` stubs |
 | `python` | undefined names on unresolved calls, missing relative imports; `compile()` + pyflakes results |
-| `compiler` | `gcc`/`clang -fsyntax-only` per translation unit (`verify.ts`), or the instrumented build |
+| `compiler` | `gcc`/`clang -fsyntax-only` per translation unit (`verify/checkers/cc.ts`), or the instrumented build |
 | `linker` | undefined references from the Run & Trace link, mapped back to the declaration |
 | `runtime` | uncaught exceptions, crashes (from a trace) |
 | `editor` | optional: errors from VS Code language servers |
 
-- `verify.ts`
-  - Units in parallel (≤ 8)
+- `verify.ts`, `checkers/`
+  - A family after the other, each using the whole machine; C/C++ units in parallel (≤ 8), Python files all in one interpreter
   - `compile_commands.json` entries reused (without `-o`, `-c`, `-M*`)
   - Results kept per unit → on save, only the units including the saved file (reverse `#include` closure)
   - Never in an untrusted workspace (a compile database can name any command)
@@ -433,6 +437,8 @@
 {"k":"end","t":…,"events":…,"dropped":0,"exit":1,"crash":"ValueError"} // the last record; how it ended: Python, `stopped` for a stop
 ```
 
+- `lang`: the program's language. A run of several programs keeps each one's (`TraceProcess.lang`), and what is said of a call is said by the language of its thread's program (`langOfThread`): text in quotes or as written, the object a method runs on, a failure called by its signal or its type
+- Functions: numbered by the instrumenter (C, C++), or named by the trace (`f` records: file, line, name; Python) — `FamilyTraits.functions`
 - Values: `[kind, repr, identity?, size?]`, kinds `i d b s n c o` (int, float, bool, string, null, container with size, object/pointer)
 - Identities (`id()` in Python, addresses in C/C++, `this`/`self`): the basis of data tracking
 
@@ -525,7 +531,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - The include chain the compiler prints (`parseCompilerOutput`: gcc innermost first, clang outermost first) places any error in an outside file on the workspace line that includes it
 - Python has no counterpart: its check compiles each file without importing anything, so a module path the build adds cannot make a file look broken
 
-**Build and run** (`runner.ts`)
+**Build and run** (`runner.ts`; the build: `runners/cc.ts`)
 - Sources: the program's sources when the entry file belongs to one (user's choice when several do)
 - Otherwise: the translation units `main` needs
   - File-level closure over call / spawn / instantiate / inherit relations, methods of used classes
@@ -620,8 +626,8 @@ cgc 1 <seq>
 hold 0|1                                              # another thread is stopped: stop at the next probe
 run <n>                                               # resume: everything stopped before goes
 go <process> <pause> 0|1                              # this pause goes (1: for one step)
-hook <id> c <fid> <caller fid|-1> <postfix…>          # C/C++: by the instrumenter's function ids
-hook <id> py <file> <line> <name> <qual> <caller…> <postfix…>   # Python: by where the function is
+hook <id> c <fid> <caller fid|-1> <postfix…>          # functions the instrumenter numbered (C, C++)
+hook <id> py <file> <line> <name> <qual> <caller…> <postfix…>   # functions named by where they are (Python)
 end
 ```
 - Conditions in postfix (`a:name n:1.5 s:text b:1 nil len ! && || == != < <= > >= has`), decided on the arguments as the trace records them; C (`cgt_eval`), Python (`_eval`) and `evalCondition` follow the same rules, checked by one test over all three
@@ -736,9 +742,9 @@ end
 - `RawConstant`: file-level constants (`#define`, `const`, module assignments), looked up by name across files
 - `RawPass`: arguments whose origin the function tells (an address handed on may end in a `connect` elsewhere)
 
-**Resolved across files** (`outside.ts`, called by `link.ts` once the calls are linked)
+**Resolved across files** (`outside.ts`, called by `link/index.ts` once the calls are linked)
 - Sockets and files by identity (`P|fn|i` a parameter, `L|fn|name` a local, `M|class|member`, `G|file|name`), flowing through call and thread arguments, members set from parameters and the constructors reached by `instantiate`
-  - Also by type: parameters and members whose declared type is a socket or a file (`handleType`: `cppHandleType`, `pyHandleType` in the scanners)
+  - Also by type: parameters and members whose declared type is a socket or a file (`DECLARED_TYPES`, a row per family: `cppHandleType`, `pyHandleType` beside the scanners)
   - Inside a function too: `adopt` hand-overs (a stream made over a socket, a move into another name, `return`), found by `handOver` in the scanners; Python's wrappers in `HANDLE_WRAP`
   - What a function returns (`Results`): the variable taking it (`CallSite.into`, read by every extractor) holds what the function's `return` hands back; a returned parameter is that call's own argument, so callers do not mix
   - Library objects whose type is declared in another file (`RawObjectCall`, `objectSites`): the call kept with its arguments when its name is one of a library class, made a `RawBoundary` once the member's or parameter's declared type says so
@@ -768,17 +774,58 @@ end
 
 ## 10. Adding a language
 
-1. Grammar `.wasm` in `scripts/build.mjs` and `extract/index.ts` (`loadParsers`, `languageOf`)
-2. `extract/<lang>.ts` producing `RawEntity` / `RawCall` / imports; syntax of the language newer than its grammar: an entry in `extract/newer-syntax.ts`, cases in `test/newer-syntax.test.ts`
-3. The language's scoping and import rules in `link.ts` (or reuse of the C++ or Python path)
-4. `extract/net-<lang>.ts`: the language's socket, HTTP, server and file APIs as `RawBoundary` / `RawConstant` / `RawPass` (same roles and address forms as the others), its handle types (`HandleType`), cases in `test/outside.test.ts`
-5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
-6. Run & Trace: a tracer writing the trace format of § 7, its files and sockets as the `io` record (same endpoint fields and operations as `cg_io.c` and `_Io`), so a run confirms Outside the same way; cases in `test/runio.test.ts`
-   - Stop signals: the list of `STOP_SIGNALS` (`ending.ts`) plus `CODE_GRAPH_STOP_SIGNAL`, handled as a stop and recorded (§ 7 *How a run ended*); `CODE_GRAPH_STOP_FILE` watched every 50 ms and handled as `SIGTERM` (Windows); cases in `test/general.test.ts`
-   - The end of a run: the program ends as it does alone, and the trace is whole and says how, whatever the threads were doing (§ 7 *Ending the trace*); cases in `test/unchanged.test.ts` and `test/stops.test.ts`
-   - Hooks: the process stopped while a pause not let go (or let go for a step) waits, decided from the control file in force (§ 7 *Hooks*); the same cases in `test/hooks.test.ts`
-   - Heat: each thread's scheduler time (run, wait) at its start and end in the thread rows, so `busyStretch` applies (§ 8)
-7. Language server: the extension ids of the language's servers in `SERVERS` (`host/langserver.ts`), only to tell the user what to install; the questions and answers need nothing new
+**The table of languages** (`src/shared/langs.ts`)
+- A row per language: its name, the endings of its files, its names in VS Code, the separator of its qualified names, the object its methods run on, how a call names its arguments, what a function says that gives nothing back, how it writes a declaration, where the view groups what is in no scope
+- A row per family: the languages whose code calls each other's as its own (C and C++), or one language alone. A family has one scope of names, one build, one compile check and one tracer
+- Code asks the row of the thing at hand — a file's language, a function's, a process's — and never decides by a language's name or a file's ending (lint rules `codegraph/lang-branch`, `codegraph/file-ending`): a language added here is right there at once
+- What one module alone needs to know is in a table of that module (`Record<Lang, …>`, `Record<Family, …>`), which the compiler makes complete
+
+**1. Its row** in `TABLE`, and one in `FAMILY_TABLE` for a family of its own
+
+**2. The tables that take a row for it**: `npm run typecheck` names each one still without it
+
+| table | file | a row for | what it says |
+| --- | --- | --- | --- |
+| `READERS` | `src/core/analysis/extract/index.ts` | each language | how its files are read: its tree-sitter grammar (its `.wasm` copied by `scripts/build.mjs`); its extractor (`extract/<lang>.ts`: `RawEntity`, `RawCall`, imports); its scanner of the network edge (`extract/net-<lang>.ts`: socket, HTTP, server and file APIs as `RawBoundary`, `RawConstant`, `RawPass`, with the roles and address forms of the others) |
+| `NEWER_SYNTAX` | `src/core/analysis/extract/newer-syntax.ts` | each language | syntax newer than its grammar, or none; cases in `test/newer-syntax.test.ts` |
+| `LEXIS` | `src/core/source/lexical.ts` | each language | its comments, text literals, statements and `return` words |
+| `GRAMMARS` | `src/core/source/highlight.ts` | each language | the grammar that colours it in the source previews |
+| `rules` | `src/core/analysis/link/index.ts` | each family | what its names mean: scopes, includes or imports, the target of a call (`FamilyRules` in `rules.ts`) |
+| `DECLARED_TYPES` | `src/core/analysis/outside.ts` | each family | which declared types are sockets, files or a library's classes |
+| `CHECKERS` | `src/core/verify/verify.ts` | each family | how its files are checked (`Checker` in `checkers/checker.ts`) |
+| `LAUNCHERS` | `src/core/runtime/runner.ts` | each family | which programs a workspace has, and one of them made ready to run under its tracer (`Launcher` in `runners/launcher.ts`) |
+| `PARTS` | `src/core/runtime/shims.ts` | each family | what a container needs to trace it: the runtime's files, the commands to stand in for |
+| `ENTRY` | `src/host/run.ts` | each family | what Run & Trace can start, in words |
+| `SERVERS` | `src/host/langserver.ts` | each family | the extensions with a language server for it, only to tell the user what to install |
+| `DEBUGGERS` | `src/host/hooks.ts` | each family | the debuggers that attach to its stopped programs, or none |
+| `COMPILED_AS` | `src/core/verify/compiler.ts` | each C/C++ language | its compiler, `-x` and standard |
+| `BUILT_AS_C` | `src/core/runtime/instrument.ts` | each C/C++ language | which form its probes take |
+| `LINKED` | `src/core/runtime/runners/cc.ts` | each C/C++ language | what links its programs |
+| `BARE_SYMBOL` | `src/core/runtime/shims.ts` | each C/C++ language | which functions the linker knows by their bare name |
+| `TOOL` | `test/toolchain.ts` | each language | what builds or runs its programs (a field of `Toolchain`, found by `detectToolchain`) |
+| `programs` | `test/general.test.ts` | each language | the small programs behind the tests that hold for every language |
+| `CASES` | `test/lexical.test.ts` | each language | its comments and literals taken apart |
+| `RENAMED` | `test/ids.test.ts` | each language | a file of it renamed |
+| `TRACED` | `test/golden.test.ts` | each language | its examples whose run is the same every time |
+| `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
+| `UNIT` | `test/buildflags.test.ts` | each C/C++ language | a program over a library's header, and its compiler in a build script |
+| `BUILDS` | `test/runtime-hygiene.test.ts` | each C/C++ language | its compilers, standards and strictest warnings, under which the tracer adds none (`test/hygiene/user.<ending>`) |
+
+- `test/newlang.test.ts` keeps this list true: a pretend language goes into a copy of the sources, and what the compiler then names is compared with it
+
+**3. What `npm test` finds missing**
+- `examples/<language>/`: the feature folders the other languages have, each with its README checklist, and a program that looks like real code, all listed in `examples/README.md` and `README.ko.md` (`test/examples.test.ts`); the snapshots (`UPDATE_GOLDEN=1 npm test`)
+- The menus of VS Code: `resourceExtname` and `editorLangId` in `package.json` (`test/langs.test.ts`)
+- The texts that name the languages: Marketplace description, settings, messages, README with its badges and its table of what works (`test/strings.test.ts`)
+
+**4. What holds for every language**: a block for the new one in each of these tests
+- Outside: `test/outside.test.ts`
+- A tracer writing the trace format of § 7, its files and sockets as the `io` record (same endpoint fields and operations as `cg_io.c` and `_Io`), so a run confirms Outside the same way: `test/runio.test.ts`
+- Stop signals: the list of `STOP_SIGNALS` (`ending.ts`) plus `CODE_GRAPH_STOP_SIGNAL`, handled as a stop and recorded (§ 7 *How a run ended*); `CODE_GRAPH_STOP_FILE` watched every 50 ms and handled as `SIGTERM` (Windows): `test/general.test.ts`
+- The end of a run: the program ends as it does alone, and the trace is whole and says how, whatever the threads were doing (§ 7 *Ending the trace*): `test/unchanged.test.ts`, `test/stops.test.ts`
+- Hooks: the process stopped while a pause not let go (or let go for a step) waits, decided from the control file in force (§ 7 *Hooks*): `test/hooks.test.ts`
+- Heat: each thread's scheduler time (run, wait) at its start and end in the thread rows, so `busyStretch` applies (§ 8)
+- The rules below: `test/analyzer.test.ts`
 
 - Rules shared by every extractor (same behaviour in every language)
   - A call anywhere in a function body, a `return` included: a call of that function

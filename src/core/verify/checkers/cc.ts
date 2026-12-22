@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { LANGS, roleOf, type LangOf } from '../../../shared/langs';
+import { LANGS, langsOf, roleOf } from '../../../shared/langs';
 import { commandDefines, configurationGuard, type ConfigurationGuard } from '../../analysis/preproc';
 import { run } from '../../exec';
 import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles, type BuildFile } from '../buildflags';
@@ -55,7 +55,7 @@ class UnitCheck {
 
   constructor(units: Unit[], private c: Check) {
     this.commands = new Map((c.compileCommands ?? []).map((x) => [path.normalize(x.file), x]));
-    const without = (Object.keys(COMPILED_AS) as LangOf<'cc'>[]).filter((l) => !c.toolchain[COMPILED_AS[l].compiler] && units.some((f) => f.lang === l));
+    const without = langsOf('cc').filter((l) => !c.toolchain[COMPILED_AS[l].compiler] && units.some((f) => f.lang === l));
     if (without.length && !this.commands.size) {
       c.note(`no ${without.map((l) => LANGS[l].name).join(' or ')} compiler found (set codeGraph.verify.cc / cxx)`);
     }

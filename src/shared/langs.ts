@@ -186,6 +186,11 @@ export function langNamed(name: unknown): Lang | undefined {
 
 export const familyOf = (lang: Lang): Family => LANGS[lang].family;
 
+/** The languages of a family, in the order of the table. */
+export function langsOf<F extends Family>(family: F): LangOf<F>[] {
+  return ALL_LANGS.filter((l): l is LangOf<F> => LANGS[l].family === family);
+}
+
 /** What holds for all languages of a language's family. */
 export const familyTraits = (lang: Lang): FamilyTraits => FAMILIES[LANGS[lang].family];
 

@@ -19,13 +19,13 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import type { RunTrace } from '../src/core/runtime/trace';
-import { detectToolchain } from '../src/core/verify/verify';
+import { ALL_LANGS, type Lang } from '../src/shared/langs';
+import { noToolchain, tc } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const GOLDEN = path.join(ROOT, 'test', 'golden');
 const UPDATE = process.env.UPDATE_GOLDEN === '1';
-const tc = detectToolchain();
 
 /** Every example folder: the programs (examples/<lang>/<name>) and the feature folders (examples/<lang>/features/*). */
 function exampleDirs(): string[] {
@@ -44,8 +44,12 @@ function exampleDirs(): string[] {
   return out.filter((d) => fs.statSync(d).isDirectory());
 }
 
-/** Programs whose run is the same every time (no timers, no input): their trace summary is a snapshot too. */
-const TRACED = ['examples/c/ringbuf', 'examples/cpp/router', 'examples/c/features/trace', 'examples/cpp/features/trace', 'examples/python/features/trace'];
+/** The programs of examples/<lang>/ whose run is the same every time (no timers, no input): their trace summary is a snapshot too. */
+const TRACED: Readonly<Record<Lang, readonly string[]>> = {
+  c: ['ringbuf', 'features/trace'],
+  cpp: ['router', 'features/trace'],
+  python: ['features/trace'],
+};
 
 const rel = (dir: string) => path.relative(ROOT, dir).split(path.sep).join('/');
 const fileOf = (kind: 'analysis' | 'trace', dir: string) => path.join(GOLDEN, kind, rel(dir).replace(/^examples\//, '').replace(/\//g, '__') + '.txt');
@@ -176,13 +180,11 @@ describe('golden: analysis of every example', () => {
 });
 
 describe('golden: runs of the deterministic examples', () => {
-  for (const r of TRACED) {
-    const dir = path.join(ROOT, r);
-    const lang = r.includes('/python/') ? 'python' : r.includes('/cpp/') ? 'cxx' : 'cc';
-    it(r, { skip: !tc[lang as 'cc' | 'cxx' | 'python'] && `no ${lang} toolchain` }, async () => {
+  for (const [lang, dir] of ALL_LANGS.flatMap((l) => TRACED[l].map((name) => [l, path.join(ROOT, 'examples', l, name)] as const))) {
+    it(rel(dir), { skip: noToolchain(lang) }, async () => {
       const { g, session, files } = await analyzeDir(dir);
       const entry = findEntries(g)[0];
-      assert.ok(entry, `entry point in ${r}`);
+      assert.ok(entry, `entry point in ${rel(dir)}`);
       const res = await runAndTrace({
         root: dir,
         graph: g,

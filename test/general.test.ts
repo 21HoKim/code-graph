@@ -29,9 +29,9 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, stopWay } from '../src/core/runtime/runner';
 import { mergeTraces } from '../src/core/runtime/merge';
 import { busyStretch, parseTrace, type RunTrace } from '../src/core/runtime/trace';
-import { ALL_LANGS, type Lang, type LangOf } from '../src/shared/langs';
+import { ALL_LANGS, langsOf, type Lang, type LangOf } from '../src/shared/langs';
 import { lookup, table } from '../src/shared/table';
-import { noToolchain, tc } from './toolchain';
+import { noToolchain, sourceName, tc } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -112,10 +112,10 @@ describe('several definitions on one line, told apart by their column (C, C++)',
     c: { defines: 2, src: ['static int one(int x) { return x; } static int two(int x) { return x * 2; }', 'int main(void) { return one(1) + two(2) - 5; }'] },
     cpp: { defines: 3, src: ['int f(int x) { return x; } int f(double x) { return 2; } int g() { return 3; }', 'int main() { return f(1) + f(2.0) + g() - 6; }'] },
   };
-  for (const lang of ['c', 'cpp'] as const) {
+  for (const lang of langsOf('cc')) {
     it(lang, async () => {
       const { defines, src } = programs[lang];
-      const file = `main.${lang}`;
+      const file = sourceName('main', lang);
       const dir = project({ [file]: src });
       const { g } = await open(dir);
       const parsers = await loadParsers(WASM);

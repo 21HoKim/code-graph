@@ -22,21 +22,33 @@
  * stream, a string stream).
  */
 import { familyOf, sameFamily, type Family } from '../../shared/langs';
-import type { AddrExpr, AddrInfo, AddrStep, CallSite, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawPass, RawReturn, Relation, SockRef } from './model';
-import { cppHandleType, libBoundary, libClass, libMethod } from './extract/net-cpp-apis';
+import type { AddrExpr, AddrInfo, AddrStep, CallSite, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawObjectCall, RawPass, RawReturn, Relation, SockRef } from './model';
+import { cppHandleType, cppObjectCall } from './extract/net-cpp-apis';
 import { pyHandleType } from './extract/net-python-apis';
 import type { ComposeEnv } from '../docker/composeenv';
 import { dbFilePath, isFileScheme, parseUrl, schemeProto, withScheme } from './urls';
 
-/** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `HANDLE_TYPES`. */
+/** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `DECLARED_TYPES`. */
 export interface HandleType {
   kind: 'socket' | 'file';
   proto?: NetProto;
   mode?: FileMode;
 }
 
-/** What a parameter's or member's type says of it, in each family of languages. */
-const HANDLE_TYPES: Record<Family, (type: string) => HandleType | undefined> = { cc: cppHandleType, py: pyHandleType };
+/** What a call on an object of a library's class does: it reaches the outside, or sets a part of the address the object connects to next. */
+export type ObjectCall = { boundary: RawBoundary } | { part: 'host' | 'port' | 'path'; value: AddrExpr | undefined };
+
+/** What the types a family's code declares, for parameters and members, tell of the outside. */
+interface DeclaredTypes {
+  handle: (type: string) => HandleType | undefined;
+  /** For a scanner that leaves such calls to be told by a type declared elsewhere (`FileFacts.objectCalls`). */
+  object?: (type: string, c: RawObjectCall) => ObjectCall | undefined;
+}
+
+const DECLARED_TYPES: Readonly<Record<Family, DeclaredTypes>> = {
+  cc: { handle: cppHandleType, object: cppObjectCall },
+  py: { handle: pyHandleType },
+};
 
 export interface OutsideInput {
   facts: readonly FileFacts[];
@@ -96,17 +108,15 @@ function objectSites(i: OutsideInput): Site[] {
       const fn = i.entityOf(f, c.caller);
       if (!fn) continue;
       const type = c.on.param !== undefined ? fn.params?.[c.on.param]?.type : c.on.self?.length === 1 ? classOf(i.entities, fn)?.fields?.find((x) => x.name === c.on.self![0])?.type : undefined;
-      const lib = !type ? undefined : c.method ? libMethod(type, c.method, c.args.length) : libClass(type)?.ctor?.(c.args.length);
-      if (!lib) continue;
+      const does = type ? DECLARED_TYPES[familyOf(f.lang)].object?.(type, c) : undefined;
+      if (!does) continue;
       const object = `${c.caller}|${c.on.param ?? c.on.self!.join('.')}`;
-      if (lib.part) {
+      if ('part' in does) {
         const given = parts.get(object) ?? parts.set(object, {}).get(object)!;
-        given[lib.part === 'name' ? 'path' : lib.part] = c.args[0];
+        given[does.part] = does.value;
         continue;
       }
-      const api = c.method ?? `${type}(…)`;
-      const b = libBoundary(lib, { caller: c.caller, line: c.line, api }, (n) => c.args[n], (n) => c.args[n]?.text);
-      if (!b) continue;
+      const b = does.boundary;
       if (b.role === 'connect' && !b.host && !b.port && !b.url) Object.assign(b, parts.get(object));
       out.push({ b: { ...b, on: c.on }, f, fn });
     }
@@ -184,7 +194,7 @@ class OutsideFinder {
     const typeOf = (lang: Lang, type: string | undefined) => {
       if (!type) return undefined;
       const k = lang + ' ' + type;
-      if (!types.has(k)) types.set(k, HANDLE_TYPES[familyOf(lang)](type));
+      if (!types.has(k)) types.set(k, DECLARED_TYPES[familyOf(lang)].handle(type));
       return types.get(k);
     };
     for (const e of i.entities.values()) {

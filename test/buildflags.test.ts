@@ -17,10 +17,10 @@ import { includeDirsFromCompileCommands } from '../src/core/analysis/analyze';
 import { cmakeBuildDirs, parseMakeDryRun, readBuildTargets, shellCommands } from '../src/core/verify/buildinfo';
 import { loadCompileCommands, type CompileCommand } from '../src/core/verify/compiledb';
 import { COMPILED_AS, parseCompilerOutput } from '../src/core/verify/compiler';
-import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
-import { roleOf, type LangOf } from '../src/shared/langs';
+import { verifyWorkspace } from '../src/core/verify/verify';
+import { langsOf, roleOf, type LangOf } from '../src/shared/langs';
+import { sourceName, tc } from './toolchain';
 
-const tc = detectToolchain();
 const has = (cmd: string) => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status === 0;
 const PKG = has('pkg-config');
 
@@ -50,9 +50,10 @@ function system(withClient = true): string {
   return sys;
 }
 
-const UNITS = {
-  c: '#include <wrap/wrap-db.h>\nint main(void) { return wrap_open(); }\n',
-  cpp: '#include <wrap/wrap-db.h>\n#include <cstdio>\nint main() { std::printf("%d", wrap_open()); return 0; }\n',
+/** A program over the wrapper, and what a build script calls its compiler. */
+const UNIT: Readonly<Record<LangOf<'cc'>, { src: string; compiler: string }>> = {
+  c: { src: '#include <wrap/wrap-db.h>\nint main(void) { return wrap_open(); }\n', compiler: 'cc' },
+  cpp: { src: '#include <wrap/wrap-db.h>\n#include <cstdio>\nint main() { std::printf("%d", wrap_open()); return 0; }\n', compiler: 'c++' },
 };
 
 function workspace(files: Record<string, string>): string {
@@ -158,11 +159,9 @@ describe('build flags: the include chain', () => {
   });
 });
 
-/** The compiler's command in a build script. */
-const MAKES: Record<LangOf<'cc'>, string> = { c: 'cc', cpp: 'c++' };
-
-for (const lang of ['c', 'cpp'] as const) {
+for (const lang of langsOf('cc')) {
   const compiler = tc[COMPILED_AS[lang].compiler];
+  const app = sourceName('app', lang);
   describe(`build flags: a library header's own include (${lang})`, { skip: !compiler && 'no compiler' }, () => {
     let restore: (() => void) | undefined;
     after(() => restore?.());
@@ -170,7 +169,7 @@ for (const lang of ['c', 'cpp'] as const) {
     it('found through the package that holds it', { skip: !PKG && 'no pkg-config' }, async () => {
       const sys = system();
       restore = onlyPackagesOf(sys);
-      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
+      const dir = workspace({ [app]: UNIT[lang].src });
       const v = await check(dir, lang, sys);
       restore();
       assert.deepEqual(v.diagnostics, []);
@@ -180,7 +179,7 @@ for (const lang of ['c', 'cpp'] as const) {
     it('found in a folder below one the compiler searches, without pkg-config', async () => {
       const sys = system();
       restore = onlyPackagesOf(undefined);
-      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
+      const dir = workspace({ [app]: UNIT[lang].src });
       const v = await check(dir, lang, sys);
       restore();
       assert.deepEqual(v.diagnostics, []);
@@ -190,7 +189,7 @@ for (const lang of ['c', 'cpp'] as const) {
     it('taken from the build files before any guess', { skip: !PKG && 'no pkg-config' }, async () => {
       const sys = system();
       restore = onlyPackagesOf(sys);
-      const dir = workspace({ [`app.${lang}`]: UNITS[lang], 'build.sh': `${MAKES[lang]} app.${lang} $(pkg-config --cflags dbclient) -o app\n` });
+      const dir = workspace({ [app]: UNIT[lang].src, 'build.sh': `${UNIT[lang].compiler} ${app} $(pkg-config --cflags dbclient) -o app\n` });
       const v = await check(dir, lang, sys);
       restore();
       assert.deepEqual(v.diagnostics, []);
@@ -201,13 +200,13 @@ for (const lang of ['c', 'cpp'] as const) {
     it('not on this machine: a warning on the include line, not a broken file', async () => {
       const sys = system(false);
       restore = onlyPackagesOf(undefined);
-      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
+      const dir = workspace({ [app]: UNIT[lang].src });
       const v = await check(dir, lang, sys);
       restore();
       assert.equal(v.diagnostics.length, 1, JSON.stringify(v.diagnostics));
       const d = v.diagnostics[0];
       assert.equal(d.severity, 'warning');
-      assert.equal(d.file, `app.${lang}`);
+      assert.equal(d.file, app);
       assert.equal(d.line, 1, 'the #include of the wrapper');
       assert.match(d.message, /wrap-db\.h:2: .*dbclient\.h/);
     });
@@ -215,8 +214,8 @@ for (const lang of ['c', 'cpp'] as const) {
     it("with the build's own command: an error, on the include line", async () => {
       const sys = system();
       restore = onlyPackagesOf(sys);
-      const dir = workspace({ [`app.${lang}`]: UNITS[lang] });
-      const abs = path.join(dir, `app.${lang}`);
+      const dir = workspace({ [app]: UNIT[lang].src });
+      const abs = path.join(dir, app);
       const v = await check(dir, lang, sys, { compileCommands: [{ file: abs, directory: dir, args: [compiler!, '-c', abs, '-o', 'app.o'] }] });
       restore();
       assert.equal(v.diagnostics.length, 1);
@@ -227,7 +226,7 @@ for (const lang of ['c', 'cpp'] as const) {
     it('a header the workspace itself includes, missing everywhere, stays an error', async () => {
       const sys = system();
       restore = onlyPackagesOf(undefined);
-      const dir = workspace({ [`app.${lang}`]: '#include <no_such_header_anywhere.h>\nint main(void) { return 0; }\n' });
+      const dir = workspace({ [app]: '#include <no_such_header_anywhere.h>\nint main(void) { return 0; }\n' });
       const v = await check(dir, lang, sys);
       restore();
       assert.equal(v.diagnostics.length, 1);

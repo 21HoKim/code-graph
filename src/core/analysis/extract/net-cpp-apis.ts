@@ -3,8 +3,8 @@
  * Boost.Asio and Beast, and the client and server libraries (`LIB_FN` for functions, `LIB_CLASSES` for classes).
  * A library is added as a row here, with no code of its own; Python's tables are in net-python-apis.ts.
  */
-import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary } from '../model';
-import type { HandleType } from '../outside';
+import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary, RawObjectCall } from '../model';
+import type { HandleType, ObjectCall } from '../outside';
 import { backendScheme } from '../urls';
 import { lookup, table } from './common';
 
@@ -359,6 +359,16 @@ export function libBoundary(lib: LibCall, call: { caller: string; line: number; 
   if (port) b.port = port;
   if (url) b.url = url;
   return b;
+}
+
+/** What a call on an object of the type `type` does, or its making (no `method`), where it is a library's class. */
+export function cppObjectCall(type: string, c: RawObjectCall): ObjectCall | undefined {
+  const lib = c.method ? libMethod(type, c.method, c.args.length) : libClass(type)?.ctor?.(c.args.length);
+  if (!lib) return undefined;
+  if (lib.part) return { part: lib.part === 'name' ? 'path' : lib.part, value: c.args[0] };
+  const api = c.method ?? `${type}(…)`;
+  const boundary = libBoundary(lib, { caller: c.caller, line: c.line, api }, (n) => c.args[n], (n) => c.args[n]?.text);
+  return boundary && { boundary };
 }
 
 /** Asio and Beast types of sockets, streams and acceptors; resolvers; endpoints (an address and a port). */

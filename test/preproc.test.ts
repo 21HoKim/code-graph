@@ -9,15 +9,23 @@ import { commandDefines, conditionalChains, configurationGuard, oneBranchText } 
 import { buildFileMacros } from '../src/core/verify/checkers/cc';
 import type { CompileCommand } from '../src/core/verify/compiledb';
 import { COMPILED_AS } from '../src/core/verify/compiler';
-import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
-import type { LangOf } from '../src/shared/langs';
+import { verifyWorkspace } from '../src/core/verify/verify';
+import { langsOf, type LangOf } from '../src/shared/langs';
+import { sourceName, tc } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
-const tc = detectToolchain();
 
-/** The same program in C and in C++: a configuration chosen by a build define, `#error` without one. */
-const GUARDED = {
-  c: `#include <stdio.h>
+/** The programs of these tests in a language whose files go through the preprocessor. */
+interface Programs {
+  /** A configuration chosen by a build define, `#error` without one. */
+  guarded: string;
+  /** Only includes `config.h` and prints what it chose. */
+  prints: string;
+}
+
+const PROGRAMS: Readonly<Record<LangOf<'cc'>, Programs>> = {
+  c: {
+    guarded: `#include <stdio.h>
 int main(void) {
   const char *local_cfg;
   const char *remote_cfg;
@@ -34,7 +42,10 @@ int main(void) {
   return 0;
 }
 `,
-  cpp: `#include <iostream>
+    prints: '#include <stdio.h>\n#include "config.h"\nint main(void) { printf("%s\\n", NODE_NAME); return 0; }\n',
+  },
+  cpp: {
+    guarded: `#include <iostream>
 #include <string>
 int main() {
   std::string local_cfg;
@@ -52,6 +63,8 @@ int main() {
   return 0;
 }
 `,
+    prints: '#include <cstdio>\n#include "config.h"\nint main() { std::printf("%s\\n", NODE_NAME); return 0; }\n',
+  },
 };
 
 /** Branches that each open the same block: valid for the compiler, unbalanced for a parser reading both. */
@@ -79,12 +92,6 @@ async function check(dir: string, lang: LangOf<'cc'>, extraFlags?: string[], mor
   return verifyWorkspace({ root: dir, files, includePaths: [], toolchain: tc, extraFlags, ...more });
 }
 
-/** A translation unit that only includes `config.h` and prints what it chose. */
-const UNIT: Record<LangOf<'cc'>, string> = {
-  c: '#include <stdio.h>\n#include "config.h"\nint main(void) { printf("%s\\n", NODE_NAME); return 0; }\n',
-  cpp: '#include <cstdio>\n#include "config.h"\nint main() { std::printf("%s\\n", NODE_NAME); return 0; }\n',
-};
-
 describe('preprocessor chains', () => {
   it('reads nested chains and their branches', () => {
     const chains = conditionalChains('#if A\n#ifdef B\nx\n#endif\n#elif C\ny\n#else\nz\n#endif\n');
@@ -100,7 +107,7 @@ describe('preprocessor chains', () => {
 
   it('tells a configuration guard from an #error that is meant, for any condition on macros', () => {
     const guard = (text: string) => configurationGuard(text, text.split('\n').findIndex((l) => /^\s*#\s*error/.test(l)))?.sets;
-    assert.deepEqual(guard(GUARDED.c), [['NODE_A'], ['NODE_B']]);
+    assert.deepEqual(guard(PROGRAMS.c.guarded), [['NODE_A'], ['NODE_B']]);
     const cases: [string, string, string[][] | undefined][] = [
       ['#ifndef', '#ifndef CONFIG_X\n#error "set CONFIG_X"\n#endif\n', [['CONFIG_X']]],
       ['#elifdef', '#ifdef A\n#elifdef B\n#else\n#error x\n#endif\n', [['A'], ['B']]],
@@ -162,12 +169,13 @@ describe('preprocessor chains', () => {
 });
 
 describe('preprocessor branches, the same in C and C++', () => {
-  for (const lang of ['c', 'cpp'] as const) {
+  for (const lang of langsOf('cc')) {
     const compiler = tc[COMPILED_AS[lang].compiler];
+    const main = sourceName('main', lang);
 
     it(`${lang}: no parse warning for branches that open the same block, with LF or CRLF line endings`, async () => {
       for (const text of [SPLIT_BRACES, SPLIT_BRACES.replace(/\n/g, '\r\n')]) {
-        const dir = workspace({ [`pick.${lang}`]: text });
+        const dir = workspace({ [sourceName('pick', lang)]: text });
         const session = new AnalysisSession(dir, new ParsePool(path.join(ROOT, 'dist', 'wasm'), undefined, 0));
         const g = await session.analyze(walk(dir).files);
         assert.deepEqual((g.diagnostics ?? []).filter((d) => d.source === 'syntax'), []);
@@ -200,17 +208,17 @@ describe('preprocessor branches, the same in C and C++', () => {
   return a;
 }
 `;
-      const dir = workspace({ [`pick2.${lang}`]: text });
+      const dir = workspace({ [sourceName('pick2', lang)]: text });
       const g = await new AnalysisSession(dir, new ParsePool(path.join(ROOT, 'dist', 'wasm'), undefined, 0)).analyze(walk(dir).files);
       assert.deepEqual((g.diagnostics ?? []).filter((d) => d.source === 'syntax'), []);
       assert.ok(g.entities.some((e) => e.name === 'pick2'));
     });
 
     it(`${lang}: a configuration guard is checked with a configuration, not reported`, { skip: !compiler && `no ${lang} compiler` }, async () => {
-      const dir = workspace({ [`main.${lang}`]: GUARDED[lang] });
+      const dir = workspace({ [main]: PROGRAMS[lang].guarded });
       const r = await check(dir, lang);
       assert.deepEqual(r.diagnostics, []);
-      assert.ok(r.notes.some((n) => n.includes(`main.${lang}: checked with -DNODE_A`)), r.notes.join('\n'));
+      assert.ok(r.notes.some((n) => n.includes(`${main}: checked with -DNODE_A`)), r.notes.join('\n'));
     });
 
     it(`${lang}: guards in headers, nested, by value, several at once, inside and outside the workspace`, { skip: !compiler && `no ${lang} compiler` }, async () => {
@@ -227,11 +235,11 @@ describe('preprocessor branches, the same in C and C++', () => {
 #  error "NODE must be 1 or 2"
 #endif
 `;
-      const a = await check(workspace({ [`main.${lang}`]: UNIT[lang], 'config.h': header }), lang);
+      const a = await check(workspace({ [main]: PROGRAMS[lang].prints, 'config.h': header }), lang);
       assert.deepEqual(a.diagnostics, [], notes(a));
       assert.ok(a.notes.some((n) => n.includes('checked with -DNODE') && n.includes('config.h:9')), notes(a));
       // NODE=2 chosen by the build: only the transport is missing, and found
-      const b = await check(workspace({ [`main.${lang}`]: UNIT[lang], 'config.h': header }), lang, ['-DNODE=2']);
+      const b = await check(workspace({ [main]: PROGRAMS[lang].prints, 'config.h': header }), lang, ['-DNODE=2']);
       assert.deepEqual(b.diagnostics, [], notes(b));
       assert.ok(b.notes.some((n) => n.includes('-DTRANSPORT_TCP')), notes(b));
       // two independent guards: both get a define
@@ -243,48 +251,48 @@ describe('preprocessor branches, the same in C and C++', () => {
 #endif
 #define NODE_NAME "x"
 `;
-      const c = await check(workspace({ [`main.${lang}`]: UNIT[lang], 'config.h': two }), lang);
+      const c = await check(workspace({ [main]: PROGRAMS[lang].prints, 'config.h': two }), lang);
       assert.deepEqual(c.diagnostics, [], notes(c));
       assert.ok(c.notes.some((n) => n.includes('-DBOARD_X') && n.includes('-DNODE_A')), notes(c));
       // a header outside the workspace (a library's configuration)
       const lib = workspace({ 'config.h': two });
-      const d = await check(workspace({ [`main.${lang}`]: UNIT[lang] }), lang, ['-I' + lib]);
+      const d = await check(workspace({ [main]: PROGRAMS[lang].prints }), lang, ['-I' + lib]);
       assert.deepEqual(d.diagnostics, [], notes(d));
       assert.ok(d.notes.some((n) => n.includes('checked with')), notes(d));
     });
 
     it(`${lang}: the configuration the build files name is checked first, and a compile command's defines are used as they are`, { skip: !compiler && `no ${lang} compiler` }, async () => {
       // a CMake project not configured yet: no compile_commands.json, but CMakeLists.txt names NODE_B
-      const dir = workspace({ [`main.${lang}`]: GUARDED[lang], 'CMakeLists.txt': 'add_executable(app main.' + lang + ')\nif(NODE STREQUAL "b")\n  target_compile_definitions(app PRIVATE NODE_B)\nendif()\n' });
+      const dir = workspace({ [main]: PROGRAMS[lang].guarded, 'CMakeLists.txt': `add_executable(app ${main})` + '\nif(NODE STREQUAL "b")\n  target_compile_definitions(app PRIVATE NODE_B)\nendif()\n' });
       const r = await check(dir, lang);
       assert.deepEqual(r.diagnostics, []);
       assert.ok(r.notes.some((n) => n.includes('checked with -DNODE_B')), r.notes.join('\n'));
       // compile_commands.json (or what the makefile runs) with the define: no guess
-      const abs = path.join(dir, `main.${lang}`);
+      const abs = path.join(dir, main);
       const cc = await check(dir, lang, undefined, { compileCommands: [{ file: abs, directory: dir, args: [compiler!, '-DNODE_A', '-c', abs, '-o', 'main.o'] }] });
       assert.deepEqual(cc.diagnostics, []);
       assert.ok(!cc.notes.some((n) => n.includes('checked with')), cc.notes.join('\n'));
       // the same command defining something else the guard reads: its #error is meant
-      const meant = workspace({ [`main.${lang}`]: GUARDED[lang].replace('#elif defined(NODE_B)', '#elif defined(NODE_B) && !defined(NO_B)') });
-      const mabs = path.join(meant, `main.${lang}`);
+      const meant = workspace({ [main]: PROGRAMS[lang].guarded.replace('#elif defined(NODE_B)', '#elif defined(NODE_B) && !defined(NO_B)') });
+      const mabs = path.join(meant, main);
       const m = await check(meant, lang, undefined, { compileCommands: [{ file: mabs, directory: meant, args: [compiler!, '-DNO_B', '-c', mabs] }] });
       assert.equal(m.diagnostics.filter((x) => x.severity === 'error').length, 1);
     });
 
     it(`${lang}: the build's own choice and real errors still count`, { skip: !compiler && `no ${lang} compiler` }, async () => {
       // a define the build gives is used as it is
-      const dir = workspace({ [`main.${lang}`]: GUARDED[lang] });
+      const dir = workspace({ [main]: PROGRAMS[lang].guarded });
       const b = await check(dir, lang, ['-DNODE_B']);
       assert.deepEqual(b.diagnostics, []);
       assert.ok(!b.notes.some((n) => n.includes('checked with')));
       // an error in the configured code is still found, on its line
-      const broken = GUARDED[lang].replace('remote_cfg = "cfg/a.json";', 'remote_cfg = undeclared_name;');
-      const bad = workspace({ [`main.${lang}`]: broken });
+      const broken = PROGRAMS[lang].guarded.replace('remote_cfg = "cfg/a.json";', 'remote_cfg = undeclared_name;');
+      const bad = workspace({ [main]: broken });
       const e = await check(bad, lang);
       const line = broken.split('\n').findIndex((l) => l.includes('undeclared_name')) + 1;
       assert.deepEqual(e.diagnostics.filter((d) => d.severity === 'error').map((d) => d.line), [line]);
       // an unconditional #error stays
-      const always = workspace({ [`main.${lang}`]: '#error "not supported here"\nint main(void) { return 0; }\n' });
+      const always = workspace({ [main]: '#error "not supported here"\nint main(void) { return 0; }\n' });
       const a = await check(always, lang);
       assert.equal(a.diagnostics.filter((d) => d.severity === 'error').length, 1);
     });

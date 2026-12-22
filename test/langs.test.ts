@@ -16,7 +16,7 @@ import { placeHooks, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession } from '../src/core/runtime/pauses';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { parseTrace, savedRun, traceDiagnostics, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
-import { EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
+import { EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, langsOf, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
 import { folderGraph } from '../src/webview/folderscope';
 import { ALL_KINDS, buildTree, project as projectView } from '../src/webview/projection';
 import { blockPins } from '../src/webview/pins';
@@ -216,7 +216,7 @@ describe('the view writes each language its own way', () => {
   });
 
   it('text values: quoted by Python itself, in quotes from the view in C and C++', () => {
-    for (const lang of ['c', 'cpp'] as const) {
+    for (const lang of langsOf('cc')) {
       assert.equal(valText('s', 'abc', lang), '"abc"', lang);
       assert.equal(valText('s', '"abc" he said', lang), '""abc" he said"', `${lang}: a text that starts with a quote is a text all the same`);
       assert.equal(argsText([['name', 's', 'abc'], ['n', 'i', '3']], lang), 'name="abc", n=3', lang);

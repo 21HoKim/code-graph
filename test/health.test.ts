@@ -96,6 +96,29 @@ describe('broken C++ sample', () => {
   });
 });
 
+describe('broken C sample', () => {
+  let g: CodeGraph;
+  let diags: Diagnostic[];
+  before(async () => {
+    const a = await analyze('c/features/problems');
+    g = a.g;
+    const v = tc.cc ? await verify(g, a.dir, a.session) : undefined;
+    diags = attachDiagnostics(g, [...(g.diagnostics ?? []), ...(v?.diagnostics ?? [])]);
+  });
+
+  it('finds the missing implementation statically', () => {
+    assert.equal(diags.find((x) => x.source === 'incomplete')?.target, 'cc:log_flush');
+  });
+
+  it('what is broken, what depends on it, and what only it reaches', { skip: !tc.cc && 'no C compiler' }, () => {
+    const names = (ids: Iterable<string>) => [...ids].map((id) => g.entities.find((e) => e.id === id)!.name).sort();
+    const h = computeHealth(g, diags);
+    assert.deepEqual(names(h.broken.keys()), ['calibrate', 'log_flush']);
+    assert.deepEqual(names(h.affected.keys()), ['main', 'sensor_read']);
+    assert.deepEqual(names(h.unpowered.keys()), ['clamp']);
+  });
+});
+
 describe('a checker that cannot run', () => {
   it('Python ending before it has read which files to check: said in the notes, the other languages checked', { skip: (process.platform === 'win32' || !tc.cc) && 'needs a shell script as the interpreter and a C compiler' }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-health-'));
