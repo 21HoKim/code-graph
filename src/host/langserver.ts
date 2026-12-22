@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { askInRounds, decodeTokens, typeAt, type LanguageOracle, type Position } from '../core/analysis/langserver';
 import type { CodeGraph, Lang } from '../core/analysis/model';
-import { loadCompileCommands } from '../core/verify/verify';
+import { loadCompileCommands } from '../core/verify/compiledb';
 
 /** Extensions that bring a language server for each language: only to tell the user, never to choose one. */
 const SERVERS: Record<'cpp' | 'python', { ids: string[]; suggest: string }> = {

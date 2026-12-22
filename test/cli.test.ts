@@ -54,8 +54,7 @@ describe('command line: the compile check', { skip: !all && 'needs C and C++ com
     const r = cli<CodeGraph>([project(good), '--verify']);
     assert.match(r.said, /verify: 2 C\/C\+\+ units · 1 Python files · 0 errors · 0 warnings/);
     assert.equal(r.code, 0);
-    const info = r.wrote?.compile?.info;
-    assert.deepEqual([info?.checkedC, info?.checkedPython, info?.cChecked, info?.pyChecked], [2, 1, true, true]);
+    assert.deepEqual(r.wrote?.compile?.info.checked, { cc: 2, py: 1 });
   });
 
   it('an error in any language ends it with code 2', () => {

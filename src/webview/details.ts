@@ -8,8 +8,8 @@
 import { impactPath } from '../core/verify/health';
 import { impactChain, impactCounts, type ChangeSet, type ImpactLevel } from '../core/analysis/impact';
 import type { Diagnostic, Endpoint, Entity, Relation } from '../core/analysis/model';
-import { LANGS } from '../shared/langs';
-import type { CodeAsk, CodeSnip } from '../shared/protocol';
+import { ALL_FAMILIES, FAMILIES, LANGS } from '../shared/langs';
+import type { CodeAsk, CodeSnip, VerifyInfo } from '../shared/protocol';
 import { t } from './i18n';
 import { signature } from './layout';
 import { CONF_RANK, pathOfNode, type PEdge, type PNode, type TNode, type ViewKind } from './projection';
@@ -420,6 +420,15 @@ export function idsUnder(this: App, nodeId: string): Set<string> {
   return out;
 }
 
+/** What each family's compiler or interpreter checked. */
+function checkedText({ checked, ms }: VerifyInfo): string {
+  const parts = ALL_FAMILIES.flatMap((f) => {
+    const n = checked[f];
+    return n === undefined ? [] : [t(FAMILIES[f].checks === 'units' ? 'unitsOf' : 'filesOf', { n, family: FAMILIES[f].name })];
+  });
+  return parts.length ? t('checkedWith', { what: parts.join(', '), ms }) : t('checkedNone');
+}
+
 export function showProblems(this: App): void {
   const h = this.health;
   if (!h || !this.graph) return;
@@ -427,7 +436,7 @@ export function showProblems(this: App): void {
   let html = `<h2><span class="pill bad">✕</span>${esc(t('problems'))}<button class="close">✕</button></h2>`;
   html += `<div class="row"><span class="flag bad">${esc(t('errorsN', { n: h.errors }))}</span><span class="flag warn">${esc(t('affectedN', { n: h.affected.size }))}</span>`;
   html += `<span class="flag">${esc(t('unpoweredN', { n: h.unpowered.size }))}</span>${h.warningCount ? `<span class="flag">${esc(t('warningsN', { n: h.warningCount }))}</span>` : ''}</div>`;
-  html += `<div class="row q">${esc(info ? t('checkedWith', { c: info.checkedC, p: info.checkedPython, ms: info.ms }) : t('notVerified'))}</div>`;
+  html += `<div class="row q">${esc(info ? checkedText(info) : t('notVerified'))}</div>`;
   if (this.settings?.trusted === false) html += `<div class="row q">${esc(t('untrusted'))}</div>`;
   if (this.settings?.host !== false) html += `<div class="row"><button class="btn" data-act="verify">✓ ${esc(t('verifyAgain'))}</button></div>`;
   const impactOf = new Map<string, number>();

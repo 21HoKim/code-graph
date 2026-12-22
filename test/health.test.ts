@@ -7,7 +7,9 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { attachDiagnostics, computeHealth, impactPath } from '../src/core/verify/health';
 import type { CodeGraph, Diagnostic } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import { detectToolchain, parseCompilerOutput, parseLinkerErrors, splitCommand, syntaxOnly, verifyWorkspace } from '../src/core/verify/verify';
+import { splitCommand } from '../src/core/verify/compiledb';
+import { parseCompilerOutput, parseLinkerErrors, syntaxOnly } from '../src/core/verify/compiler';
+import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const tc = detectToolchain();
@@ -104,7 +106,7 @@ describe('a checker that cannot run', () => {
       // more names than a pipe holds: they cannot all be written before it ends
       const py = Array.from({ length: 4000 }, (_, i) => ({ abs: path.join(dir, `package_with_a_long_name/module_${i}.py`), rel: `m${i}.py`, lang: 'python' as const }));
       const r = await verifyWorkspace({ root: dir, files: [{ abs: path.join(dir, 'a.c'), rel: 'a.c', lang: 'c' }, ...py], includePaths: [], toolchain: { ...tc, python } });
-      assert.deepEqual([r.cChecked, r.checkedC, r.pyChecked, r.checkedPython, r.diagnostics], [true, 1, false, 0, []]);
+      assert.deepEqual([r.checked, r.diagnostics], [{ cc: 1 }, []]);
       assert.deepEqual(r.notes, ['python check failed: no Python here']);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -120,7 +122,7 @@ describe('broken Python sample', () => {
     g = a.g;
     const v = tc.python ? await verify(g, a.dir, a.session) : undefined;
     // the interpreter's verdict replaces tree-sitter's coarse one
-    const stat = (g.diagnostics ?? []).filter((d) => !(v?.pyChecked && d.source === 'syntax'));
+    const stat = (g.diagnostics ?? []).filter((d) => !(v?.checked.py && d.source === 'syntax'));
     diags = attachDiagnostics(g, [...stat, ...(v?.diagnostics ?? [])]);
   });
 

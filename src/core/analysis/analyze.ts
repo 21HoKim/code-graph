@@ -7,7 +7,7 @@ import * as path from 'path';
 import { readComposeEnv } from '../docker/composeenv';
 import { composeFilesOf, loadProjectConfig } from '../config';
 import { includeDirsOf } from '../verify/buildflags';
-import { compileDatabases } from '../verify/verify';
+import { compileDatabases } from '../verify/compiledb';
 import { fileKind, languageOf, roleOf, type Lang } from '../../shared/langs';
 import { blankFacts } from './extract';
 import { AnswerBook } from './langserver';

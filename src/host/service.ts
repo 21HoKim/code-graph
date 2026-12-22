@@ -11,7 +11,8 @@ import type { CodeGraph, Diagnostic } from '../core/analysis/model';
 import { addPath, isUnder } from '../core/analysis/partial';
 import { ParsePool, defaultWorkerCount } from '../core/analysis/pool';
 import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/verify/buildinfo';
-import { detectToolchain, loadCompileCommands, verifyWorkspace, type Toolchain } from '../core/verify/verify';
+import { loadCompileCommands } from '../core/verify/compiledb';
+import { checkedText, detectToolchain, verifyWorkspace, type Toolchain } from '../core/verify/verify';
 import type { RunTrace } from '../core/runtime/trace';
 import { fileKind, roleOf, SOURCE_ENDINGS } from '../shared/langs';
 import type { VerifyInfo } from '../shared/protocol';
@@ -254,12 +255,12 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
       }
     const prev = this.verified?.info;
     const info: VerifyInfo = wanted && prev
-      ? { ...prev, cChecked: prev.cChecked || r.cChecked, pyChecked: prev.pyChecked || r.pyChecked, notes: r.notes.length ? r.notes : prev.notes, ms: r.ms }
-      : { cChecked: r.cChecked, pyChecked: r.pyChecked, checkedC: r.checkedC, checkedPython: r.checkedPython, notes: r.notes, ms: r.ms };
+      ? { checked: { ...r.checked, ...prev.checked }, notes: r.notes.length ? r.notes : prev.notes, ms: r.ms }
+      : { checked: r.checked, notes: r.notes, ms: r.ms };
     this.verified = { diagnostics, info };
     const errs = diagnostics.filter((d) => d.severity === 'error').length;
     this.log.appendLine(
-      `verify${wanted ? ` (${files.length} units)` : ''}: ${r.checkedC} C/C++ units, ${r.checkedPython} Python files — ${errs} errors, ${diagnostics.length - errs} warnings in ${r.ms} ms`,
+      `verify${wanted ? ` (${files.length} units)` : ''}: ${checkedText(r.checked)} — ${errs} errors, ${diagnostics.length - errs} warnings in ${r.ms} ms`,
     );
     for (const n of r.notes) this.log.appendLine('  note: ' + n);
     return this.verified;

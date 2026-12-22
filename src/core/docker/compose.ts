@@ -40,7 +40,8 @@ import type { CodeGraph, Diagnostic } from '../analysis/model';
 import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
 import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces } from '../runtime/merge';
-import { parseCompilerOutput, placeElsewhere, run } from '../verify/verify';
+import { run } from '../exec';
+import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
 import { lookup, table } from '../../shared/table';
 
 export { mirrorWorkspace };

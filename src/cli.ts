@@ -44,7 +44,8 @@ import { ioSummary } from './core/runtime/runio';
 import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/runtime/heat';
 import { computeImpact, impactChain, impactCounts } from './core/analysis/impact';
 import { findEntries, runAndTrace, type RunResult } from './core/runtime/runner';
-import { detectToolchain, loadCompileCommands, verifyWorkspace } from './core/verify/verify';
+import { loadCompileCommands } from './core/verify/compiledb';
+import { checkedText, detectToolchain, verifyWorkspace } from './core/verify/verify';
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
@@ -128,7 +129,7 @@ async function main(): Promise<void> {
     graph.compile = { diagnostics, info };
     const errors = diagnostics.filter((d) => d.severity === 'error');
     if (!quiet) {
-      console.error(`verify: ${r.checkedC} C/C++ units · ${r.checkedPython} Python files · ${errors.length} errors · ${diagnostics.length - errors.length} warnings · ${r.ms}ms`);
+      console.error(`verify: ${checkedText(r.checked, ' · ')} · ${errors.length} errors · ${diagnostics.length - errors.length} warnings · ${r.ms}ms`);
       for (const d of diagnostics.slice(0, 50)) console.error(`  ${d.file}:${d.line}${d.col ? ':' + d.col : ''}: ${d.severity}: ${d.message}`);
       for (const n of r.notes) console.error('  note:', n);
     }

@@ -15,7 +15,9 @@ import {
 } from '../src/core/verify/buildflags';
 import { includeDirsFromCompileCommands } from '../src/core/analysis/analyze';
 import { cmakeBuildDirs, parseMakeDryRun, readBuildTargets, shellCommands } from '../src/core/verify/buildinfo';
-import { detectToolchain, loadCompileCommands, parseCompilerOutput, verifyWorkspace, type CompileCommand } from '../src/core/verify/verify';
+import { loadCompileCommands, type CompileCommand } from '../src/core/verify/compiledb';
+import { parseCompilerOutput } from '../src/core/verify/compiler';
+import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
 
 const tc = detectToolchain();
 const has = (cmd: string) => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status === 0;

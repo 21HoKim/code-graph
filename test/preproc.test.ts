@@ -6,7 +6,9 @@ import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import { commandDefines, conditionalChains, configurationGuard, oneBranchText } from '../src/core/analysis/preproc';
-import { buildFileMacros, detectToolchain, verifyWorkspace, type CompileCommand } from '../src/core/verify/verify';
+import { buildFileMacros } from '../src/core/verify/checkers/cc';
+import type { CompileCommand } from '../src/core/verify/compiledb';
+import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
 
 const ROOT = path.resolve(__dirname, '..');
 const tc = detectToolchain();

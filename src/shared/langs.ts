@@ -21,6 +21,8 @@ export interface FamilyTraits {
    * records of the trace itself (file, line, name), where the runtime meets them.
    */
   readonly functions: 'numbered' | 'named';
+  /** What a compile check counts: translation units, or files. */
+  readonly checks: 'units' | 'files';
   /** Text values in a trace: `bare`, or `written` as the language writes them (`'abc'`, `b'abc'`). */
   readonly text: 'bare' | 'written';
   /** A native debugger (LLDB, GDB) can attach to a stopped thread; elsewhere the stop shows the local variables itself. */
@@ -28,8 +30,8 @@ export interface FamilyTraits {
 }
 
 const FAMILY_TABLE = {
-  cc: { name: 'C/C++', functions: 'numbered', text: 'bare', native: true },
-  py: { name: 'Python', functions: 'named', text: 'written', native: false },
+  cc: { name: 'C/C++', checks: 'units', functions: 'numbered', text: 'bare', native: true },
+  py: { name: 'Python', checks: 'files', functions: 'named', text: 'written', native: false },
 } as const satisfies Record<string, FamilyTraits>;
 
 export type Family = keyof typeof FAMILY_TABLE;
@@ -166,11 +168,13 @@ export type LangOf<F extends Family> = { [L in Lang]: (typeof TABLE)[L]['family'
 export const LANGS: Readonly<Record<Lang, LangTraits>> = TABLE;
 export const FAMILIES: Readonly<Record<Family, FamilyTraits>> = FAMILY_TABLE;
 
-const LANG_NAMES = Object.keys(TABLE) as Lang[];
+/** Every language and every family, in the order of the tables. */
+export const ALL_LANGS = Object.keys(TABLE) as readonly Lang[];
+export const ALL_FAMILIES = Object.keys(FAMILY_TABLE) as readonly Family[];
 
 /** A language as a record from outside (a trace, a program's message) names it; undefined for any other text. */
 export function langNamed(name: unknown): Lang | undefined {
-  return LANG_NAMES.find((l) => l === name);
+  return ALL_LANGS.find((l) => l === name);
 }
 
 export const familyOf = (lang: Lang): Family => LANGS[lang].family;
@@ -197,7 +201,7 @@ export interface FileKind {
 
 const ENDINGS: ReadonlyMap<string, FileKind> = (() => {
   const out = new Map<string, { role: Role; tag: string; langs: Lang[] }>();
-  for (const lang of LANG_NAMES) {
+  for (const lang of ALL_LANGS) {
     for (const [role, endings] of Object.entries(LANGS[lang].files) as [Role, readonly string[]][]) {
       for (const e of endings) {
         const known = out.get(e);
@@ -235,7 +239,7 @@ export function languageOf(path: string, text?: string): Lang | undefined {
 }
 
 /** VS Code's names for every language here. */
-export const EDITOR_LANGUAGES: ReadonlySet<string> = new Set(LANG_NAMES.flatMap((l) => LANGS[l].editor));
+export const EDITOR_LANGUAGES: ReadonlySet<string> = new Set(ALL_LANGS.flatMap((l) => LANGS[l].editor));
 
 /** Every ending of a source file, for the globs of the file search and the watcher (`{c,h,cpp,…}`). */
 export const SOURCE_ENDINGS: readonly string[] = [...ENDINGS.keys()];

@@ -27,7 +27,10 @@ import { dynamicList, ownIoFunctions, writeCodegraphDir } from './shims';
 import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 import { parseTrace, traceDiagnostics, type RunTrace, type TraceFn } from './trace';
 import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles } from '../verify/buildflags';
-import { diagFlags, parseCompilerOutput, parseLinkerErrors, placeElsewhere, run, type CompileCommand, type Toolchain } from '../verify/verify';
+import { run } from '../exec';
+import type { CompileCommand } from '../verify/compiledb';
+import { diagFlags, parseCompilerOutput, parseLinkerErrors, placeElsewhere } from '../verify/compiler';
+import type { Toolchain } from '../verify/verify';
 
 export interface EntryPoint {
   kind: 'python' | 'native';

@@ -8,7 +8,7 @@ import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
 import { applyGraphPatch } from '../shared/graphpatch';
-import { LANGS } from '../shared/langs';
+import { familyOf, languageOf, LANGS } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { setLang, t } from './i18n';
@@ -750,10 +750,14 @@ export class App {
 
   /** Merge problem sets: the compiler / interpreter verdict replaces tree-sitter's coarse parse errors. */
   mergedDiagnostics(): Diagnostic[] {
-    const info = this.diagSets.get('compile')?.info;
+    const checked = this.diagSets.get('compile')?.info?.checked;
+    const checkedFile = (file: string) => {
+      const lang = languageOf(file);
+      return !!lang && checked?.[familyOf(lang)] !== undefined;
+    };
     const out: Diagnostic[] = [];
     for (const d of this.graph?.diagnostics ?? []) {
-      if (d.source === 'syntax' && (/\.pyi?$/.test(d.file) ? info?.pyChecked : info?.cChecked)) continue;
+      if (d.source === 'syntax' && checkedFile(d.file)) continue;
       out.push(d);
     }
     for (const set of this.diagSets.values()) out.push(...set.diags);

@@ -23,7 +23,8 @@ import * as path from 'path';
 import { roleOf } from '../../shared/langs';
 import { spelledUnder } from '../paths';
 import { expandFlagQueries } from './buildflags';
-import { run, type CompileCommand } from './verify';
+import { run } from '../exec';
+import type { CompileCommand } from './compiledb';
 
 export interface BuildTarget {
   /** Program name (its file name). */

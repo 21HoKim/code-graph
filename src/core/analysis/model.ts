@@ -16,7 +16,7 @@
  */
 
 import type { Question } from './langserver';
-import type { Lang } from '../../shared/langs';
+import type { Family, Lang } from '../../shared/langs';
 
 export type { Lang };
 export type EntityKind = 'namespace' | 'class' | 'function';
@@ -256,11 +256,10 @@ export interface EndpointRun {
   peers?: string[];
 }
 
+/** What the compile check covered (verify/verify.ts). */
 export interface VerifyInfo {
-  cChecked: boolean;
-  pyChecked: boolean;
-  checkedC: number;
-  checkedPython: number;
+  /** How many units each family's own tool checked; none of a family with no files, no tool, or a tool that failed. */
+  checked: Partial<Record<Family, number>>;
   notes: string[];
   ms: number;
 }

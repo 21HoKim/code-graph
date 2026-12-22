@@ -15,7 +15,7 @@ import type { Diagnostic } from '../core/analysis/model';
 import { findEntries, runAndTrace, type EntryPoint } from '../core/runtime/runner';
 import { parseTrace, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
 import { mergeTraces } from '../core/runtime/merge';
-import { loadCompileCommands } from '../core/verify/verify';
+import { loadCompileCommands } from '../core/verify/compiledb';
 import { endPauses, startPauses } from './hooks';
 import { CircuitPanel } from './panel';
 import { hasConfigFile, options, type Options } from './project';
