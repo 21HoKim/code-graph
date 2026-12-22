@@ -198,7 +198,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
 | `examples/` | programs to try every feature on, per language: `features/<feature>/` folders with a checklist each, and a few realistic programs — see [examples/README.md](examples/README.md) | every README claim is checked in `test/examples.test.ts`; generic names only |
 | `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples; `golden.test.ts` against the snapshots in `golden/`; `ui/` the browser tests (own `package.json`, Playwright); `lint/` the cases of the lint rules (wrong on purpose, never compiled) | fixtures written to a temporary folder, with generic names |
-| `scripts/` | `dev.mjs`, the everyday npm commands bundled; the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings | |
+| `scripts/` | `dev.mjs`, the everyday npm commands bundled; the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings, the counts of what the view draws | |
 | `schemas/` | `codegraph.schema.json`, `.codegraph.json` for the editor | keep it in step with `src/core/config.ts` (a test compares their keys) |
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
@@ -214,6 +214,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 - `npm run lint`: every lint check, as the `lint` job in CI runs them (`scripts/lint/run.mjs`) — defects only, never style
   - Oxlint (`.oxlintrc.json`): its type-aware rules (TypeScript's types through oxlint-tsgolint) and this repository's rules in `scripts/lint/rules/`, one file each, its header saying the defect it prevents and how to fix what it reports
+  - How much the view draws for what it shows (`test/work.ts`), counted on a made-up screen for a small, a large and a very large picture: counts, not times, so the same on every machine (see below)
   - The browser tests' types (`test/ui/tsconfig.json`, after `npm ci` in `test/ui`); `npm run typecheck` checks the rest
   - Ruff (`ruff.toml`) and vermin on the Python tracer and the examples, which run on Python 3.8 and later; ShellCheck on the shell scripts (those Run & Trace writes, `src/core/runtime/shims.ts`, in `npm test`: `test/compose.test.ts`)
   - actionlint and zizmor on the workflows: every action pinned to the commit of its tag, the tag in a comment (`uses: actions/checkout@<commit> # v7`), so a moved tag cannot run other code in a release; no credentials kept after a checkout, except where a step pushes
@@ -231,6 +232,10 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - More than counted: a failure, the findings of that rule in that file shown
   - Fewer: a failure too, until the count comes down — `npm run lint -- --lower-baseline` (it only lowers)
   - A new rule that finds old code: `npm run lint -- --baseline-rule <rule>`, once, in the pull request that turns it on
+- What the view draws (`scripts/lint/work.json`): shapes drawn and pixels copied for a still view, a pan, a zoom, the pointer, a selection, a frame of a replay, a slide
+  - More than counted: a failure — something is drawn for nothing, or once for everything there is instead of for what changed
+  - Less: a failure too, until the count comes down with it — `npm run lint -- --lower-work` (it only lowers)
+  - A picture that has to show more: the count raised by hand, the reason in the pull request
 - A new rule of the repository: a file in `scripts/lint/rules/`, its line in `scripts/lint/plugin.mjs` and in `.oxlintrc.json`, its cases in `test/lint/<rule>.ts` (a line to report ending in `// reported`, checked by `test/lint-rules.test.ts`)
 - Languages: no decision by a language's name (`codegraph/lang-branch`) or by a file's ending (`codegraph/file-ending`) — the row in `src/shared/langs.ts` asked instead, or a table the compiler makes complete (`Record<Lang, …>`, `Record<Family, …>`); both rules read the names and endings from that file
   - A file named after a language or family (`python.ts`, `net-cpp.ts`): may name it and its files
@@ -262,9 +267,9 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - `lint` (`ci.yml`): `npm run lint` (see Lint)
   - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/*.spec.ts`)
     - `behavior.spec.ts`: levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
-    - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample, with the usual and the compact placement (no wire round the picture, wires side by side 6 px apart or more, never on one line); work the view skips (a picture seen before not laid out again, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block; a zoom of a large view keeping up with the wheel (wires drawn in the forms that cost little, a redraw holding the view back under 0.6 s); the picture zoomed out the same one, only smaller
+    - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample, with the usual and the compact placement (no wire round the picture, wires side by side 6 px apart or more, never on one line); work the view skips (a picture seen before not laid out again, a pan moving what is drawn, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block; what is drawn shown on whole pixels, in the frame after the hand moved, on a scaled display too; a large view keeping up (the page never held back for 0.1 s); the picture zoomed out the same one, only smaller; the same picture without a worker
   - `visual` (`visual.yml`): screenshots of the view on the base branch and on the pull request, same data and browser, compared pixel by pixel
-  - `perf` (`perf.yml`): the view's speed on the base branch and on the pull request, same data, browser and machine, taking turns (`test/ui/perf.mjs`): the main thread's busy share while idle, hovered, panned, zoomed and replaying, the time to pick levels and open blocks, and how late a large view follows a drag and a wheel zoom; slower than the base past the tolerance fails
+  - `perf` (`perf.yml`): the view's speed on the base branch and on the pull request, same data, browser and machine, taking turns (`test/ui/perf.mjs`): the main thread's busy share while idle, hovered, panned, zoomed and replaying, the time to pick levels and open blocks, and how late a large view follows a drag, a wheel zoom and a click; slower than the base past the tolerance fails
 - Also run, not required: `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers, and on Linux with Python 3.8 and 3.11 — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
 - Branch up to date with `main` before merging (strict checks): **Update branch** on the pull request, then the checks again
 - Merge method: a merge commit or a rebase to keep each commit, squash for a single change
@@ -296,7 +301,7 @@ gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/m
 - Slower (`perf`)
   - The run's summary: each scenario on the base and on the pull request; the `perf-report` artifact: the same as JSON
   - Meant (a feature that costs time): the `perf-change` label on the pull request → `perf` runs again and passes, the numbers still listed
-  - Over its limit (the wheel zoom of a large view): no label lifts it; the circuit has to be drawn at less cost
+  - Over its limit (the wheel zoom and the selection in a large view): no label lifts it; the circuit has to be drawn at less cost
 - Behavior changed (`ui`)
   - The test in `test/ui/` updated with the change, in the same pull request — a test removed only with the feature it checks
 - A lint finding (`lint`)

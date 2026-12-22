@@ -1,5 +1,5 @@
 /**
- * This repository's lint rules (scripts/lint/rules/, run by `npm run lint`) and the lint baseline.
+ * This repository's lint rules (scripts/lint/rules/, run by `npm run lint`), the lint baseline and the counts of work.
  *
  * Each rule has its cases in test/lint/, in files named after it (`name-table.ts`, `name-table.mjs`; with a word
  * between, where the rule goes by the file's name: `lang-branch.python.ts`): a line the rule must report ends in
@@ -14,6 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
 import { compare, lowered, withRule, type BaselineJson, type Finding } from '../scripts/lint/baseline.mjs';
+import { compareWork, loweredWork, type WorkJson } from '../scripts/lint/work.mjs';
 
 const ROOT = path.resolve(__dirname, '..');
 const LINT = path.join(ROOT, 'scripts', 'lint');
@@ -163,5 +164,34 @@ describe('lint baseline', () => {
     const { grown, shrunk } = compare(findings, json);
     assert.deepEqual([grown.map((g) => g.file), shrunk.map((s) => s.file)], [['toString'], ['__proto__']]);
     assert.deepEqual(JSON.stringify(lowered(json, findings)), '{"x/old":{"constructor":1}}');
+  });
+});
+
+describe('counts of work', () => {
+  const json: WorkJson = { $comment: 'note', small: { pan: 0, sheet: 100 }, large: { sheet: 1000 } };
+  const keys = (rows: { picture: string; what: string }[]) => rows.map((r) => `${r.picture} ${r.what}`);
+
+  it('pass as they are, and a little off', () => {
+    for (const sheet of [100, 104, 91]) assert.deepEqual(compareWork({ small: { pan: 0, sheet }, large: { sheet: 1000 } }, json), { grown: [], shrunk: [], fresh: [] });
+  });
+
+  it('fail when one grows: from nothing at all, the smallest', () => {
+    const { grown } = compareWork({ small: { pan: 0.1, sheet: 106 }, large: { sheet: 1000 } }, json);
+    assert.deepEqual(keys(grown), ['small pan', 'small sheet']);
+  });
+
+  it('fail when one falls, until it is lowered; none is raised', () => {
+    const now = { small: { pan: 0, sheet: 80 }, large: { sheet: 1040 } };
+    assert.deepEqual(keys(compareWork(now, json).shrunk), ['small sheet']);
+    const low = loweredWork(json, now);
+    assert.deepEqual(low, { $comment: 'note', small: { pan: 0, sheet: 80 }, large: { sheet: 1000 } });
+    assert.deepEqual(compareWork(now, low), { grown: [], shrunk: [], fresh: [] });
+  });
+
+  it('fail on one that is new or gone, until written down', () => {
+    const now = { small: { pan: 0, sheet: 100, zoom: 3 } };
+    const { fresh, shrunk } = compareWork(now, json);
+    assert.deepEqual([keys(fresh), keys(shrunk)], [['small zoom'], ['large sheet']]);
+    assert.deepEqual(loweredWork(json, now), { $comment: 'note', small: { pan: 0, sheet: 100, zoom: 3 } });
   });
 });

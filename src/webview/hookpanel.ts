@@ -14,7 +14,7 @@ import { familyTraits } from '../shared/langs';
 import type { RunPauses } from '../shared/protocol';
 import { api } from './common';
 import { t, type Strings } from './i18n';
-import { esc } from './render';
+import { esc } from './html';
 import { threadColor, valText } from './traceview';
 import type { App } from './main';
 
@@ -109,7 +109,7 @@ export function paintHooks(this: App): void {
     const paused = ps.why !== 'hold';
     stopped.set(b, cur ? { text: `${cur.text}, ${ps.thread}`, paused: cur.paused || paused } : { text: ps.thread, paused });
   }
-  this.renderer.hookMarks(blocks, wires, stopped, this.measure);
+  this.scene.hookMarks({ blocks, wires, stopped }, this.measure);
 }
 
 /** The block of a new stop: centred when it is on screen, opened up to otherwise. */

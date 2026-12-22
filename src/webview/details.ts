@@ -13,9 +13,10 @@ import type { CodeAsk, CodeSnip, VerifyInfo } from '../shared/protocol';
 import { t } from './i18n';
 import { signature } from './layout';
 import { CONF_RANK, pathOfNode, type PEdge, type PNode, type TNode, type ViewKind } from './projection';
-import { esc } from './render';
+import { esc } from './html';
 import { fmtBytes, opsText } from '../core/runtime/runio';
 import { MemberIndex } from './members';
+import type { Hit } from './scene/scene';
 import { TypeIndex, typeUsages } from './usage';
 import { api, KIND_ICON, epRoleText } from './common';
 import type { App } from './main';
@@ -59,58 +60,33 @@ function epBytesText(ep: Endpoint): string {
     .join(' · ');
 }
 
-export function onTap(this: App, target: Element | null, ev?: PointerEvent): void {
+export function onTap(this: App, hit: Hit | null, ev?: PointerEvent): void {
   document.querySelector('.pop.wires')?.remove();
   // Ctrl+click (⌘+click on macOS), as in the editor: straight to the code
-  if (ev && (ev.ctrlKey || ev.metaKey)) {
-    const el = target?.closest('[data-id]');
-    const src = el ? this.sourceOf(el.getAttribute('data-id')!, el.hasAttribute('data-edge')) : undefined;
+  if (hit && ev && (ev.ctrlKey || ev.metaKey)) {
+    const src = this.sourceOf(hit.id, hit.edge);
     if (src) {
       this.openLoc(src.file, src.line);
       return;
     }
   }
-  if (target?.closest('[data-act=collapse]') || target?.closest('[data-act=expand]')) {
-    const z = target.closest('[data-id]');
-    if (z) this.toggle(z.getAttribute('data-id')!);
-    return;
+  if (!hit) this.select(null);
+  else if (hit.act === 'collapse' || hit.act === 'expand') this.toggle(hit.id);
+  else if (hit.act === 'pins') this.togglePins(hit.id);
+  else if (hit.wire) this.selectEdge(hit.wire);
+  else if (hit.edge) this.selectEdge(hit.id);
+  else {
+    if (hit.act === 'internal') this.showInternal = true;
+    this.select(hit.id);
   }
-  if (target?.closest('[data-act=pins]')) {
-    const z = target.closest('[data-id]');
-    if (z) this.togglePins(z.getAttribute('data-id')!);
-    return;
-  }
-  const row = target?.closest('[data-wire]');
-  if (row) {
-    this.selectEdge(row.getAttribute('data-wire')!);
-    return;
-  }
-  if (target?.closest('[data-act=internal]')) {
-    const z = target.closest('[data-id]');
-    if (z) {
-      this.showInternal = true;
-      this.select(z.getAttribute('data-id')!);
-    }
-    return;
-  }
-  const el = target?.closest('[data-id]');
-  if (!el) {
-    this.select(null);
-    return;
-  }
-  const id = el.getAttribute('data-id')!;
-  if (el.hasAttribute('data-edge')) this.selectEdge(id);
-  else this.select(this.state.selected === id && !this.details.hidden ? id : id);
 }
 
-export function onDoubleTap(this: App, target: Element | null): void {
-  const el = target?.closest('[data-id]');
-  if (!el || el.hasAttribute('data-edge')) return;
-  const id = el.getAttribute('data-id')!;
-  const n = this.proj?.nodes.get(id);
+export function onDoubleTap(this: App, hit: Hit | null): void {
+  if (!hit || hit.edge) return;
+  const n = this.proj?.nodes.get(hit.id);
   if (!n) return;
   if (this.openPart(n)) return;
-  if (n.t.children.length) this.toggle(id);
+  if (n.t.children.length) this.toggle(hit.id);
   else if (n.t.loc) this.openLoc(n.t.loc.file, n.t.loc.line);
 }
 
@@ -121,7 +97,7 @@ export function select(this: App, id: string | null, showPanel = true): void {
   const p = this.proj;
   if (!id || !p?.nodes.has(id)) {
     this.lit = null;
-    this.renderer.highlight(null);
+    this.scene.highlight(null);
     this.flow.setFocus(null);
     // `showPanel` false: only the light goes, another panel open stays
     if (showPanel) this.details.hidden = true;
@@ -158,8 +134,8 @@ export function select(this: App, id: string | null, showPanel = true): void {
     }
   }
   this.lit = { own, nodes, edges };
-  this.renderer.highlight({ node: id, nodes, edges });
-  this.renderer.dataLabels(
+  this.scene.highlight({ node: id, nodes, edges });
+  this.scene.dataLabels(
     touching.map((e) => ({ edge: e, text: this.wireText(e) })),
     this.measure,
   );
@@ -174,8 +150,8 @@ export function selectEdge(this: App, id: string, showPanel = true): void {
   if (!p || !e) return;
   this.selectedEdge = id;
   this.lit = { own: new Set(), nodes: this.withAncestors([e.src, e.dst]), edges: new Set([id]) };
-  this.renderer.highlight({ nodes: this.lit.nodes, edges: this.lit.edges });
-  this.renderer.dataLabels([{ edge: e, text: this.wireText(e) }], this.measure);
+  this.scene.highlight({ nodes: this.lit.nodes, edges: this.lit.edges });
+  this.scene.dataLabels([{ edge: e, text: this.wireText(e) }], this.measure);
   this.flow.setFocus(new Set([id]));
   if (showPanel) this.renderEdgeDetails(e);
 }
@@ -700,7 +676,7 @@ export function wireMemberUses(this: App, node: string, cls: Entity): void {
       for (const b of writes) reads.delete(b);
       const nodes = new Set<string>([node, ...this.ancestorsVisible(node)]);
       for (const b of [...reads, ...writes]) for (const a of this.ancestorsVisible(b)) nodes.add(a);
-      this.renderer.highlight({ node, nodes, edges: new Set(), reads, writes });
+      this.scene.highlight({ node, nodes, edges: new Set(), reads, writes });
       this.flow.setFocus(new Set());
     };
   }

@@ -99,6 +99,21 @@
       }
     },
     {
+      // what draws the circuit runs in a worker, where there is no page; the page's side of it: scene.ts tells it what
+      // to draw, theme.ts reads the colours, surface.ts makes the canvases where no worker can start
+      "files": ["src/webview/scene/**", "src/webview/flow-engine.ts", "src/webview/flow-worker.ts"],
+      "excludeFiles": ["src/webview/scene/scene.ts", "src/webview/scene/theme.ts", "src/webview/scene/surface.ts"],
+      "rules": {
+        "eslint/no-restricted-globals": [
+          "error",
+          { "name": "document", "message": "a worker has no page: scene/scene.ts passes what is needed of it" },
+          { "name": "window", "message": "a worker has no page: scene/scene.ts passes what is needed of it" },
+          { "name": "getComputedStyle", "message": "a worker has no styles: scene/theme.ts reads them on the page" },
+          { "name": "matchMedia", "message": "a worker has no styles: scene/theme.ts reads them on the page" }
+        ]
+      }
+    },
+    {
       // the extension host thread is shared by every extension: no file or process work that blocks it
       "files": ["src/host/**", "src/extension.ts"],
       "rules": { "node/no-sync": "error" }
@@ -109,9 +124,9 @@
       "rules": { "codegraph/lang-branch": "off", "codegraph/file-ending": "off" }
     },
     {
-      // the tests try one language or another, and name its files
+      // the tests try one language or another, name its files, and look at what was drawn
       "files": ["test/**"],
-      "rules": { "codegraph/lang-branch": ["error", { "only": "branches" }], "codegraph/file-ending": "off" }
+      "rules": { "codegraph/lang-branch": ["error", { "only": "branches" }], "codegraph/file-ending": "off", "codegraph/redraw-cost": "off" }
     },
     {
       // programs that print on purpose

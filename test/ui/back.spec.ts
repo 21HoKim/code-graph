@@ -7,7 +7,8 @@
  * level, the layout style, a jump to another block from a link. A click on another block is not a change of view.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { block, openDemo, pickSample, relayout, SAMPLE, settle } from './demo.mjs';
+import { circuit, seen } from './circuit';
+import { clickOn, openDemo, pickSample, relayout, SAMPLE, settle, spotOf } from './demo.mjs';
 
 let errors: string[] = [];
 
@@ -42,21 +43,15 @@ const view = (page: Page) =>
     };
   });
 
-/** Points (screen) of blocks nothing covers, a click on each selects that block. */
-const clickable = (page: Page, n: number) =>
-  page.evaluate((n) => {
-    const out: { x: number; y: number }[] = [];
-    for (const g of document.querySelectorAll<SVGGElement>('svg .n[data-id]')) {
-      const r = g.getBoundingClientRect();
-      const x = r.x + r.width / 2;
-      const y = r.y + r.height / 2;
-      const at = document.elementFromPoint(x, y);
-      if (r.width < 8 || at?.closest('[data-id]') !== g || at.closest('[data-act]') || g.querySelector('[data-id]')) continue;
-      out.push({ x, y });
-      if (out.length === n) break;
-    }
-    return out;
-  }, n);
+/** Blocks nothing covers now, `n` of them: a click on each selects it. */
+async function clickable(page: Page, n: number): Promise<{ id: string }[]> {
+  const out: { id: string }[] = [];
+  for (const { id, box } of (await circuit(page)).blocks) if (out.length < n && box.w >= 8 && (await spotOf(page, { id }))) out.push({ id });
+  return out;
+}
+
+/** Blocks a what-if marks as changed. */
+const changed = (page: Page, message?: string) => seen(page, (c) => c.blocks.filter((b) => b.look.health === 'changed').length, message);
 
 /** The panel's own ← (the demo page's sample picker lies over the panel's head). */
 const panelBack = (page: Page) => page.locator('.details h2 .back').dispatchEvent('click');
@@ -76,20 +71,20 @@ async function functionLevel(page: Page) {
 
 test('what-if: Back, beside Hide, brings the block’s details back with no impact on the circuit', async ({ page }) => {
   await functionLevel(page);
-  await block(page, 'route').click();
+  await clickOn(page, 'route');
   await settle(page);
   const before = await view(page);
   expect(before.panel).toBe('node');
   await page.click('.details [data-act=whatif]');
-  await expect(page.locator('svg .n.st-changed')).toHaveCount(1);
+  await changed(page).toBe(1);
   // Back sits in the panel, beside Hide, and at the panel's head
   const row = page.locator('.details [data-act=back]');
   await expect(row).toBeVisible();
   await expect(page.locator('.details [data-act=hide]')).toBeVisible();
   await expect(page.locator('.details h2 .back')).toBeVisible();
   await back(page, () => row.click());
-  await expect(page.locator('svg .n.st-changed'), 'the what-if is gone').toHaveCount(0);
-  await expect(page.locator('svg.impact')).toHaveCount(0);
+  await changed(page, 'the what-if is gone').toBe(0);
+  expect((await circuit(page)).impact).toBe(false);
   const after = await view(page);
   expect(after.panel).toBe('node');
   expect(after.selected).toBe(before.selected);
@@ -101,12 +96,12 @@ test('what-if: Back, beside Hide, brings the block’s details back with no impa
 
 test('Hide is a change of view too: Back brings the what-if back', async ({ page }) => {
   await functionLevel(page);
-  await block(page, 'route').click();
+  await clickOn(page, 'route');
   await page.click('.details [data-act=whatif]');
   await page.click('.details [data-act=hide]');
-  await expect(page.locator('svg .n.st-changed')).toHaveCount(0);
+  await changed(page).toBe(0);
   await back(page, () => page.click('[data-role=back]'));
-  await expect(page.locator('svg .n.st-changed')).toHaveCount(1);
+  await changed(page).toBe(1);
   expect((await view(page)).panel).toBe('changes');
 });
 
@@ -118,7 +113,7 @@ test('every mode that replaces the view has a way back, in order', async ({ page
   await functionLevel(page);
   const atFunction = await view(page);
   // a block, then a focus on it
-  await block(page, 'route').click();
+  await clickOn(page, 'route');
   await settle(page);
   const selected = await view(page);
   await page.locator('.details [data-act=focus]').scrollIntoViewIfNeeded();
@@ -166,12 +161,12 @@ test('a click on another block keeps nothing; leaving a panel such as problems d
   const kept = (await view(page)).kept;
   const [a, b] = await clickable(page, 2);
   // a block clicked on the circuit: the problems panel is left, so it is kept
-  await page.mouse.click(a.x, a.y);
+  await clickOn(page, a);
   await settle(page);
   expect((await view(page)).panel).toBe('node');
   expect((await view(page)).kept).toBe(kept + 1);
   // another block: only the selection changed
-  await page.mouse.click(b.x, b.y);
+  await clickOn(page, b);
   await settle(page);
   expect((await view(page)).kept).toBe(kept + 1);
   await back(page, () => page.click('[data-role=back]'));
@@ -180,7 +175,7 @@ test('a click on another block keeps nothing; leaving a panel such as problems d
 
 test('a jump to another block from a link comes back to the block it was made from', async ({ page }) => {
   await functionLevel(page);
-  await block(page, 'route').click();
+  await clickOn(page, 'route');
   await settle(page);
   const from = await view(page);
   const link = page.locator('.details a[data-entity]').first();

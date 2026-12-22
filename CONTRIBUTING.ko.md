@@ -198,7 +198,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `runtime/` | 사용자 프로그램 안에서 실행되는 추적기: `c/`(C99 + pthreads, C++11 부분), `python/`(표준 라이브러리만) | 의존성 금지, 추적을 끄면 추적기가 없을 때와 똑같이 동작 |
 | `examples/` | 모든 기능을 언어별로 써 보는 프로그램: 점검 목록이 있는 `features/<feature>/` 폴더와 실제 코드에 가까운 프로그램 몇 개 — [examples/README.ko.md](examples/README.ko.md) 참고 | README의 모든 설명을 `test/examples.test.ts`에서 검사, 범용적인 이름만 사용 |
 | `test/` | 영역마다 하나인 `node --test` 모음(`analyzer`, `trace`, `live`, `compose`, `timeline` …), 예제를 실행하는 `examples.test.ts`, `golden/`의 스냅샷과 비교하는 `golden.test.ts`, 브라우저 테스트 `ui/`(별도 `package.json`, Playwright), 린트 규칙의 사례 `lint/`(일부러 틀린 코드, 컴파일하지 않음) | 임시 폴더에 쓰는 범용적인 이름의 픽스처 |
-| `scripts/` | 자주 쓰는 npm 명령을 묶은 `dev.mjs`, 빌드(esbuild), 데모 페이지, 릴리스 버전과 노트, `lint/`: `npm run lint`, 저장소의 린트 규칙, 예전 지적의 기준선 | |
+| `scripts/` | 자주 쓰는 npm 명령을 묶은 `dev.mjs`, 빌드(esbuild), 데모 페이지, 릴리스 버전과 노트, `lint/`: `npm run lint`, 저장소의 린트 규칙, 예전 지적의 기준선, 화면이 그리는 양의 기록 | |
 | `schemas/` | 에디터에서 `.codegraph.json`을 돕는 `codegraph.schema.json` | `src/core/config.ts`와 일치 유지(테스트가 키 비교) |
 | `l10n/`, `package.nls*.json` | 호스트와 `package.json`의 한국어 문구 | 원문은 영어, 둘 다 추가 |
 | `media/` | 확장에 들어가는 아이콘 | |
@@ -214,6 +214,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 - `npm run lint`: CI의 `lint` 작업과 같은 모든 린트 검사(`scripts/lint/run.mjs`) — 결함만 대상, 코드 스타일은 제외
   - Oxlint(`.oxlintrc.json`): 타입을 읽는 규칙(oxlint-tsgolint를 통한 TypeScript 타입)과 `scripts/lint/rules/`의 저장소 자체 규칙. 규칙마다 한 파일이며, 머리말에 막으려는 결함과 고치는 방법 기재
+  - 화면에 보이는 것을 그리는 데 든 작업량(`test/work.ts`), 작은·큰·아주 큰 그림을 가상 화면에서 세는 방식: 시간이 아닌 개수이므로 어느 컴퓨터에서나 같은 값(아래 참고)
   - 브라우저 테스트의 타입(`test/ui/tsconfig.json`, `test/ui`에서 `npm ci` 실행 후), 나머지는 `npm run typecheck`가 검사
   - Python 3.8 이상에서 실행되는 Python 추적기와 예제에 Ruff(`ruff.toml`)와 vermin, 셸 스크립트에 ShellCheck(실행 & 추적이 만드는 스크립트 `src/core/runtime/shims.ts`는 `npm test`의 `test/compose.test.ts`에서)
   - 워크플로에 actionlint와 zizmor: 옮겨진 태그가 릴리스에서 다른 코드를 실행하지 못하도록 모든 액션을 태그의 커밋에 고정하고 태그는 주석으로 표시(`uses: actions/checkout@<commit> # v7`), 푸시하는 단계 외에는 체크아웃 뒤 자격 증명을 남기지 않음
@@ -231,6 +232,10 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - 기록보다 많으면 실패, 그 파일에서 해당 규칙의 지적 표시
   - 기록보다 적어도 개수를 낮출 때까지 실패 — `npm run lint -- --lower-baseline`(낮추기만 가능)
   - 기존 코드가 걸리는 새 규칙: 규칙을 켜는 풀 리퀘스트에서 한 번 `npm run lint -- --baseline-rule <rule>`
+- 화면이 그리는 양(`scripts/lint/work.json`): 멈춘 화면, 이동, 확대, 마우스 올리기, 선택, 재생 한 프레임, 화면 전환에서 그린 도형과 복사한 픽셀의 수
+  - 기록보다 많으면 실패 — 필요 없는 것을 그리거나, 바뀐 것 대신 전체를 그린다는 뜻
+  - 기록보다 적어도 개수를 낮출 때까지 실패 — `npm run lint -- --lower-work`(낮추기만 가능)
+  - 더 많은 것을 보여야 하는 그림: 개수를 직접 올리고 이유는 풀 리퀘스트에 기재
 - 저장소의 새 규칙: `scripts/lint/rules/`의 파일, `scripts/lint/plugin.mjs`와 `.oxlintrc.json`의 줄, `test/lint/<rule>.ts`의 사례(걸려야 하는 줄 끝에 `// reported`, `test/lint-rules.test.ts`가 검사)
 - 언어: 언어 이름(`codegraph/lang-branch`)이나 파일 확장자(`codegraph/file-ending`)로 판단 금지 — 대신 `src/shared/langs.ts`의 행을 참조하거나, 컴파일러가 빠짐을 찾아 주는 표(`Record<Lang, …>`, `Record<Family, …>`) 사용. 두 규칙 모두 이름과 확장자를 그 파일에서 읽음
   - 언어나 계열의 이름을 딴 파일(`python.ts`, `net-cpp.ts`): 그 언어와 그 파일을 이름으로 다룰 수 있음
@@ -262,9 +267,9 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - `lint`(`ci.yml`): `npm run lint`(린트 참고)
   - `ui`(`ci.yml`): 브라우저에서 본 회로도(`test/ui/*.spec.ts`)
     - `behavior.spec.ts`: 단계, 블록 열고 닫기, 상세, 검색, 클래스 멤버, 문제, 범례, 타임라인(휠, 스크롤바, 이동, 속도), 파일 수 제한을 넘는 워크스페이스, 화면 표시 제한
-    - `view.spec.ts`: 실행이 있든 없든, 실시간이든 재생이든 같은 그림(블록 위치 유지, 화면 이동 없음, 전선 굵기 범위 하나, 호출 스택을 따라가는 전하), 모든 예시의 모든 단계에서 기본 배치와 촘촘한 배치의 배선(그림을 빙 도는 전선 없음, 나란한 전선은 6 px 이상 떨어지고 한 줄에 겹치지 않음), 화면이 생략하는 작업(본 적 있는 그림은 다시 배치하지 않음, 전하는 워커에서 그려 이동·확대 중에도 흐르고 워커가 없으면 그동안 다시 그리지 않음), 양 끝을 담은 블록 외에는 통과하지 않는 전선, 코드만 볼 때는 아무것도 그리지 않음, 블록을 가리지 않는 재생 값, 휠을 따라가는 큰 화면의 확대(비용이 적은 형태로 그린 전선, 화면을 붙잡는 다시 그리기 0.6초 미만), 축소해도 크기만 작아진 같은 그림
+    - `view.spec.ts`: 실행이 있든 없든, 실시간이든 재생이든 같은 그림(블록 위치 유지, 화면 이동 없음, 전선 굵기 범위 하나, 호출 스택을 따라가는 전하), 모든 예시의 모든 단계에서 기본 배치와 촘촘한 배치의 배선(그림을 빙 도는 전선 없음, 나란한 전선은 6 px 이상 떨어지고 한 줄에 겹치지 않음), 화면이 생략하는 작업(본 적 있는 그림은 다시 배치하지 않음, 이동은 이미 그린 그림을 옮기는 것으로 처리, 전하는 워커에서 그려 이동·확대 중에도 흐르고 워커가 없으면 그동안 다시 그리지 않음), 양 끝을 담은 블록 외에는 통과하지 않는 전선, 코드만 볼 때는 아무것도 그리지 않음, 블록을 가리지 않는 재생 값, 그린 그림은 배율이 있는 화면에서도 온전한 픽셀 위에 손을 움직인 다음 프레임에 표시, 큰 화면의 반응(페이지가 0.1초 이상 멈추지 않음), 축소해도 크기만 작아진 같은 그림, 워커가 없어도 같은 그림
   - `visual`(`visual.yml`): 기준 브랜치와 풀 리퀘스트의 화면을 같은 데이터와 브라우저로 찍어 픽셀 단위로 비교
-  - `perf`(`perf.yml`): 기준 브랜치와 풀 리퀘스트의 화면 속도를 같은 데이터, 브라우저, 컴퓨터에서 번갈아 측정(`test/ui/perf.mjs`): 가만히 있을 때, 마우스를 올릴 때, 이동·확대·재생할 때 메인 스레드의 사용 비율, 단계를 고르고 블록을 여는 시간, 큰 화면이 끌기와 휠 확대를 따라오는 지연. 허용 범위를 넘어 기준보다 느리면 실패
+  - `perf`(`perf.yml`): 기준 브랜치와 풀 리퀘스트의 화면 속도를 같은 데이터, 브라우저, 컴퓨터에서 번갈아 측정(`test/ui/perf.mjs`): 가만히 있을 때, 마우스를 올릴 때, 이동·확대·재생할 때 메인 스레드의 사용 비율, 단계를 고르고 블록을 여는 시간, 큰 화면이 끌기, 휠 확대, 클릭을 따라오는 지연. 허용 범위를 넘어 기준보다 느리면 실패
 - 필수가 아닌 검사: `Platforms`(`platforms.yml`), 러너의 컴파일러·Python·디버거로 macOS와 Windows에서, Python 3.8과 3.11로 Linux에서 `npm test` 실행 — 시스템이 할 수 없는 것은 테스트가 이유와 함께 스스로 건너뛰고, 실패는 실행 페이지에 나열
 - 병합 전 `main`의 최신 상태 반영(엄격한 검사): 풀 리퀘스트의 **Update branch** 버튼, 그다음 검사 다시 실행
 - 병합 방식: 커밋을 각각 남기려면 병합 커밋이나 리베이스, 변경이 하나면 스쿼시
@@ -296,7 +301,7 @@ gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/m
 - 느려짐(`perf`)
   - 실행 요약: 기준과 풀 리퀘스트의 장면별 수치, `perf-report` 아티팩트: 같은 내용의 JSON
   - 의도한 변경(시간이 드는 기능): 풀 리퀘스트에 `perf-change` 라벨 → `perf`가 다시 실행되어 통과, 수치는 계속 나열
-  - 한계 초과(큰 화면의 휠 확대): 라벨로도 통과 불가, 더 적은 비용으로 그리도록 수정 필요
+  - 한계 초과(큰 화면의 휠 확대와 선택): 라벨로도 통과 불가, 더 적은 비용으로 그리도록 수정 필요
 - 동작이 달라짐(`ui`)
   - 같은 풀 리퀘스트에서 `test/ui/`의 테스트도 수정 — 테스트 삭제는 검사하던 기능을 없앨 때만
 - 린트 지적(`lint`)

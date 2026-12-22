@@ -8,25 +8,10 @@
  * is visible or the panel is hidden.
  */
 import type { RelationKind } from '../core/analysis/model';
-import type { Pt } from './layout';
-
-/** Must match render.ts BREAK_AT (kept local to avoid a render↔flow import cycle). */
-const BREAK_AT = 0.8;
+import { newSurface, type Ctx, type Surface } from './scene/surface';
+import { BREAK_AT } from './scene/wire';
 
 export type FlowMode = 'all' | 'focus' | 'off';
-
-/** A canvas the charges are drawn on: the page's own, or one a worker draws on for it. */
-export type FlowSurface = HTMLCanvasElement | OffscreenCanvas;
-type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-
-/** A small canvas for a sprite, of the same kind the engine draws on. */
-function surface(w: number, h: number): FlowSurface {
-  if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(w, h);
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  return c;
-}
 
 /** The next frame: the display's, in a worker too where it has one, else a timer. */
 const nextFrame: (cb: (now: number) => void) => number =
@@ -84,35 +69,34 @@ const MIN_LOAD_SCALE = 0.1;
 /** ambient (not highlighted) wires carry sparser, dimmer charges */
 const AMBIENT = 2.4;
 
+/** A wire for the charges; `pts`: its line, x y of each point (scene/wire.ts `lineOf`). */
 export function makePath(
   id: string,
   kind: RelationKind,
-  pts: Pt[],
+  pts: Float32Array,
   weight: number,
   returns: boolean,
   dashed: boolean,
   state: 'ok' | 'cut' | 'dead' = 'ok',
 ): FlowPath {
-  const n = pts.length;
-  const arr = new Float32Array(n * 2);
+  const n = pts.length / 2;
   const cum = new Float32Array(n);
   let minx = Infinity;
   let miny = Infinity;
   let maxx = -Infinity;
   let maxy = -Infinity;
   for (let i = 0; i < n; i++) {
-    const p = pts[i];
-    arr[i * 2] = p.x;
-    arr[i * 2 + 1] = p.y;
-    if (i) cum[i] = cum[i - 1] + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y);
-    minx = Math.min(minx, p.x);
-    miny = Math.min(miny, p.y);
-    maxx = Math.max(maxx, p.x);
-    maxy = Math.max(maxy, p.y);
+    const x = pts[i * 2];
+    const y = pts[i * 2 + 1];
+    if (i) cum[i] = cum[i - 1] + Math.hypot(x - pts[i * 2 - 2], y - pts[i * 2 - 1]);
+    minx = Math.min(minx, x);
+    miny = Math.min(miny, y);
+    maxx = Math.max(maxx, x);
+    maxy = Math.max(maxy, y);
   }
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return { id, kind, pts: arr, cum, len: cum[n - 1] ?? 0, weight, returns, dashed, bbox: [minx, miny, maxx, maxy], phase: (h % 1000) / 1000, state };
+  return { id, kind, pts, cum, len: cum[n - 1] ?? 0, weight, returns, dashed, bbox: [minx, miny, maxx, maxy], phase: (h % 1000) / 1000, state };
 }
 
 /** Draws the charges on one canvas; told what to draw by flow.ts, on the page or in a worker. */
@@ -126,10 +110,10 @@ export class FlowEngine {
   private ty = 0;
   private k = 1;
   private raf = 0;
-  private sprites = new Map<string, FlowSurface>();
+  private sprites = new Map<string, Surface>();
   private bursts: Burst[] = [];
   private dpr = 1;
-  /** Blocks, x y w h each: charges pass under them, hidden like their wires (see render.ts coverBoxes). */
+  /** Blocks, x y w h each: charges pass under them, hidden like their wires (scene/picture.ts `coversOf`). */
   private covers: Float32Array = new Float32Array(0);
   maxParticles = 2500;
   speed = 1;
@@ -151,9 +135,11 @@ export class FlowEngine {
   /** Waiting for the next slot of the frame rate (a timer, not frames: every frame asked for costs a commit). */
   private wait = 0;
 
+  /** Told before the first wires (flow.ts). */
+  private palette!: FlowPalette;
+
   constructor(
-    private canvas: FlowSurface,
-    private palette: FlowPalette,
+    private canvas: Surface,
     /** Time between two frames at most as often (ms). */
     private frameMs: number,
   ) {
@@ -231,6 +217,7 @@ export class FlowEngine {
   /** What is on the canvas now (tests). */
   pixels(): { width: number; height: number; data: Uint8ClampedArray } {
     const { width, height } = this.canvas;
+    // oxlint-disable-next-line codegraph/redraw-cost -- asked by tests alone
     return { width, height, data: this.ctx.getImageData(0, 0, width, height).data };
   }
 
@@ -269,11 +256,11 @@ export class FlowEngine {
     }, due) as unknown as number;
   }
 
-  private sprite(color: string, size: number): FlowSurface {
+  private sprite(color: string, size: number): Surface {
     const key = color + size;
     let s = this.sprites.get(key);
     if (s) return s;
-    s = surface(size, size);
+    s = newSurface(size, size);
     const c = s.getContext('2d') as Ctx;
     const g = c.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
     g.addColorStop(0, 'rgba(255,255,255,1)');
@@ -444,7 +431,7 @@ export class FlowEngine {
     }
   }
 
-  private draw(ctx: Ctx, p: FlowPath, s: number, spr: FlowSurface, half: number): void {
+  private draw(ctx: Ctx, p: FlowPath, s: number, spr: Surface, half: number): void {
     if (s < 0 || s > p.len) return;
     const cum = p.cum;
     let lo = 0;
@@ -484,7 +471,6 @@ function withAlpha(color: string, a: number): string {
 
 /** What the page tells the engine (flow.ts), in a worker or not; `pixels` and `frames` are answered. */
 export type FlowMessage =
-  | { t: 'init'; canvas: OffscreenCanvas; palette: FlowPalette; frameMs: number }
   | { t: 'paths'; paths: FlowPath[] }
   | { t: 'covers'; covers: Float32Array }
   | { t: 'focus'; ids: string[] | null }
@@ -496,14 +482,12 @@ export type FlowMessage =
   | { t: 'hidden'; hidden: boolean }
   | { t: 'pulse'; edge: string; color: string; reverse: boolean; dur: number }
   | { t: 'budget'; maxParticles: number; speed: number }
-  | { t: 'pixels'; id: number }
-  | { t: 'frames'; id: number };
+  | { t: 'pixels'; id?: number }
+  | { t: 'frames'; id?: number };
 
 /** Applies a message to an engine; the answer to one that asks (`pixels`, `frames`). */
 export function handle(engine: FlowEngine, m: FlowMessage): unknown {
   switch (m.t) {
-    case 'init':
-      return undefined;
     case 'paths':
       engine.setPaths(m.paths);
       return undefined;

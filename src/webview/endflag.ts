@@ -4,7 +4,7 @@
  */
 import type { Ending } from '../core/runtime/ending';
 import type { TraceException } from '../core/runtime/trace';
-import { esc } from './render';
+import { esc } from './html';
 
 type Tr = (
   key: 'exitCode' | 'endedBy' | 'stoppedByYou' | 'stopped' | 'timedOut' | 'exitOk' | 'procEnded',
