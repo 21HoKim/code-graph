@@ -9,7 +9,6 @@
     "src/webview/hookpanel.ts": 3,
     "src/webview/main.ts": 9,
     "src/webview/procbar.ts": 4,
-    "src/webview/render.ts": 14,
     "src/webview/replay.ts": 3,
     "src/webview/timeline.ts": 2,
     "src/webview/tooltip.ts": 1

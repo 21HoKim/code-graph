@@ -1,33 +1,41 @@
 /**
- * codegraph/redraw-cost — SVG drawn through a layer of its own.
+ * codegraph/redraw-cost — drawing that takes a layer of its own, or waits for what is drawn.
  *
- * Defect: zooming a large view with the mouse wheel stood still for seconds. Every pause of a zoom draws the circuit
- * again at its new scale, and an element with a marker, a filter or a mask is first drawn into a layer as big as its
- * bounds, then blended into the picture: nothing for one wire, 1.4 to 5 seconds for a view of 1,500.
+ * Defect: zooming a large view with the mouse wheel stood still for seconds. An element of SVG with a marker, a filter
+ * or a mask, and a shape on a canvas with a shadow or a filter, is first drawn into a layer as big as its bounds, then
+ * blended into the picture: nothing for one wire, 1.4 to 5 seconds for a view of 1,500. Reading a canvas back waits
+ * for all that is drawn on it, and a browser that sees it done often draws that canvas without the graphics card.
  *
- * Basis: test/ui/view.spec.ts ("a zoom of a large view keeps up with the wheel") and test/ui/perf.mjs measure it;
- * src/webview/render.ts `wireSvg` says how wires are drawn instead.
+ * Basis: test/ui/view.spec.ts ("a large view keeps up …") and test/ui/perf.mjs measure it; src/webview/scene/wires.ts
+ * says how the wires and their arrowheads are drawn instead.
  *
- * What it reports, in the view (src/webview): `marker-start`, `marker-mid`, `marker-end`, `filter`, `mask` written as
- * an attribute in SVG text, set with `setAttribute`, or set on `style`.
+ * What it reports, in the view (src/webview):
+ *   - `marker-start`, `marker-mid`, `marker-end`, `filter`, `mask` written as an attribute in SVG text, set with
+ *     `setAttribute`, or set on `style`;
+ *   - `shadowBlur` or `filter` set on a canvas's context, and `getImageData`.
  *
- * Fix: draw the arrowhead or the mark as an element of its own with the same classes; show a state with a stroke or a
- * fill. A glow on the few elements a person or a run picks out belongs in style.css, on that state's class.
+ * Fix: draw the arrowhead or the mark as a shape of its own; show a state with a stroke or a fill. A glow on the few
+ * things a person or a run picks out is excused on its line, saying that they are few.
  *
- *   wrong:  `<path class="e" d="${d}" marker-end="url(#arrow)"/>`
- *   right:  `<path class="e" d="${d}"/><path class="ah" d="${arrowPath(pts, false)}"/>`
+ *   wrong:  `for (const w of wires) { ctx.shadowBlur = 8; ctx.stroke(w); }`
+ *   right:  `for (const w of wires) all.addPath(w); ctx.lineWidth = 3; ctx.stroke(all);`
  */
 
 const ATTRIBUTE = /\s(marker-(?:start|mid|end)|filter|mask)=/;
 const NAMES = new Set(['marker-start', 'marker-mid', 'marker-end', 'filter', 'mask']);
 const STYLES = new Set(['marker', 'markerStart', 'markerMid', 'markerEnd', 'filter', 'mask']);
+/** Of a canvas's context: what every shape drawn after it goes through. */
+const CONTEXT = new Set(['shadowBlur', 'filter']);
+/** What turns one off. */
+const OFF = new Set([0, 'none', '']);
 
 export default {
   meta: {
     type: 'problem',
-    docs: { description: 'No SVG that is drawn through a layer of its own' },
+    docs: { description: 'No drawing through a layer of its own, none that waits for what is drawn' },
     messages: {
-      layer: '`{{name}}` draws the element into a layer of its own first: with a thousand of them, every step of a zoom takes seconds. Draw the mark as an element of its own, or show the state with a stroke or a fill.',
+      layer: '`{{name}}` draws into a layer of its own first: with a thousand of them, every step of a zoom takes seconds. Draw the mark as a shape of its own, or show the state with a stroke or a fill.',
+      read: '`getImageData` waits for all that is drawn, and makes the browser draw this canvas without the graphics card. Keep what the picture is made of as data, and ask that.',
     },
   },
   create(context) {
@@ -45,14 +53,18 @@ export default {
       CallExpression(node) {
         const c = node.callee;
         const [first] = node.arguments;
-        if (c.type !== 'MemberExpression' || c.computed || first?.type !== 'Literal') return;
+        if (c.type !== 'MemberExpression' || c.computed) return;
+        if (c.property.name === 'getImageData') context.report({ node, messageId: 'read' });
+        if (first?.type !== 'Literal') return;
         if ((c.property.name === 'setAttribute' || c.property.name === 'setProperty') && NAMES.has(first.value)) context.report({ node, messageId: 'layer', data: { name: first.value } });
       },
       AssignmentExpression(node) {
         const l = node.left;
-        if (l.type !== 'MemberExpression' || l.computed || !STYLES.has(l.property.name)) return;
+        if (l.type !== 'MemberExpression' || l.computed) return;
         const o = l.object;
-        if (o.type === 'MemberExpression' && !o.computed && o.property.name === 'style') context.report({ node, messageId: 'layer', data: { name: l.property.name } });
+        const onStyle = o.type === 'MemberExpression' && !o.computed && o.property.name === 'style';
+        if (!(onStyle ? STYLES : CONTEXT).has(l.property.name) || (node.right.type === 'Literal' && OFF.has(node.right.value))) return;
+        context.report({ node, messageId: 'layer', data: { name: l.property.name } });
       },
     };
   },

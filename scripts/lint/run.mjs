@@ -4,12 +4,14 @@
  *   npm run lint                             every check
  *   npm run lint -- --lower-baseline         after fixing old findings, lower their counts in scripts/lint/baseline.json
  *   npm run lint -- --baseline-rule <rule>   a rule new to the repository starts from what it finds (baseline.mjs)
+ *   npm run lint -- --lower-work             after making the view do less, lower the counts in scripts/lint/work.json
  *
  * The checks run one after another and each is reported, also after one fails:
  *   versions    TypeScript and oxlint-tsgolint are a pair (`checkVersions`)
  *   ui types    the type check of the browser tests (test/ui/tsconfig.json; `npm run typecheck` checks the rest)
  *   oxlint      Oxlint with its type-aware rules and this repository's rules (scripts/lint/rules/), as .oxlintrc.json
  *               sets them, against the baseline (scripts/lint/baseline.mjs)
+ *   work        how much the view draws for what it shows, counted, against scripts/lint/work.json (work.mjs)
  *   ruff        the Python (ruff.toml)
  *   vermin      the Python tracer and the examples run on Python 3.8, the oldest one supported
  *   shellcheck  the shell scripts
@@ -21,12 +23,17 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
 import { compare, lowered, withRule } from './baseline.mjs';
+import { compareWork, loweredWork } from './work.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BASELINE = path.join(ROOT, 'scripts', 'lint', 'baseline.json');
+const WORK = path.join(ROOT, 'scripts', 'lint', 'work.json');
 const REQUIREMENTS = 'scripts/lint/requirements.txt';
 /** The Python that runs on the user's Python (README: 3.8+): the tracer, inside the user's program, and the examples. */
 const USERS_PYTHON = ['runtime/python', 'examples'];
@@ -215,6 +222,37 @@ function checkOxlint() {
   return grown.length || shrunk.length ? 'fail' : 'pass';
 }
 
+/** What test/work.ts counts now: `{ picture: { what was done: count } }`. */
+async function countWork() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-work-'));
+  try {
+    const outfile = path.join(dir, 'work.cjs');
+    await esbuild.build({ absWorkingDir: ROOT, entryPoints: ['test/work.ts'], outfile, bundle: true, platform: 'node', format: 'cjs', target: 'es2022', logLevel: 'warning' });
+    return await createRequire(import.meta.url)(outfile).work();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function checkWork() {
+  const now = await countWork();
+  let json = JSON.parse(fs.readFileSync(WORK, 'utf8'));
+  if (args.includes('--lower-work')) {
+    json = loweredWork(json, now);
+    fs.writeFileSync(WORK, JSON.stringify(json, null, 2) + '\n');
+  }
+  const { grown, shrunk, fresh } = compareWork(now, json);
+  const list = (rows, first) => {
+    if (rows.length) console.log(first);
+    for (const r of rows) console.log(`  ${r.picture}: ${r.what}  ${r.kept ?? 'not in the file'} → ${r.count ?? 'not counted any more'}`);
+  };
+  console.log(`${Object.values(now).reduce((n, counts) => n + Object.keys(counts).length, 0)} counts of ${Object.keys(now).length} pictures`);
+  list(grown, 'The view does more than it did. Draw what changed instead of what there is; if it has to be, raise the count in scripts/lint/work.json and say why in the pull request (scripts/lint/work.mjs):');
+  list([...shrunk, ...fresh], 'Less than the file counts, or counted for the first time: write it down with `npm run lint -- --lower-work`.');
+  for (const r of grown) annotate('scripts/lint/work.json', 1, 1, 'work', `${r.picture}: ${r.what} ${r.kept} → ${r.count}`);
+  return grown.length || shrunk.length || fresh.length ? 'fail' : 'pass';
+}
+
 /** Says which version of a Python-side tool runs, and when it is not the one CI uses (its package's version). */
 function pythonTool(cmd, pipName = cmd) {
   const version = toolVersion(cmd);
@@ -333,6 +371,7 @@ async function checkClangTidy() {
 await check('versions', checkVersions);
 await check('ui types', checkUiTypes);
 await check('oxlint', checkOxlint);
+await check('work', checkWork);
 await check('ruff', checkRuff);
 await check('vermin', checkVermin);
 await check('shellcheck', checkShellcheck);
