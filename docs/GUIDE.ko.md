@@ -461,6 +461,8 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 ## 제한 사항
 
 - **회로도**: 매크로 미전개, 템플릿 미인스턴스화, 가상 함수·콜백은 선언된 대상으로 연결(실제 대상은 추적으로 확인)
+  - 선언에 끼어든 매크로(`static int __init setup(void)`, `class EXPORT Shape`, `int total_ GUARDED_BY(mu_);`)는 건너뛰고 읽음, 매크로가 통째로 만드는 함수(`TEST(Shape, Area) {…}`)는 미표시
+  - 문장 중간을 가르는 `#if`는 한 갈래만, 그 밖의 `#if`는 모든 갈래를 읽음
 - **새 문법**: 파서가 아직 모르는 문법도 읽음: Python 3.13 타입 매개변수 기본값, C++20 모듈, C++23 명시적 객체 매개변수와 `if consteval`, C23 `_BitInt`·`auto`·`#embed`. 그 밖에 파서보다 새로운 문법은 컴파일 검사 전까지 문법 문제로 보일 수 있음
 - **실행 & 추적**
   - 자동 인식 빌드: makefile(기본 목표의 `make -n`), CMake, 그 밖은 `run.build` 필요

@@ -460,7 +460,9 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 
 ## Limitations
 
-- **Static view**: no macro expansion, no template instantiation; virtual dispatch and callbacks resolved to the declared target (real ones in a trace)
+- **Static view**: macros not expanded, templates not instantiated; virtual dispatch and callbacks resolved to the declared target (real ones in a trace)
+  - A macro in a declaration (`static int __init setup(void)`, `class EXPORT Shape`, `int total_ GUARDED_BY(mu_);`) is read past; a function that a macro writes whole (`TEST(Shape, Area) {…}`) is not shown
+  - An `#if` in the middle of a statement is read with one of its branches, every other one with all of them
 - **Newer syntax**: read even where the parsers do not know it yet: Python 3.13 type parameter defaults, C++20 modules, C++23 explicit object parameters and `if consteval`, C23 `_BitInt`, `auto` and `#embed`; other syntax newer than the parsers may show as a syntax problem until the compile check runs
 - **Run & Trace**
   - Builds read: makefiles (the default goal's `make -n`), CMake; others through `run.build`

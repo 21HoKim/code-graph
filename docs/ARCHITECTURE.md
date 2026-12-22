@@ -26,7 +26,7 @@
 | --- | --- |
 | **analysis/** | *reading the code: per-file facts, the linked graph, change impact* |
 | `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads |
-| `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
+| `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: what the grammars do not know, read as the language reads it; `macros.ts`: the macros in C/C++ declarations, read past |
 | `analysis/link/` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess): `index.ts` links what is the same for every language, `draft.ts` holds the graph in the making and its lookups, `cc.ts` and `python.ts` say what a name means in the files of a family of languages (`rules.ts`: what a family has to answer) |
 | `analysis/ids.ts` | ids of entities (§ 2): made here, and followed here when a file is renamed; no other place takes one apart |
 | `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses and sessions (while the files are unchanged), `askInRounds` |
@@ -35,7 +35,7 @@
 | `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
 | `analysis/folders.ts` | the folders holding source code with their file counts, the folders inside one, folders matching what is typed, a typed path made a workspace path |
 | `analysis/partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
-| `analysis/preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check, the branches kept when the parser rereads split `#ifdef` code |
+| `analysis/preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check; for the parser, which chains cut a statement and the branch to read of each |
 | `analysis/changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
 | `analysis/impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
 | `analysis/model.ts` | shared types |
@@ -62,7 +62,7 @@
 | `docker/composeenv.ts` | the environment Compose gives each service (`environment:`, `env_file:`, `.env`), read without Docker |
 | `docker/dockerfile.ts` | where a Dockerfile copies and builds workspace files; the traced Dockerfile |
 | **source/** | *source text for the panels and the hover preview* |
-| `source/lexical.ts` | comments, text literals and the code between them, for every language and without a parser (`LEXIS`): what the next file, the comparison of code with an older version of it and `newer-syntax.ts` read text by |
+| `source/lexical.ts` | comments, text literals and the code between them, for every language and without a parser (`LEXIS`): what the next file, the comparison of code with an older version of it, `newer-syntax.ts` and `macros.ts` read text by |
 | `source/snippets.ts` | the details panel's code: the whole statement a call sits in, every `return` of a function |
 | `source/peek.ts` | the hover preview's lines: the comment above a definition, its header and the start of its body, or the line of a call |
 | `source/highlight.ts` | syntax colours for those lines in the user's colour theme (TextMate grammars + the theme JSON), HTML out; no VS Code API, the host hands the theme over |
@@ -142,10 +142,19 @@
 ## 1. Extraction (per file)
 
 - `extract/*`: walk of a tree-sitter syntax tree, recording **what is written**, no resolution
-- Syntax newer than a grammar (`extract/newer-syntax.ts`): read as the language reads it instead of as errors
-  - Python 3.13 type parameter defaults (PEP 696); C++20 modules (`export`, `module`, `import`), C++23 explicit object parameters and `if consteval`; C23 `_BitInt(N)`, `auto`, `#embed` (C++26 too)
-  - Where the parse fails, an entry for the syntax rewrites it in place into code of the same structure the grammar reads, of the same length (spaces for what is left out: a default, a module declaration, `export`), every line and column kept; the file parsed again, the new tree kept when it has fewer errors
+- What a grammar does not know (`parseNewer`, `extract/newer-syntax.ts`): read as the language reads it instead of as errors
+  - Newer syntax: Python 3.13 type parameter defaults (PEP 696); C++20 modules (`export`, `module`, `import`), C++23 explicit object parameters and `if consteval`; C23 `_BitInt(N)`, `auto`, `#embed` (C++26 too)
+  - What the preprocessor makes of C and C++ before a compiler reads it: macros in declarations, `#if` in the middle of a statement, other preprocessor lines there (`#include "table.inc"` among the values of an array)
+  - Where the parse fails, an entry for the syntax rewrites it in place into code of the same structure the grammar reads, of the same length (spaces for what is left out: a default, a module declaration, a macro), every line and column kept; the file parsed again, the new tree kept when less of the file is lost (the places that failed, and code left out), and the entries asked again about what still fails
+  - `misread`: what a grammar reads without an error as something the language does not mean (`class EXPORT Shape {…}` as a function) counts as failed
   - Code a grammar reads is never touched: an entry stops applying once its grammar learns the syntax (each says where the grammar's own support stands); a real error beside it still reported
+- Macros in C/C++ declarations (`extract/macros.ts`): a declaration has one type and declares one name, so a word more than that is a macro
+  - `macrosOf`: of all ways to pick the type and the name, the one that costs least — whose other words look like macros and whose picked ones do not (`macroLike`: what the file defines a word as, else how it is written: `__init`, `EXPORT_API`, `_In_`)
+  - The macros become spaces: attributes, qualifiers, export macros, calling conventions, lines of nothing but macros; of one around a type, a name or the parameters (`API(int)`, `NS(scan)(int a)`, `OF((int a))`) only what it stands around stays
+  - Every kind of declaration the same way: functions, variables, parameters, classes with their members and access specifiers, enumerators, declarators behind a struct's `}`
+  - A word that does not look like a macro: taken out before a keyword of the type alone, where no other word can stand (`local int n;`); `int x y;` stays the error it is
+- `#if` in C and C++: a grammar reads all branches of a chain, as long as each stands on its own; one that cuts a statement (`splitChains`: a branch opens or closes a bracket of the code around it) is read with one branch and without its directives
+  - `branchesToRead`: the branch with the most code; of branches about as long the one a build takes, its condition evaluated with the file's own defines; chains with the same condition decided together. Where something still fails, the `#else` branches, and the way kept that loses less
 - `RawEntity`
   - Namespaces: implicit in `scope`
   - Classes: with bases and field types
@@ -481,7 +490,10 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 
   - Left as written: no value (`void`, constructors), return types not spelled out (`auto`, `decltype(auto)`, a template parameter: the value may be `void`), `return {…};`, a preprocessor line inside the value; in C, types without a summary (structs by value)
   - Lambdas and local classes inside keep their own returns (`ownReturnNodes`, shared with the extractors)
-- Skipped: constexpr functions, coroutines, function-try-blocks
+- Parsed as the analysis parses them (`parseNewer`), so what is a function is the same in both; what is written into the copies is the file's own text
+  - What the macros of a head stand for is looked up in the workspace (`HeadMacros`): a `constexpr` or a `static` behind one counts as if it were written there; in C, a pointer's returns are left as written when a macro of the head is not known (it may be a `const`)
+  - A head with an `#if` in it: its call recorded, its arguments and return value not, as they are those of one branch
+- Skipped: constexpr functions, coroutines, function-try-blocks, bodies whose `{` an `#if` chain begun before it holds
 - `cg_trace.h` force-included (`-include`), no added `#include`
   - ELF: every probe called through a weak reference test (an always-inlined wrapper per probe), so a shared library with probes loaded by a program without the runtime runs untraced instead of crashing
   - The program's own flags stay, so the header and the probes add no warning to a build that has none, in every standard from C89 and C++98, under GCC's and Clang's strictest warnings (`test/runtime-hygiene.test.ts` compiles `test/hygiene/` with and without the tracer): C++ casts only where a strict build allows them, `cgt_ll` / `cgt_ull` instead of `long long`, no macro that names itself, a function without `this` entered as `::cgt::scope cgt_s_(fid)` (no `nullptr` before C++11)
@@ -787,7 +799,7 @@ end
 | table | file | a row for | what it says |
 | --- | --- | --- | --- |
 | `READERS` | `src/core/analysis/extract/index.ts` | each language | how its files are read: its tree-sitter grammar (its `.wasm` copied by `scripts/build.mjs`); its extractor (`extract/<lang>.ts`: `RawEntity`, `RawCall`, imports); its scanner of the network edge (`extract/net-<lang>.ts`: socket, HTTP, server and file APIs as `RawBoundary`, `RawConstant`, `RawPass`, with the roles and address forms of the others) |
-| `NEWER_SYNTAX` | `src/core/analysis/extract/newer-syntax.ts` | each language | syntax newer than its grammar, or none; cases in `test/newer-syntax.test.ts` |
+| `NEWER_SYNTAX` | `src/core/analysis/extract/newer-syntax.ts` | each language | what its grammar does not know, or nothing; cases in `test/newer-syntax.test.ts`, those of C and C++ declarations in `test/declarations.test.ts` |
 | `LEXIS` | `src/core/source/lexical.ts` | each language | its comments, text literals, statements and `return` words |
 | `GRAMMARS` | `src/core/source/highlight.ts` | each language | the grammar that colours it in the source previews |
 | `rules` | `src/core/analysis/link/index.ts` | each family | what its names mean: scopes, includes or imports, the target of a call (`FamilyRules` in `rules.ts`) |

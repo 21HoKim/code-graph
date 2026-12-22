@@ -313,6 +313,79 @@ describe('C/C++ instrumentation', () => {
     for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(path.join(out, f), 'utf8'), /cgt_cal/, f);
   });
 
+  it('functions whose head has macros or an #if get probes that compile, whatever the macros stand for', async () => {
+    const probes = async (file: string, source: string[]): Promise<Map<string, string>> => {
+      const dir = tmp('inst-heads');
+      fs.writeFileSync(path.join(dir, file), source.join('\n') + '\n');
+      const { g, files } = await analyze(dir);
+      const out = path.join(dir, 'out');
+      const lang = file.endsWith('.c') ? ('c' as const) : ('cpp' as const);
+      const r = await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
+      const lines = fs.readFileSync(path.join(out, file), 'utf8').split('\n');
+      assert.deepEqual(r.fns.filter((f) => !f.id), [], 'every probe maps to an entity');
+      // each function by the name in its probe's line, without the file's own text
+      return new Map([...r.fns.map((f) => [f.name, lines[f.line! - 1]] as const), ...r.skipped.map((s) => [source[s.line - 1], `skipped: ${s.why}`] as const)]);
+    };
+    const c = await probes('a.c', [
+      '#define API __attribute__((visibility("default")))',
+      '#define RO const',
+      '#define ALIAS API',
+      'static int API plain(int n) { return n; }',
+      'static RO char *text(int n) { return n ? "a" : "b"; }',
+      'ALIAS char *known(char *s) { return s; }',
+      'static LIBRARY_ATTR char *unknown(char *s) { return s; }',
+      '#ifdef WIDE',
+      'int wide(int a, int b)',
+      '#else',
+      'int wide(int a)',
+      '#endif',
+      '{ return a; }',
+      '#ifdef WIDE',
+      'int open_twice(int a, int b) {',
+      '#else',
+      'int open_twice(int a) {',
+      '#endif',
+      '  return a;',
+      '}',
+      'int after(int a) { return a; }',
+    ]);
+    assert.match(c.get('plain')!, /cgt_arg_i\("n", .*do \{ int cgt_r_ = \( n\); cgt_ret_i/, 'arguments and the value returned');
+    assert.match(c.get('text')!, /cgt_arg_i\("n", .*\{ return n \? "a" : "b"; \}|cgt_at\(\d+u\)\); return n \? "a" : "b"; \}/, 'const char * by a macro: the value would go through a char *');
+    assert.match(c.get('known')!, /do \{ char \* cgt_r_ = \( s\); cgt_ret_s/, 'a macro that stands for another');
+    assert.match(c.get('unknown')!, /cgt_arg_s\("s", .*cgt_at\(\d+u\)\); return s; \}/, 'a macro of a library may stand for const');
+    assert.equal(c.get('int open_twice(int a) {'), 'skipped: #if around its {');
+    assert.match(c.get('after')!, /cgt_arg_i\("a"/);
+    const cpp = await probes('a.cpp', [
+      '#define CONST_FN constexpr',
+      '#define SHARED static',
+      '#define EXPORT',
+      'class EXPORT Shape {',
+      ' public:',
+      '  Shape(int n) : n_(n) {}',
+      '  CONST_FN int fixed() const { return 3; }',
+      '  LIB_CONSTEXPR int also_fixed() const { return 3; }',
+      '  SHARED int count() { return 1; }',
+      '  int area() const REQUIRES(mu_) { return n_; }',
+      '  explicit operator bool() const { return n_ > 0; }',
+      '  operator const int &() const { return n_; }',
+      '  friend int peek(const Shape &s) { return s.n_; }',
+      '  EXPORT int late(int k);',
+      ' private:',
+      '  int n_ GUARDED_BY(mu_);',
+      '};',
+      'int Shape::late(int k) { return k; }',
+    ]);
+    assert.match(cpp.get('Shape::Shape')!, /n_\(\(cgt_enter\(\d+u, this\)/);
+    assert.equal(cpp.get('  CONST_FN int fixed() const { return 3; }'), 'skipped: constexpr');
+    assert.equal(cpp.get('  LIB_CONSTEXPR int also_fixed() const { return 3; }'), 'skipped: constexpr');
+    assert.match(cpp.get('Shape::count')!, /cgt_s_\(\d+u\);/, 'static by a macro: no this');
+    assert.match(cpp.get('Shape::area')!, /cgt_s_\(\d+u, this\);.*CGT_RETURN_NAME\(0, n_\);/);
+    assert.match(cpp.get('Shape::operator bool')!, /cgt_s_\(\d+u, this\);.*CGT_RETURN\(0, \( n_ > 0\)\);/);
+    assert.match(cpp.get('Shape::operator const int&')!, /cgt_s_\(\d+u, this\);.*CGT_RETURN_NAME\(1, n_\);/);
+    assert.match(cpp.get('peek')!, /cgt_s_\(\d+u\); ::cgt::arg\("s", s, 1\);/, 'a friend has no this');
+    assert.match(cpp.get('Shape::late')!, /cgt_s_\(\d+u, this\);/);
+  });
+
   it('selects the translation units main needs (and not other mains)', async () => {
     const { g, files } = await analyze(path.join(ROOT, 'examples', 'cpp/router'));
     const main = g.entities.find((e) => e.name === 'main')!;
@@ -632,6 +705,128 @@ describe('Run & Trace (return values, every language)', () => {
     assert.deepEqual(tr.exceptions.map((x) => [tr.fns[x.fn].name, x.type, x.msg, x.line]), [['fails', ...(named ? ['ValueError', 'no 1'] : ['', '']), 2]]);
     const resumed = tr.spans.fn.flatMap((f, i) => (tr.fns[f].name === 'numbers' ? [tr.args[i]?.map((a) => a.slice(0, 3)) ?? null] : []));
     assert.deepEqual(resumed, [[['n', 'i', '2']], null, null], 'called once, gone on with twice');
+  });
+});
+
+describe('Run & Trace (functions whose head a parser does not know)', { skip: !native }, () => {
+  /** The calls of a run as `caller→callee(args) = value`, each once, in the order they first ran. */
+  const calls = (tr: NonNullable<RunResult['trace']>) => {
+    const name = (i: number) => (i < 0 ? '' : (tr.fns[tr.spans.fn[i]]?.name ?? '?'));
+    const value = (v: readonly unknown[] | undefined) => (v ? (v[0] === 'o' ? 'object' : String(v[1])) : '');
+    return [
+      ...new Set(
+        tr.spans.fn.map((_, i) => {
+          const args = (tr.args[i] ?? []).map((a) => value(a.slice(1))).join(', ');
+          return `${name(tr.spans.parent[i])}→${name(i)}(${args})${tr.rets[i] ? ' = ' + value(tr.rets[i]) : ''}`;
+        }),
+      ),
+    ];
+  };
+  const run = async (file: string, source: string[], buildFlags: string[] = []) => {
+    const dir = tmp('heads');
+    fs.writeFileSync(path.join(dir, file), source.join('\n') + '\n');
+    const { r } = await trace(dir, undefined, [], { buildFlags });
+    assert.deepEqual(r.notes.filter((n) => /probes|failed/.test(n)), [], r.output);
+    assert.equal(r.trace!.exit.code, 0, r.output);
+    return calls(r.trace!);
+  };
+
+  it('C: macros before, in and after a head, and an #if in it', async () => {
+    const lines = [
+      '#include <stdio.h>',
+      '#define NOINLINE __attribute__((noinline))',
+      '#define USED __attribute__((used))',
+      '#define RO const',
+      'static int NOINLINE twice(int n) { return 2 * n; }',
+      'NOINLINE USED static RO char *label(int n) { return n ? "one" : "none"; }',
+      'static int (guarded)(int n) { return n + 1; }',
+      '#ifdef WIDE',
+      'static int width(int n, int by)',
+      '#else',
+      'static int width(int n)',
+      '#endif',
+      '{',
+      '  return twice(n);',
+      '}',
+      '#ifdef WIDE',
+      'int main(int argc, char **argv, char **env)',
+      '#else',
+      'int main(void)',
+      '#endif',
+      '{',
+      '  printf("%s %d\\n", label(1), guarded(1));',
+      '#ifdef WIDE',
+      '  return width(3, 1) - 6;',
+      '#else',
+      '  return width(3) - 6;',
+      '#endif',
+      '}',
+    ];
+    const expected = ['→main()', 'main→label(1)', 'main→guarded(1) = 2', 'main→width()', 'width→twice(3) = 6'];
+    // evaluated in any order: the arguments of a call
+    assert.deepEqual((await run('main.c', lines)).sort(), [...expected].sort());
+    assert.deepEqual((await run('main.c', lines, ['-DWIDE'])).sort(), [...expected].sort(), 'built with the branch that was not read');
+  });
+
+  it('C++: annotated classes, conversions, friends defined in a class, an #if among the initializers', async () => {
+    const lines = [
+      '#include <string>',
+      '#define EXPORT __attribute__((visibility("default")))',
+      '#define GUARDED_BY(x)',
+      '#define SHARED static',
+      '#define FIXED constexpr',
+      'class EXPORT Box {',
+      ' public:',
+      '#ifdef WIDE',
+      '  explicit Box(int n) : w_(n), n_(n) {}',
+      '#else',
+      '  explicit Box(int n) : n_(n) {}',
+      '#endif',
+      '  Box(int n, int k)',
+      '#ifdef WIDE',
+      '      : w_(k), n_(n)',
+      '#else',
+      '      : n_(n)',
+      '#endif',
+      '  {',
+      '    n_ += k;',
+      '  }',
+      '  explicit operator bool() const { return n_ > 0; }',
+      '  operator std::string() const { return "box"; }',
+      '  operator const int &() const { return n_; }',
+      '  SHARED int count() { return 1; }',
+      '  FIXED int fixed() const { return 3; }',
+      '  friend bool operator==(const Box &a, const Box &b) { return a.n_ == b.n_; }',
+      '  EXPORT int late(int k);',
+      ' private:',
+      '#ifdef WIDE',
+      '  int w_ = 0;',
+      '#endif',
+      '  int n_ GUARDED_BY(mu_);',
+      '};',
+      'int Box::late(int k) { return k + 1; }',
+      'int main() {',
+      '  Box a(2);',
+      '  const Box b(1, 1);',
+      '  const int &n = b;',
+      '  const std::string s = b;',
+      '  constexpr int f = 3;',
+      '  return a && a == b && n == 2 && s == "box" && Box::count() == 1 && a.fixed() == f && a.late(1) == 2 ? 0 : 1;',
+      '}',
+    ];
+    const expected = [
+      '→main() = 0',
+      'main→Box::Box(2)',
+      'main→Box::Box(1, 1)',
+      'main→Box::operator const int&() = 2',
+      'main→Box::operator std::string() = box',
+      'main→Box::operator bool() = true',
+      'main→operator==(object, object) = true',
+      'main→Box::count() = 1',
+      'main→Box::late(1) = 2',
+    ];
+    assert.deepEqual(await run('main.cpp', lines), expected);
+    assert.deepEqual(await run('main.cpp', lines, ['-DWIDE']), expected, 'built with the branches that were not read');
   });
 });
 

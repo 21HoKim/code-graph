@@ -5,7 +5,7 @@
 import * as path from 'path';
 import { Language, Parser } from 'web-tree-sitter';
 import type { Node } from 'web-tree-sitter';
-import { LANGS, languageOf, type Lang } from '../../../shared/langs';
+import { languageOf, type Lang } from '../../../shared/langs';
 import type { FileFacts } from '../model';
 import { hashText } from './common';
 import { extractCpp } from './cpp';
@@ -13,7 +13,6 @@ import { scanCppBoundaries } from './net-cpp';
 import { scanPyBoundaries } from './net-python';
 import { parseNewer } from './newer-syntax';
 import { extractPython } from './python';
-import { oneBranchText } from '../preproc';
 
 /** How a language's files are read. */
 interface Reader {
@@ -97,31 +96,15 @@ export async function extractFile(parsers: Parsers, relPath: string, text: strin
 
 function readInto(base: FileFacts, parser: Parser, text: string): FileFacts {
   const t0 = Date.now();
-  const { lang } = base;
-  // syntax newer than the grammar is read as the language reads it (see newer-syntax.ts)
-  let tree = parseNewer(parser, lang, text);
+  // syntax the grammar has no rule for is read as the language reads it (see newer-syntax.ts)
+  const tree = parseNewer(parser, base.lang, text)?.tree;
   if (!tree) {
     base.error = 'parse failed';
     return base;
   }
-  if (tree.rootNode.hasError && LANGS[lang].conditional) {
-    // branches of an #if chain that each open the same brace read as an error; one branch of each may not (the
-    // first branches, else the last ones: `#else` is often the portable one)
-    for (const pick of ['first', 'last'] as const) {
-      const one = oneBranchText(text, pick);
-      const alt = one === undefined ? null : parseNewer(parser, lang, one);
-      if (alt && !alt.rootNode.hasError) {
-        tree.delete();
-        tree = alt;
-        break;
-      }
-      alt?.delete();
-      if (one === undefined) break;
-    }
-  }
   try {
-    if (tree.rootNode.hasError) base.syntaxErrors = syntaxIssues(tree.rootNode);
-    const reader = READERS[lang];
+    if (tree.rootNode.hasError) base.syntaxErrors = syntaxIssues(tree.rootNode, text);
+    const reader = READERS[base.lang];
     Object.assign(base, reader.facts(tree.rootNode));
     Object.assign(base, filled(reader.edge(tree.rootNode, base.entities)));
   } finally {
@@ -131,8 +114,8 @@ function readInto(base: FileFacts, parser: Parser, text: string): FileFacts {
   return base;
 }
 
-/** ERROR / MISSING nodes, outermost only. Positions are approximate (error recovery). */
-function syntaxIssues(root: Node, max = 8): { line: number; endLine: number; message: string }[] {
+/** ERROR / MISSING nodes, outermost only, with the code there as `text` has it. Positions are approximate (error recovery). */
+function syntaxIssues(root: Node, text: string, max = 8): { line: number; endLine: number; message: string }[] {
   const out: { line: number; endLine: number; message: string }[] = [];
   const visit = (n: Node) => {
     if (out.length >= max) return;
@@ -142,7 +125,7 @@ function syntaxIssues(root: Node, max = 8): { line: number; endLine: number; mes
       return;
     }
     if (n.isError) {
-      const first = n.text.split('\n')[0].trim().slice(0, 32);
+      const first = text.slice(n.startIndex, n.endIndex).split('\n')[0].trim().slice(0, 32);
       out.push({ line, endLine: n.endPosition.row + 1, message: `cannot parse near '${first}'` });
       return;
     }
