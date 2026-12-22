@@ -12,6 +12,7 @@ import {
   foldToFit,
   hasSymbolsMode,
   leavesAtLevel,
+  levelWord,
   overLimit,
   pairSources,
   pickLevel,
@@ -54,6 +55,13 @@ describe('language-aware levels', () => {
     assert.deepEqual(availableLevels(buildTree(c, 'files'), c), ['file', 'function']);
     const t = buildTree(c, 'symbols');
     assert.ok(![...t.nodes.values()].some((n) => n.kind === 'namespace' && !n.outside), 'no "(global)" namespace for C');
+    assert.equal(hasSymbolsMode(c), false, 'a struct is written in one file: grouping by symbols shows no more than by files');
+  });
+
+  it('folders and files are packages and modules where all the code is Python', () => {
+    const words = (graph?: CodeGraph) => (['dir', 'file', 'class'] as const).map((l) => levelWord(l, graph));
+    assert.deepEqual(words(py), ['package', 'module', 'class']);
+    for (const other of [g, c, { ...py, files: [...py.files, ...c.files] }, undefined]) assert.deepEqual(words(other), ['dir', 'file', 'class']);
   });
 
   it('marks Python package folders', () => {

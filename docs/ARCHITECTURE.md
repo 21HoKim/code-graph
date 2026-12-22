@@ -806,6 +806,7 @@ end
 | `programs` | `test/general.test.ts` | each language | the small programs behind the tests that hold for every language |
 | `CASES` | `test/lexical.test.ts` | each language | its comments and literals taken apart |
 | `RENAMED` | `test/ids.test.ts` | each language | a file of it renamed |
+| `WRITTEN` | `test/langs.test.ts` | each language | a function and a member as the view writes them |
 | `TRACED` | `test/golden.test.ts` | each language | its examples whose run is the same every time |
 | `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
 | `UNIT` | `test/buildflags.test.ts` | each C/C++ language | a program over a library's header, and its compiler in a build script |

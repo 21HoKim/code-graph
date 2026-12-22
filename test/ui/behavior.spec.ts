@@ -813,17 +813,14 @@ test.describe('hooks: set on the circuit, a run stopped at one', () => {
 
   test('a stopped run: its threads, arguments and stack; resume and one step go to the host', async ({ page }) => {
     const pause = (key: string, th: number, thread: string, why: string, fn: string, extra = {}) => ({ key, pid: 7, th, thread, lang: 'cpp', why, at: 'call', fn, stack: ['cc:main', fn], since: 0, ...extra });
-    await post(page, {
-      type: 'hooks',
-      hooks: [{ id: 'h1', fn: LOOKUP, when: 'dst > 100' }],
-      pauses: {
-        local: true,
-        stepping: false,
-        unplaced: [],
-        held: { n: 1, ms: 0 },
-        paused: [pause('a.1', 1, 'tx-worker', 'hook', LOOKUP, { hook: 'h1', from: ROUTE, args: [['dst', 'i', '167772161']] }), pause('a.2', 0, 'main', 'hold', 'cc:main', { at: 'leave' })],
-      },
-    });
+    const stopped = {
+      local: true,
+      stepping: false,
+      unplaced: [],
+      held: { n: 1, ms: 0 },
+      paused: [pause('a.1', 1, 'tx-worker', 'hook', LOOKUP, { hook: 'h1', from: ROUTE, args: [['dst', 'i', '167772161']] }), pause('a.2', 0, 'main', 'hold', 'cc:main', { at: 'leave' })],
+    };
+    await post(page, { type: 'hooks', hooks: [{ id: 'h1', fn: LOOKUP, when: 'dst > 100' }], pauses: stopped });
     const bar = page.locator('.pausebar');
     await expect(bar).toBeVisible();
     await expect(bar).toContainText('tx-worker');
@@ -832,6 +829,9 @@ test.describe('hooks: set on the circuit, a run stopped at one', () => {
     await expect(await blockOf(page, LOOKUP)).toHaveClass(/\bpaused\b/);
     await expect(await blockOf(page, 'cc:main')).toHaveClass(/\bheld\b/);
     await expect(bar.locator('[data-act=pause-debug]'), 'C++ on this machine: a debugger can attach').toHaveCount(1);
+    await post(page, { type: 'hooks', hooks: [], pauses: { local: true, stepping: false, unplaced: [], held: { n: 0, ms: 0 }, paused: [pause('a.1', 1, 'tx-worker', 'hook', LOOKUP, { lang: 'python' })] } });
+    await expect(bar.locator('[data-act=pause-debug]'), 'Python: the stop itself shows the variables').toHaveCount(0);
+    await post(page, { type: 'hooks', hooks: [{ id: 'h1', fn: LOOKUP, when: 'dst > 100' }], pauses: stopped });
     await bar.locator('[data-act=pause-step]').first().click();
     await expect.poll(async () => (await posted(page)).at(-1)).toEqual({ type: 'step', key: 'a.1' });
     // the run answers: the thread is stepping, the other one still held
