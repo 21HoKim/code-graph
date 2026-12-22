@@ -4,6 +4,9 @@ name: Platforms
 # real C, C++ and Python programs with the runner's own compilers and Python, so here they run on macOS and Windows as
 # they do on Linux in ci.yml: what a system cannot do is skipped by the tests themselves, and listed on the run's page.
 # That includes a debugger attaching to a program a hook stopped (what "Debug" does): lldb on macOS, gdb on Windows.
+#
+# It depends on the Python too: one before 3.12 has no sys.monitoring, and is traced by sys.setprofile
+# (runtime/python/cg_tracer.py). The same tests run with the oldest Python the tracer supports and with the last of those.
 on:
   pull_request:
   push:
@@ -19,12 +22,17 @@ permissions:
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.python && format('Python {0}', matrix.python) || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+        include:
+          # the newest Ubuntu that actions/setup-python has Python 3.8 for
+          - { os: ubuntu-24.04, python: '3.8' }
+          - { os: ubuntu-24.04, python: '3.11' }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # the programs the tests start may hang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -33,6 +41,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: matrix.python
+        with:
+          python-version: ${{ matrix.python }}
       - run: npm ci
       - name: Compilers, Python and debuggers on this runner
         shell: bash
