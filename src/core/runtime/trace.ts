@@ -238,12 +238,14 @@ export interface ParseTraceOptions {
 
 /** Finds the static entity a traced Python function belongs to. */
 export class EntityLocator {
+  private byId = new Map<string, Entity>();
   private byDef = new Map<string, Entity>();
   private byFile = new Map<string, Entity[]>();
   private byQname = new Map<string, Entity[]>();
 
   constructor(private g: CodeGraph) {
     for (const e of g.entities) {
+      this.byId.set(e.id, e);
       const loc = e.def ?? e.decl;
       if (!loc) continue;
       if (e.kind === 'function' || e.kind === 'class') {
@@ -280,6 +282,19 @@ export class EntityLocator {
       if (d.line <= line && line <= (d.endLine ?? d.line) && (!best || d.line >= (best.def ?? best.decl)!.line)) best = e;
     }
     return best?.id ?? exact?.id ?? '';
+  }
+
+  /**
+   * A traced function's name with the classes and functions around it, as the interpreter has it since Python 3.11
+   * (`Class.method`, `outer.<locals>.inner`); before, it knows the name alone. `id`: what `locate` found for it.
+   */
+  qualname(id: string, name: string): string {
+    const e = this.byId.get(id);
+    // `locate` gives a lambda or a generator expression the function it is in
+    const around = e?.name === name ? this.byId.get(e.parent ?? '') : e;
+    if (around?.kind === 'class') return `${this.qualname(around.id, around.name)}.${name}`;
+    if (around?.kind === 'function') return `${this.qualname(around.id, around.name)}.<locals>.${name}`;
+    return name;
   }
 }
 
@@ -347,9 +362,10 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         const file = opts.mapFile && written ? opts.mapFile(written) : written;
         const line = Number(l.line ?? 0);
         const name = textOf(l.name, '?');
-        const id = locator.locate(file, line, name, typeof l.q === 'string' ? l.q : undefined);
+        const qual = typeof l.q === 'string' ? l.q : name;
+        const id = locator.locate(file, line, name, qual);
         pyFn.set(Number(l.id), fns.length);
-        fns.push({ id, name: typeof l.q === 'string' ? l.q : name, file, line });
+        fns.push({ id, name: qual === name ? locator.qualname(id, name) : qual, file, line });
         break;
       }
       case 't': {

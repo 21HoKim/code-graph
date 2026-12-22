@@ -634,6 +634,52 @@ describe('Run & Trace (return values, every language)', () => {
   });
 });
 
+describe('Run & Trace (the same functions in every Python)', () => {
+  // before 3.12 a comprehension runs as a function of its own; before 3.11 a function knows its own name alone
+  it('a comprehension is part of the function it is in; methods, inner functions and lambdas have their full names', { skip: !py }, async () => {
+    const dir = tmp('names-py');
+    fs.writeFileSync(
+      path.join(dir, 'main.py'),
+      [
+        'def double(x):',
+        '    return x * 2',
+        '',
+        'class Cart:',
+        '    class Line:',
+        '        def price(self):',
+        '            return double(3)',
+        '    def total(self):',
+        '        return self.Line().price()',
+        '',
+        'def make():',
+        '    def inner(x):',
+        '        return double(x)',
+        '    return inner(1) + (lambda x: double(x))(2)',
+        '',
+        'def builds(xs):',
+        '    a = [double(x) for x in xs]',
+        '    b = {double(x) for x in xs}',
+        '    c = {x: double(x) for x in xs}',
+        '    return len(a) + len(b) + len(c) + sum(double(x) for x in xs)',
+        '',
+        'if __name__ == "__main__":',
+        '    Cart().total()',
+        '    make()',
+        '    builds([1, 2])',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.output);
+    assert.deepEqual([...new Set(tr.spans.fn.map((f) => tr.fns[f].name))].sort(), [
+      '<module>', 'Cart', 'Cart.Line', 'Cart.Line.price', 'Cart.total',
+      'builds', 'builds.<locals>.<genexpr>', 'double', 'make', 'make.<locals>.<lambda>', 'make.<locals>.inner',
+    ]);
+    const callers = tr.edges.filter(([, to]) => tr.fns[to].name === 'double').map(([from, , , n]) => `${tr.fns[from].name} ×${n}`);
+    assert.deepEqual(callers.sort(), ['Cart.Line.price ×1', 'builds ×6', 'builds.<locals>.<genexpr> ×2', 'make.<locals>.<lambda> ×1', 'make.<locals>.inner ×1']);
+  });
+});
+
 describe('Run & Trace (build system)', { skip: !native }, () => {
   const PAIR = path.join(ROOT, 'examples', 'compose/net-pair');
 

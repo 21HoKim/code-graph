@@ -67,6 +67,9 @@ _T0 = _now()
 _WALL0 = time.time_ns()
 _MISSING = object()
 _SKIP_DIRS = {"site-packages", "dist-packages", ".venv", "venv", "env", "__pycache__", "node_modules", ".tox", ".git"}
+# part of the function they are written in, as the interpreter has it since 3.12 (PEP 709); before, each ran as a function
+# of its own (a generator expression does still: its calls come one at a time, whenever a value is asked of it)
+_COMPREHENSIONS = {"<listcomp>", "<setcomp>", "<dictcomp>"}
 _PRIM = (int, float, str, bool, type(None))
 _CAL_N = 2000
 _NEVER = 1 << 62  # no call yet: the shortest call so far
@@ -2114,7 +2117,7 @@ class Tracer:
             return f
         info = None
         name = code.co_filename
-        if name and not name.startswith("<"):
+        if name and not name.startswith("<") and code.co_name not in _COMPREHENSIONS:
             real = os.path.realpath(name)
             if real != self.self_file and any(real.startswith(r) for r in self.roots):
                 rel = real[len(self.root):].replace(os.sep, "/")
