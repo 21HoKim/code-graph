@@ -13,6 +13,7 @@
  *
  * Pure functions over the CodeGraph: no Node or DOM dependencies (used by the webview, the CLI and tests).
  */
+import { LANGS, languageOf, sameFamily } from '../../shared/langs';
 import type { CodeGraph, Entity, Relation } from './model';
 
 export type ChangeKind = 'added' | 'removed' | 'signature' | 'body';
@@ -152,8 +153,7 @@ export function computeImpact(g: CodeGraph, cs: ChangeSet): Impact {
 /** Methods of subclasses with the name of a changed or removed method of their base class. */
 function overrides(g: CodeGraph, ents: Map<string, Entity>, subclasses: Map<string, string[]>, c: ChangedEntity): string[] {
   const m = ents.get(c.id);
-  const name = m?.name ?? c.qname.split(/::|\./).pop();
-  const owner = m?.parent ?? (c.kind === 'removed' ? ownerByName(g, c.qname) : undefined);
+  const { name, owner } = m ? { name: m.name, owner: m.parent } : goneMethod(g, c);
   if (!name || !owner || (m && m.kind !== 'function') || !subclasses.has(owner)) return [];
   const subs = new Set<string>();
   const queue = [owner];
@@ -167,11 +167,14 @@ function overrides(g: CodeGraph, ents: Map<string, Entity>, subclasses: Map<stri
   return g.entities.filter((e) => e.kind === 'function' && e.name === name && e.parent && subs.has(e.parent)).map((e) => e.id);
 }
 
-/** The class a removed method belonged to, by its qualified name (`net::Router::route` → `net::Router`). */
-function ownerByName(g: CodeGraph, qname: string): string | undefined {
-  const sep = qname.includes('::') ? '::' : '.';
-  const cls = qname.split(sep).slice(0, -1).join(sep);
-  return g.entities.find((e) => e.kind === 'class' && e.qname === cls)?.id;
+/** What a method that is gone was called, and the class it belonged to, by its qualified name (`net::Router::route`). */
+function goneMethod(g: CodeGraph, c: ChangedEntity): { name?: string; owner?: string } {
+  const lang = languageOf(c.file);
+  if (!lang) return {};
+  const parts = c.qname.split(LANGS[lang].separator);
+  const name = parts.pop();
+  const cls = parts.join(LANGS[lang].separator);
+  return { name, owner: g.entities.find((e) => e.kind === 'class' && e.qname === cls && sameFamily(e.lang, lang))?.id };
 }
 
 /** From a reached block back to its change: [block, next, …, changed], with the relation leaving each step. */

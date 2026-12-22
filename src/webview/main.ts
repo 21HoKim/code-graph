@@ -8,6 +8,7 @@ import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
 import { applyGraphPatch } from '../shared/graphpatch';
+import { LANGS } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { setLang, t } from './i18n';
@@ -1044,12 +1045,11 @@ export class App {
     this.updateToolbarState();
   }
 
-  /** Python-only code bases call folders and files packages and modules. */
+  /** Folders and files by the words of the language: packages and modules where all the code calls them so (Python). */
   levelLabel(l: ViewKind): ViewKind | 'package' | 'module' {
-    const py = !!this.graph && this.graph.files.length > 0 && this.graph.files.every((f) => f.lang === 'python');
-    if (py && l === 'dir') return 'package';
-    if (py && l === 'file') return 'module';
-    return l;
+    if (l !== 'dir' && l !== 'file') return l;
+    const words = new Set(this.graph?.files.map((f) => LANGS[f.lang].levels?.[l] ?? l));
+    return words.size === 1 ? [...words][0] : l;
   }
 
   /**

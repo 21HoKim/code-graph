@@ -275,7 +275,7 @@ describe('C/C++ instrumentation', () => {
     );
     const { g, files } = await analyze(dir);
     const out = path.join(dir, 'out');
-    const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'cpp' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
+    const r = await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'cpp' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
     const text = fs.readFileSync(path.join(out, 'a.cpp'), 'utf8');
     const lines = text.split('\n');
     // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
@@ -304,7 +304,7 @@ describe('C/C++ instrumentation', () => {
     fs.writeFileSync(path.join(dir, 'other.c'), 'static int main_like(void) { return 0; }\n');
     const { g, files } = await analyze(dir);
     const out = path.join(dir, 'out');
-    const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
+    const r = await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
     const main = fs.readFileSync(path.join(out, 'main.c'), 'utf8').split('\n');
     assert.equal(main.length, 4, 'two lines of the program, the calibration, the final newline');
     assert.match(main[2], new RegExp(`cgt_cal_probed_\\(cgt_ll x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));

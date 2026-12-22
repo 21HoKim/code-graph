@@ -7,6 +7,7 @@
  * `shop::billing::Address` before `shop::Address` or `Address`), then, if nothing matches, as the one class
  * with that name. Two classes called `Address` in different namespaces stay apart.
  */
+import { LANGS } from '../shared/langs';
 import { lookup } from '../shared/table';
 import type { CodeGraph, Entity } from '../core/analysis/model';
 
@@ -27,9 +28,7 @@ export interface TypeUsages {
 
 const NAME = /(?:::)?[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*/g;
 
-function sepOf(e: Entity): string {
-  return e.lang === 'python' ? '.' : '::';
-}
+const sepOf = (e: Entity): string => LANGS[e.lang].separator;
 
 /** Scopes a name written inside `qname` is looked up in, innermost first, ending with the global one (''). */
 export function scopesOf(qname: string, sep: string, includeSelf: boolean): string[] {

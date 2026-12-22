@@ -77,6 +77,12 @@ export interface LangTraits {
     /** What starts an argument that stands for any number of them (`*rest`). */
     readonly spread?: string;
   };
+  readonly returns: {
+    /** The type that says nothing comes back. */
+    readonly nothing: string;
+    /** A function with no return type written may give something back all the same: its `return` statements tell. */
+    readonly untyped: boolean;
+  };
   readonly writes: Writing;
   /** `#if` picks between branches before the code is read, so all of them read together may be no code at all. */
   readonly conditional: boolean;
@@ -111,6 +117,7 @@ const TABLE = {
     editor: ['c'],
     separator: '::',
     args: {},
+    returns: { nothing: 'void', untyped: false },
     writes: TYPE_FIRST,
     conditional: true,
     macros: true,
@@ -125,6 +132,7 @@ const TABLE = {
     separator: '::',
     receiver: { name: 'this', type: (cls) => `${cls}*`, param: false },
     args: {},
+    returns: { nothing: 'void', untyped: false },
     writes: TYPE_FIRST,
     conditional: true,
     macros: true,
@@ -138,6 +146,7 @@ const TABLE = {
     separator: '.',
     receiver: { name: 'self', ofType: 'cls', type: (cls) => cls, param: true },
     args: { named: /^([A-Za-z_]\w*)\s*=(?!=)\s*/, spread: '*' },
+    returns: { nothing: 'None', untyped: true },
     writes: {
       param: pyVariable,
       member: pyVariable,

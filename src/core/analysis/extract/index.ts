@@ -1,7 +1,11 @@
+/**
+ * A source file's text → what the rest of the analysis works with (`FileFacts`): parsed by its language's grammar and
+ * read by its extractor. Languages meet here only; what each of them takes is its row in READERS.
+ */
 import * as path from 'path';
 import { Language, Parser } from 'web-tree-sitter';
 import type { Node } from 'web-tree-sitter';
-import { languageOf } from '../../../shared/langs';
+import { LANGS, languageOf, type Lang } from '../../../shared/langs';
 import type { FileFacts } from '../model';
 import { hashText } from './common';
 import { extractCpp } from './cpp';
@@ -11,31 +15,63 @@ import { parseNewer } from './newer-syntax';
 import { extractPython } from './python';
 import { oneBranchText } from '../preproc';
 
-export interface Parsers {
-  c: Parser;
-  cpp: Parser;
-  python: Parser;
+/** How a language's files are read. */
+interface Reader {
+  /** Its tree-sitter grammar, a file of dist/wasm (put there by scripts/build.mjs). */
+  grammar: string;
+  /** What a file declares, calls and imports, from its syntax tree. */
+  facts: (root: Node) => Partial<FileFacts> & Pick<FileFacts, 'entities'>;
+  /** The file's network edge: what opens connections and files (net-cpp.ts, net-python.ts). */
+  edge: (root: Node, entities: FileFacts['entities']) => Pick<FileFacts, 'boundaries' | 'objectCalls' | 'constants' | 'passes' | 'returns'>;
 }
 
-let initPromise: Promise<void> | undefined;
+const READERS: Readonly<Record<Lang, Reader>> = {
+  c: { grammar: 'tree-sitter-c.wasm', facts: (root) => ccFacts(root, false), edge: scanCppBoundaries },
+  cpp: { grammar: 'tree-sitter-cpp.wasm', facts: (root) => ccFacts(root, true), edge: scanCppBoundaries },
+  python: { grammar: 'tree-sitter-python.wasm', facts: pyFacts, edge: scanPyBoundaries },
+};
 
-export const WASM_FILES = ['web-tree-sitter.wasm', 'tree-sitter-c.wasm', 'tree-sitter-cpp.wasm', 'tree-sitter-python.wasm'];
+function ccFacts(root: Node, cxx: boolean): ReturnType<Reader['facts']> {
+  const { entities, calls, includes, usingNamespaces, ...rest } = extractCpp(root, cxx);
+  return { entities, calls, includes, usingNamespaces, ...filled(rest) };
+}
 
-/** Load the tree-sitter runtime and the three grammars from `wasmDir`. */
-export async function loadParsers(wasmDir: string): Promise<Parsers> {
-  initPromise ??= Parser.init({ locateFile: (f: string) => path.join(wasmDir, f) });
-  await initPromise;
-  const [c, cpp, py] = await Promise.all([
-    Language.load(path.join(wasmDir, 'tree-sitter-c.wasm')),
-    Language.load(path.join(wasmDir, 'tree-sitter-cpp.wasm')),
-    Language.load(path.join(wasmDir, 'tree-sitter-python.wasm')),
-  ]);
-  const mk = (l: Language) => {
-    const p = new Parser();
-    p.setLanguage(l);
+function pyFacts(root: Node): ReturnType<Reader['facts']> {
+  const { entities, calls, imports, boundNames, wildcardImport, mainGuard, accesses } = extractPython(root);
+  return { entities, calls, imports, ...filled({ accesses }), boundNames, wildcardImport: wildcardImport || undefined, mainGuard: mainGuard || undefined };
+}
+
+/** The lists that hold something: most files have few of them, and a graph is sent around as JSON. */
+function filled<T extends Partial<Record<keyof FileFacts, readonly unknown[] | undefined>>>(lists: T): Partial<T> {
+  return Object.fromEntries(Object.entries(lists).filter(([, l]) => l?.length)) as Partial<T>;
+}
+
+/** A parser per language, its grammar loaded with the first file of the language: one no file is in costs nothing. */
+export class Parsers {
+  private readonly loaded = new Map<Lang, Promise<Parser>>();
+
+  constructor(private readonly wasmDir: string) {}
+
+  of(lang: Lang): Promise<Parser> {
+    let p = this.loaded.get(lang);
+    if (!p) this.loaded.set(lang, (p = this.load(READERS[lang].grammar)));
     return p;
-  };
-  return { c: mk(c), cpp: mk(cpp), python: mk(py) };
+  }
+
+  private async load(grammar: string): Promise<Parser> {
+    const parser = new Parser();
+    parser.setLanguage(await Language.load(path.join(this.wasmDir, grammar)));
+    return parser;
+  }
+}
+
+let runtime: Promise<void> | undefined;
+
+/** The parsers, with the tree-sitter runtime they need, from `wasmDir`. */
+export async function loadParsers(wasmDir: string): Promise<Parsers> {
+  runtime ??= Parser.init({ locateFile: (f: string) => path.join(wasmDir, f) });
+  await runtime;
+  return new Parsers(wasmDir);
 }
 
 /** Facts of a source file with nothing read from it: its path, and its language as far as its name (and `text`) tells. */
@@ -47,22 +83,28 @@ export function blankFacts(relPath: string, text?: string): FileFacts {
 
 const MAX_FILE_BYTES = 2_000_000;
 
-export function extractFile(parsers: Parsers, relPath: string, text: string): FileFacts {
-  const t0 = Date.now();
+/** The facts of a source file, `error` in them when it cannot be read. Rejects only when its grammar cannot be loaded. */
+export async function extractFile(parsers: Parsers, relPath: string, text: string): Promise<FileFacts> {
   const base: FileFacts = { ...blankFacts(relPath, text), lines: countLines(text), hash: hashText(text) };
-  const { lang } = base;
-  if (text.length > MAX_FILE_BYTES) {
-    base.error = `skipped: file larger than ${MAX_FILE_BYTES} bytes`;
-    return base;
+  if (text.length > MAX_FILE_BYTES) return { ...base, error: `skipped: file larger than ${MAX_FILE_BYTES} bytes` };
+  const parser = await parsers.of(base.lang);
+  try {
+    return readInto(base, parser, text);
+  } catch (e) {
+    return { ...base, error: String((e as Error)?.stack ?? e) };
   }
-  const parser = lang === 'python' ? parsers.python : lang === 'c' ? parsers.c : parsers.cpp;
+}
+
+function readInto(base: FileFacts, parser: Parser, text: string): FileFacts {
+  const t0 = Date.now();
+  const { lang } = base;
   // syntax newer than the grammar is read as the language reads it (see newer-syntax.ts)
   let tree = parseNewer(parser, lang, text);
   if (!tree) {
     base.error = 'parse failed';
     return base;
   }
-  if (tree.rootNode.hasError && lang !== 'python') {
+  if (tree.rootNode.hasError && LANGS[lang].conditional) {
     // branches of an #if chain that each open the same brace read as an error; one branch of each may not (the
     // first branches, else the last ones: `#else` is often the portable one)
     for (const pick of ['first', 'last'] as const) {
@@ -79,44 +121,14 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
   }
   try {
     if (tree.rootNode.hasError) base.syntaxErrors = syntaxIssues(tree.rootNode);
-    if (lang === 'python') {
-      const r = extractPython(tree.rootNode);
-      base.entities = r.entities;
-      base.calls = r.calls;
-      base.imports = r.imports;
-      if (r.accesses.length) base.accesses = r.accesses;
-      base.boundNames = r.boundNames;
-      base.wildcardImport = r.wildcardImport || undefined;
-      base.mainGuard = r.mainGuard || undefined;
-      edge(base, scanPyBoundaries(tree.rootNode, r.entities));
-    } else {
-      const r = extractCpp(tree.rootNode, lang === 'cpp');
-      base.entities = r.entities;
-      base.calls = r.calls;
-      base.includes = r.includes;
-      base.usingNamespaces = r.usingNamespaces;
-      if (r.typedefs.length) base.typedefs = r.typedefs;
-      if (r.typeNames.length) base.typeNames = r.typeNames;
-      if (r.valueNames.length) base.valueNames = r.valueNames;
-      if (r.accesses.length) base.accesses = r.accesses;
-      edge(base, scanCppBoundaries(tree.rootNode, r.entities));
-    }
-  } catch (e) {
-    base.error = String((e as Error)?.stack ?? e);
+    const reader = READERS[lang];
+    Object.assign(base, reader.facts(tree.rootNode));
+    Object.assign(base, filled(reader.edge(tree.rootNode, base.entities)));
   } finally {
     tree.delete(); // free WASM memory
   }
   base.parseMs = Date.now() - t0;
   return base;
-}
-
-/** The file's network edge (see net-cpp.ts, net-python.ts), kept only when there is one. */
-function edge(f: FileFacts, r: Pick<FileFacts, 'boundaries' | 'objectCalls' | 'constants' | 'passes' | 'returns'>): void {
-  if (r.boundaries?.length) f.boundaries = r.boundaries;
-  if (r.constants?.length) f.constants = r.constants;
-  if (r.objectCalls?.length) f.objectCalls = r.objectCalls;
-  if (r.passes?.length) f.passes = r.passes;
-  if (r.returns?.length) f.returns = r.returns;
 }
 
 /** ERROR / MISSING nodes, outermost only. Positions are approximate (error recovery). */

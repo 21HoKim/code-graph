@@ -8,6 +8,7 @@
 import { impactPath } from '../core/verify/health';
 import { impactChain, impactCounts, type ChangeSet, type ImpactLevel } from '../core/analysis/impact';
 import type { Diagnostic, Endpoint, Entity, Relation } from '../core/analysis/model';
+import { LANGS } from '../shared/langs';
 import type { CodeAsk, CodeSnip } from '../shared/protocol';
 import { t } from './i18n';
 import { signature } from './layout';
@@ -28,13 +29,8 @@ interface CodeSlot {
 
 /** A function's signature as its language writes it, one parameter per line: what the panel colours. */
 function declText(e: Entity): string {
-  const ps = e.params ?? [];
-  if (e.lang === 'python') {
-    const list = ps.map((p) => `${p.name ?? ''}${p.type ? ': ' + p.type : ''}`);
-    return `def ${e.name}(${list.length ? '\n    ' + list.join(',\n    ') + ',\n' : ''})${e.returns ? ' -> ' + e.returns : ''}`;
-  }
-  const list = ps.map((p) => `${p.type ?? ''}${p.name ? ' ' + p.name : ''}`.trim());
-  return `${e.returns ? e.returns + ' ' : ''}${e.name}(${list.length ? '\n    ' + list.join(',\n    ') + '\n' : ''})`;
+  const { writes } = LANGS[e.lang];
+  return writes.function(e.name, (e.params ?? []).map((p) => writes.param(p.name, p.type)), e.returns);
 }
 
 /** How sure an endpoint's address (a file's path) is, as the panel says it. */
@@ -594,7 +590,7 @@ export function classSection(this: App, e: Entity, asks?: CodeSlot[]): string {
   const rels = this.graph!.relations;
   let html = '';
   if (e.fields?.length) {
-    const text = e.fields.map((f) => (e.lang === 'python' ? `${f.name}${f.type ? ': ' + f.type : ''}` : `${f.type ?? ''} ${f.name ?? ''};`.trim())).join('\n');
+    const text = e.fields.map((f) => LANGS[e.lang].writes.member(f.name, f.type)).join('\n');
     html += `<h3>${esc(t('members'))} (${e.fields.length})</h3><div class="sig code-slot" data-slot="mem">${esc(text)}</div>`;
     asks?.push({ slot: 'mem', ask: { file: '', line: 0, what: 'text', text, lang: e.lang } });
     html += this.memberUsesSection(e);

@@ -444,7 +444,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   const copied = mirrorWorkspace(o.root, mirror, [o.workDir, workDir]);
   const native = o.files.filter((f): f is { abs: string; rel: string; lang: 'c' | 'cpp' } => f.lang !== 'python');
   o.onStage?.('build', 'instrumenting');
-  const inst = instrumentSources({ files: native, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
+  const inst = await instrumentSources({ files: native, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
   log(`traced copy: ${copied.files} files (${(copied.bytes / 1048576).toFixed(1)} MB), probes in ${inst.fns.length} functions of ${inst.instrumented} files`);
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,

@@ -296,7 +296,7 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
   const cg = path.join(o.workDir, 'codegraph');
   mirrorWorkspace(o.root, mirror, [o.workDir]);
   const native = o.files.filter((f): f is { abs: string; rel: string; lang: 'c' | 'cpp' } => f.lang !== 'python');
-  const inst = instrumentSources({ files: native, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
+  const inst = await instrumentSources({ files: native, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
   o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files`);
   writeCodegraphDir(cg, o.runtimeDir, inst.fns.length, ['local'], cg, ownIoFunctions(o.graph));
   o.log?.(`build: ${b.command}   (in a traced copy of the workspace, compilers wrapped)`);
@@ -352,7 +352,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
 
   const native = o.files.filter((f): f is { abs: string; rel: string; lang: 'c' | 'cpp' } => f.lang !== 'python');
   const parsers = await o.parsers();
-  const inst = instrumentSources({ files: native, outDir: srcDir, graph: o.graph, parsers });
+  const inst = await instrumentSources({ files: native, outDir: srcDir, graph: o.graph, parsers });
   o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files${inst.skipped.length ? ` (${inst.skipped.length} skipped)` : ''}`);
 
   const byRel = new Map(native.map((f) => [f.rel, f]));

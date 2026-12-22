@@ -152,7 +152,7 @@ async function instrument(): Promise<string> {
   const { graph, files } = await analysis();
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-'));
   const native = files.filter((f) => /\.(c|cpp)$/.test(f.rel));
-  const r = instrumentSources({
+  const r = await instrumentSources({
     files: native.map((f) => ({ abs: f.abs, rel: f.rel, lang: f.rel.endsWith('.c') ? ('c' as const) : ('cpp' as const) })),
     outDir: out,
     graph,

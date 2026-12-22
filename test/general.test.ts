@@ -117,7 +117,7 @@ describe('several definitions on one line, told apart by their column (C, C++)',
       const dir = project({ [file]: src });
       const { g } = await open(dir);
       const parsers = await loadParsers(WASM);
-      const r = instrumentSources({ graph: g, files: [{ abs: path.join(dir, file), rel: file, lang }], outDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cg-inst-')), parsers });
+      const r = await instrumentSources({ graph: g, files: [{ abs: path.join(dir, file), rel: file, lang }], outDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cg-inst-')), parsers });
       const line1 = r.fns.filter((f) => f.line === 1);
       assert.equal(line1.length, lang === 'c' ? 2 : 3);
       assert.equal(new Set(line1.map((f) => f.id)).size, line1.length, `each definition its own function: ${line1.map((f) => f.id).join(', ')}`);

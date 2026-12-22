@@ -14,9 +14,9 @@
  * Code that a grammar reads is never touched, so an entry stops applying by itself once its grammar learns the
  * syntax: remove it with that grammar's upgrade (`upstream` says where the grammar's own support stands).
  *
- * To add one: an entry with the languages it applies to and `edits`, which looks only where the parse failed and
- * returns same-length edits; and a case in test/newer-syntax.test.ts with the syntax, what is read from it, and a
- * real error beside it still reported.
+ * To add one: an entry whose `edits` looks only where the parse failed and returns same-length edits, in the list of
+ * its language in NEWER_SYNTAX; and a case in test/newer-syntax.test.ts with the syntax, what is read from it, and
+ * a real error beside it still reported.
  */
 import type { Node, Parser, Tree } from 'web-tree-sitter';
 import type { Lang } from '../model';
@@ -46,7 +46,6 @@ export interface Failed {
 export interface NewerSyntax {
   /** The syntax, with the language version that brought it. */
   name: string;
-  langs: readonly Lang[];
   /** Where the grammar's own support stands. */
   upstream: string;
   edits(f: Failed): Edit[];
@@ -55,7 +54,6 @@ export interface NewerSyntax {
 /** Python 3.13 (PEP 696): `class C[T = int]`, `def f[T: B = B]()`, `type A[*Ts = *tuple[int]] = …`. */
 const typeParameterDefaults: NewerSyntax = {
   name: 'type parameter defaults (Python 3.13, PEP 696)',
-  langs: ['python'],
   upstream: 'tree-sitter-python 0.25.0 and its main branch: not read (issue #346, pull request #366)',
   edits(f) {
     const out: Edit[] = [];
@@ -124,7 +122,6 @@ function skipPyString(t: string, i: number): number {
 /** C++20 modules: `export module m;`, `module m:part;`, `import x;`, `export import x;`, `export` before declarations. */
 const modules: NewerSyntax = {
   name: 'modules (C++20)',
-  langs: ['cpp'],
   upstream: 'tree-sitter-cpp 0.23.4: not read; read on its main branch, not released yet',
   edits(f) {
     const out: Edit[] = [];
@@ -156,7 +153,6 @@ const modules: NewerSyntax = {
 /** C++23: `void f(this S& self)`, the object a member function is called on as its first parameter. */
 const explicitObjectParameter: NewerSyntax = {
   name: 'explicit object parameters (C++23)',
-  langs: ['cpp'],
   upstream: 'tree-sitter-cpp 0.23.4: not read; read on its main branch, not released yet',
   edits: (f) => onRows(f, /\(\s*(this)\s+(?=[A-Za-z_:])/g, () => '    '),
 };
@@ -164,7 +160,6 @@ const explicitObjectParameter: NewerSyntax = {
 /** C++23: `if consteval { … }`, `if !consteval { … }`: both branches are code that can run, read as `if (true)`. */
 const ifConsteval: NewerSyntax = {
   name: 'if consteval (C++23)',
-  langs: ['cpp'],
   upstream: 'tree-sitter-cpp 0.23.4: not read; read on its main branch, not released yet',
   edits: (f) => onRows(f, /\bif\s+((?:!\s*|not\s+)?consteval)\b/g, (s) => '(true)'.padEnd(s.length)),
 };
@@ -172,7 +167,6 @@ const ifConsteval: NewerSyntax = {
 /** C23: `_BitInt(N)`, read as `int`. */
 const bitPreciseIntegers: NewerSyntax = {
   name: 'bit-precise integers (C23)',
-  langs: ['c'],
   upstream: 'tree-sitter-c 0.24.1 and its main branch: not read',
   edits: (f) => onRows(f, /\b(_BitInt\s*\([^()\n]*\))/g, (s) => 'int'.padEnd(s.length)),
 };
@@ -180,7 +174,6 @@ const bitPreciseIntegers: NewerSyntax = {
 /** C23: `auto x = f();`, a type inferred from the value, read as `int`. */
 const autoType: NewerSyntax = {
   name: 'auto type inference (C23)',
-  langs: ['c'],
   upstream: 'tree-sitter-c 0.24.1 and its main branch: not read',
   edits: (f) => onRows(f, /\b(auto)(?=\s+[A-Za-z_]\w*\s*=[^=])/g, () => 'int '),
 };
@@ -188,7 +181,6 @@ const autoType: NewerSyntax = {
 /** C23 and C++26: `#embed "file"`, a file's bytes as an initializer: left out (an empty initializer). */
 const embed: NewerSyntax = {
   name: '#embed (C23, C++26)',
-  langs: ['c', 'cpp'],
   upstream: 'tree-sitter-c 0.24.1, tree-sitter-cpp 0.23.4 and their main branches: not read',
   edits(f) {
     const out: Edit[] = [];
@@ -205,20 +197,23 @@ const embed: NewerSyntax = {
   },
 };
 
-/** Every entry, in the order they are tried. */
-export const NEWER_SYNTAX: readonly NewerSyntax[] = [typeParameterDefaults, modules, explicitObjectParameter, ifConsteval, bitPreciseIntegers, autoType, embed];
+/** Each language's entries, in the order they are tried. */
+export const NEWER_SYNTAX: Readonly<Record<Lang, readonly NewerSyntax[]>> = {
+  c: [bitPreciseIntegers, autoType, embed],
+  cpp: [modules, explicitObjectParameter, ifConsteval, embed],
+  python: [typeParameterDefaults],
+};
 
 /**
  * Parse `text`, reading syntax newer than the grammar as the language reads it (see the top of this file): where the
- * parse fails, each entry for `lang` rewrites its syntax, and the rewrite is kept when the file has fewer errors.
+ * parse fails, each entry of `lang` rewrites its syntax, and the rewrite is kept when the file has fewer errors.
  */
 export function parseNewer(parser: Parser, lang: Lang, text: string): Tree | null {
   let tree = parser.parse(text);
   if (!tree || !tree.rootNode.hasError) return tree;
   let src = text;
   let seen: Failed | undefined;
-  for (const syntax of NEWER_SYNTAX) {
-    if (!syntax.langs.includes(lang)) continue;
+  for (const syntax of NEWER_SYNTAX[lang]) {
     const f = (seen ??= failed(parser, src, failedNodes(tree.rootNode)));
     if (!f.count) break;
     const edits = syntax.edits(f);

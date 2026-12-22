@@ -87,7 +87,7 @@ export class ParsePool {
     const parsers = await this.parsers;
     const out: FileFacts[] = [];
     for (let i = 0; i < jobs.length; i++) {
-      out.push(parseOne(parsers, jobs[i]));
+      out.push(await parseOne(parsers, jobs[i]));
       if (i % 16 === 15) {
         onProgress?.(i + 1, jobs.length);
         await new Promise((r) => setImmediate(r)); // stay responsive
@@ -141,11 +141,12 @@ export class ParsePool {
   }
 }
 
-export function parseOne(parsers: Parsers, job: ParseJob): FileFacts {
+export async function parseOne(parsers: Parsers, job: ParseJob): Promise<FileFacts> {
+  let text: string;
   try {
-    const text = job.text ?? fs.readFileSync(job.abs, 'utf8');
-    return extractFile(parsers, job.rel, text);
+    text = job.text ?? fs.readFileSync(job.abs, 'utf8');
   } catch (e) {
-    return { ...blankFacts(job.rel, job.text), error: String((e as Error)?.message ?? e) };
+    return { ...blankFacts(job.rel), error: String((e as Error)?.message ?? e) };
   }
+  return extractFile(parsers, job.rel, text);
 }

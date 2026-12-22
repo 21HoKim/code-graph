@@ -64,7 +64,7 @@ function defKey(file: string, line: number, col?: number): string {
   return col === undefined ? `${file}:${line}` : `${file}:${line}:${col}`;
 }
 
-export function instrumentSources(o: InstrumentInput): InstrumentResult {
+export async function instrumentSources(o: InstrumentInput): Promise<InstrumentResult> {
   // definitions by where they start: file, line and column, so that several on one line (`void a() {} void b() {}`,
   // overloads, macros expanding to several) each get their own
   const defs = new Map<string, Entity>();
@@ -86,8 +86,7 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
     const isHeader = roleOf(f.rel) === 'header';
     // a header that any C file includes must stay valid C
     const cStyle = f.lang === 'c' || (isHeader && cHeaders.has(f.rel));
-    const parser = f.lang === 'c' ? o.parsers.c : o.parsers.cpp;
-    const tree = parser.parse(text);
+    const tree = (await o.parsers.of(f.lang)).parse(text);
     const edits: Edit[] = [];
     if (tree) {
       for (const fd of tree.rootNode.descendantsOfType('function_definition')) {
