@@ -114,6 +114,7 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- The circuit view no longer redraws itself a moment after it opens: the language server's first answers are waited for (up to 2 s) and drawn in the first picture, and its answers are kept for the next session while the files they are about have not changed, so a reopened workspace opens on its final picture; answers that come later (a server still indexing) still redraw the wires
 - Outside, confirmed by a run: bytes went uncounted, or to the wrong function, whenever a program wrapped its files and sockets in its own objects. They now count for the function that hands them over, however it is wrapped (every language)
   - C: stdio one character at a time and by format (`fputc`, `getc`, `fscanf`, `printf`, `dprintf` …), vectored and batched calls (`preadv`, `sendmmsg`, `splice`, `copy_file_range`), temporary files (`tmpfile`, `mkstemp`, `O_TMPFILE`); a buffer flushed later by `fclose` or `exit` no longer counts for whoever closes it
   - C++: libstdc++ streams (`<<`, `>>`, `write`, `getline` … on `std::ofstream`, `std::ifstream`, `std::fstream`, `std::cout`) count for the function writing to the stream, not the one whose `close` or destructor flushes it; a file or connection opened in a constructor's member initializer list belongs to that constructor

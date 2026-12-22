@@ -28,7 +28,7 @@
 | `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads |
 | `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
 | `analysis/link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess) |
-| `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses |
+| `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses and sessions (while the files are unchanged), `askInRounds` |
 | `analysis/outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analysis/urls.ts` | addresses as libraries write them: URLs and schemes, `host:port`, connection strings, databases named by a library, file databases |
 | `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
@@ -235,7 +235,7 @@
 - Same-line definitions (`int a() { … } int b() { … }`): `Loc.col` (the definition's column) tells them apart, for the probes of `instrument.ts` too
 
 **Guesses and language servers** (`langserver.ts`, `host/langserver.ts`)
-- The syntax tree first: the graph shown as soon as the files are read, whatever is installed
+- The syntax tree first; the graph shown once the files are read and the first round of answers is in, or `FIRST_ROUND_MS` (2 s) has passed (`askInRounds`), so that the view opens on the picture it keeps rather than redrawing it a moment later
 - What the linker guessed, as `CodeGraph.questions`
   - `kind`: is this name a value or a type (C++ `T x(a)` above)
   - `target`: where does this call go (a **guess**, several definitions, a call it found nothing for while the workspace has the name)
@@ -244,7 +244,8 @@
   - `kind`: semantic tokens (`vscode.provideDocumentSemanticTokens`), the token type at the name (`class`, `struct`, `enum`, `type`, `typeParameter` → type; `variable`, `parameter`, `property`, `enumMember`, `function`, `method`, `macro` → value)
   - `target`: `vscode.executeDefinitionProvider` at the name's column; a place inside the workspace → the innermost function or class defined or declared there, **exact**; outside it (a library) → no workspace target
   - No answer yet (a server still indexing): asked again after 3 s, 10 s, 30 s; each new answer → the workspace linked again (`relink`, the facts cached) and the graph posted again
-- Answers in `AnswerBook`, per file: a file parsed again loses its answers
+- Answers in `AnswerBook`, per file, with the content hash the file had (`FileFacts.hash`): a file read again with other content loses its answers and the calls going into it; one saved unchanged keeps them
+  - Kept for the next session in the workspace state (`toJSON` / `restore`), taken back before the first link: a workspace opened again draws its answered picture at once
 - No server for a language, the CLI, `codeGraph.languageServer.enabled` off: the syntax tree's reading alone, as before
 - Told to the user once: a language server for C/C++ or Python makes the wires exact; clangd without `compile_commands.json` reads files without the build's flags
 - Same for every language: a new language needs no code here, only its server's extension ids in `SERVERS` (to tell the user what to install)
