@@ -817,6 +817,7 @@ end
 - `examples/<language>/`: the feature folders the other languages have, each with its README checklist, and a program that looks like real code, all listed in `examples/README.md` and `README.ko.md` (`test/examples.test.ts`); the snapshots (`UPDATE_GOLDEN=1 npm test`)
 - The menus of VS Code: `resourceExtname` and `editorLangId` in `package.json` (`test/langs.test.ts`)
 - The texts that name the languages: Marketplace description, settings, messages, README with its badges and its table of what works (`test/strings.test.ts`)
+- The issue forms that ask for the language, `.github/ISSUE_TEMPLATE/` (`test/docs.test.ts`)
 
 **4. What holds for every language**: a block for the new one in each of these tests
 - Outside: `test/outside.test.ts`

@@ -1,0 +1,44 @@
+name: Idea · 제안
+description: A feature, a library or a language CodeGraph should know. / 새 기능이나, CodeGraph가 알아야 할 라이브러리·언어를 제안합니다.
+title: '<area>: <what you would like>'
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Korean, whichever you write best. 한국어로 작성해도 됩니다.
+
+        Already thought of: [ROADMAP](https://github.com/21HoKim/code-graph/blob/main/docs/ROADMAP.md). A comment on an open issue about the same thing helps more than a second one.
+        이미 검토 중인 것은 로드맵에 있습니다. 같은 내용의 이슈가 열려 있으면 새로 만들지 말고 그 이슈에 의견을 남겨 주세요.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to find out or do? · 무엇을 알아내거나 하려고 하나요?
+      description: The situation first, before the solution. / 해결 방법보다 상황을 먼저 적어 주세요.
+      placeholder: In a program with many threads I cannot tell which one holds the lock the others wait for.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would CodeGraph show or do? · CodeGraph가 무엇을 보여 주거나 하면 좋을까요?
+      placeholder: In the replay, a wire from each waiting thread to the one that holds the lock.
+    validations:
+      required: true
+  - type: textarea
+    id: languages
+    attributes:
+      label: In which languages? · 어떤 언어에 해당하나요?
+      description: A feature is made for every language it applies to. A line of code per language helps. / 기능은 해당하는 모든 언어에 넣습니다. 언어별로 한 줄씩 코드가 있으면 도움이 됩니다.
+      placeholder: |
+        C: pthread_mutex_lock(&m);
+        C++: std::lock_guard g(m);
+        Python: with lock:
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you like to build it? · 직접 만들어 보시겠습니까?
+      options:
+        - 'Yes · 예'
+        - With some guidance · 안내가 있다면
+        - 'No · 아니요'

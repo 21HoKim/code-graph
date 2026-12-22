@@ -21,7 +21,7 @@
   <img src="https://img.shields.io/badge/Docker%20Compose-v2-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Compose v2">
 </p>
 
-<p align="center"><a href="docs/GUIDE.ko.md">사용 설명서</a> · <a href="examples/README.ko.md">예시</a> · <a href="CHANGELOG.ko.md">변경 기록</a> · <a href="CONTRIBUTING.md">기여하기</a></p>
+<p align="center"><a href="docs/GUIDE.ko.md">사용 설명서</a> · <a href="examples/README.ko.md">예시</a> · <a href="CHANGELOG.ko.md">변경 기록</a> · <a href="CONTRIBUTING.ko.md">기여하기</a></p>
 
 ![액티비티 바의 CodeGraph를 눌러 회로도를 열면 호출을 따라 전류가 흐름](docs/images/start.gif)
 
@@ -215,8 +215,9 @@ code --install-extension code-graph-vscode-*.vsix
 
 CodeGraph는 오픈소스(MIT)이며 기여를 환영합니다. 버그 제보, 예제, 수정, 새 기능 모두 좋습니다.
 
-- 포크한 저장소의 브랜치에서 작업하고 `main`으로 풀 리퀘스트를 열어 주세요. 푸시하기 전에 `./scripts/dev.mjs check`를 실행해 주세요.
+- 버그, 틀렸거나 빠진 전선, 제안은 [이슈](https://github.com/21HoKim/code-graph/issues/new/choose)로 알려 주세요. 짧은 예시 코드면 충분하며, 비공개 프로젝트의 코드는 올리지 마세요.
+- 처음 기여한다면 [첫 풀 리퀘스트](CONTRIBUTING.ko.md#첫-풀-리퀘스트)의 여섯 단계를 따라 하세요. 포크의 브랜치에서 작업하고, `./scripts/dev.mjs check`를 실행한 뒤 `main`으로 풀 리퀘스트를 엽니다.
 - C, C++, Python 중 한 언어에 넣은 기능이나 수정은 해당되는 다른 언어에도 넣고, 넣지 않았다면 이유를 풀 리퀘스트에 적어 주세요.
 - 사용자가 알아챌 변경은 두 변경 기록([CHANGELOG.md](CHANGELOG.md), [CHANGELOG.ko.md](CHANGELOG.ko.md))에 한 줄씩 적고, 예제와 테스트에는 범용적인 예시 이름만 사용해 주세요.
 
-폴더 구성, 필수 검사, 릴리스, 모든 검사를 로컬에서 실행하는 방법: [CONTRIBUTING.md](CONTRIBUTING.md)(영문).
+잘 쓴 이슈와 풀 리퀘스트의 예시, 폴더 구성, 필수 검사, 릴리스, 모든 검사를 로컬에서 실행하는 방법: [CONTRIBUTING.ko.md](CONTRIBUTING.ko.md).
