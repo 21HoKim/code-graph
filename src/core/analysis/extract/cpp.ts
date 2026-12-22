@@ -4,7 +4,7 @@
  * Purely syntactic: it records what is written (names, scopes, call forms,
  * local variable types) and leaves cross-file resolution to the linker.
  */
-import type { Node } from 'web-tree-sitter';
+import type { SyntaxNode as Node } from '../../source/syntaxtree';
 import type { Param, RawAccess, RawCall, RawEntity, RawInclude, RawTypedef, ScopeKind } from '../model';
 import {
   AccessLog,
@@ -84,39 +84,40 @@ export interface FileNames {
   fields: Map<string, Set<string>>;
 }
 
-const CLASS_TYPES = new Set(['class_specifier', 'struct_specifier', 'union_specifier']);
+const NAMING = ['enumerator', 'preproc_def', 'preproc_function_def', 'type_definition', 'alias_declaration', 'enum_specifier', 'class_specifier', 'struct_specifier', 'union_specifier'];
 
 function fileNames(root: Node): FileNames {
   const out: FileNames = { values: new Set(), types: new Set(), fields: new Map() };
-  const named1 = (n: Node | null) => (n ? qualifiedParts(n).at(-1) : undefined);
-  for (const n of root.descendantsOfType(['enumerator', 'preproc_def', 'preproc_function_def'])) {
-    const name = n?.childForFieldName('name')?.text;
-    if (name) out.values.add(name);
-  }
-  for (const n of root.descendantsOfType(['class_specifier', 'struct_specifier', 'union_specifier', 'enum_specifier'])) {
-    if (!n?.childForFieldName('body')) continue;
-    const name = named1(n.childForFieldName('name'));
-    if (!name) continue;
-    out.types.add(name);
-    if (!CLASS_TYPES.has(n.type)) continue;
+  const add = (to: Set<string>, name: string | undefined) => {
+    if (name) to.add(name);
+  };
+  const members = (name: string, body: Node) => {
     const fields = out.fields.get(name) ?? out.fields.set(name, new Set()).get(name)!;
-    for (const fd of named(n.childForFieldName('body'))) {
+    for (const fd of named(body)) {
       if (fd.type !== 'field_declaration') continue;
-      for (const d of fd.childrenForFieldName('declarator')) {
-        if (d && fnDeclarator(d)) continue; // a method
-        const m = declName(d);
-        if (m) fields.add(m);
-      }
+      for (const d of fd.childrenForFieldName('declarator')) if (!fnDeclarator(d)) add(fields, declName(d)); // not a method
     }
-  }
-  for (const n of root.descendantsOfType(['type_definition', 'alias_declaration'])) {
-    if (!n) continue;
-    if (n.type === 'alias_declaration') {
-      const name = n.childForFieldName('name')?.text;
-      if (name) out.types.add(name);
-    } else for (const d of n.childrenForFieldName('declarator')) {
-      const name = declName(d);
-      if (name) out.types.add(name);
+  };
+  for (const n of root.descendantsOfType(NAMING)) {
+    const written = n.childForFieldName('name');
+    switch (n.type) {
+      case 'enumerator':
+      case 'preproc_def':
+      case 'preproc_function_def':
+        add(out.values, written?.text);
+        break;
+      case 'type_definition':
+        for (const d of n.childrenForFieldName('declarator')) add(out.types, declName(d));
+        break;
+      case 'alias_declaration':
+        add(out.types, written?.text);
+        break;
+      default: {
+        const body = n.childForFieldName('body');
+        const name = body && written ? qualifiedParts(written).at(-1) : undefined;
+        add(out.types, name);
+        if (name && n.type !== 'enum_specifier') members(name, body!);
+      }
     }
   }
   // variables outside functions: at file level, in namespaces and `extern "C"` blocks
@@ -124,11 +125,7 @@ function fileNames(root: Node): FileNames {
     if (depth > 12) return;
     for (const c of named(n)) {
       if (c.type === 'declaration') {
-        for (const d of c.childrenForFieldName('declarator')) {
-          if (!d || fnDeclarator(d)) continue;
-          const name = declName(d);
-          if (name) out.values.add(name);
-        }
+        for (const d of c.childrenForFieldName('declarator')) if (!fnDeclarator(d)) add(out.values, declName(d));
       } else if (['namespace_definition', 'declaration_list', 'linkage_specification', 'preproc_if', 'preproc_ifdef', 'preproc_else', 'preproc_elif'].includes(c.type)) visit(c, depth + 1);
     }
   };
@@ -521,7 +518,7 @@ class CppExtractor {
     this.names = new CppNames(cxx);
   }
 
-  decls(nodes: Node[], scope: Scope, flags?: string[]): void {
+  decls(nodes: readonly Node[], scope: Scope, flags?: string[]): void {
     for (const n of nodes) this.decl(n, scope, flags);
   }
 
@@ -795,7 +792,7 @@ class CppExtractor {
     this.names.leave();
   }
 
-  private members(nodes: Node[], scope: Scope): void {
+  private members(nodes: readonly Node[], scope: Scope): void {
     for (const m of nodes) {
       switch (m.type) {
         case 'function_definition':
