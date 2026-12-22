@@ -13,7 +13,7 @@
  */
 import type { ChangeSet } from '../core/analysis/impact';
 import type { GroupMode, ViewKind } from './projection';
-import type { LayoutStyle } from './layout';
+import type { LayoutStyle } from './layout/model';
 import { esc } from './html';
 import { t } from './i18n';
 import type { App } from './main';

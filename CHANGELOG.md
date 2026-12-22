@@ -94,6 +94,11 @@
   - A block clicked: marked at once, the rest dimmed after it, the page free meanwhile
   - Opening and closing blocks, another level: the same slide, drawn from the two pictures instead of from every block
   - Where no worker can draw: the page draws the same picture, a few milliseconds at a time
+- Circuit view laid out in a web worker, the wires as well as the blocks, and nothing laid out twice: the page is never held for it (before: up to 0.7 s at each change of a view of 700 blocks, 1.4 s at 2,900)
+  - A picture seen before is there in the turn it is asked for: a block closed and opened again, a level come back to (700 blocks, function level: 700 → 17 ms; 2,900 blocks: 1,420 → 87 ms)
+  - What may be asked for next is laid out ahead while the view rests: the other levels, and the block the pointer is on, opened or closed
+  - A block opened or closed in a large view: only that block and the containers around it placed anew, not every block (the largest folder of 2,900 blocks closed: 2.2 → 0.85 s for the first time, then at once)
+  - Wires around blocks: the shortest way looked for in the direction of the block it goes to, not in all, and of ways as short the one that turns sooner; some wires turn elsewhere than before, fewer of them go far round
 - Circuit view: one wire pattern for every wire, however many there are. Views of more than 140 wires or 160 blocks, the class and function levels of most projects, used to switch to a simplified wiring, with wires leaving and entering on any side; now every wire leaves on the right and comes in on the left (bottom and top on a tall screen), turns next to a block, and shares a trunk with the other wires of its block
   - No wire across the block it starts or ends at
   - Network layout: the same, instead of straight lines across the blocks in a large view; bends that no longer swing out past the picture

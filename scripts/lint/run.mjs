@@ -11,7 +11,7 @@
  *   ui types    the type check of the browser tests (test/ui/tsconfig.json; `npm run typecheck` checks the rest)
  *   oxlint      Oxlint with its type-aware rules and this repository's rules (scripts/lint/rules/), as .oxlintrc.json
  *               sets them, against the baseline (scripts/lint/baseline.mjs)
- *   work        how much the view draws for what it shows, counted, against scripts/lint/work.json (work.mjs)
+ *   work        how much the view does to lay out and draw what it shows, counted, against scripts/lint/work.json (work.mjs)
  *   ruff        the Python (ruff.toml)
  *   vermin      the Python tracer and the examples run on Python 3.8, the oldest one supported
  *   shellcheck  the shell scripts

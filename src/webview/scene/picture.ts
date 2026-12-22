@@ -5,7 +5,8 @@
  * same in Node.
  */
 import { fmtBytes } from '../../core/runtime/runio';
-import { HEADER_H, labelOf, tagWidth, truncate, type Box, type FlowDir, type LayoutResult, type LayoutStyle, type Measure } from '../layout';
+import { HEADER_H, labelOf, tagWidth, truncate, type Measure } from '../layout/labels';
+import type { Box, FlowDir, LayoutResult, LayoutStyle } from '../layout/model';
 import type { HeatOverlay, Overlay } from '../overlay';
 import { inputText, outputText, rowParts, rowText, typeClass, PIN_HEAD, type BlockPins, type PinGeometry, type RowPart } from '../pins';
 import type { PEdge, PNode, Projection, ViewKind } from '../projection';

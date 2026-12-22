@@ -3,7 +3,7 @@
  * output pin gives the return value back; each call row ends in the pin its wire leaves from (later calls to the same
  * block joined to it). A replay's values stand beside the labels of the pins.
  */
-import { clipLabel } from '../layout';
+import { clipLabel } from '../layout/labels';
 import { PIN_ROW, type RowPart } from '../pins';
 import type { Shown } from './blocks';
 import { css, fade, parseColor } from './color';

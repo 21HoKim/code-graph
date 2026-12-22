@@ -7,13 +7,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import ELK from 'elkjs/lib/elk.bundled.js';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { parseYaml, serviceEnv } from '../src/core/docker/composeenv';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import { runLayout } from '../src/webview/layout';
+import { runLayout } from '../src/webview/layout/layout';
 import { ALL_KINDS, buildTree, OUTSIDE, project } from '../src/webview/projection';
+import { elk } from './elk';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -926,7 +926,7 @@ describe('outside: on the circuit', () => {
     const dir = path.join(ROOT, 'examples', 'python', 'features', 'outside');
     const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
     const p = project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
-    const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', (s) => s.length * 7, () => '', 'whole');
+    const l = runLayout(elk, p, { style: 'circuit', dir: 'RIGHT', measure: (s) => s.length * 7, counts: () => '', placement: 'whole' });
     const out = l.boxes.get(OUTSIDE)!;
     for (const [id, b] of l.boxes) if (!p.nodes.get(id)?.t.outside) assert.ok(b.x + b.w <= out.x, `${id} left of the Outside`);
     const net = p.edges.filter((e) => e.kind === 'net');

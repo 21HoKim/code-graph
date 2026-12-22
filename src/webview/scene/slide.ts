@@ -1,9 +1,10 @@
 /** Draws the slide from one picture to the next (motion.ts), mostly out of the sheets both were drawn on (sheets.ts). */
-import type { Box } from '../layout';
+import type { Box } from '../layout/model';
 import { drawBlocks } from './blocks';
 import { css } from './color';
 import { durationFor, momentAt, type Moment, type Motion, type Track } from './motion';
-import { atOnce, atRest, drawGrid, worldOf, type SceneState } from './paint';
+import { atOnce } from '../slices';
+import { atRest, drawGrid, worldOf, type SceneState } from './paint';
 import type { Prepared } from './prepared';
 import type { Sheet } from './sheets';
 import { contextOf, newSurface, unplace, type Ctx, type Rect, type Surface, type View } from './surface';

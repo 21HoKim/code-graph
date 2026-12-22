@@ -14,7 +14,8 @@ import { blinkPaint, type BlockState } from './looks';
 import type { Camera } from './messages';
 import { planMotion, type Fit } from './motion';
 import { drawHooks, drawLabels } from './marks';
-import { atOnce, atRest, paint, PLAIN, restOf, worldOf, type Over, type SceneState } from './paint';
+import { atOnce } from '../slices';
+import { atRest, paint, PLAIN, restOf, worldOf, type Over, type SceneState } from './paint';
 import type { Picture } from './picture';
 import { RET, type PinValues } from './pinned';
 import { Prepared } from './prepared';
@@ -23,7 +24,7 @@ import { Slide, wiresOf, type Wires } from './slide';
 import { place, unplace, type Rect, type Surface, type View } from './surface';
 import type { Theme } from './theme';
 import { Values, type Value } from './values';
-import { HEADER_H } from '../layout';
+import { HEADER_H } from '../layout/labels';
 
 /** Time a frame may spend on a new sheet (ms): while something drawn on this thread moves, and while nothing does. */
 const SLICE_MS = 7;

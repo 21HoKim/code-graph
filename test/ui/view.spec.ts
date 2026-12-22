@@ -7,8 +7,9 @@
  *   - wires that pass through no block but those holding their ends, do not go far round (past their two blocks), and run
  *     side by side 6 px apart or more (never on one line), at every level of every sample, with the full and the
  *     compact placement
- *   - no work the view can skip: a picture seen before is not laid out again, a pan moves what is drawn, and the circuit
- *     and its charges are drawn off the page’s thread (without a worker, on it, and the same)
+ *   - no work the view can skip or do later: a picture seen before is not laid out again, what may be asked for next is laid
+ *     out ahead, a pan moves what is drawn, and the circuit is laid out and drawn, and its charges, off the page’s thread
+ *     (without a worker, on it, and the same)
  *   - a large view that keeps up with the hand: limits on how long drawing it at a new scale takes and holds the page
  *   - zoomed out, the same picture only smaller: nothing left out, nothing enlarged
  */
@@ -41,7 +42,7 @@ interface AppLike {
   replay: { t: number; playing: boolean };
   flow: { runningWires: ReadonlySet<string> | null; currentMode: string; inWorker: boolean; frames(): Promise<number> };
   state: { flow: string };
-  elk: Promise<{ layout(g: unknown): Promise<unknown> }>;
+  layouts: { asked: number; busy: boolean };
   toggle(id: string): void;
   rate(): number;
 }
@@ -239,7 +240,7 @@ test.describe('wiring at every level of every sample', () => {
         }
       }
       // stretches of two wires running side by side (more than 12 px of them) nearer than the room between wires
-      // (tracks.ts WIRE_GAP, 6 px), or on one line; wires leaving one block together, or coming into one together,
+      // (layout/lanes.ts WIRE_GAP, 6 px), or on one line; wires leaving one block together, or coming into one together,
       // are one cable there
       const close: string[] = [];
       for (const [dir, list] of Object.entries(segs)) {
@@ -369,27 +370,80 @@ test.describe('charges of a run', () => {
 });
 
 test.describe('no work the view can skip', () => {
-  test('a block opened, closed and opened again is laid out once', async ({ page }) => {
+  /** Opens or closes `block`, or picks `level`: whether the next picture was at hand, without a turn to wait for it. */
+  const atOnce = (page: Page, what: { block?: string; level?: string }) =>
+    page.evaluate(async ({ block, level: l }) => {
+      const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
+      const before = g.layout;
+      if (block) g.toggle(block);
+      else document.querySelector<HTMLElement>(`[data-level="${l}"]`)!.click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      return g.layout !== before;
+    }, what);
+  /** Pictures laid out so far, `NaN` while one is on its way. */
+  const laidOut = (page: Page) =>
+    page.evaluate(() => {
+      const { layouts } = (window as unknown as { codeGraph: AppLike }).codeGraph;
+      return layouts.busy ? NaN : layouts.asked;
+    });
+  /** A closed block with something inside it, and where it is on the page. */
+  const closedBlock = (page: Page) =>
+    page.evaluate(() => {
+      const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
+      const [id] = [...g.proj.nodes].find(([, n]) => !n.container && n.t.children.length > 1)!;
+      const b = g.layout.boxes.get(id)!;
+      const r = g.stage.getBoundingClientRect();
+      return { id, x: r.x + (b.x + b.w / 2) * g.vp.k + g.vp.x, y: r.y + (b.y + b.h / 2) * g.vp.k + g.vp.y };
+    });
+
+  test('a block opened, closed and opened again: the pictures seen before are there at once', async ({ page }) => {
     await level(page, 'file');
-    await page.evaluate(async () => {
-      const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
-      const elk = await g.elk;
-      const w = window as unknown as { __layouts: number };
-      w.__layouts = 0;
-      const run = elk.layout.bind(elk);
-      elk.layout = (x: unknown) => {
-        w.__layouts++;
-        return run(x);
-      };
+    const { id } = await closedBlock(page);
+    await relayout(page, () => page.evaluate((i) => (window as unknown as { codeGraph: AppLike }).codeGraph.toggle(i), id));
+    for (const what of ['closed', 'opened again', 'closed again']) {
+      expect(await atOnce(page, { block: id }), what).toBe(true);
+      await settle(page);
+    }
+  });
+
+  test('the block under the pointer and the other levels are laid out ahead, and there at once when asked for', async ({ page }) => {
+    await level(page, 'file');
+    // the picture is still: the other levels
+    const others = await page.locator('[data-level]:not(.on)').count();
+    await expect.poll(() => laidOut(page)).toBeGreaterThan(others);
+    // the pointer rests on a closed block: that one opened
+    const before = await laidOut(page);
+    const { id, x, y } = await closedBlock(page);
+    await page.mouse.move(x, y);
+    await expect.poll(() => laidOut(page)).toBeGreaterThan(before);
+    expect(await atOnce(page, { block: id }), 'the block opened').toBe(true);
+    await settle(page);
+    expect(await atOnce(page, { level: 'function' }), 'another level').toBe(true);
+  });
+
+  test('another picture asked for while one is laid out: the last one is shown, and nothing says it is still busy', async ({ page }) => {
+    await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.large)));
+    await level(page, 'file');
+    const blocks = Object.keys((await picture(page)).boxes);
+    // a level that takes a while, and back at once to the one that is at hand
+    await page.evaluate(() => {
+      for (const l of ['function', 'file']) document.querySelector<HTMLElement>(`[data-level="${l}"]`)!.click();
     });
-    // a block with something inside it
-    const id = await page.evaluate(() => {
-      const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
-      return [...g.proj.nodes].find(([, n]) => !n.container && n.t.children.length > 1)?.[0];
-    });
-    expect(id, 'a block to open').toBeTruthy();
-    for (let k = 0; k < 3; k++) await relayout(page, () => page.evaluate((i) => (window as unknown as { codeGraph: AppLike }).codeGraph.toggle(i), id!));
-    expect(await page.evaluate(() => (window as unknown as { __layouts: number }).__layouts), 'ELK runs: the first opening only').toBe(1);
+    await page.waitForTimeout(400);
+    await expect.poll(() => laidOut(page), { timeout: 20_000 }).toBeGreaterThan(1);
+    await expect(page.locator('.busy')).toBeHidden();
+    expect(Object.keys((await picture(page)).boxes)).toEqual(blocks);
+  });
+
+  test('without a worker the page lays out the same picture', async ({ page }) => {
+    await level(page, 'function');
+    const { boxes } = await picture(page);
+    await page.addInitScript(() => ((window as unknown as { CODE_GRAPH_LAY_OUT_ON_PAGE: boolean }).CODE_GRAPH_LAY_OUT_ON_PAGE = true));
+    await page.reload();
+    await page.waitForFunction(() => !!(window as unknown as { codeGraph?: unknown }).codeGraph);
+    await settle(page);
+    await level(page, 'function');
+    expect((await picture(page)).boxes).toEqual(boxes);
   });
 
   test('a pan moves the picture drawn, and draws only what comes into view, however the hand pauses', async ({ page }) => {

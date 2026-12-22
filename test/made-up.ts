@@ -2,11 +2,17 @@
  * Programs made up in memory, and the picture the view makes of one: for tests that need a program of some size, or
  * no more than its shape. The same every time (a fixed seed), without a parser or a browser.
  */
-import ELK from 'elkjs/lib/elk.bundled.js';
 import type { CodeGraph, Entity, Relation } from '../src/core/analysis/model';
-import { runLayout, type LayoutResult, type LayoutStyle, type Measure } from '../src/webview/layout';
+import type { Measure } from '../src/webview/layout/labels';
+import { layOut } from '../src/webview/layout/layout';
+import type { LayoutResult } from '../src/webview/layout/model';
+import { Placer } from '../src/webview/layout/place';
+import { resultOf, sheetOf, type NamedSheet, type SheetOptions } from '../src/webview/layout/sheet';
+import type { WireWork } from '../src/webview/layout/wires';
 import { ALL_KINDS, buildTree, project, type Projection, type ViewKind } from '../src/webview/projection';
 import { pictureOf, type Picture, type PictureInput } from '../src/webview/scene/picture';
+import { atOnce } from '../src/webview/slices';
+import { elk } from './elk';
 
 /** Every letter as wide as the next: what is tested does not depend on a font. */
 export const measure: Measure = (s) => s.length * 6.5;
@@ -66,6 +72,15 @@ export function madeUp({ folders, files, methods }: Shape): CodeGraph {
   return { schema: 1, root: '/made-up', generatedAt: '', files: out, entities, relations, stats };
 }
 
+/** How a program is shown: the containers in `collapse` closed, and anything else as the view has it by default. */
+export type Showing = { collapse?: string[] } & Partial<SheetOptions>;
+
+/** What a program shows at a level, and the sheet it is laid out on. */
+export function shown(graph: CodeGraph, level: ViewKind, { collapse = [], ...options }: Showing = {}): { proj: Projection; named: NamedSheet } {
+  const proj = project(buildTree(graph, 'files'), graph, { level, expand: new Set(), collapse: new Set(collapse), kinds: new Set(ALL_KINDS), minConf: 'guess' });
+  return { proj, named: sheetOf(proj, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn', ...options }) };
+}
+
 export interface Drawn {
   graph: CodeGraph;
   proj: Projection;
@@ -75,11 +90,10 @@ export interface Drawn {
   pic: Picture;
 }
 
-/** What the view draws of a program at a level, with the containers in `collapse` closed. */
-export async function drawn(graph: CodeGraph, level: ViewKind, { collapse = [], style = 'circuit' }: { collapse?: string[]; style?: LayoutStyle } = {}): Promise<Drawn> {
-  const proj = project(buildTree(graph, 'files'), graph, { level, expand: new Set(), collapse: new Set(collapse), kinds: new Set(ALL_KINDS), minConf: 'guess' });
-  const counts = () => '2 fn';
-  const layout = await runLayout(new ELK(), proj, style, 'RIGHT', measure, counts);
-  const input: PictureInput = { proj, layout, style, dir: 'RIGHT', measure, counts };
+/** What the view draws of a program at a level, laid out here (by `placer`, what that takes counted in `work`). */
+export function drawn(graph: CodeGraph, level: ViewKind, showing: Showing = {}, placer = new Placer(elk), work?: WireWork): Drawn {
+  const { proj, named } = shown(graph, level, showing);
+  const layout = resultOf(named, atOnce(layOut(named.sheet, placer, work)));
+  const input: PictureInput = { proj, layout, style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' };
   return { graph, proj, layout, input, pic: pictureOf(input) };
 }

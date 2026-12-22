@@ -52,11 +52,6 @@ const MARGIN = 2000;
 /** Dots closer than this many pixels are paler than one step of a colour. */
 const GRID_MIN_PX = 3;
 
-/** Goes on to the end with something drawn in slices, at once. */
-export function atOnce(slices: Generator<void>): void {
-  while (!slices.next().done);
-}
-
 /** The part of the world a canvas shows in `part` of it (its own pixels). */
 export function worldOf(v: View, part: Rect): Rect {
   return { x: (part.x - v.x) / v.k, y: (part.y - v.y) / v.k, w: part.w / v.k, h: part.h / v.k };

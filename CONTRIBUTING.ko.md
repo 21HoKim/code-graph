@@ -214,7 +214,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 - `npm run lint`: CI의 `lint` 작업과 같은 모든 린트 검사(`scripts/lint/run.mjs`) — 결함만 대상, 코드 스타일은 제외
   - Oxlint(`.oxlintrc.json`): 타입을 읽는 규칙(oxlint-tsgolint를 통한 TypeScript 타입)과 `scripts/lint/rules/`의 저장소 자체 규칙. 규칙마다 한 파일이며, 머리말에 막으려는 결함과 고치는 방법 기재
-  - 화면에 보이는 것을 그리는 데 든 작업량(`test/work.ts`), 작은·큰·아주 큰 그림을 가상 화면에서 세는 방식: 시간이 아닌 개수이므로 어느 컴퓨터에서나 같은 값(아래 참고)
+  - 화면에 보이는 것을 배치하고 그리는 데 든 작업량(`test/work.ts`), 작은·큰·아주 큰 그림을 가상 화면에서 세는 방식: 시간이 아닌 개수이므로 어느 컴퓨터에서나 같은 값(아래 참고)
   - 브라우저 테스트의 타입(`test/ui/tsconfig.json`, `test/ui`에서 `npm ci` 실행 후), 나머지는 `npm run typecheck`가 검사
   - Python 3.8 이상에서 실행되는 Python 추적기와 예제에 Ruff(`ruff.toml`)와 vermin, 셸 스크립트에 ShellCheck(실행 & 추적이 만드는 스크립트 `src/core/runtime/shims.ts`는 `npm test`의 `test/compose.test.ts`에서)
   - 워크플로에 actionlint와 zizmor: 옮겨진 태그가 릴리스에서 다른 코드를 실행하지 못하도록 모든 액션을 태그의 커밋에 고정하고 태그는 주석으로 표시(`uses: actions/checkout@<commit> # v7`), 푸시하는 단계 외에는 체크아웃 뒤 자격 증명을 남기지 않음
@@ -232,8 +232,8 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - 기록보다 많으면 실패, 그 파일에서 해당 규칙의 지적 표시
   - 기록보다 적어도 개수를 낮출 때까지 실패 — `npm run lint -- --lower-baseline`(낮추기만 가능)
   - 기존 코드가 걸리는 새 규칙: 규칙을 켜는 풀 리퀘스트에서 한 번 `npm run lint -- --baseline-rule <rule>`
-- 화면이 그리는 양(`scripts/lint/work.json`): 멈춘 화면, 이동, 확대, 마우스 올리기, 선택, 재생 한 프레임, 화면 전환에서 그린 도형과 복사한 픽셀의 수
-  - 기록보다 많으면 실패 — 필요 없는 것을 그리거나, 바뀐 것 대신 전체를 그린다는 뜻
+- 화면이 하는 일의 양(`scripts/lint/work.json`): 그림 하나와 그 안에서 연 블록 하나를 배치하는 일, 멈춘 화면, 이동, 확대, 마우스 올리기, 선택, 재생 한 프레임, 화면 전환에서 그린 도형과 복사한 픽셀의 수
+  - 기록보다 많으면 실패 — 필요 없는 것을 배치하거나 그리거나, 바뀐 것 대신 전체를 다시 한다는 뜻
   - 기록보다 적어도 개수를 낮출 때까지 실패 — `npm run lint -- --lower-work`(낮추기만 가능)
   - 더 많은 것을 보여야 하는 그림: 개수를 직접 올리고 이유는 풀 리퀘스트에 기재
 - 저장소의 새 규칙: `scripts/lint/rules/`의 파일, `scripts/lint/plugin.mjs`와 `.oxlintrc.json`의 줄, `test/lint/<rule>.ts`의 사례(걸려야 하는 줄 끝에 `// reported`, `test/lint-rules.test.ts`가 검사)

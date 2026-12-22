@@ -6,11 +6,14 @@
  * Each is counted for a small, a large and a very large picture. What a frame shows costs what changed in it; a
  * number that grows with the picture where it did not before is the way every slowdown of the view began.
  */
+import { newWork } from '../src/webview/layout/layout';
+import { Placer } from '../src/webview/layout/place';
 import type { Engine } from '../src/webview/scene/engine';
 import { PLAIN } from '../src/webview/scene/paint';
 import type { Picture } from '../src/webview/scene/picture';
 import { valueOf } from '../src/webview/scene/values';
 import { fit, on, Screen, SCREEN } from './canvas';
+import { elk } from './elk';
 import { drawn, madeUp, measure, type Drawn, type Shape } from './made-up';
 
 /** What was counted, by what was done. */
@@ -23,20 +26,44 @@ const SIZES: Shape[] = [
 ];
 
 /** The counts of every picture, by its size. */
-export async function work(sizes = SIZES): Promise<Record<string, Counts>> {
+export function work(sizes = SIZES): Record<string, Counts> {
   const out = new Map<string, Counts>();
   for (const shape of sizes) {
-    const program = await drawn(madeUp(shape), 'function');
+    const { counts, program } = layingOut(shape);
     const { pic } = program;
     const screen = new Screen();
     const restore = screen.install();
     try {
-      out.set(`${pic.blocks.length} blocks, ${pic.wires.ids.length} wires`, drawing(program, screen));
+      out.set(`${pic.blocks.length} blocks, ${pic.wires.ids.length} wires`, { ...counts, ...drawing(program, screen) });
     } finally {
       restore();
     }
   }
   return Object.fromEntries(out);
+}
+
+/** What it takes to lay the picture out (src/webview/layout/) with one file closed, and once more when that is opened. */
+function layingOut(shape: Shape): { counts: Counts; program: Drawn } {
+  const graph = madeUp(shape);
+  const placer = new Placer(elk);
+  const lay = (collapse: string[]) => {
+    const before = { ...placer.work };
+    const work = newWork();
+    const program = drawn(graph, 'function', { collapse }, placer, work);
+    const { graphs, blocks, wires } = placer.work;
+    return { program, graphs: graphs - before.graphs, held: blocks + wires - before.blocks - before.wires, work };
+  };
+  const closed = lay([graph.files[1].id]);
+  const opened = lay([]);
+  const counts = {
+    'graphs ELK lays out for the picture': closed.graphs,
+    'blocks and wires in them': closed.held,
+    'graphs ELK lays out when a file is opened': opened.graphs,
+    'blocks and wires in those': opened.held,
+    'thousand steps to find ways for the wires': Math.round(opened.work.steps / 1000),
+    'stretches of wires put in order': opened.work.ordered,
+  };
+  return { counts, program: opened.program };
 }
 
 /** What the engine draws (src/webview/scene/engine.ts). */

@@ -1,9 +1,10 @@
 /**
  * How much work the view does, counted (test/work.ts), against scripts/lint/work.json: what became cheap stays cheap.
  *
- * Counts, not times: shapes drawn, pixels copied, on a screen made up in Node. They are the same on every machine and
- * the same every time, so a view that starts to do more than it did fails `npm run lint` at once, long before anybody
- * could feel it or a time measured on a shared machine could show it (test/ui/perf.mjs measures the times).
+ * Counts, not times: graphs laid out, steps of a search, shapes drawn, pixels copied, on a screen made up in Node. They
+ * are the same on every machine and the same every time, so a view that starts to do more than it did fails `npm run
+ * lint` at once, long before anybody could feel it or a time measured on a shared machine could show it
+ * (test/ui/perf.mjs measures the times).
  *
  * As with the baseline of old findings (baseline.mjs), a count only comes down:
  *   - more than counted, by over a twentieth: fails. Find what is drawn for nothing, or once for everything there is

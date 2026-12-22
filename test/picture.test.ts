@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
-import { HEADER_H } from '../src/webview/layout';
+import { HEADER_H } from '../src/webview/layout/labels';
 import type { PEdge } from '../src/webview/projection';
 import { hookMarks, wireLabels } from '../src/webview/scene/labels';
 import { PLAIN } from '../src/webview/scene/paint';
@@ -17,9 +17,9 @@ import { drawn, madeUp, measure, type Drawn } from './made-up';
 
 let small: Drawn;
 let large: Drawn;
-before(async () => {
-  small = await drawn(madeUp({ folders: 2, files: 5, methods: 6 }), 'function');
-  large = await drawn(madeUp({ folders: 6, files: 8, methods: 6 }), 'function', { collapse: ['f:src/part1/Unit1_0.cpp'] });
+before(() => {
+  small = drawn(madeUp({ folders: 2, files: 5, methods: 6 }), 'function');
+  large = drawn(madeUp({ folders: 6, files: 8, methods: 6 }), 'function', { collapse: ['f:src/part1/Unit1_0.cpp'] });
 });
 
 const boxOf = (boxes: Float32Array, i: number) => ({ x: boxes[i * 4], y: boxes[i * 4 + 1], w: boxes[i * 4 + 2], h: boxes[i * 4 + 3] });

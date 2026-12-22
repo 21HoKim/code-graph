@@ -1,20 +1,21 @@
 /**
  * Pins: function blocks opened like blueprint nodes (webview/pins.ts) and the wires leaving from their rows
- * (webview/layout.ts).
+ * (webview/layout/).
  */
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
-import ELK from 'elkjs/lib/elk.bundled.js';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph, Entity } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { langsOf } from '../src/shared/langs';
-import { runLayout, type Measure } from '../src/webview/layout';
+import type { Measure } from '../src/webview/layout/labels';
+import { runLayout } from '../src/webview/layout/layout';
 import { MAX_PIN_ROWS, bindArgs, blockPins, pinGeometry, rowText, typeClass, type PinLookup } from '../src/webview/pins';
 import { ALL_KINDS, buildTree, project, type Projection } from '../src/webview/projection';
+import { elk } from './elk';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -176,12 +177,12 @@ describe('pins: wires leave from their rows', () => {
   });
 
   for (const placement of ['whole', 'compact'] as const) {
-    it(`${placement} placement: out at the row of the call, in at the title`, async () => {
+    it(`${placement} placement: out at the row of the call, in at the title`, () => {
       const p = functionLevel(g);
       const n = nodeOf(p, 'pipeline.runner.process_frame');
       const pins = blockPins(n, p, lookup(g))!;
       const geo = pinGeometry(pins, n, measure);
-      const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', placement, new Map([[n.id, geo]]));
+      const l = runLayout(elk, p, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '', placement, pins: new Map([[n.id, geo]]) });
       const b = l.boxes.get(n.id)!;
       assert.equal(b.w, geo.w);
       assert.equal(b.h, geo.h);
@@ -197,26 +198,4 @@ describe('pins: wires leave from their rows', () => {
       }
     });
   }
-});
-
-describe('layout: the same picture asked again (a save that changes nothing on screen)', () => {
-  it('is not laid out again; each result is its own, equal to a fresh layout', async () => {
-    const g = await analyze(path.join(ROOT, 'examples', 'python', 'pipeline'));
-    const p = functionLevel(g);
-    const real = new ELK();
-    let calls = 0;
-    const elk = { layout: (x: Parameters<typeof real.layout>[0]) => (calls++, real.layout(x)) } as unknown as InstanceType<typeof ELK>;
-    const first = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'whole');
-    // what is done with one result (a route reversed, a box moved) does not reach the next
-    for (const r of first.routes.values()) r.reverse();
-    for (const b of first.boxes.values()) b.x += 1000;
-    const again = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'whole');
-    assert.equal(calls, 1, 'laid out once');
-    const fresh = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', 'whole');
-    assert.deepEqual([...again.boxes], [...fresh.boxes]);
-    assert.deepEqual([...again.routes], [...fresh.routes]);
-    // another picture: laid out
-    await runLayout(elk, p, 'circuit', 'DOWN', measure, () => '', 'whole');
-    assert.equal(calls, 2);
-  });
 });
