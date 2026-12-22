@@ -11,7 +11,7 @@
  *   oxlint      Oxlint with its type-aware rules and this repository's rules (scripts/lint/rules/), as .oxlintrc.json
  *               sets them, against the baseline (scripts/lint/baseline.mjs)
  *   ruff        the Python (ruff.toml)
- *   vermin      the Python tracer runs on Python 3.8, the oldest one it supports
+ *   vermin      the Python tracer and the examples run on Python 3.8, the oldest one supported
  *   shellcheck  the shell scripts
  *   actionlint  the workflows and the shell in their steps
  *   zizmor      what the workflows let others do: actions pinned to commits, no credentials kept after a checkout
@@ -28,9 +28,11 @@ import { compare, lowered, withRule } from './baseline.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BASELINE = path.join(ROOT, 'scripts', 'lint', 'baseline.json');
 const REQUIREMENTS = 'scripts/lint/requirements.txt';
-/** The Python that runs inside the user's program, on the user's Python (README: 3.8+). */
-const TRACER = ['runtime/python'];
+/** The Python that runs on the user's Python (README: 3.8+): the tracer, inside the user's program, and the examples. */
+const USERS_PYTHON = ['runtime/python', 'examples'];
 const OLDEST_PYTHON = '3.8';
+/** Broken on purpose, for the extension to say what is wrong (ruff.toml leaves it out too). */
+const BROKEN_EXAMPLES = 'examples/python/features/problems/';
 
 const args = process.argv.slice(2);
 const inCI = Boolean(process.env.CI);
@@ -239,7 +241,7 @@ function checkRuff() {
  */
 function checkVermin() {
   if (!pythonTool('vermin')) return notInstalled('vermin', PIP);
-  const r = run('vermin', ['--format', 'parsable', '--violations', '--no-tips', `-t=${OLDEST_PYTHON}-`, ...TRACER]);
+  const r = run('vermin', ['--format', 'parsable', '--violations', '--no-tips', `-t=${OLDEST_PYTHON}-`, '--exclude-regex', BROKEN_EXAMPLES, ...USERS_PYTHON]);
   // `file:line:column:python2:python3:feature`; the last lines sum up, without a line
   const hits = r.stdout.split('\n').filter((l) => /^.+:\d+:\d*:/.test(l));
   for (const l of hits) {
@@ -251,7 +253,7 @@ function checkVermin() {
   }
   if (r.status === 0) return 'pass';
   if (!hits.length) process.stdout.write(r.stdout + r.stderr);
-  console.log(`The tracer runs on Python ${OLDEST_PYTHON} and later: use what ${OLDEST_PYTHON} has, or check the version first and excuse that line.`);
+  console.log(`The tracer and the examples run on Python ${OLDEST_PYTHON} and later: use what ${OLDEST_PYTHON} has, or check the version first and excuse that line.`);
   return 'fail';
 }
 
