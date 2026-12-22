@@ -753,6 +753,75 @@ export function smoothPath(pts: Pt[]): string {
   return d;
 }
 
+/** A part of a path this long is drawn on its own, a shorter one with its neighbours (see `splitPath`). */
+const PART_LENGTH = 200;
+
+/**
+ * A path of `roundedPath` or `smoothPath` in parts that draw the same line: each long straight stretch on its own,
+ * the short stretches and corners between them together. `at`: how far along the path the part starts, so that its
+ * dashes go on where the part before left off (`stroke-dashoffset`).
+ */
+export function splitPath(d: string): { d: string; at: number }[] {
+  const out: { d: string; at: number }[] = [];
+  let from: Pt = { x: 0, y: 0 };
+  let at = 0;
+  let part = '';
+  let partAt = 0;
+  let partLength = 0;
+  const flush = () => {
+    if (part) out.push({ d: part, at: partAt });
+    part = '';
+    partLength = 0;
+  };
+  for (const [, op, args] of d.matchAll(/([MLQC])([^MLQC]*)/g)) {
+    const n = args.split(/[ ,]/).map(Number);
+    const points: Pt[] = [];
+    for (let i = 0; i + 1 < n.length; i += 2) points.push({ x: n[i], y: n[i + 1] });
+    const to = points[points.length - 1];
+    if (op !== 'M') {
+      const length = stepLength(from, points);
+      if (partLength + length > PART_LENGTH) flush();
+      if (!part) {
+        part = `M${f(from.x)},${f(from.y)}`;
+        partAt = at;
+      }
+      part += op + args;
+      partLength += length;
+      at += length;
+    }
+    from = to;
+  }
+  flush();
+  return out;
+}
+
+/** Length of a line or curve from `from` through its control points: between its chord and its control polygon. */
+function stepLength(from: Pt, points: Pt[]): number {
+  let polygon = 0;
+  let prev = from;
+  for (const p of points) {
+    polygon += Math.hypot(p.x - prev.x, p.y - prev.y);
+    prev = p;
+  }
+  const chord = Math.hypot(prev.x - from.x, prev.y - from.y);
+  const degree = points.length;
+  return (2 * chord + (degree - 1) * polygon) / (degree + 1);
+}
+
+/** The arrowhead at the end of a wire: slim, or the wide hollow one of an inheritance. */
+export function arrowPath(pts: Pt[], wide: boolean): string {
+  const tip = pts[pts.length - 1];
+  let k = pts.length - 2;
+  while (k > 0 && pts[k].x === tip.x && pts[k].y === tip.y) k--;
+  const length = Math.hypot(tip.x - pts[k].x, tip.y - pts[k].y) || 1;
+  const ux = (tip.x - pts[k].x) / length;
+  const uy = (tip.y - pts[k].y) / length;
+  const { back, half } = wide ? { back: 9.2, half: 4.6 } : { back: 5.5, half: 2.5 };
+  const bx = tip.x - ux * back;
+  const by = tip.y - uy * back;
+  return `M${f(bx - uy * half)},${f(by + ux * half)}L${f(tip.x)},${f(tip.y)}L${f(bx + uy * half)},${f(by - ux * half)}Z`;
+}
+
 /** Points along the drawn curve, for particles. */
 export function samplePath(pts: Pt[], smooth: boolean): Pt[] {
   if (!smooth || pts.length < 3) return pts;

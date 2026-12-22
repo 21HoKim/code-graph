@@ -59,11 +59,12 @@ test('opening a block keeps it where it was, closing it brings the block back', 
   await relayout(page, () => page.click('[data-level="class"]'));
   const router = block(page, 'Router');
   const id = await router.getAttribute('data-id');
-  const before = (await router.boundingBox())!;
+  // the box itself: badges stand out over its edge
+  const before = (await router.locator('.nb').boundingBox())!;
   await relayout(page, () => router.dblclick());
   const zone = page.locator(`svg .z[data-id="${id}"]`);
   await expect(zone).toHaveCount(1);
-  const open = (await zone.boundingBox())!;
+  const open = (await zone.locator('.zb').first().boundingBox())!;
   // the clicked block keeps its top-left corner on screen
   expect(Math.abs(open.x - before.x)).toBeLessThan(3);
   expect(Math.abs(open.y - before.y)).toBeLessThan(3);
@@ -74,7 +75,7 @@ test('opening a block keeps it where it was, closing it brings the block back', 
   await relayout(page, () => zone.locator('.zx').first().click());
   await expect(page.locator(`svg .n[data-id="${id}"]`)).toHaveCount(1);
   await expect(page.locator(`svg .z[data-id="${id}"]`)).toHaveCount(0);
-  const back = (await page.locator(`svg .n[data-id="${id}"]`).boundingBox())!;
+  const back = (await page.locator(`svg .n[data-id="${id}"] .nb`).boundingBox())!;
   expect(Math.abs(back.x - open.x)).toBeLessThan(3);
   expect(Math.abs(back.y - open.y)).toBeLessThan(3);
   await expect(ghosts(page)).toHaveCount(0);

@@ -15,7 +15,9 @@ import {
   placeLabel,
   labelOf,
   roundedPath,
+  arrowPath,
   smoothPath,
+  splitPath,
   tagWidth,
   truncate,
   type Box,
@@ -86,6 +88,27 @@ export function edgePath(pts: Pt[], style: LayoutStyle): string {
   return style === 'network' ? smoothPath(pts) : roundedPath(pts);
 }
 
+/** Wires drawn with dashes (style.css `stroke-dasharray`; view.spec.ts checks that the two agree). */
+const DASHED: ReadonlySet<PEdge['kind']> = new Set(['spawn', 'include', 'import', 'net']);
+
+/**
+ * A wire and its arrowhead, in the form that costs least to draw again at a new scale:
+ *
+ *   - the arrowhead is an element of its own, not a marker: a see-through path with a marker is drawn into a layer the
+ *     size of the wire's bounds, then blended — with a thousand wires, seconds for every step of a zoom;
+ *   - a dashed wire is drawn in short parts and straight stretches: the browser works out every dash of a path for each
+ *     tile it touches, but only the visible ones of a straight line.
+ */
+function wireSvg(e: PEdge, pts: Pt[], d: string, width: number, state: string, observed: boolean): string {
+  const cls = `k-${e.kind} c-${e.conf}${state}`;
+  const id = `data-id="${e.id}"`;
+  const dashed = observed || e.conf === 'guess' || DASHED.has(e.kind);
+  const line = (part: string, at: number) =>
+    `<path class="e ${cls}" ${id} d="${part}" style="stroke-width:${width.toFixed(2)}${at ? `;stroke-dashoffset:${at.toFixed(1)}` : ''}"/>`;
+  const lines = dashed ? splitPath(d).map((p) => line(p.d, p.at)).join('') : line(d, 0);
+  return `${lines}<path class="ah mk mk-${e.kind} ${cls}" ${id} d="${arrowPath(pts, e.kind === 'inherit')}"/>`;
+}
+
 /**
  * What wires and the charges on them pass under, hidden, as a cable under a box: every block, and the title bar of
  * every open container. A block dimmed by a run or a selection is see-through, and no wire may show through it or
@@ -111,6 +134,15 @@ export function coverClip(boxes: readonly Box[], width: number, height: number):
   let d = `M${-MARGIN},${-MARGIN}H${Math.ceil(width) + MARGIN}V${Math.ceil(height) + MARGIN}H${-MARGIN}Z`;
   for (const b of boxes) d += `M${b.x.toFixed(1)},${b.y.toFixed(1)}h${b.w.toFixed(1)}v${b.h.toFixed(1)}h${(-b.w).toFixed(1)}Z`;
   return d;
+}
+
+/**
+ * A move of the drawn picture in whole pixels of the screen: moved by a part of one (a display scaled to 125% or 150%,
+ * a touchpad), every letter is smeared over two pixels, and stays so, since a pan never draws again.
+ */
+function wholePixels(v: number): number {
+  const dpr = window.devicePixelRatio || 1;
+  return Math.round(v * dpr) / dpr;
 }
 
 /** How long a pan or zoom pauses before the circuit is drawn again at its new place (ms). */
@@ -146,14 +178,6 @@ export class Renderer {
         <pattern id="cc-grid" width="24" height="24" patternUnits="userSpaceOnUse">
           <circle cx="1" cy="1" r="1" class="grid-dot"/>
         </pattern>
-        ${['call', 'spawn', 'instantiate', 'include', 'import', 'net']
-          .map(
-            (k) => `<marker id="cc-a-${k}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
-            <path d="M0,1.2 L9,5 L0,8.8 z" class="mk mk-${k}"/></marker>`,
-          )
-          .join('')}
-        <marker id="cc-a-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
-          <path d="M1,1 L11,6 L1,11 z" class="mk mk-inherit"/></marker>
         <clipPath id="cc-cover" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" d="${coverClip([], 0, 0)}"/></clipPath>
       </defs>
       <g class="world">
@@ -209,7 +233,7 @@ export class Renderer {
     }
     const d = this.drawn;
     const r = k / d.k;
-    this.pan.style.transform = r === 1 ? `translate(${x - d.x}px, ${y - d.y}px)` : `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
+    this.pan.style.transform = r === 1 ? `translate(${wholePixels(x - d.x)}px, ${wholePixels(y - d.y)}px)` : `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
     // a zoom (or a pan right after one, before it was drawn at its scale): drawn again once it pauses
     if (r === 1 && !this.settleTimer) return;
     clearTimeout(this.settleTimer);
@@ -228,8 +252,6 @@ export class Renderer {
     this.drawn = { x, y, k };
     this.pan.style.transform = '';
     this.world.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
-    this.svg.classList.toggle('far', k < 0.5);
-    this.svg.classList.toggle('veryfar', k < 0.24);
   }
 
   draw(
@@ -293,9 +315,7 @@ export class Renderer {
       if (runtime) extra += rw ? (rw.observed ? ' ran observed' : ' ran') : ' cold';
       const hw = heat?.wires.get(e.id);
       if (hw?.level) extra += ` hw hw-${hw.level}`;
-      edges.push(
-        `<path class="e k-${e.kind} c-${e.conf}${st ? ' ' + st : ''}${extra ? ' ' + extra : ''}" data-id="${e.id}" d="${d}" style="stroke-width:${w.toFixed(2)}" marker-end="url(#cc-a-${e.kind})"/>`,
-      );
+      edges.push(wireSvg(e, pts, d, w, `${st ? ' ' + st : ''}${extra ? ' ' + extra : ''}`, !!rw?.observed));
       hits.push(`<path class="eh" data-id="${e.id}" data-edge="1" d="${d}"/>`);
       if (st === 'cut') {
         // the wire is severed just before it reaches the broken block

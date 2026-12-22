@@ -82,6 +82,7 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
+- Circuit view zoomed out: the same picture, only smaller, like a sheet of paper seen from farther away. Signatures, tags and badges used to disappear below 50%, block names and dashes below 24%, and some names were enlarged
 - The CodeGraph sidebar redone: **Open Circuit View** on top, a **Show one folder** box (type a path or walk the folder list below it, which shows the folders inside the one typed with their file counts; ↑ ↓, Tab, Enter; a folder dialog) and **Verify** / **Run & Trace** (and **Run with Docker Compose**) with one line each. Buttons other places already have left it: Show Current File (editor title bar, status bar, explorer), Create .codegraph.json and Load Trace File… (the sidebar's **⋯** menu)
 - Charges on the wires are drawn in a web worker on an OffscreenCanvas: with charges flowing, the page's thread does no drawing for them (idle 0%, hovering and panning as light as without them) and they keep flowing at the display's frame rate during a pan or zoom. Where no worker can draw, they are drawn on the page as before
 - Charges on the wires flow only while a run is followed live or replayed (`codeGraph.flow.mode` `run`, the new default; the Flow button and `all` keep them on for the code alone). The code alone stays still and the view does no work while nothing changes: before, the charges alone kept a quarter to half of the main thread busy, and hovering cost up to three times as much
@@ -101,7 +102,6 @@
 - Korean UI and documents: one formal writing style and consistent terms throughout (workspace, return value, external endpoint, auto-detected builds, maximum files analyzed)
 - Large workspaces
   - A picture over 3,000 blocks or 10,000 wires: open blocks folded from the inside out until it fits, the busiest first, the block just opened kept, with a notice; one still too big not drawn, the picture on screen kept — wires counted as well as blocks (before: only more than 6,000 blocks refused)
-  - Zoomed far out, wires drawn without their dashes (about a pixel there): a view of 10,000 wires redrawn in about 1 s instead of 6–18 s (measured without a GPU)
   - The note on a large view's fast layout and simplified wiring only when it has wires (not over the folders of a workspace not analyzed yet)
   - Linking much faster: finding what the program talks to (Outside) no longer scans the whole workspace for each call, file and class; about 10× on a workspace of a few thousand files, results unchanged
   - Moving charges drawn more sparsely while a view full of wires makes them slow, so panning and clicks stay smooth; charges off screen not drawn; small views look the same
@@ -114,6 +114,8 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
+- Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen
 - Run & Trace of C and C++: a program that builds without a warning could fail to build once traced, the tracer adding warnings of its own to a strict build with `-Werror` (`-Wold-style-cast`, `-Wuseless-cast`, `-pedantic` in C89 and C++98, Clang's `-Weverything`, `-Wglobal-constructors` from Clang 21 on), and C++98/03 code did not build at all (`nullptr`). Now the tracer adds no warning in any standard from C89 and C++98, with GCC or Clang
 - Run & Trace of C and C++: a program that crashed inside the C library's heap (memory freed twice, a block overrun that `malloc` or `free` reports) hung until the time limit instead of ending with the crash, and a stop that came while the program was in `malloc` or `free` hung until the program was killed 2.5 s later (2 stops in 3 for a program that allocates all the time). Ending the trace no longer touches the heap: the run ends at once, with the crash or the stop recorded
 - Run & Trace of C and C++: a program ended by a trap instruction came back with no crash and with the calls still in memory lost (an empty trace for a short run). A failed check runs one: `__builtin_trap()` on ARM, the heap's own checks on macOS on Apple silicon (memory freed twice), an `int3`, `__debugbreak()` on Windows. Now a crash like any other, recorded as `SIGTRAP` with every thread's stack

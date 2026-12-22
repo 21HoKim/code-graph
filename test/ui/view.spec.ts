@@ -9,6 +9,9 @@
  *     compact wiring
  *   - no work the view can skip: a picture seen before is not laid out again, charges drawn off the page’s thread (or, without a worker, not redrawn during a pan or zoom)
  *   - values of a replay that cover no block
+ *   - a zoom of a large view that keeps up with the wheel: wires drawn in the forms that cost little, and a limit on
+ *     how long drawing the picture again may hold the view back
+ *   - zoomed out, the same picture only smaller: nothing left out, nothing enlarged
  */
 import { expect, test, type Page } from '@playwright/test';
 import { openDemo, relayout, SAMPLE, settle } from './demo.mjs';
@@ -26,9 +29,10 @@ test.afterEach(() => {
 type Box = { x: number; y: number; w: number; h: number };
 type Pt = { x: number; y: number };
 interface AppLike {
-  layout: { boxes: Map<string, Box>; routes: Map<string, Pt[]> };
+  stage: HTMLElement;
+  layout: { boxes: Map<string, Box>; routes: Map<string, Pt[]>; width: number; height: number };
   proj: { nodes: Map<string, { container: boolean; parent: string | null; t: { entity?: { id: string }; children: string[] } }>; edges: { id: string; kind: string; src: string; dst: string }[] };
-  vp: { x: number; y: number; k: number };
+  vp: { x: number; y: number; k: number; set(x: number, y: number, k: number): void };
   trace?: { tr: { spans: { t: number[] } } };
   replay: { t: number; playing: boolean };
   flow: { runningWires: ReadonlySet<string> | null; currentMode: string; inWorker: boolean; frames(): Promise<number> };
@@ -339,6 +343,19 @@ test.describe('no work the view can skip', () => {
     expect(await page.evaluate(() => (window as unknown as { __redrawn: number }).__redrawn), 'drawn again after the zoom').toBeGreaterThan(0);
   });
 
+  test('after a pan the picture stands on whole pixels of the screen, so its text stays sharp', async ({ browser }) => {
+    const page = await browser.newPage({ deviceScaleFactor: 1.25 });
+    await openDemo(page);
+    const off = await page.evaluate(() => {
+      const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
+      g.vp.set(g.vp.x + 10.3, g.vp.y + 7.7, g.vp.k);
+      const m = new DOMMatrix(document.querySelector<HTMLElement>('.cc-pan')!.style.transform);
+      return [m.e, m.f].map((v) => Math.abs(v * devicePixelRatio - Math.round(v * devicePixelRatio)));
+    });
+    for (const d of off) expect(d, 'part of a pixel').toBeLessThan(0.01);
+    await page.close();
+  });
+
   test('charges are drawn in a worker, and keep flowing while the view is panned or zoomed', async ({ page }) => {
     const flow = () => page.evaluate(async () => {
       const f = (window as unknown as { codeGraph: AppLike }).codeGraph.flow;
@@ -371,4 +388,110 @@ test.describe('no work the view can skip', () => {
     await page.waitForTimeout(400);
     expect(await canvas.evaluate((c) => (c as HTMLElement).style.transform), 'drawn again at the new place').toBe('');
   });
+});
+
+/** Puts the middle of the picture in the middle of the view at scale `k`, drawn at that scale. */
+const drawAt = async (page: Page, k: number) => {
+  await page.evaluate((scale) => {
+    const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
+    const r = g.stage.getBoundingClientRect();
+    g.vp.set(r.width / 2 - (g.layout.width / 2) * scale, r.height / 2 - (g.layout.height / 2) * scale, scale);
+  }, k);
+  await expect.poll(() => page.locator('svg .world').getAttribute('transform')).toContain(`scale(${k})`);
+};
+
+test.describe('a zoom of a large view keeps up with the wheel', () => {
+  test('no wire is drawn in a form that is slow to draw again', async ({ page }) => {
+    test.setTimeout(120_000);
+    let dashed = 0;
+    for (const sample of Object.values(SAMPLE)) {
+      if (sample) await relayout(page, () => page.selectOption('#demo-sample', String(sample)));
+      for (const l of ['file', 'function']) {
+        if (sample === SAMPLE.large && l === 'function') continue; // the same kinds of wires as its files, many times over
+        if (!(await level(page, l))) continue;
+        await drawAt(page, 1);
+        const seen = await page.evaluate(() => {
+          const slow: string[] = [];
+          let dashes = 0;
+          for (const el of document.querySelectorAll<SVGPathElement>('svg .edges > *')) {
+            const s = getComputedStyle(el);
+            const what = `${el.getAttribute('class')} ${el.getAttribute('data-id')}`;
+            // drawn into a layer as big as its bounds first: see-through with more than one stroke or fill, or filtered
+            if ([s.markerStart, s.markerMid, s.markerEnd].some((m) => m !== 'none')) slow.push(`${what}: marker`);
+            if (s.filter !== 'none' || s.mixBlendMode !== 'normal') slow.push(`${what}: filter`);
+            if (s.strokeDasharray === 'none') continue;
+            // every dash of a path is worked out for each tile it touches, unless it is one straight line
+            dashes++;
+            const straight = /^M[^A-Z]*L[^A-Z]*$/.test(el.getAttribute('d')!);
+            if (!straight && el.getTotalLength() > 210) slow.push(`${what}: a dashed path of ${Math.round(el.getTotalLength())}`);
+          }
+          return { slow, dashes };
+        });
+        expect(seen.slow, `sample ${sample}, ${l} level`).toEqual([]);
+        dashed += seen.dashes;
+      }
+    }
+    expect(dashed, 'dashed wires looked at').toBeGreaterThan(500);
+  });
+
+  test('drawing it again at a new scale holds the view back for a moment only', async ({ page }) => {
+    await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.large)));
+    await level(page, 'file');
+    const held: number[] = [];
+    for (const k of [0.3, 0.6, 0.9, 0.5, 0.8]) {
+      await drawAt(page, k);
+      // moves of the drawn picture wait for it: the longest time between two frames until they run freely again
+      held.push(
+        await page.evaluate(async () => {
+          const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
+          let last = performance.now();
+          let longest = 0;
+          for (let free = 0; free < 10; ) {
+            g.vp.set(g.vp.x + (free % 2 ? 1 : -1), g.vp.y, g.vp.k);
+            await new Promise(requestAnimationFrame);
+            const now = performance.now();
+            longest = Math.max(longest, now - last);
+            free = now - last < 40 ? free + 1 : 0;
+            last = now;
+          }
+          return longest;
+        }),
+      );
+    }
+    held.sort((a, b) => a - b);
+    // about 0.1 s without a GPU; 1.4–5 s when each wire took a layer of its own and dashes were worked out whole
+    expect(held[2], `ms held back at five scales: ${held.map(Math.round).join(', ')}`).toBeLessThan(600);
+  });
+});
+
+test('zoomed out, the picture is the same one, only smaller: nothing left out, nothing enlarged', async ({ page }) => {
+  /** Every element of the circuit as it is drawn, and how tall each text is on screen. */
+  const drawn = () =>
+    page.evaluate(() => {
+      const looks: string[] = [];
+      const heights: number[] = [];
+      for (const el of document.querySelectorAll<SVGElement>('svg.cc-svg .world *')) {
+        const c = getComputedStyle(el);
+        looks.push(`${el.getAttribute('class') ?? el.tagName}: ${c.display} ${c.visibility} ${c.opacity} ${c.fontSize} ${c.strokeWidth} ${c.strokeDasharray}`);
+        if (el.tagName === 'text' && c.display !== 'none') heights.push(el.getBoundingClientRect().height);
+      }
+      return { looks, heights };
+    });
+  // a run with its badges and threads, a function with its pins
+  await level(page, 'function');
+  await page.locator('svg .n', { has: page.locator('text', { hasText: /^route$/ }) }).first().click();
+  await relayout(page, () => page.keyboard.press('p'));
+  await page.keyboard.press('Escape');
+  await page.mouse.move(1, 1);
+  await drawAt(page, 1);
+  const near = await drawn();
+  expect(near.heights.length, 'texts').toBeGreaterThan(150);
+  for (const k of [0.45, 0.2, 0.05]) {
+    await drawAt(page, k);
+    const far = await drawn();
+    expect(far.looks, `drawn at ${k}`).toEqual(near.looks);
+    // the browser rounds a line of text to whole pixels
+    const off = far.heights.filter((h, i) => Math.abs(h - near.heights[i] * k) > 1.6);
+    expect(off, `texts out of proportion at ${k}`).toEqual([]);
+  }
 });

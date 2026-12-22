@@ -67,6 +67,7 @@
     "codegraph/name-table": "error",
     "codegraph/lang-branch": "error",
     "codegraph/raw-html": "error",
+    "codegraph/redraw-cost": "error",
     "codegraph/regex-time": "error"
   },
   "overrides": [

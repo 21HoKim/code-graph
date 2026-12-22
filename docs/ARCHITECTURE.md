@@ -343,7 +343,12 @@
     - No animation under `prefers-reduced-motion`
   - Invisible wide twin per wire for hovering
   - Wires pass under blocks: the wire layers clipped (even-odd) to the picture with a hole per block and per container title (`coverBoxes`), so a block made see-through by a run or a selection does not show the wires behind it; the outer rectangle is bounded by the picture (one millions of units wide loses the holes in Chromium)
-  - Zoomed-out views: secondary text dropped (level of detail)
+  - Zoomed out: the same picture, only smaller, like a sheet of paper seen from farther away; no level of detail, nothing hidden or enlarged at any scale
+  - Drawing again at a new scale kept cheap (every pause of a zoom does it, and moves wait for it): with 1,500 wires in view and no GPU, about 0.1 s
+    - An arrowhead is an element beside its wire (`wireSvg`), not a marker: a see-through path with a marker is drawn into a layer the size of the wire first
+    - A dashed wire is drawn in parts, each long straight stretch on its own (`splitPath`): the dashes of a longer path are worked out whole for every tile it touches
+    - Held to it by `test/ui/view.spec.ts` (how wires are drawn, how long a redraw holds the view back), `test/ui/perf.mjs` (a wheel zoom against the base branch, and a limit of its own) and the lint rule `codegraph/redraw-cost` (no markers, filters or masks in the view's SVG)
+  - A pan moves the picture by whole pixels of the screen, so text stays sharp on a display scaled to 125% or 150%
 - **Pins** (`pins.ts`): a function block opened like a blueprint node, at the user's request (`UIState.pins`)
   - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
   - `bindArgs`: arguments bound to the callee's parameters by position, Python keywords by name; nothing after an unpacked argument

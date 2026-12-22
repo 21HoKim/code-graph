@@ -256,14 +256,22 @@ button, input { font: inherit; color: inherit; }
 .bd-thread text { fill: var(--cc-spawn); }
 
 /* wires */
-.e { fill: none; stroke: var(--w); stroke-linecap: round; stroke-linejoin: round; opacity: 0.5; }
+/* a wire is one stroke and its arrowhead (.ah) an element of its own, each with the same opacity: a see-through
+   element of a single stroke is drawn straight onto the picture, one with a marker or a second stroke into a layer as
+   big as the wire's bounds first — by far the slowest thing in a large view (render.ts wireSvg) */
+.e { fill: none; stroke: var(--w); stroke-linecap: round; stroke-linejoin: round; }
+.ah { pointer-events: none; }
+:is(.e, .ah) { opacity: 0.5; }
 .e.k-call { --w: var(--cc-call); }
-.e.k-spawn { --w: var(--cc-spawn); stroke-dasharray: 7 4; opacity: 0.7; }
+.e.k-spawn { --w: var(--cc-spawn); stroke-dasharray: 7 4; }
+:is(.e, .ah).k-spawn { opacity: 0.7; }
 .e.k-instantiate { --w: var(--cc-instantiate); }
 .e.k-inherit { --w: var(--cc-inherit); }
-.e.k-include, .e.k-import { --w: var(--cc-include); stroke-dasharray: 2 4; opacity: 0.55; }
-.e.c-guess { stroke-dasharray: 3 5; opacity: 0.3; }
-.e.hl { opacity: 1; }
+.e.k-include, .e.k-import { --w: var(--cc-include); stroke-dasharray: 2 4; }
+:is(.e, .ah):is(.k-include, .k-import) { opacity: 0.55; }
+.e.c-guess { stroke-dasharray: 3 5; }
+:is(.e, .ah).c-guess { opacity: 0.3; }
+:is(.e, .ah).hl { opacity: 1; }
 .eh { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: help; }
 .mk { stroke: none; }
 .mk-call { fill: var(--cc-call); }
@@ -298,14 +306,15 @@ button, input { font: inherit; color: inherit; }
 .n.st-behavior .nb { stroke: var(--cc-behavior); stroke-width: 1.6; stroke-dasharray: 2 3; }
 .n.st-behavior .na { fill: var(--cc-behavior); }
 .cc-svg.impact .n:not(.st-changed):not(.st-cut):not(.st-risk):not(.st-behavior) { opacity: 0.3; }
-.cc-svg.impact .e:not(.cut) { opacity: 0.35; }
+.cc-svg.impact :is(.e, .ah):not(.cut) { opacity: 0.35; }
 .z .zc { fill: var(--cc-changed); font: 700 11px var(--cc-font); }
 .bd-chg rect { fill: var(--cc-changed); stroke: none; }
 .bd-chg text { fill: #fff; }
 .bd-beh rect { stroke: var(--cc-behavior); }
 .bd-beh text { fill: var(--cc-behavior); }
-.e.cut { stroke: var(--cc-broken); opacity: 0.95; stroke-dasharray: none; }
-.e.dead { opacity: 0.12; }
+.e.cut { stroke: var(--cc-broken); stroke-dasharray: none; }
+:is(.e, .ah).cut { opacity: 0.95; }
+:is(.e, .ah).dead { opacity: 0.12; }
 .brk circle { fill: var(--cc-broken); opacity: 0.28; }
 .brk line { stroke: var(--cc-broken); stroke-width: 2.4; stroke-linecap: round; }
 .has-sel .brk { opacity: 0.25; }
@@ -322,15 +331,6 @@ button, input { font: inherit; color: inherit; }
 .dl.k-instantiate { --w: var(--cc-instantiate); }
 .dl.k-inherit { --w: var(--cc-inherit); }
 .dl.k-include, .dl.k-import { --w: var(--cc-include); }
-
-/* level of detail when zoomed out */
-.far .t2, .far .tg, .far .tt, .far .bd, .far .pin, .far .zi { display: none; }
-.far .t1 { font-size: 14px; }
-.far .dl { display: none; }
-.veryfar .t1 { display: none; }
-/* dashes this far out are about a pixel: hardly seen, yet thousands of dashed wires take seconds to draw */
-.veryfar .edges > .e { stroke-dasharray: none; }
-.veryfar .zt { font-size: 20px; }
 
 /* ---------- side panel ---------- */
 .details {
@@ -548,9 +548,10 @@ h3 a.bad, h3 .nocase { text-transform: none; letter-spacing: 0; font-size: 12px;
 .n .ts { opacity: 0.95; }
 .bd-run rect { stroke: color-mix(in srgb, var(--cc-call) 60%, transparent); }
 .bd-run text { fill: var(--cc-call); }
-.e.cold { opacity: 0.12; }
-.e.ran { opacity: 0.85; }
-.e.ran.observed { stroke-dasharray: 2 3; opacity: 1; }
+:is(.e, .ah).cold { opacity: 0.12; }
+:is(.e, .ah).ran { opacity: 0.85; }
+.e.ran.observed { stroke-dasharray: 2 3; }
+:is(.e, .ah).ran.observed { opacity: 1; }
 .lv rect { fill: color-mix(in srgb, var(--cc-panel) 94%, transparent); stroke-width: 1.2; }
 .lv text { fill: var(--cc-fg); font: 10px var(--cc-mono); }
 .btn.run { border-color: color-mix(in srgb, var(--cc-instantiate) 70%, transparent); color: var(--cc-instantiate); }
@@ -722,7 +723,7 @@ body:has(.demo-pick) .procbar { top: 48px; max-height: calc(100% - 58px); }
 .z.zh-5 { --hc: var(--cc-heat-5); }
 .z.zh-4 .zb, .z.zh-5 .zb { stroke: color-mix(in srgb, var(--hc) 70%, transparent); }
 .z.zwait[class*='zh-'] { --hc: var(--cc-wait); }
-.heat .e.hw { opacity: 0.95; }
+.heat :is(.e, .ah).hw { opacity: 0.95; }
 .heat .e.hw-1 { stroke: var(--cc-heat-1); }
 .heat .e.hw-2 { stroke: var(--cc-heat-2); }
 .heat .e.hw-3 { stroke: var(--cc-heat-3); }
@@ -813,13 +814,12 @@ body.vscode-light .n .pi.ty-list { stroke: #9a6700; }
 body.vscode-light .n .pi.ty-obj { stroke: #0969da; }
 /* replay values on the pins, in the colour of the thread that made the call; a new one flashes */
 .n .pv { fill: var(--pv, var(--cc-accent)); font-weight: 600; }
-.far .n .pl, .far .n .pr, .far .n .pmore, .far .n .pdiv { display: none; }
 .n .pr .prun { fill: var(--cc-muted); font-style: italic; }
 
 /* Selection dimming of wires and containers, last: a selected block, wire or thread keeps only its own wires lit,
    whatever else a wire shows (a run's calls, calls seen only at run time, heat). */
-.cc-svg.has-sel .e:not(.hl) { opacity: 0.12; }
-.cc-svg.has-sel .e.cold:not(.hl) { opacity: 0.05; }
+.cc-svg.has-sel :is(.e, .ah):not(.hl) { opacity: 0.12; }
+.cc-svg.has-sel :is(.e, .ah).cold:not(.hl) { opacity: 0.05; }
 .cc-svg.has-sel .z:not(.hl) { opacity: 0.45; }
 /* a thread chosen: its path in its colour */
 .cc-svg.has-sel.solo .e.hl { stroke: var(--solo); }
