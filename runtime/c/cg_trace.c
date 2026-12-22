@@ -76,6 +76,16 @@
 #define CGT_NFN 1
 #endif
 
+/* A trap: the instruction that a failed check runs (__builtin_trap() on ARM, the heap's checks on macOS on Apple
+   silicon, an int3, __debugbreak()) ends the program as a crash. POSIX reports it as SIGTRAP; Windows reports a
+   breakpoint exception, recorded under the same name (cgt_fault_signal), with POSIX's number: Windows has no such
+   signal, and no handler is set for it there. */
+#ifdef SIGTRAP
+#define CGT_SIGTRAP SIGTRAP
+#else
+#define CGT_SIGTRAP 5
+#endif
+
 /* an address, as every system's trace writes it: 0x and lowercase hex, 0x0 for NULL (printf's %p is "(nil)" for
    NULL on Linux and "000000000062FE1C" on Windows), so that the viewer tells objects apart the same way everywhere */
 #define CGT_PTR "0x%llx"
@@ -591,7 +601,7 @@ static void cgt_init(void) {
 #ifdef _WIN32
       /* faults come to cgt_on_fault, from every thread */
 #else
-      SIGSEGV, SIGFPE, SIGILL,
+      SIGSEGV, SIGFPE, SIGILL, SIGTRAP,
 #endif
       SIGABRT, SIGTERM, SIGINT,
 #ifdef SIGHUP
@@ -1427,8 +1437,10 @@ static const struct {
 } cgt_signals[] = {
     /* the C standard's, on every system */
     {"SIGINT", SIGINT}, {"SIGILL", SIGILL}, {"SIGABRT", SIGABRT}, {"SIGFPE", SIGFPE}, {"SIGSEGV", SIGSEGV}, {"SIGTERM", SIGTERM},
+    /* a trap, on every system (Windows: a breakpoint exception) */
+    {"SIGTRAP", CGT_SIGTRAP},
 #ifdef SIGHUP /* POSIX (not Windows) */
-    {"SIGHUP", SIGHUP},   {"SIGQUIT", SIGQUIT}, {"SIGTRAP", SIGTRAP}, {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1},
+    {"SIGHUP", SIGHUP},   {"SIGQUIT", SIGQUIT}, {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1},
     {"SIGUSR2", SIGUSR2}, {"SIGPIPE", SIGPIPE}, {"SIGALRM", SIGALRM}, {"SIGSTOP", SIGSTOP},
 #endif
 #ifdef SIGBUS
@@ -1476,6 +1488,7 @@ static const char *cgt_sigtext(int sig) {
 #endif
   case SIGFPE: return "arithmetic error (e.g. integer division by zero)";
   case SIGILL: return "illegal instruction";
+  case CGT_SIGTRAP: return "trap (a check in the code stopped the program)";
   case SIGABRT: return "aborted";
   case SIGTERM: return "stopped (time limit)";
   case SIGINT: return "interrupted";
@@ -1553,7 +1566,8 @@ static void cgt_on_signal(int sig) {
  * installed before, which also runs signal() handlers) declined it. The process then ends with the exception's code,
  * as it would untraced (src/core/runtime/ending.ts reads it).
  */
-/* the signal a POSIX system would send for a fault; 0 for an exception that is no fault (a C++ throw, a breakpoint) */
+/* the signal a POSIX system would send for a fault; 0 for an exception that is no fault (a C++ throw). A breakpoint
+   reaches this filter only when no debugger is attached (one attached takes it first), and then ends the program. */
 static int cgt_fault_signal(DWORD code) {
   switch (code) {
   case EXCEPTION_ACCESS_VIOLATION:
@@ -1564,6 +1578,7 @@ static int cgt_fault_signal(DWORD code) {
   case EXCEPTION_GUARD_PAGE: return SIGSEGV;
   case EXCEPTION_ILLEGAL_INSTRUCTION:
   case EXCEPTION_PRIV_INSTRUCTION: return SIGILL;
+  case EXCEPTION_BREAKPOINT: return CGT_SIGTRAP;
   case EXCEPTION_INT_DIVIDE_BY_ZERO:
   case EXCEPTION_INT_OVERFLOW:
   case EXCEPTION_FLT_DIVIDE_BY_ZERO:

@@ -54,6 +54,20 @@ async function trace(dir: string, entryFile?: string, args: string[] = [], extra
   return { r, g };
 }
 
+/** How a program ends untraced, built by the toolchain Run & Trace uses: the signal that ended it, or its exit code. */
+function untraced(dir: string, file: string): { signal: NodeJS.Signals | null; code: number | null } {
+  const out = tmp('untraced');
+  try {
+    const exe = path.join(out, process.platform === 'win32' ? 'program.exe' : 'program');
+    const b = spawnSync(file.endsWith('.c') ? tc.cc! : tc.cxx!, [path.join(dir, file), '-o', exe], { encoding: 'utf8' });
+    assert.equal(b.status, 0, b.stderr);
+    const r = spawnSync(exe, [], { encoding: 'utf8', timeout: 20_000 });
+    return { signal: r.signal, code: r.status };
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+}
+
 describe('trace parsing', () => {
   it('builds nested spans from out-of-order per-thread lines', () => {
     const text = [
@@ -592,19 +606,39 @@ describe('Run & Trace (failures)', () => {
   });
 
   for (const [lang, file] of [['C', 'main.c'], ['C++', 'main.cpp']] as const) {
-    it(`${lang}: a crash the C library's heap reports (memory freed twice) ends the run at once, recorded`, { skip: (!native || process.platform === 'win32') && 'the Windows heap reports it by an exception code of its own' }, async () => {
-      // a block too big for the per-thread cache: free finds it already free holding the heap's lock, and the
-      // tracer ending the trace in the abort's signal handler must not wait on that lock (it hung until the time limit)
+    it(`${lang}: a crash the C library's heap reports (memory freed twice) ends the run at once, recorded as it ends untraced`, { skip: !native }, async (t) => {
+      // glibc: a block too big for the per-thread cache, which free finds already free holding the heap's lock; the
+      // tracer ending the trace in the abort's signal handler must not wait on that lock (it hung until the time
+      // limit). How the heap ends the program is the system's: SIGABRT from glibc, SIGTRAP from macOS on Apple silicon
+      // for a block this small, an exception no handler sees on Windows
       const dir = tmp('heap');
       fs.writeFileSync(
         path.join(dir, file),
         ['#include <stdlib.h>', '#include <string.h>', 'void corrupt(char *p) {', '  free(p);', '  free(p);', '}', 'int main(void) {', '  char *a = (char *)malloc(5000), *b = (char *)malloc(5000);', '  memset(a, 1, 5000);', '  corrupt(a);', '  free(b);', '  return 0;', '}'].join('\n'),
       );
+      const plain = untraced(dir, file);
+      if (!plain.signal) return t.skip(`the heap here ends the program without a signal (exit code ${plain.code})`);
       const { r } = await trace(dir);
       const tr = r.trace!;
       assert.equal(tr.exit.timedOut, false, 'ended by the crash, not by the time limit');
-      assert.equal(tr.exit.crash, 'SIGABRT');
+      assert.equal(tr.exit.crash, plain.signal, `untraced, it ends by ${plain.signal}`);
       assert.deepEqual(tr.exceptions[0].frames?.map(([f]) => tr.fns[f].name), ['main', 'corrupt']);
+    });
+
+    // the instruction a failed check runs: __builtin_trap() on ARM, the heap's checks on macOS, an assertion that
+    // calls __debugbreak(); POSIX sends SIGTRAP, Windows raises a breakpoint exception (recorded as SIGTRAP)
+    it(`${lang}: a trap ends the run as a crash, recorded where it happened`, { skip: (!native || !['x64', 'ia32', 'arm64'].includes(process.arch)) && 'needs a C/C++ compiler for x86 or 64-bit ARM' }, async () => {
+      const dir = tmp('trap');
+      fs.writeFileSync(
+        path.join(dir, file),
+        ['#include <stdio.h>', 'void check(int ok) {', '  if (!ok) {', '#if defined(__x86_64__) || defined(__i386__)', '    __asm__ __volatile__("int3");', '#else', '    __asm__ __volatile__("brk #0x1");', '#endif', '  }', '}', 'int main(void) {', '  puts("checking");', '  check(0);', '  return 0;', '}'].join('\n'),
+      );
+      const { r } = await trace(dir);
+      const tr = r.trace!;
+      assert.equal(tr.exit.timedOut, false, 'ended by the trap, not by the time limit');
+      assert.equal(tr.exit.crash, 'SIGTRAP', `${JSON.stringify(tr.exit)}\n${r.output}`);
+      assert.deepEqual(tr.exceptions[0].frames?.map(([f]) => tr.fns[f].name), ['main', 'check']);
+      assert.ok(r.runtimeDiagnostics.some((d) => d.target === 'cc:check' && /trap/.test(d.message)), 'the function that trapped is marked');
     });
   }
 

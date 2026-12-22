@@ -472,8 +472,8 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - Buffer and shadow stack per thread
   - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
   - Whole lines appended to the trace under one mutex (a full buffer keeps the line being written)
-  - On `SIGSEGV`/`SIGABRT`/…: every thread's stack written before re-raising
-  - Windows: faults come as exceptions, seen on every thread by a filter for the whole process (`cgt_on_fault`, after the program's own handlers): the C library's `SIGSEGV`, `SIGILL` and `SIGFPE` handlers belong to the thread that set them there; the process then ends with the exception's code, as it would untraced
+  - On a fault (`SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGTRAP`) or `SIGABRT`: every thread's stack written before re-raising; `SIGTRAP` is a trap instruction, which a failed check runs (`__builtin_trap()` on ARM, the heap's checks on macOS on Apple silicon)
+  - Windows: faults come as exceptions, seen on every thread by a filter for the whole process (`cgt_on_fault`, after the program's own handlers): the C library's `SIGSEGV`, `SIGILL` and `SIGFPE` handlers belong to the thread that set them there; a breakpoint exception (`__debugbreak()`, an `int3`) is recorded as `SIGTRAP` (it reaches the filter only with no debugger attached); the process then ends with the exception's code, as it would untraced
   - Addresses written `0x…` on every system (`CGT_PTR`; `%p` writes none with MinGW), so identities read the same
 - `cg_trace_cxx.cpp`: type and `what()` of an uncaught exception
 - `pthread_create` defined by the runtime
