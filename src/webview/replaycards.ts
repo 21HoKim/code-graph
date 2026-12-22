@@ -3,14 +3,18 @@
  * so far, the threads alive, its calls per second around that moment, running or how it ended — with a marker on its
  * activity line. Before the replay starts (time 0, not playing) the cards show the whole run.
  */
-import { endingOf } from '../core/runtime/ending';
+import { endingOf, type EndingKind } from '../core/runtime/ending';
 import type { RunTrace } from '../core/runtime/trace';
+import { endingText } from './endflag';
 import type { ProcCard } from './procbar';
 import type { TraceModel } from './traceview';
 import { threadColor } from './traceview';
 
 /** Points of each card's activity line. */
 const BUCKETS = 40;
+
+/** How a card shows that its process has ended. */
+const STATES: Record<EndingKind, ProcCard['state']> = { crash: 'bad', failed: 'bad', stopped: 'stop', timedOut: 'stop', ok: 'ok', unknown: 'ok' };
 
 interface ProcIndex {
   /** Start times of its recorded calls, in order. */
@@ -60,13 +64,13 @@ export class ReplayCards {
     return (this.tr.procs ?? []).map((p, i) => {
       const ix = this.procs[i];
       const done = whole || t >= ix.end;
-      const [state, status] = done ? this.ending(p.exit) : (['run', this.t('procRunning')] as [ProcCard['state'], string]);
+      const ending = endingOf(p.exit);
       const calls = whole ? ix.starts.length : countUpTo(ix.starts, t);
       const alive = whole ? ix.threads : ix.threads.filter((x) => x.from <= t && t <= x.to);
       return {
         name: p.name,
-        state,
-        status,
+        state: done ? STATES[ending.kind] : 'run',
+        status: done ? endingText(ending, this.t) : this.t('procRunning'),
         pid: p.pid,
         threads: alive.length,
         calls,
@@ -76,16 +80,6 @@ export class ReplayCards {
         colors: alive.map((x) => threadColor(x.id)),
       };
     });
-  }
-
-  private ending(e: NonNullable<RunTrace['procs']>[number]['exit']): [ProcCard['state'], string] {
-    const t = this.t;
-    const end = endingOf(e);
-    if (end.kind === 'crash') return ['bad', `✕ ${end.detail}`];
-    if (end.kind === 'failed') return ['bad', t('exitCode', { n: end.detail ?? '' })];
-    if (end.kind === 'stopped' && end.byYou) return ['stop', t('stoppedByYou')];
-    if (end.kind === 'stopped' || end.kind === 'timedOut' || e.signal) return ['stop', t('stopped')];
-    return ['ok', t('exitOk')];
   }
 }
 

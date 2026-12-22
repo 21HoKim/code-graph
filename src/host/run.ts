@@ -7,7 +7,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { targetsFor, type BuildTarget } from '../core/verify/buildinfo';
 import { runComposeTrace } from '../core/docker/compose';
-import { endedBadly, endingOf } from '../core/runtime/ending';
+import { endedBadly, endingOf, type Ending } from '../core/runtime/ending';
 import { CONFIG_FILE } from '../core/config';
 import { loadParsers } from '../core/analysis/extract';
 import type { LiveProc } from '../core/runtime/live';
@@ -232,24 +232,30 @@ function processItems(tr: RunTrace): (vscode.QuickPickItem & { name: string })[]
   for (const th of tr.spans.th) callsOf.set(th, (callsOf.get(th) ?? 0) + 1);
   return tr.procs!.map((p) => {
     const calls = p.threads.reduce((n, th) => n + (callsOf.get(th) ?? 0), 0);
-    const e = p.exit;
-    const ending = endingOf(e);
-    const end =
-      ending.kind === 'crash'
-        ? `$(error) ${ending.detail}`
-        : ending.kind === 'failed'
-          ? `$(warning) ${vscode.l10n.t('exit code {0}', ending.detail ?? '')}`
-          : ending.kind === 'stopped' || ending.kind === 'timedOut' || e.signal
-            ? `$(debug-stop) ${vscode.l10n.t('stopped')}`
-            : `$(check) ${vscode.l10n.t('ended normally')}`;
     return {
       name: p.name,
       label: p.name,
       description: vscode.l10n.t('{0} threads · {1} calls', p.threads.length, calls),
-      detail: end,
+      detail: endingDetail(endingOf(p.exit)),
       picked: CircuitPanel.isScopedOpen(p.name),
     };
   });
+}
+
+function endingDetail(end: Ending): string {
+  switch (end.kind) {
+    case 'crash':
+      return `$(error) ${end.detail}`;
+    case 'failed':
+      return `$(warning) ${end.bySignal ? vscode.l10n.t('ended by {0}', end.detail ?? '') : vscode.l10n.t('exit code {0}', end.detail ?? '')}`;
+    case 'stopped':
+    case 'timedOut':
+      return `$(debug-stop) ${vscode.l10n.t('stopped')}`;
+    case 'ok':
+      return `$(check) ${vscode.l10n.t('ended normally')}`;
+    case 'unknown':
+      return `$(check) ${vscode.l10n.t('ended')}`;
+  }
 }
 
 export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: AnalysisService): Promise<void> {

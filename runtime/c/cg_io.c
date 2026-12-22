@@ -85,6 +85,12 @@ static cgt_fn cgt_next(const char *name) {
   memcpy((void *)&f, (const void *)&p, sizeof f);
   return f;
 }
+static int cgt_readable(const char *p) {
+  int e = errno;
+  int ok = syscall(SYS_rt_sigprocmask, -1L, (uintptr_t)p & ~(uintptr_t)7, (void *)0, (size_t)8) == -1 && errno != EFAULT;
+  errno = e;
+  return ok;
+}
 #else
 #define CGT_IO_WRAP __attribute__((weak))
 #endif
@@ -769,6 +775,22 @@ void cgt_io_stream_end(int fd, int in, long long before, long long after) {
 }
 #endif
 
+/* -- what the program gave a call ---------------------------------------------------------------------------------
+ *
+ * The system read (or filled) what a call that worked was given. A call that failed may have been given any address:
+ * the program gets an error for it and goes on, so the runtime looks there only where it can. */
+static int cgt_io_reads(const void *p, size_t n) {
+  const char *c = (const char *)p;
+  for (size_t i = 0; i < n; i += 4096 - ((uintptr_t)(c + i) & 4095)) /* once in each page (4096 bytes or more) */
+    if (!cgt_readable(c + i)) return 0;
+  return 1;
+}
+
+/* the address a failed call was to reach, 0 when it cannot be read */
+static const struct sockaddr *cgt_io_tried(const struct sockaddr *sa, socklen_t len) {
+  return cgt_io_reads(sa, len < sizeof(struct sockaddr_storage) ? len : sizeof(struct sockaddr_storage)) ? sa : 0;
+}
+
 /* a datagram to or from `sa`: on the socket's endpoint when it serves (a reply to a client) or is connected, else
    on the address it went to or came from */
 static void cgt_io_datagram(int fd, int in, const struct sockaddr *sa, socklen_t len, ssize_t n, int err) {
@@ -777,6 +799,7 @@ static void cgt_io_datagram(int fd, int in, const struct sockaddr *sa, socklen_t
     return;
   }
   if (n < 0 && err == EINTR) return;
+  if (n < 0) sa = cgt_io_tried(sa, len);
   uint32_t v = cgt_io_fd(fd);
   int kind = (int)(v >> 16), ep = (int)(v & 0xFFFF) - 1;
   if (kind < FD_TCP) return;
@@ -820,8 +843,8 @@ CGT_IO_WRAP int connect(int fd, CGT_CSA addr_, socklen_t len) {
   char addr[CGT_IO_ADDR], ip[CGT_IO_IP], own[CGT_IO_ADDR], ownip[CGT_IO_IP] = "";
   /* a non-blocking connect asked again (EALREADY: still on its way, EISCONN: made) is the same connection */
   int again = r < 0 && (cgt_e_ == EALREADY || cgt_e_ == EISCONN);
-  if (!again && kind >= FD_TCP && sa && sa->sa_family != AF_UNSPEC && cgt_io_text(sa, len, addr, ip)) {
-    int pending = r < 0 && (cgt_e_ == EINPROGRESS || cgt_e_ == EINTR);
+  int pending = r < 0 && (cgt_e_ == EINPROGRESS || cgt_e_ == EINTR);
+  if (!again && kind >= FD_TCP && cgt_io_text(r == 0 || pending ? sa : cgt_io_tried(sa, len), len, addr, ip)) {
     if (r == 0 || pending) cgt_io_own(fd, own, ownip);
     int locked = cgt_io_lock();
     char host[CGT_IO_HOST];
@@ -934,7 +957,8 @@ CGT_IO_WRAP ssize_t sendmsg(int fd, const struct msghdr *m, int flags) {
   ssize_t r = real_sendmsg()(fd, m, flags);
   if (!cgt_io_on()) return r;
   CGT_IO_BEGIN;
-  if (m && m->msg_name) cgt_io_datagram(fd, 0, (const struct sockaddr *)m->msg_name, m->msg_namelen, r, cgt_e_);
+  if ((r >= 0 || cgt_io_reads(m, sizeof *m)) && m->msg_name)
+    cgt_io_datagram(fd, 0, (const struct sockaddr *)m->msg_name, m->msg_namelen, r, cgt_e_);
   else cgt_io_moved(fd, 0, r, cgt_e_);
   CGT_IO_END;
   return r;
@@ -949,28 +973,39 @@ CGT_IO_WRAP ssize_t recv(int fd, void *buf, size_t n, int flags) {
   return r;
 }
 
-/* received on a socket: on its endpoint, or (no endpoint of its own) on the address it came from */
-static void cgt_io_received(int fd, const struct sockaddr *sa, socklen_t len, ssize_t r, int err) {
+/* Is the address a receive on fd leaves of use: has the socket no endpoint of its own? Asked before the call, with the
+   room the program has for it: afterwards the length says how long the address is, also where it had to be cut. */
+static int cgt_io_from(int fd) {
+  if (!cgt_io_on()) return 0;
+  int e = errno;
   uint32_t v = cgt_io_fd(fd);
-  if ((v & 0xFFFF) || !sa || r < 0) cgt_io_moved(fd, 1, r, err);
-  else cgt_io_datagram(fd, 1, sa, len, r, err);
+  errno = e;
+  return (v >> 16) >= FD_TCP && !(v & 0xFFFF);
+}
+
+/* received on a socket: on the address it came from (at `sa`, with room for `room` bytes), or on its own endpoint */
+static void cgt_io_received(int fd, const struct sockaddr *sa, socklen_t room, socklen_t len, ssize_t r, int err) {
+  if (sa && room) cgt_io_datagram(fd, 1, sa, len < room ? len : room, r, err);
+  else cgt_io_moved(fd, 1, r, err);
 }
 
 CGT_IO_WRAP ssize_t recvfrom(int fd, void *buf, size_t n, int flags, CGT_SA addr_, socklen_t *len) {
   struct sockaddr *sa = CGT_SA_P(addr_);
+  socklen_t room = sa && cgt_io_from(fd) && cgt_io_reads(len, sizeof *len) ? *len : 0;
   ssize_t r = real_recvfrom()(fd, buf, n, flags, sa, len);
   if (!cgt_io_on()) return r;
   CGT_IO_BEGIN;
-  cgt_io_received(fd, sa, len ? *len : 0, r, cgt_e_);
+  cgt_io_received(fd, sa, room, room ? *len : 0, r, cgt_e_);
   CGT_IO_END;
   return r;
 }
 
 CGT_IO_WRAP ssize_t recvmsg(int fd, struct msghdr *m, int flags) {
+  socklen_t room = cgt_io_from(fd) && cgt_io_reads(m, sizeof *m) ? m->msg_namelen : 0;
   ssize_t r = real_recvmsg()(fd, m, flags);
   if (!cgt_io_on()) return r;
   CGT_IO_BEGIN;
-  cgt_io_received(fd, m ? (const struct sockaddr *)m->msg_name : 0, m ? m->msg_namelen : 0, r, cgt_e_);
+  cgt_io_received(fd, room ? (const struct sockaddr *)m->msg_name : 0, room, room ? m->msg_namelen : 0, r, cgt_e_);
   CGT_IO_END;
   return r;
 }
@@ -1064,17 +1099,27 @@ CGT_IO_WRAP ssize_t pwritev(int fd, const struct iovec *v, int n, off_t off) {
   return r;
 }
 
+/* the least room for an address in the messages of one receive (0 when they cannot be read) */
+static socklen_t cgt_io_rooms(const struct mmsghdr *m, unsigned int n) {
+  if (n > 1024) n = 1024; /* the system takes no more in one call (UIO_MAXIOV) */
+  if (!cgt_io_reads(m, n * sizeof *m)) return 0;
+  socklen_t room = sizeof(struct sockaddr_storage);
+  for (unsigned int i = 0; i < n; i++)
+    if (m[i].msg_hdr.msg_name && m[i].msg_hdr.msg_namelen < room) room = m[i].msg_hdr.msg_namelen;
+  return room;
+}
+
 /* several datagrams (or messages) in one call: each on its endpoint, as sendmsg/recvmsg count one */
-static void cgt_io_messages(int fd, int in, struct mmsghdr *m, int r, int err) {
+static void cgt_io_messages(int fd, int in, const struct mmsghdr *m, socklen_t room, int r, int err) {
   if (r < 0) {
-    if (in) cgt_io_received(fd, 0, 0, -1, err);
-    else cgt_io_moved(fd, 0, -1, err);
+    cgt_io_moved(fd, in, -1, err);
     return;
   }
   for (int i = 0; i < r; i++) {
     const struct msghdr *h = &m[i].msg_hdr;
-    if (in) cgt_io_received(fd, (const struct sockaddr *)h->msg_name, h->msg_namelen, (ssize_t)m[i].msg_len, 0);
-    else if (h->msg_name) cgt_io_datagram(fd, 0, (const struct sockaddr *)h->msg_name, h->msg_namelen, (ssize_t)m[i].msg_len, 0);
+    const struct sockaddr *sa = (const struct sockaddr *)h->msg_name;
+    if (in) cgt_io_received(fd, sa, room, h->msg_namelen, (ssize_t)m[i].msg_len, 0);
+    else if (sa) cgt_io_datagram(fd, 0, sa, h->msg_namelen, (ssize_t)m[i].msg_len, 0);
     else cgt_io_moved(fd, 0, (ssize_t)m[i].msg_len, 0);
   }
 }
@@ -1083,16 +1128,17 @@ CGT_IO_WRAP int sendmmsg(int fd, struct mmsghdr *m, unsigned int n, int flags) {
   int r = real_sendmmsg()(fd, m, n, flags);
   if (!cgt_io_on()) return r;
   CGT_IO_BEGIN;
-  cgt_io_messages(fd, 0, m, r, cgt_e_);
+  cgt_io_messages(fd, 0, m, 0, r, cgt_e_);
   CGT_IO_END;
   return r;
 }
 
 CGT_IO_WRAP int recvmmsg(int fd, struct mmsghdr *m, unsigned int n, int flags, struct timespec *timeout) {
+  socklen_t room = cgt_io_from(fd) ? cgt_io_rooms(m, n) : 0;
   int r = real_recvmmsg()(fd, m, n, flags, timeout);
   if (!cgt_io_on()) return r;
   CGT_IO_BEGIN;
-  cgt_io_messages(fd, 1, m, r, cgt_e_);
+  cgt_io_messages(fd, 1, m, room, r, cgt_e_);
   CGT_IO_END;
   return r;
 }
@@ -1197,7 +1243,9 @@ static void cgt_io_abspath(int dirfd, const char *path, char *out, size_t cap) {
     ssize_t n = readlink(link, base, sizeof base - 1);
     base[n > 0 ? n : 0] = 0;
   }
-  snprintf(out, cap, "%s%s%s", base, base[0] ? "/" : "", path[0] == '.' && path[1] == '/' ? path + 2 : path);
+  size_t o = cgt_io_cat(out, 0, cap, base);
+  if (o) o = cgt_io_cat(out, o, cap, "/");
+  cgt_io_cat(out, o, cap, path[0] == '.' && path[1] == '/' ? path + 2 : path);
 }
 
 /* ... of an fopen() mode */
@@ -1207,9 +1255,17 @@ static int cgt_io_fmode(const char *m) {
   return m[0] == 'r' ? (plus ? 3 : 1) : (plus ? 3 : 2);
 }
 
+/* the path a call was given; a failed one's as a copy of what can be read of it, 0 when nothing can */
+static const char *cgt_io_path(const char *path, int failed, char own[CGT_IO_ADDR]) {
+  if (!failed) return path;
+  return cgt_text(own, CGT_IO_ADDR, path) ? own : 0;
+}
+
 /* a file opened by the running function at `path` (descriptor fd, -1 when there is none to follow), or not */
 static void cgt_io_opened(int fd, int dirfd, const char *path, int mode, int failed) {
-  if (!CGT_IO_FILES || !path) return;
+  char own[CGT_IO_ADDR];
+  path = cgt_io_path(path, failed, own);
+  if (!path) return;
   struct stat st;
   if (fd >= 0 && fstat(fd, &st) == 0 && !S_ISREG(st.st_mode)) { /* a folder, a device, a pipe: not a file's data */
     cgt_io_set(fd, FD_OTHER, -1);
@@ -1251,7 +1307,9 @@ static void cgt_io_moved_file(FILE *fp, int in, ssize_t n, int failed) {
 #endif
 /* a file with no name (O_TMPFILE, tmpfile()) in folder `dir`: one endpoint per folder, "<folder>/(temporary)" */
 static void cgt_io_opened_temp(int fd, int dirfd, const char *dir, int mode, int failed) {
-  char path[CGT_IO_ADDR];
+  char path[CGT_IO_ADDR], own[CGT_IO_ADDR];
+  dir = cgt_io_path(dir, failed, own);
+  if (!dir) return;
   size_t n = strlen(dir);
   while (n > 1 && dir[n - 1] == '/') n--;
   snprintf(path, sizeof path, "%.*s/(temporary)", (int)n, dir);
@@ -1263,7 +1321,7 @@ static int cgt_io_after_open(int fd, int dirfd, const char *path, int flags) {
 #ifdef O_TMPFILE
   if ((flags & O_TMPFILE) == O_TMPFILE) { /* O_TMPFILE holds O_DIRECTORY's bit: `path` is the folder */
     CGT_IO_BEGIN;
-    if (path) cgt_io_opened_temp(fd, dirfd, path, cgt_io_oflags(flags), fd < 0);
+    cgt_io_opened_temp(fd, dirfd, path, cgt_io_oflags(flags), fd < 0);
     CGT_IO_END;
     return fd;
   }
@@ -1781,10 +1839,11 @@ CGT_IO_WRAP ssize_t __recv_chk(int fd, void *buf, size_t n, size_t buflen, int f
 }
 
 CGT_IO_WRAP ssize_t __recvfrom_chk(int fd, void *buf, size_t n, size_t buflen, int flags, struct sockaddr *sa, socklen_t *len) {
+  socklen_t room = sa && cgt_io_from(fd) && cgt_io_reads(len, sizeof *len) ? *len : 0;
   ssize_t r = real___recvfrom_chk()(fd, buf, n, buflen, flags, sa, len);
   if (!cgt_io_on()) return r;
   CGT_IO_BEGIN;
-  cgt_io_received(fd, sa, len ? *len : 0, r, cgt_e_);
+  cgt_io_received(fd, sa, room, room ? *len : 0, r, cgt_e_);
   CGT_IO_END;
   return r;
 }

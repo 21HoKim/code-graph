@@ -198,7 +198,7 @@ self=\${0##*/}
 ${FIND_REAL}
 real=$(find_real "$self") || { echo "codegraph: no $self on PATH" >&2; exit 127; }
 PATH=$clean; export PATH
-[ -n "\${CODE_GRAPH_TRACE:-}" ] && [ -n "\${CODE_GRAPH_PY_ROOTS:-}" ] || exec "$real" "$@"
+if [ -z "\${CODE_GRAPH_TRACE:-}" ] || [ -z "\${CODE_GRAPH_PY_ROOTS:-}" ]; then exec "$real" "$@"; fi
 root_of() {
   _ifs=$IFS; IFS=:
   for _r in $CODE_GRAPH_PY_ROOTS; do
@@ -277,7 +277,7 @@ for d in $PATH \${CODE_GRAPH_REAL_PATH:-}; do
       python|python3|python3.[0-9]|python3.[0-9][0-9]) kind=py ;;
       *) continue ;;
     esac
-    [ -x "$f" ] && [ ! -d "$f" ] || continue
+    if [ ! -x "$f" ] || [ -d "$f" ]; then continue; fi
     [ -e "$dir/$n" ] && continue
     ln -s "$CG/bin/cg-$kind" "$dir/$n" 2>/dev/null || cp "$CG/bin/cg-$kind" "$dir/$n" 2>/dev/null
   done

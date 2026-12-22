@@ -92,6 +92,51 @@ describe('trace parsing', () => {
     assert.deepEqual(tr.args[2], [['n', 'i', '3']]);
     assert.equal(tr.threads.find((t) => t.id === 2)?.entry, 1);
   });
+
+  /** A Python trace of `main`, `outer` and `inner`: the events between its first and last record. */
+  const python = (events: string[]) => {
+    const empty: CodeGraph = { schema: 1, root: 'x', generatedAt: '', files: [], entities: [], relations: [], stats: {} as CodeGraph['stats'] };
+    const fns = ['main', 'outer', 'inner'].map((name, id) => JSON.stringify({ k: 'f', id, file: 'app.py', line: 1 + 10 * id, name }));
+    return parseTrace(['{"k":"h","schema":"code-graph-trace/1","lang":"python","clock":"ns"}', '{"k":"t","id":1,"t":0,"name":"MainThread"}', ...fns, ...events, '{"k":"end","t":1000,"events":9,"dropped":0}'].join('\n'), empty);
+  };
+  const calls = ['["c",10,1,0,[]]', '["c",20,1,1,[]]', '["c",30,1,2,[]]'];
+
+  it('an exception whose type is not known (Python before 3.12) is one on its way through the functions it leaves', () => {
+    const caught = python([...calls, '["x",40,1,2,null,null,25]', '["x",41,1,1,null,null,15]', '["c",50,1,2,[]]', '["x",60,1,2,null,null,26]', '["r",70,1,0,["n","None"]]']);
+    assert.deepEqual(
+      caught.exceptions.map((x) => [caught.fns[x.fn].name, x.type, x.msg, x.line]),
+      [['inner', '', '', 25], ['inner', '', '', 26]],
+      'the first left inner and outer; the second is another',
+    );
+    assert.deepEqual(caught.rets, { 0: ['n', 'None'] }, 'a call that an exception ends returns nothing');
+  });
+
+  it('... and named by the traceback when nothing catches it', () => {
+    const died = python([
+      ...calls,
+      '["x",40,1,2,null,null,25]',
+      '["r",41,1,1,["n","None"]]',
+      '["c",50,1,1,[]]',
+      '["c",60,1,2,[]]',
+      '["x",70,1,2,null,null,26]',
+      '["x",71,1,1,null,null,16]',
+      '["x",72,1,0,null,null,6]',
+      '{"k":"exc","t":80,"th":1,"type":"ValueError","msg":"no","frames":[[0,6],[1,16],[2,26]],"uncaught":true}',
+    ]);
+    assert.deepEqual(
+      died.exceptions.map((x) => [died.fns[x.fn].name, x.type, x.msg, !!x.uncaught]),
+      [['inner', 'ValueError', 'no', true], ['inner', '', '', false]],
+      'the one caught before it stays unknown',
+    );
+  });
+
+  it('reads a trace of many different exceptions in a time that grows with their number', () => {
+    const n = 100_000;
+    const events = Array.from({ length: n }, (_, i) => `["c",${10 * i},1,2,[]]\n["x",${10 * i + 5},1,2,"KeyError","'${i}'",25]`);
+    const from = Date.now();
+    assert.equal(python(events).exceptions.length, n);
+    assert.ok(Date.now() - from < 6000, `${Date.now() - from} ms`); // about 0.3 s; 19 s when each was compared with all before it
+  });
 });
 
 describe('traces of several processes', () => {
@@ -545,6 +590,93 @@ describe('Run & Trace (return values, every language)', () => {
     const v = rets(r.trace!);
     assert.deepEqual(v.get('add'), ['i', '3']);
     assert.deepEqual(v.get('nothing'), ['n', 'None']);
+  });
+
+  it('Python: a call that an exception ends has no value, one that a generator goes on with no arguments', { skip: !py }, async () => {
+    const dir = tmp('raised-py');
+    fs.writeFileSync(
+      path.join(dir, 'main.py'),
+      [
+        'def fails(n):',
+        '    raise ValueError("no %d" % n)',
+        '',
+        'def passes(n):',
+        '    fails(n)',
+        '',
+        'def tried(n):',
+        '    try:',
+        '        passes(n)',
+        '    except ValueError:',
+        '        return None',
+        '',
+        'def numbers(n):',
+        '    for i in range(n):',
+        '        yield i',
+        '',
+        'def total(n):',
+        '    return sum(i for i in numbers(n))',
+        '',
+        'if __name__ == "__main__":',
+        '    tried(1)',
+        '    total(2)',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.output);
+    const v = rets(tr);
+    assert.deepEqual([v.get('fails'), v.get('passes'), v.get('tried')], [null, null, ['n', 'None']]);
+    // which exception it was, a Python before 3.12 does not say
+    const named = spawnSync(tc.python!, ['-c', 'import sys; print(hasattr(sys, "monitoring"))'], { encoding: 'utf8' }).stdout.trim() === 'True';
+    assert.deepEqual(tr.exceptions.map((x) => [tr.fns[x.fn].name, x.type, x.msg, x.line]), [['fails', ...(named ? ['ValueError', 'no 1'] : ['', '']), 2]]);
+    const resumed = tr.spans.fn.flatMap((f, i) => (tr.fns[f].name === 'numbers' ? [tr.args[i]?.map((a) => a.slice(0, 3)) ?? null] : []));
+    assert.deepEqual(resumed, [[['n', 'i', '2']], null, null], 'called once, gone on with twice');
+  });
+});
+
+describe('Run & Trace (the same functions in every Python)', () => {
+  // before 3.12 a comprehension runs as a function of its own; before 3.11 a function knows its own name alone
+  it('a comprehension is part of the function it is in; methods, inner functions and lambdas have their full names', { skip: !py }, async () => {
+    const dir = tmp('names-py');
+    fs.writeFileSync(
+      path.join(dir, 'main.py'),
+      [
+        'def double(x):',
+        '    return x * 2',
+        '',
+        'class Cart:',
+        '    class Line:',
+        '        def price(self):',
+        '            return double(3)',
+        '    def total(self):',
+        '        return self.Line().price()',
+        '',
+        'def make():',
+        '    def inner(x):',
+        '        return double(x)',
+        '    return inner(1) + (lambda x: double(x))(2)',
+        '',
+        'def builds(xs):',
+        '    a = [double(x) for x in xs]',
+        '    b = {double(x) for x in xs}',
+        '    c = {x: double(x) for x in xs}',
+        '    return len(a) + len(b) + len(c) + sum(double(x) for x in xs)',
+        '',
+        'if __name__ == "__main__":',
+        '    Cart().total()',
+        '    make()',
+        '    builds([1, 2])',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.output);
+    assert.deepEqual([...new Set(tr.spans.fn.map((f) => tr.fns[f].name))].sort(), [
+      '<module>', 'Cart', 'Cart.Line', 'Cart.Line.price', 'Cart.total',
+      'builds', 'builds.<locals>.<genexpr>', 'double', 'make', 'make.<locals>.<lambda>', 'make.<locals>.inner',
+    ]);
+    const callers = tr.edges.filter(([, to]) => tr.fns[to].name === 'double').map(([from, , , n]) => `${tr.fns[from].name} ×${n}`);
+    assert.deepEqual(callers.sort(), ['Cart.Line.price ×1', 'builds ×6', 'builds.<locals>.<genexpr> ×2', 'make.<locals>.<lambda> ×1', 'make.<locals>.inner ×1']);
   });
 });
 

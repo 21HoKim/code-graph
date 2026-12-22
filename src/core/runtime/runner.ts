@@ -230,7 +230,6 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     exit: { code: r.code, signal: r.signal ?? undefined, timedOut: r.timedOut, stopped: r.stopped || undefined },
     mapPath,
   });
-  if (o.entry.kind === 'python' && trace.exit.code === null && r.code !== null) trace.exit.code = r.code;
   const runtimeDiagnostics = traceDiagnostics(trace, o.graph);
   if (trace.truncated) notes.push(`recorded the first ${o.maxEvents.toLocaleString('en')} events in detail; counts cover the whole run`);
   return { ok: true, stage: 'done', trace, buildDiagnostics: [], runtimeDiagnostics, notes, output, command };

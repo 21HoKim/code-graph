@@ -16,6 +16,13 @@ whole process however it was started, with the settings from the environment
 (CODE_GRAPH_TRACE, CODE_GRAPH_PY_ROOTS, …); its trace file is only created
 once code under a root runs. Forked children get a trace of their own.
 
+Either way the interpreter ends the program itself: what it was told to say,
+its exit code, its own ``sys.excepthook``, its threads and atexit functions.
+The trace ends last, and says how: the exit code, the exception no one caught
+("crash"), the signal that stopped it ("stopped"). A stop (a signal, or the
+viewer's file where there are none) ends trace and process from a thread of
+the tracer's own (see `Tracer.stop`): the program may be anywhere.
+
 With CODE_GRAPH_LIVE=1 the trace also gets, every 200 ms, what runs right now
 (each thread's call stack, call counts, caller → callee counts), flushed at
 once, so a viewer can follow the program while it runs.
@@ -45,11 +52,13 @@ import atexit
 import errno
 import functools
 import json
+import opcode
 import os
 import runpy
 import sys
 import threading
 import time
+import types
 import weakref
 
 _now = time.perf_counter_ns  # CLOCK_MONOTONIC on Linux, like the C/C++ runtime
@@ -58,6 +67,9 @@ _T0 = _now()
 _WALL0 = time.time_ns()
 _MISSING = object()
 _SKIP_DIRS = {"site-packages", "dist-packages", ".venv", "venv", "env", "__pycache__", "node_modules", ".tox", ".git"}
+# part of the function they are written in, as the interpreter has it since 3.12 (PEP 709); before, each ran as a function
+# of its own (a generator expression does still: its calls come one at a time, whenever a value is asked of it)
+_COMPREHENSIONS = {"<listcomp>", "<setcomp>", "<dictcomp>"}
 _PRIM = (int, float, str, bool, type(None))
 _CAL_N = 2000
 _NEVER = 1 << 62  # no call yet: the shortest call so far
@@ -76,6 +88,38 @@ def _cal_loop(n):
 
 
 
+# -- before Python 3.12: what the hook of sys.setprofile is not told, read from the instruction the frame is at ---------
+_ENDS = {opcode.opmap["RETURN_VALUE"], opcode.opmap["YIELD_VALUE"]}
+_YIELD_FROM = opcode.opmap.get("YIELD_FROM", -1)  # up to 3.10; the frame waits at the instruction before it
+_RESUME = opcode.opmap.get("RESUME", -1)  # 3.11
+
+
+def _raised(frame):
+    """A call that ends with None: does an exception leave it? (No, for one thrown into a generator that does not catch
+    it: it waits where it yielded.)"""
+    code, at = frame.f_code.co_code, frame.f_lasti
+    return at < 0 or not (code[at] in _ENDS or (at + 2 < len(code) and code[at + 2] == _YIELD_FROM))
+
+
+def _goes_on(frame):
+    """A call: is it a generator or coroutine that waited, and goes on?"""
+    code, at = frame.f_code.co_code, frame.f_lasti
+    return at >= 0 and not (code[at] == _RESUME and code[at + 1] & 3 == 0)
+
+
+def _said(exc):
+    """An exception's message, as its program tells it (which may itself fail: that is no error of the traced call)."""
+    try:
+        return str(exc)[:300]
+    except Exception:  # noqa: BLE001 - whatever the program's __str__ raises
+        return ""
+
+
+def _status(code):
+    """The exit code that `sys.exit(code)` ends the process with."""
+    return code if isinstance(code, int) else (0 if code is None else 1)
+
+
 def _hostname():
     try:
         import socket
@@ -85,7 +129,26 @@ def _hostname():
         return "host"
 
 
-_open = open  # the interpreter's own: the tracer's files are not the program's (open is wrapped, see _Io)
+# the interpreter's own, whatever the program (or this tracer, see _stand_in) puts in their place
+_open = open
+_exit = os._exit
+_sleep = time.sleep
+_start_thread = _thread.start_new_thread
+
+
+def _own_thread(fn):
+    """A thread of the tracer's own: not traced, not in the trace's list of threads, and taking none of the program's
+    signals, which go to the threads that get them untraced (one that waits for them with signal.sigwait, say)."""
+    import signal
+
+    if not hasattr(signal, "pthread_sigmask"):  # Windows
+        return _start_thread(fn, ())
+    faults = {signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGILL}  # of the thread itself
+    was = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals() - faults)
+    try:
+        return _start_thread(fn, ())
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, was)
 
 
 def _open_new(path):
@@ -114,6 +177,62 @@ def _mode_of(mode, flags):
         acc = flags & 3  # O_ACCMODE
         return "w" if acc == os.O_WRONLY else "rw" if acc == os.O_RDWR else "r"
     return "r"
+
+
+class _Home:
+    """What a stand-in is bound to (`_stand_in`): the module of its function, for whoever pickles or copies it, which look
+    the function up there by name."""
+
+    def __init__(self, module):
+        self.__name__ = module
+
+    def __getattr__(self, name):
+        return getattr(sys.modules[self.__name__], name)
+
+    def __reduce__(self):
+        import importlib
+
+        return importlib.import_module, (self.__name__,)
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __repr__(self):
+        return "<module %r>" % self.__name__
+
+
+class _Signature:
+    """What a stand-in names as the function it wraps: `inspect.signature` finds the arguments of the one it replaces here
+    (worked out when it asks: `inspect` takes long to import)."""
+
+    def __init__(self, orig):
+        self.orig = orig
+
+    @property
+    def __signature__(self):
+        import inspect
+
+        sig = inspect.signature(self.orig)
+        bound = inspect.Parameter("self", inspect.Parameter.POSITIONAL_ONLY)  # the one a bound method leaves out
+        return sig.replace(parameters=[bound, *sig.parameters.values()])
+
+
+def _stand_in(module, name, fn):
+    """Puts `fn` in the place of `module.name`, a function of the interpreter written in C, so that the program can go on
+    using it as one. A plain Python function would not do: kept as a class attribute it takes the instance for its first
+    argument (pathlib keeps os.open, os.rename and io.open that way before Python 3.11), it cannot be sent to another
+    process (multiprocessing), and the sets of os that say what a function supports do not know it (shutil.rmtree then
+    follows symbolic links). A bound method does all three as the C function does. `fn` takes what it is bound to first."""
+    orig = getattr(module, name)
+    functools.update_wrapper(fn, orig)
+    fn.__wrapped__ = _Signature(orig)
+    new = types.MethodType(fn, _Home(module.__name__))
+    for known in ("supports_dir_fd", "supports_fd", "supports_follow_symlinks", "supports_effective_ids"):
+        functions = getattr(os, known, ())
+        if orig in functions:
+            functions.add(new)
+    setattr(module, name, new)
+    return new
 
 
 def _after_import(name, fn):
@@ -311,7 +430,7 @@ class _Io:
 
     def __init__(self, tracer):
         self.tracer = tracer
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()  # re-entrant: counting may run a finalizer of the program's that writes a file
         self.on = False
         self.native = None  # libcg_io.so, when preloaded and started
         self.slots = None  # thread → its slot in libcg_io.so: the function running now
@@ -370,6 +489,9 @@ class _Io:
         if not self.tracer.values:
             addr = host = local = peer = ""
         key = (kind, role, addr, host or "", local or "", peer or "", mode)
+        i = self.index.get(key)
+        if i is not None:
+            return i
         with self.lock:
             i = self.index.get(key)
             if i is None:
@@ -401,17 +523,19 @@ class _Io:
             fid = waiter
         now = _now() - _T0
         key = (fid, t, op, ep)
-        with self.lock:
-            r = self.rows.get(key)
-            if r is None:
-                self.rows[key] = [1, nbytes if nbytes > 0 else 0, now, now, 1 if failed else 0]
-            else:
-                r[0] += 1
-                if nbytes > 0:
-                    r[1] += nbytes
-                r[3] = now
-                if failed:
-                    r[4] += 1
+        if not t:  # a row that several threads count in; each other one is its thread's own, no lock for it (see `Tracer.write`)
+            self.lock.acquire()
+        try:
+            r = self.rows.get(key) or self.rows.setdefault(key, [0, 0, now, now, 0])
+            r[0] += 1
+            if nbytes > 0:
+                r[1] += nbytes
+            r[3] = now
+            if failed:
+                r[4] += 1
+        finally:
+            if not t:
+                self.lock.release()
 
     # -- files ------------------------------------------------------------------------------------------------------
     def file_endpoint(self, file, mode=None, flags=None):
@@ -495,8 +619,7 @@ class _Io:
                     return cls.mark(cls[name](raw, size if size > 1 else _io.DEFAULT_BUFFER_SIZE), ep)
             return f
 
-        @functools.wraps(o_open)
-        def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+        def open(_, file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
             if buffering == 0 and isinstance(mode, str) and "b" in mode and "t" not in mode and io.on and encoding is None and errors is None and newline is None:
                 return cls["raw"](file, mode, closefd, opener=opener)  # unbuffered: the descriptor's own file object
             try:
@@ -518,10 +641,9 @@ class _Io:
             except Exception:  # noqa: BLE001 - never break the program
                 return f
 
-        @functools.wraps(o_os_open)
-        def os_open(path, flags, *a, **k):
+        def os_open(_, path, flags, mode=0o777, *, dir_fd=None):
             try:
-                fd = o_os_open(path, flags, *a, **k)
+                fd = o_os_open(path, flags, mode, dir_fd=dir_fd)
             except OSError:
                 io.opened(path, flags=flags, failed=True)
                 raise
@@ -529,10 +651,9 @@ class _Io:
             return fd
 
         def moved(orig):
-            @functools.wraps(orig)
-            def move(src, dst, *a, **k):
+            def move(_, src, dst, *, src_dir_fd=None, dst_dir_fd=None):
                 try:
-                    r = orig(src, dst, *a, **k)
+                    r = orig(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
                 except OSError:
                     io.opened(src, "r", failed=True)
                     io.opened(dst, "w", failed=True)
@@ -543,11 +664,11 @@ class _Io:
 
             return move
 
-        builtins.open = _io.open = open
+        _io.open = _stand_in(builtins, "open", open)
         _io.FileIO = cls["raw"]
-        os.open = os_open
-        os.rename = moved(o_rename)
-        os.replace = moved(o_replace)
+        _stand_in(os, "open", os_open)
+        _stand_in(os, "rename", moved(o_rename))
+        _stand_in(os, "replace", moved(o_replace))
         self.patch_fds()
 
     def patch_fds(self):
@@ -559,8 +680,7 @@ class _Io:
             if orig is None:
                 return
 
-            @functools.wraps(orig)
-            def call(*a, **k):
+            def call(_, *a, **k):
                 try:
                     r = orig(*a, **k)
                 except io.AGAIN:
@@ -573,7 +693,7 @@ class _Io:
                     io.moved_fd(fd_of(a), inbound, nbytes(r, a))
                 return r
 
-            setattr(os, name, call)
+            _stand_in(os, name, call)
 
         def size(r, a):
             return r if isinstance(r, int) else len(r)
@@ -586,61 +706,58 @@ class _Io:
         fd_call("pwrite", False, size)
         fd_call("writev", False, size)
         fd_call("pwritev", False, size)
-        # from one descriptor to another (out, in, …): read from one, written to the other, like cg_io.c
-        for name, out_first in (("sendfile", True), ("copy_file_range", False), ("splice", False)):
+
+        def across(name, make):
+            """os.sendfile and the like: from one descriptor (read) to another (written), like cg_io.c"""
             orig = getattr(os, name, None)
             if orig is None:
-                continue
+                return
 
-            def make(orig, out_first):
-                @functools.wraps(orig)
-                def call(a0, a1, *a, **k):
-                    out, src = (a0, a1) if out_first else (a1, a0)
-                    try:
-                        r = orig(a0, a1, *a, **k)
-                    except io.AGAIN:
-                        raise
-                    except OSError:
-                        io.moved_fd(src, True, 0, True)
-                        io.moved_fd(out, False, 0, True)
-                        raise
-                    io.moved_fd(src, True, r)
-                    io.moved_fd(out, False, r)
-                    return r
+            def call(src, dst, args, named):
+                try:
+                    r = orig(*args, **named)
+                except io.AGAIN:
+                    raise
+                except OSError:
+                    io.moved_fd(src, True, 0, True)
+                    io.moved_fd(dst, False, 0, True)
+                    raise
+                io.moved_fd(src, True, r)
+                io.moved_fd(dst, False, r)
+                return r
 
-                return call
+            _stand_in(os, name, make(call))
 
-            setattr(os, name, make(orig, out_first))
+        across("sendfile", lambda call: lambda _, out_fd, in_fd, *a, **k: call(in_fd, out_fd, (out_fd, in_fd) + a, k))
+        across("copy_file_range", lambda call: lambda _, src, dst, *a, **k: call(src, dst, (src, dst) + a, k))
+        across("splice", lambda call: lambda _, src, dst, *a, **k: call(src, dst, (src, dst) + a, k))
 
         o_close, o_closerange, o_dup, o_dup2 = os.close, os.closerange, os.dup, os.dup2
 
-        @functools.wraps(o_close)
-        def close(fd):
+        def close(_, fd):
             io.fds.pop(fd, None)
             return o_close(fd)
 
-        @functools.wraps(o_closerange)
-        def closerange(lo, hi):
-            for fd in [f for f in io.fds if lo <= f < hi]:
+        def closerange(_, lo, hi):
+            for fd in [f for f in list(io.fds) if lo <= f < hi]:  # list(): another thread opens and closes files meanwhile
                 io.fds.pop(fd, None)
             return o_closerange(lo, hi)
 
-        @functools.wraps(o_dup)
-        def dup(fd):
+        def dup(_, fd):
             r = o_dup(fd)
             if fd in io.fds:
                 io.fds[r] = io.fds[fd]
             return r
 
-        @functools.wraps(o_dup2)
-        def dup2(fd, fd2, *a, **k):
+        def dup2(_, fd, fd2, *a, **k):
             r = o_dup2(fd, fd2, *a, **k)
             io.fds.pop(fd2, None)
             if fd in io.fds:
                 io.fds[fd2] = io.fds[fd]
             return r
 
-        os.close, os.closerange, os.dup, os.dup2 = close, closerange, dup, dup2
+        for f in (close, closerange, dup, dup2):
+            _stand_in(os, f.__name__, f)
 
     # -- sockets ----------------------------------------------------------------------------------------------------
     @staticmethod
@@ -1330,7 +1447,7 @@ class _Io:
         self.on = False
         with self.lock:
             eps = [list(e) for e in self.eps]
-            rows = [[f, t, op, ep] + list(r) for (f, t, op, ep), r in self.rows.items()]
+            rows = [[f, t, op, ep] + list(r) for (f, t, op, ep), r in list(self.rows.items())]
         ips = self.own_ips()
         lost = self.lost
         if self.native is not None:
@@ -1503,7 +1620,7 @@ class _Control:
         self.tr = tracer
         self.dir = folder
         self.tok = "%d-%x" % (os.getpid(), time.time_ns() & 0xFFFFFFFFFF)
-        self.cond = threading.Condition(threading.Lock())
+        self.cond = threading.Condition()
         self.seq = None
         self.on = False
         self.hold_ext = False
@@ -1527,7 +1644,7 @@ class _Control:
 
     def start(self):
         self._read(True)  # the hooks as they are when the program starts: its first calls already stop
-        _thread.start_new_thread(self._loop, ())
+        _own_thread(self._loop)
 
     # -- matching functions to hooks -------------------------------------------------------------------------
     @staticmethod
@@ -1580,7 +1697,7 @@ class _Control:
 
     def _loop(self):
         while not self.tr.done:
-            time.sleep(0.05)
+            _sleep(0.05)
             if not self._read():
                 break  # the viewer is done with this run: everyone goes on
         with self.cond:
@@ -1640,6 +1757,8 @@ class _Control:
         """Under the lock: stopped while a hook or a step holds a thread, a thread steps (or is let go to step), or
         the viewer says so, and the threads holding for it go once it is not; the clock stands still while a thread
         waits and none is stepping."""
+        if self.tr.ending:  # nothing changes any more (`end`)
+            return
         held = origins = steps = 0
         for pid, origin in self.waiting.items():
             r = self.rel.get(pid)
@@ -1658,6 +1777,14 @@ class _Control:
         elif not want and self.frz is not None:
             self._shift(_now() - self.frz)
             self.frz = None
+
+    def end(self):
+        """The trace ends (the tracer's `ending` is set): the clock goes on, and nothing stops the process any more."""
+        with self.cond:
+            self.tr.halt = False
+            if self.frz is not None:
+                self._shift(_now() - self.frz)
+                self.frz = None
 
     def _shift(self, d):
         """The time stopped leaves the trace: later times move back by it, the calls open now lose it."""
@@ -1714,6 +1841,9 @@ class _Control:
             self._ev(rec)
             step = False
             while True:
+                if tr.stopping:  # for good: nothing more of the program runs
+                    self.cond.wait()
+                    continue
                 r = self.rel.get(pid)
                 if r is not None:
                     step = r
@@ -1807,7 +1937,8 @@ class Tracer:
         # file paths are relative to the one root, or to / when there are several
         self.root = self.roots[0] if len(self.roots) == 1 else os.sep
         self.self_file = os.path.realpath(__file__)
-        self.max_events = max_events
+        self.program = None  # what `main` ran
+        self.limit = max_events
         self.values = values
         self.pattern = out
         self.lazy = lazy
@@ -1818,16 +1949,19 @@ class Tracer:
         # hooks (see _Control): the process is stopped; fid → the hooks that stop at it
         self.halt = False
         self.hooked = {}
+        self.profile = None  # the hook of sys.setprofile, before Python 3.12 (each thread sets it for itself)
         folder = os.environ.get("CODE_GRAPH_CONTROL", "")
         self.ctl = _Control(self, folder) if folder else None
         self.out = None if lazy else self.open()
         self.reset()
         if hasattr(os, "register_at_fork"):
-            os.register_at_fork(before=self.before_fork, after_in_child=self.after_fork)
+            os.register_at_fork(before=self.before_fork, after_in_parent=self.after_fork_in_parent, after_in_child=self.after_fork)
 
     def reset(self):
         self.buf = []
+        self.flushing = False
         self.n = 0
+        self.max_events = self.limit  # (`finish` raises it)
         self.dropped = 0
         # cleared in place: the installed hooks hold this dict
         if hasattr(self, "code_fid"):
@@ -1837,7 +1971,8 @@ class Tracer:
         self.nfn = 0
         self.keep = False
         self.names = {}
-        self.threads = {}
+        self.threads = {}  # the interpreter's identifier of a thread → its number
+        self.nth = 0
         self.stacks = {}
         self.calls = {}
         self.edges = {}
@@ -1859,7 +1994,12 @@ class Tracer:
         self.cal_tables = ({}, {}, {}, {})  # the calibration's prof, calls, edges, pedges (see enter)
         self._calw = False  # calibrating calls whose events are written (to a scratch list)
         self._scratch = []
+        # how the program ends (`uncaught`, sys.exit), for the trace's last record
+        self.exit_code, self.crash, self.stopped = 0, None, None
+        self.stopping = False  # asked to end (`stop`)
+        self.ending = False  # its last records are being taken and written (`finish`)
         self.done = False
+        self.cpu_seen = {}  # thread → its CPU clock when a stop signal landed on it
         head = {"k": "h", "schema": "code-graph-trace/1", "lang": "python", "root": self.root[:-1] or "/", "clock": "ns",
                 "pid": os.getpid(), "ppid": os.getppid(), "python": sys.version.split()[0], "argv": sys.argv[1:], "mono": _T0, "wall": _WALL0}
         if len(self.roots) > 1:
@@ -1871,6 +2011,7 @@ class Tracer:
 
     # -- fork: the child writes a trace of its own --------------------------------
     def before_fork(self):
+        self.lock.acquire()  # no thread writes until the fork is made: the child would have what its file still held
         try:
             self.flush()
             if self.out is not None and not self.out.closed:
@@ -1878,12 +2019,16 @@ class Tracer:
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
+    def after_fork_in_parent(self):
+        if self.lock._is_owned():
+            self.lock.release()
+
     def after_fork(self):
         self.lock = threading.RLock()
         self.out = None  # the parent's (flushed) file; the child opens its own once it runs workspace code
         self.lazy = True
         self.reset()
-        self.io.lock = threading.Lock()
+        self.io.lock = threading.RLock()
         self.io.reset()
         self.start_live()  # threads do not survive a fork
         if self.ctl is not None:  # a process of its own, with hooks of its own
@@ -1900,13 +2045,12 @@ class Tracer:
     def start_live(self):
         if os.environ.get("CODE_GRAPH_LIVE", "0") in ("", "0"):
             return
-        # a bare thread: not traced, not in the trace's thread list
-        _thread.start_new_thread(self._live_loop, ())
+        _own_thread(self._live_loop)
 
     def _live_loop(self):
         pause = 0.05  # the first one soon: short programs are seen too
         while not self.done:
-            time.sleep(pause)
+            _sleep(pause)
             pause = 0.2
             try:
                 self.live_tick()
@@ -1931,16 +2075,20 @@ class Tracer:
 
     # -- output ---------------------------------------------------------------
     def write(self, obj):
+        """Keeps a record until there are enough of them to write. The lock is not taken for it: a thread that the
+        interpreter sets aside while it holds one stops all others at their next record, and from then on they hand the
+        lock and the interpreter to each other at every call (4 to 5 times slower, measured with 2 threads and with 4)."""
         line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-        with self.lock:
-            self.buf.append(line)
-            full = len(self.buf) >= 4000
-        if full:
+        if self.ending:  # by another thread: this one waits until it has (`finish`)
+            with self.lock:
+                pass
+        self.buf.append(line)
+        if len(self.buf) >= 4000:
             self.flush()
 
     def flush(self):
         with self.lock:
-            if not self.buf:
+            if not self.buf or self.flushing:  # (from inside: a finalizer of the program's that runs while it writes)
                 return
             if self.out is None:
                 if not self.nfn and not self.keep:
@@ -1948,12 +2096,19 @@ class Tracer:
                     if len(self.buf) >= 4000:
                         del self.buf[1:]
                         self.threads = {}
+                        self.nth = 0
                         self.stacks = {}
                     return
                 self.out = self.open()
             if not self.out.closed:
-                lines, self.buf = self.buf, []
-                self.out.write("\n".join(lines) + "\n")
+                self.flushing = True
+                try:
+                    n = len(self.buf)  # what other threads add meanwhile stays for the next time
+                    lines = self.buf[:n]
+                    del self.buf[:n]
+                    self.out.write("\n".join(lines) + "\n")
+                finally:
+                    self.flushing = False
 
     # -- identities -----------------------------------------------------------
     def fid(self, code):
@@ -1962,7 +2117,7 @@ class Tracer:
             return f
         info = None
         name = code.co_filename
-        if name and not name.startswith("<"):
+        if name and not name.startswith("<") and code.co_name not in _COMPREHENSIONS:
             real = os.path.realpath(name)
             if real != self.self_file and any(real.startswith(r) for r in self.roots):
                 rel = real[len(self.root):].replace(os.sep, "/")
@@ -1985,19 +2140,19 @@ class Tracer:
                 self.ctl.see(f, (info, line["line"], line["name"], line["q"]))
         return f
 
-    def th(self, thread=None):
+    def th(self, starts=None):
+        """The number of the thread that runs. `starts`: the thread object of one that starts just now (the identifier
+        the interpreter gives it may have been that of a thread that has ended)."""
         ident = threading.get_ident()
-        t = self.threads.get(ident)
+        t = self.threads.get(ident) if starts is None else None
         if t is None:
             with self.lock:
-                t = self.threads.get(ident)
-                if t is None:
-                    t = len(self.threads) + 1
+                t = self.threads.get(ident) if starts is None else None
+                new = t is None
+                if new:
+                    t = self.nth = self.nth + 1
                     self.threads[ident] = t
                     self.stacks[t] = []
-                    new = True
-                else:
-                    new = False
             if new:
                 native = getattr(threading, "get_native_id", lambda: None)()
                 s = _sched(native)
@@ -2005,10 +2160,11 @@ class Tracer:
                     self.sched0[t] = (native, s[0], s[1])
                 if self.io_slots is not None:
                     self.io.bind_thread(t)
-                # threading._active is filled a moment after the thread starts: use the object we were given
-                cur = thread or threading._active.get(ident) or threading.current_thread()
-                self.names[t] = cur.name
-                self.write({"k": "t", "id": t, "name": cur.name, "parent": getattr(cur, "_cc_parent", None),
+                # threading._active is filled a moment after the thread starts, and has no thread that another library
+                # started (asking threading.current_thread() would add it there, for the program to find)
+                cur = starts or threading._active.get(ident)
+                self.names[t] = name = cur.name if cur is not None else "thread-%d" % t
+                self.write({"k": "t", "id": t, "name": name, "parent": getattr(cur, "_cc_parent", None),
                             "by": getattr(cur, "_cc_by", None),
                             "t": _now() - _T0, "daemon": bool(getattr(cur, "daemon", False))})
         return t
@@ -2110,7 +2266,9 @@ class Tracer:
             fr[0] += d
             fr[3] += d
 
-    def leave(self, fid, value=_MISSING, exc=None, line=0):
+    def leave(self, fid, value=_MISSING, exc=None, line=0, frame=None):
+        """The call ends: it returns or yields `value`, or `exc` leaves it. `frame`: its frame, where the hook is told
+        None for both (sys.setprofile)."""
         if self.halt:
             self.ctl.hold(self.th(), fid, "leave")
         a = _now()
@@ -2132,7 +2290,9 @@ class Tracer:
             if self.n < self.max_events:
                 self.n += 1
                 if exc is not None:
-                    self.write(["x", a - _T0, t, fid, type(exc).__name__, str(exc)[:200], line])
+                    self.write(["x", a - _T0, t, fid, type(exc).__name__, _said(exc), line])
+                elif value is None and frame is not None and _raised(frame):
+                    self.write(["x", a - _T0, t, fid, None, None, frame.f_lineno or 0])  # which one is not told
                 else:
                     self.write(["r", a - _T0, t, fid, self.summ(value) if (self.values and value is not _MISSING) else None])
             else:
@@ -2200,14 +2360,14 @@ class Tracer:
         alive = getattr(threading, "_active", {})
         for t, frames in list(self.frames.items()):
             st = self.stacks.get(t) or []
-            cend = 0
+            cend = self.cpu_seen.get(t, 0)
             try:
                 if t == me and _cpu:
                     cend = _cpu()
                 elif hasattr(time, "pthread_getcpuclockid") and t in idents and idents[t] in alive:
                     cend = time.clock_gettime_ns(time.pthread_getcpuclockid(idents[t]))
             except (OSError, ValueError, OverflowError):
-                cend = 0
+                pass
             for i in range(min(len(frames), len(st)) - 1, -1, -1):
                 f = frames[i]
                 # another thread's CPU time out of reach: its open calls count as waiting
@@ -2223,10 +2383,13 @@ class Tracer:
             del frames[:]
 
     def scratch(self, obj):
-        """An event of the calibration, encoded and kept like a real one, then forgotten."""
+        """An event of the calibration, encoded and kept like a real one (`write`), then forgotten."""
         line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-        with self.lock:
-            self._scratch.append(line)
+        if self.done:
+            return
+        self._scratch.append(line)
+        if len(self._scratch) >= 4000:
+            self._scratch = []
 
     def calibrate(self):
         """What a traced call costs beyond what the callbacks time of themselves (calling them, the interpreter's part,
@@ -2234,6 +2397,14 @@ class Tracer:
         events not written, then written. Returns per mode the own time of the empty calls and of the loop (best of
         five after a warm-up, ns), or None; `calibrated` finishes it once the hooks are gone."""
         E, L = _cal_empty.__code__, _cal_loop.__code__
+        ident = threading.get_ident()
+        own = ident not in self.threads  # a thread of the tracer's own (`stop`): never in the trace
+        if own:
+            self.threads[ident], self.stacks[0] = 0, []
+            if self.io_slots is not None:
+                self.io.bind_thread(0)
+            if self.profile is not None:  # set per thread
+                sys.setprofile(self.profile)
         t = self.th()
         frames = self.frames.setdefault(t, [])
         keep = list(frames[-1]) if frames else None  # the call this runs inside (exit in the middle of one)
@@ -2262,6 +2433,10 @@ class Tracer:
                 self.tover.pop(t, None)
             else:
                 self.tover[t] = tover
+            if own:
+                del self.threads[ident]
+                for table in (self.stacks, self.frames, self.io_slots or {}):
+                    table.pop(0, None)
         return modes if all(m[1] for m in modes) else None
 
     def calibrated(self, traced):
@@ -2279,6 +2454,23 @@ class Tracer:
             everything = max(0.0, (whole - plain) / _CAL_N)
             out += [round(min(inside / _CAL_N, everything), 1), round(everything, 1)]
         return out
+
+    def take_off(self):
+        """Takes the hooks off, after measuring what they cost each call (None: not measured)."""
+        cal = None
+        if self.prof:
+            try:
+                cal = self.calibrate()
+            except Exception:  # noqa: BLE001 - the trace ends without its calibration
+                cal = None
+        self.done = True
+        self.uninstall()
+        if cal is not None:
+            try:
+                cal = self.calibrated(cal)
+            except Exception:  # noqa: BLE001 - the trace ends without its calibration
+                cal = None
+        return cal
 
     # -- sys.monitoring (3.12+) -------------------------------------------------
     def install_monitoring(self):
@@ -2358,6 +2550,8 @@ class Tracer:
             self.tool = None
         sys.setprofile(None)
         threading.setprofile(None)
+        # before 3.12 only a thread itself can take its hooks off: the others' record nothing from now on
+        self.enter = self.leave = lambda *_, **_k: None
 
     # -- sys.setprofile (3.8 - 3.11) --------------------------------------------
     def install_profile(self):
@@ -2370,12 +2564,13 @@ class Tracer:
                 if fid is _MISSING:
                     fid = self.fid(code)
                 if fid is not None:
-                    self.enter(code, frame, fid)
+                    self.enter(code, frame, fid, not _goes_on(frame))
             elif event == "return":
                 fid = fids.get(frame.f_code)
                 if fid is not None:
-                    self.leave(fid, arg)
+                    self.leave(fid, arg, frame=frame)
 
+        self.profile = prof
         threading.setprofile(prof)
         sys.setprofile(prof)
 
@@ -2401,19 +2596,23 @@ class Tracer:
             return orig_start(thread, *a, **k)
 
         threading.Thread.start = start
-        orig_hook = threading.excepthook
-
-        def hook(args):
-            try:
-                tracer.exception(args.exc_value, uncaught=True)
-            except Exception:  # noqa: BLE001 - the program's own hook runs next
-                pass
-            orig_hook(args)
-
-        threading.excepthook = hook
         orig_boot = getattr(threading.Thread, "_bootstrap_inner", None)
         if orig_boot is not None:
             def boot(thread):
+                show = getattr(thread, "_invoke_excepthook", None)
+
+                def uncaught(me):
+                    try:
+                        exc = sys.exc_info()[1]
+                        if not isinstance(exc, SystemExit):  # sys.exit() ends a thread, and no more
+                            tracer.exception(exc, uncaught=True)
+                    except Exception:  # noqa: BLE001 - the program's own hook runs next
+                        pass
+                    show(me)
+
+                # where the thread calls threading.excepthook, which stays the program's to set and to compare
+                if show is not None:
+                    thread._invoke_excepthook = uncaught
                 try:
                     tracer.th(thread)
                     orig_boot(thread)
@@ -2440,7 +2639,7 @@ class Tracer:
             if fid is not None:
                 frames.append([fid, tb.tb_lineno])
             tb = tb.tb_next
-        rec = {"k": "exc", "t": _now() - _T0, "th": self.th(), "type": type(exc).__name__, "msg": str(exc)[:300],
+        rec = {"k": "exc", "t": _now() - _T0, "th": self.th(), "type": type(exc).__name__, "msg": _said(exc),
                "frames": frames, "uncaught": uncaught}
         # a module that does not compile has no frame of its own: point at the bad line itself
         if isinstance(exc, SyntaxError) and exc.filename:
@@ -2452,66 +2651,117 @@ class Tracer:
                 self.keep = True  # a workspace file that does not compile: worth a trace file
         self.write(rec)
 
+    def uncaught(self, exc):
+        """No one caught `exc`, and the program ends by it: a crash. (Python ends that way on SIGINT too, by a
+        KeyboardInterrupt: a stop.)"""
+        if isinstance(exc, KeyboardInterrupt):
+            self.exit_code, self.stopped = 130, "SIGINT"
+        else:
+            self.exit_code, self.crash = 1, type(exc).__name__
+            self.exception(exc, uncaught=True)
+
     def finish(self, exit_code, stopped=None):
-        if self.done:
-            return
-        ended = _now()  # the run ends here: calibrating is not part of it
-        cal = None
-        if self.prof:
+        """The trace's last records, once. The lock is kept to the end: one thread ends the trace, and the program's
+        others wait at the next event they write (each from now on, see `write`), out of the way of the calibration."""
+        with self.lock:
+            if self.done:
+                return
+            self.ending = True
+            events, self.max_events = self.n, sys.maxsize
+            if self.ctl is not None:
+                self.ctl.end()
+            ended = _now()  # the run ends here: calibrating is not part of it
+            cal = self.take_off()
+            self.close_frames(ended)
+            for t in self.sched0:
+                if t not in self.sched:
+                    self.sched_take(t)
+            prof = {"k": "prof", "fns": [[f, self.calls.get(f, 0)] + p[:8] + [p[8] if p[8] != _NEVER else -1]
+                                         for f, p in self.prof.items() if f >= 0],
+                    "edges": [[a, b] + e for (a, b), e in self.pedges.items() if b >= 0],
+                    "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] + list(self.sched.get(t, (0, 0))) for t in self.stacks],
+                    "cpu": _cpu is not None, "every": 0}
+            if cal is not None:
+                prof["cal"] = cal
             try:
-                cal = self.calibrate()
-            except Exception:  # noqa: BLE001 - the trace ends without its calibration
-                cal = None
-        self.done = True
-        self.uninstall()
-        if cal is not None:
+                io = self.io.record()
+            except Exception:  # noqa: BLE001 - the trace ends without the files and sockets
+                io = None
+            agg = {"k": "agg", "calls": [[f, n] for f, n in self.calls.items()],
+                   "edges": [[a, b, t, n] for (a, b, t), n in self.edges.items()]}
+            end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": self.dropped}
+            if stopped:
+                end["stopped"] = stopped
+            elif self.crash:
+                end["crash"] = self.crash
+            if self.ctl is not None and self.ctl.held_n:
+                end["held"] = [self.ctl.held_n, self.ctl.held_ns]  # stopped by hooks: not in any call's time
+            self.flush()  # the last of the events: one that a thread was in the middle of is not written after the end
+            if self.out is not None:
+                for rec in (prof, io, agg, end):
+                    if rec is not None:
+                        self.out.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")
+                self.out.close()
+
+    # -- stops ------------------------------------------------------------------
+    def stop(self, signum):
+        """The process is asked to end (a signal, the viewer's file): its trace ends as a stop, then the process as a
+        shell reports one that this signal ended. A thread of the tracer's own does it: the one asked may be anywhere, in
+        the middle of the tracer too, where it may hold a lock that ending the trace needs, and where the interpreter
+        calls no hook to calibrate with (none is called from inside another)."""
+        import signal
+
+        if self.stopping:
+            return  # asked again
+        self.stopping = True
+        t = self.threads.get(threading.get_ident())
+        if t is not None and _cpu:
+            self.cpu_seen[t] = _cpu()  # out of another thread's reach on some systems
+
+        def end():
             try:
-                cal = self.calibrated(cal)
-            except Exception:  # noqa: BLE001 - the trace ends without its calibration
-                cal = None
-        self.close_frames(ended)
-        for t in self.sched0:
-            if t not in self.sched:
-                self.sched_take(t)
-        prof = {"k": "prof", "fns": [[f, self.calls.get(f, 0)] + p[:8] + [p[8] if p[8] != _NEVER else -1]
-                                     for f, p in self.prof.items() if f >= 0],
-                "edges": [[a, b] + e for (a, b), e in self.pedges.items() if b >= 0],
-                "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] + list(self.sched.get(t, (0, 0))) for t in self.stacks],
-                "cpu": _cpu is not None, "every": 0}
-        if cal is not None:
-            prof["cal"] = cal
-        self.write(prof)
+                self.finish(128 + signum, stopped=signal.Signals(signum).name)
+            finally:
+                _exit(128 + signum)
+
         try:
-            io = self.io.record()
-        except Exception:  # noqa: BLE001 - the trace ends without the files and sockets
-            io = None
-        if io is not None:
-            self.write(io)
-        self.write({"k": "agg", "calls": [[f, n] for f, n in self.calls.items()],
-                    "edges": [[a, b, t, n] for (a, b, t), n in self.edges.items()]})
-        end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": self.n, "dropped": self.dropped}
-        if stopped:
-            end["stopped"] = stopped
-        if self.ctl is not None and self.ctl.held_n:
-            end["held"] = [self.ctl.held_n, self.ctl.held_ns]  # stopped by hooks: not in any call's time
-        self.write(end)
-        self.flush()
-        if self.out is not None:
-            self.out.close()
+            _own_thread(end)
+        except RuntimeError:  # no thread to be had (the interpreter is ending, or the system's limit): as well as it goes
+            end()
+
+    def on_stop_signal(self, signum, _frame):
+        """The main thread, where the interpreter runs signal handlers, stands still from here on while `stop` ends the
+        process. Not when it holds one of the tracer's locks (it goes on to the next event it writes), and not for good:
+        whatever else it may hold that ending the trace needs (an import's lock), it lets go of in time."""
+        self.stop(signum)
+        if not (self.lock._is_owned() or self.io.lock._is_owned()):
+            _sleep(1)
+
+    def stop_from_outside(self, signum):
+        """A stop that came with no signal: the main thread stands still for it as for one, where the program left the
+        signal to the tracer."""
+        import signal
+
+        self.stop(signum)
+        for sig in (signum, signal.SIGINT):
+            if signal.getsignal(sig) == self.on_stop_signal:
+                if sys.version_info >= (3, 10):
+                    _thread.interrupt_main(sig)
+                elif sig == signal.SIGINT:  # the only one it can be asked for
+                    _thread.interrupt_main()
+                return
 
 
 def _finish_on_hard_exit(tracer):
     """Programs (and forked children: multiprocessing, fork + _exit) that end with os._exit still finish their trace."""
-    orig = os._exit
-
-    def _exit(code):
+    def hard_exit(_, status):
         try:
-            tracer.finish(code)
+            tracer.finish(status)
         except Exception:  # noqa: BLE001 - the program exits whatever the trace does
             pass
-        orig(code)
+        _exit(status)
 
-    os._exit = _exit
+    _stand_in(os, "_exit", hard_exit)
 
 
 def main():
@@ -2555,6 +2805,8 @@ def main():
     tracer.patch_threading()
     tracer.io.start()
     _finish_on_hard_exit(tracer)
+    # last of what the interpreter does at the end: after the program's other threads and its own atexit functions
+    atexit.register(lambda: tracer.finish(tracer.exit_code, tracer.stopped))
     tracer.start_live()
     tracer.start_control()
 
@@ -2563,34 +2815,36 @@ def main():
 
     if not (sys.version_info >= (3, 12) and tracer.install_monitoring()):
         tracer.install_profile()
-    code = 0
+    # `program`: its globals (or what ended it, with them) live until the interpreter ends, as they do alone
     try:
         if module is None:
-            runpy.run_path(target, run_name="__main__")
+            tracer.program = runpy.run_path(target, run_name="__main__")
         else:
-            runpy.run_module(module, run_name="__main__", alter_sys=True)
+            tracer.program = runpy.run_module(module, run_name="__main__", alter_sys=True)
     except SystemExit as e:
-        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-    except BaseException as e:  # noqa: BLE001 - report like the interpreter would
-        tracer.exception(e, uncaught=True)
-        import traceback
+        tracer.program, tracer.exit_code = e, _status(e.code)
+        raise  # the interpreter ends the program, and says what sys.exit was given to say
+    except BaseException as e:
+        tracer.program = e
+        tracer.uncaught(e)
+        _show_as_alone(e)
+        raise
+    return 0
 
-        # hide the tracer's and runpy's own frames, like a plain `python script.py` traceback
-        tb = e.__traceback__
-        while tb is not None and (os.path.realpath(tb.tb_frame.f_code.co_filename) == tracer.self_file or "runpy" in tb.tb_frame.f_code.co_filename):
-            tb = tb.tb_next
-        traceback.print_exception(type(e), e, tb)
-        code = 1
-    # the interpreter waits for non-daemon threads before exiting; so do we
-    main_thread = threading.main_thread()
-    for t in threading.enumerate():
-        if t is not main_thread and not t.daemon:
-            try:
-                t.join()
-            except Exception:  # noqa: BLE001 - a thread that cannot be joined (never started): not waited for
-                pass
-    tracer.finish(code)
-    return code
+
+def _show_as_alone(exc):
+    """The interpreter shows `exc`, or hands it to the program's own sys.excepthook, as if it had run the program itself:
+    without the frames of the tracer and of runpy."""
+    tb = exc.__traceback__
+    while tb is not None and (tb.tb_frame.f_globals is globals() or tb.tb_frame.f_globals.get("__name__") == "runpy"):
+        tb = tb.tb_next
+    hook = sys.excepthook
+
+    def show(kind, value, _tb):
+        value.__traceback__ = tb
+        hook(kind, value, tb)
+
+    sys.excepthook = show
 
 
 def _sched(native_id):
@@ -2632,10 +2886,6 @@ def _stop_on_signals(tracer, only_default):
     would (exit code 128 + its number). `only_default`: leave the signals the program handles itself alone."""
     import signal
 
-    def on_stop(signum, _frame):
-        tracer.finish(128 + signum, stopped=signal.Signals(signum).name)
-        os._exit(128 + signum)
-
     for name in _stop_signal_names():
         sig = getattr(signal, name, None)
         if sig is None:
@@ -2645,7 +2895,7 @@ def _stop_on_signals(tracer, only_default):
             # SIGINT's default in Python raises KeyboardInterrupt: the program's own `except KeyboardInterrupt` runs
             if only_default and current not in (signal.SIG_DFL, None):
                 continue
-            signal.signal(sig, on_stop)
+            signal.signal(sig, tracer.on_stop_signal)
         except (ValueError, OSError, AttributeError):
             pass
 
@@ -2660,12 +2910,10 @@ def _stop_on_request(tracer):
 
     def watch():
         while not os.path.exists(path):
-            time.sleep(0.05)
-        code = 128 + 15  # SIGTERM's number on every system, as a shell reports a program it ended
-        tracer.finish(code, stopped="SIGTERM")
-        os._exit(code)
+            _sleep(0.05)
+        tracer.stop_from_outside(15)  # SIGTERM, on every system
 
-    _thread.start_new_thread(watch, ())
+    _own_thread(watch)
 
 
 def start_auto():
@@ -2683,28 +2931,27 @@ def start_auto():
     tracer.patch_threading()
     tracer.io.start()
     _finish_on_hard_exit(tracer)
-    tracer.exit_code = 0
-
     orig_exit = sys.exit
 
-    def exit(code=None):
-        tracer.exit_code = code if isinstance(code, int) else (0 if code is None else 1)
-        orig_exit(code)
+    def exit(_, status=None):
+        tracer.exit_code = _status(status)
+        orig_exit(status)
 
-    sys.exit = exit
-    orig_hook = sys.excepthook
+    _stand_in(sys, "exit", exit)
 
-    def hook(t, v, tb):
-        tracer.exit_code = 1
-        try:
-            tracer.exception(v, uncaught=True)
-        except Exception:  # noqa: BLE001 - the program's own hook runs next
-            pass
-        orig_hook(t, v, tb)
+    def end():
+        # the exception the interpreter showed as it ended the program, whatever shows them: one that left the outermost
+        # frame (others leave theirs here too, a test runner a failed test's)
+        exc = getattr(sys, "last_exc", None)  # from Python 3.12 on
+        if exc is None:
+            exc = getattr(sys, "last_value", None)
+        tb = getattr(exc, "__traceback__", None)
+        if exc is not None and (tb is None or tb.tb_frame.f_back is None):
+            tracer.uncaught(exc)
+        tracer.finish(tracer.exit_code, tracer.stopped)
 
-    sys.excepthook = hook
-    # non-daemon threads are joined before atexit handlers run
-    atexit.register(lambda: tracer.finish(tracer.exit_code))
+    # last of what the interpreter does at the end: after the program's other threads and its own atexit functions
+    atexit.register(end)
     # the program's own handlers stay: only signals left at their default action
     _stop_on_signals(tracer, only_default=True)
     _stop_on_request(tracer)

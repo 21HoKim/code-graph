@@ -226,7 +226,7 @@
   - Block or wire click: kept selected through the updates, with only its activity (the threads in it, the calls along its wires, its call counts); Esc or a click on empty space: everything again
   - Duration: until the program ends or Stop (`run.timeoutSeconds` for a limit; 0, the default, none)
   - After Stop: everything recorded kept, replay right away
-- **How a run ended**, the same for C, C++ and Python, on this machine or in a container: **crashed** (a fault such as `SIGSEGV`, an uncaught exception), **failed** (an exit code other than 0), **stopped** (■ Stop, a cancel, `SIGTERM` / `SIGINT` / `SIGHUP`, a service's `stop_signal`), **timed out**, or ended normally
+- **How a run ended**, the same for C, C++ and Python, on this machine or in a container: **crashed** (a fault such as `SIGSEGV`, an uncaught exception), **failed** (an exit code other than 0, or a signal that is neither a fault nor a stop, such as `SIGKILL` when memory runs out), **stopped** (■ Stop, a cancel, `SIGTERM` / `SIGINT` / `SIGHUP`, a service's `stop_signal`), **timed out**, or ended normally
   - Long runs: first `run.maxEvents` calls in detail in the replay, the whole run in the live view
 - **Replay**
   - Thread swimlanes with play, scrub and step
@@ -464,6 +464,8 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Stop on Windows: no signal reaches a program there before it is ended, so it is asked through a file it checks every 50 ms, and ended 2.5 s later if it has not stopped
   - Shared libraries the build makes of the workspace's code: their probes call the tracer in the program that loads them, so they are traced in a traced program only (on Linux weak references, on macOS left by the linker to be found when loaded)
   - C/C++ return values not recorded for return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), for `return {…};`, and in C for structs returned by value
+  - Python before 3.12: which exception ended a call is told only when no one catches it (the interpreter does not say)
+  - How a C/C++ process of a container ended is known for the container's main process only (Python: for every process)
 - **Hooks**
   - A thread in a system call (a read, a sleep, a lock) or in code not traced (a library) goes on until it next reaches a traced call or return
   - Several processes stop within about 50 ms of each other (each reads the hooks every 50 ms); containers not traced keep running
@@ -474,7 +476,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)
   - Image built from a context outside the workspace: not rebuilt
 - **Identities = addresses**: an address reused by Python or the C allocator after a free may mix two lifetimes in a long trail
-- **Tracing cost**: about 1 µs per Python call in workspace code, less in C/C++; beyond `run.maxEvents`, call counts and times only
+- **Tracing cost**: about 10 µs per Python call in workspace code (15–20 µs before Python 3.12), 1 µs per C/C++ call; beyond `run.maxEvents`, call counts and times only, for about 4 µs and 0.2 µs
 - **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call; C/C++: a few ns, a few more for C++ built without optimization); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
 - **Large workspaces**: a folder over `codeGraph.maxFiles` not analyzed at once (a folder inside it picked instead); what a dependency includes or imports in turn not read, so calls made inside it not followed; `codeGraph.maxFiles` raised to tens of thousands: a whole analysis that can run out of memory on code the size of the Linux kernel or LLVM; `trace` and `impact` on the command line: the first 5,000 source files, with a warning beyond
 - **Outside, confirmed by a run**

@@ -101,6 +101,7 @@ export class PauseSession {
   private stoppedAt = 0;
   private held = { n: 0, ms: 0 };
   private last = '';
+  /** What the control file says (without its number): the file is written when this is no longer so. */
   private written = '';
   /** The folder shared with the programs (`begin`). */
   private dir = '';
@@ -198,7 +199,7 @@ export class PauseSession {
     return { paused: [...this.paused.values()], stepping: this.stepping.size > 0, unplaced: [...this.unplaced], held: { ...this.held } };
   }
 
-  /** Reads what the programs wrote since the last time. */
+  /** Reads what the programs wrote since the last time, and tells them what they have not been told yet. */
   tick(): void {
     let names: string[];
     try {
@@ -232,10 +233,8 @@ export class PauseSession {
       st.rest = lines.pop() ?? '';
       for (const l of lines) any = this.record(l, st) || any;
     }
-    if (any) {
-      this.write();
-      this.changed();
-    }
+    this.write();
+    if (any) this.changed();
   }
 
   private record(l: string, file: EvFile): boolean {
@@ -318,6 +317,7 @@ export class PauseSession {
     this.unplaced = this.fns ? p.unplaced : p.unplaced.filter((id) => lang.get(id) === 'python' || !lang.get(id));
   }
 
+  /** Writes the control file, if it does not say how things stand; when that fails, the next `tick` tries again. */
   private write(): void {
     if (!this.dir) return;
     // a pause let go (and not yet seen going) stops nothing: the threads holding for it would stop again at once
@@ -329,17 +329,17 @@ export class PauseSession {
     const body = { hold: stopped, runs: this.runs, go, hooks: this.placed };
     const text = controlText({ seq: 0, ...body });
     if (text === this.written) return;
-    this.written = text;
-    this.seq++;
     const file = path.join(this.dir, 'control');
     const tmp = `${file}.${process.pid}.tmp`;
     try {
-      fs.writeFileSync(tmp, controlText({ seq: this.seq, ...body }));
+      fs.writeFileSync(tmp, controlText({ seq: this.seq + 1, ...body }));
       fs.chmodSync(tmp, 0o644);
       fs.renameSync(tmp, file);
     } catch {
-      /* the folder went with the run */
+      return; // the folder went with the run, or a program is reading the file at this moment (Windows)
     }
+    this.seq++;
+    this.written = text;
   }
 
   private changed(): void {

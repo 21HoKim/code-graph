@@ -39,6 +39,7 @@
   "Pick the containers to open: each gets its own circuit, replaying on the same clock": "열 컨테이너를 선택하세요. 컨테이너마다 회로도가 하나씩 열리고 동일한 타임라인으로 동기화되어 재생됩니다.",
   "{0} threads · {1} calls": "스레드 {0} · 호출 {1}",
   "exit code {0}": "종료 코드 {0}",
+  "ended by {0}": "{0} 신호로 끝남",
   "stopped": "멈춤",
   "ended normally": "정상 종료",
   "ended": "끝남",

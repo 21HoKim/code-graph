@@ -4,6 +4,7 @@
  *
  * Methods of the view's `App` (main.ts), installed on its prototype: `this` is the App.
  */
+import { exceptionHtml, exceptionType } from './endflag';
 import { t } from './i18n';
 import type { PNode, Projection } from './projection';
 import { esc, type PinValues } from './render';
@@ -502,7 +503,7 @@ export function fire(this: App, t0: number, t1: number): void {
   for (const x of tr.exceptions) {
     if (x.t <= t0 || x.t > t1 || x.fn < 0) continue;
     const node = rt.fnNode[x.fn];
-    if (node && (!lit || lit.nodes.has(node))) this.live.push({ node, text: `✕ ${x.type}`, color: '#ff4d5e', born: now });
+    if (node && (!lit || lit.nodes.has(node))) this.live.push({ node, text: `✕ ${exceptionType(x, t)}`, color: '#ff4d5e', born: now });
   }
 }
 
@@ -789,7 +790,7 @@ export function runtimeSection(this: App, n: PNode): string {
   if (exc.length) {
     html += `<h3 class="bad">✕ ${esc(t('exceptions'))}</h3><ul class="lst">`;
     for (const x of exc.slice(0, 8))
-      html += `<li><span class="dot" style="background:var(--cc-broken)"></span><span>${esc(x.type)}: ${esc(x.msg)}</span><span class="cnt">${fmtNs(x.t)}</span></li>`;
+      html += `<li><span class="dot" style="background:var(--cc-broken)"></span><span>${exceptionHtml(x, t)}</span><span class="cnt">${fmtNs(x.t)}</span></li>`;
     html += '</ul>';
   }
   return html;

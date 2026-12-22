@@ -425,12 +425,14 @@
 {"k":"t","id":2,"t":120934,"parent":1,"by":4,"name":"thread-2"}      // thread first seen: started by thread 1 in fid 4
 ["c",121003,2,7,"0x7ffd…",[["pkt","o","0x7ffd…","0x7ffd…"]]]       // call: t, thread, fid, this, args
 ["r",121550,2,7]                                                      // return (Python: + value)
-["x",130002,3,9,"SIGSEGV","segmentation fault …",0]                  // exception / crash in fid
+["x",130002,3,9,"SIGSEGV","segmentation fault …",0]                  // exception / crash in fid (type null: not told, Python before 3.12)
 {"k":"stack","th":3,"fids":[0,4,9]}                                   // every thread's stack at a crash
 {"k":"agg","calls":[[7,99],…]}                                        // complete counts past the event cap
 {"k":"prof","fns":[[7,99,…]],"edges":[…],"threads":[…],"cpu":true,"cal":[33,66]} // time per function (§ 8)
 {"k":"io","eps":[["tcp","client","198.51.100.20:7000","db","172.18.0.3","",""],…],"rows":[[7,2,"send",0,3,96,…]],"ips":[…],"lost":0}
                                                                       // files and sockets per function, thread, operation (§ 9)
+{"k":"exc","t":…,"th":1,"type":"ValueError","msg":"…","frames":[[0,21],[1,16]],"uncaught":true}  // Python: an exception no one caught
+{"k":"end","t":…,"events":…,"dropped":0,"exit":1,"crash":"ValueError"} // the last record; how it ended: Python, `stopped` for a stop
 ```
 
 - Values: `[kind, repr, identity?, size?]`, kinds `i d b s n c o` (int, float, bool, string, null, container with size, object/pointer)
@@ -438,11 +440,15 @@
 
 **Python** (`runtime/python/cg_tracer.py`, stdlib only)
 - Script run with `runpy`
-- `sys.monitoring` callbacks for `PY_START/RESUME/RETURN/YIELD/UNWIND/THROW` (3.12+; `sys.setprofile` before)
-- Code outside the workspace: `DISABLE` on its first event → almost no cost for libraries afterwards
-- `threading.Thread.start` / `_bootstrap_inner` wrapped: thread names, parents, the workspace function calling `start()`
-- `threading.excepthook`: uncaught errors in threads
+- `sys.monitoring` callbacks for `PY_START/RESUME/RETURN/YIELD/UNWIND/THROW` (3.12+)
+  - Code outside the workspace: `DISABLE` on its first event → almost no cost for libraries afterwards
+- Before 3.12: `sys.setprofile`, set by each thread for itself. It tells `None` both for a call that returns `None` and for one an exception ends: the instruction the frame stands at tells them apart (`_raised`), and a generator that goes on from a call (`_goes_on`). Which exception it was is not told: `x` records without a type, named from the traceback when no one catches it
+- `threading.Thread.start` / `_bootstrap_inner` wrapped: thread names, parents, the workspace function calling `start()`, uncaught errors (`_invoke_excepthook`; the program's own `threading.excepthook` stays as it is). A number per thread that starts: the interpreter's identifiers are used again
+- Events without a lock (`Tracer.write`): each thread appends to one list, written out by whoever finds it full. With a lock taken for every event, a thread set aside while it holds it leaves the others handing the lock and the interpreter to each other at every call (4–7× slower with 4 threads, `test/threads.timing.test.ts`)
+- The interpreter ends the program itself (`main`, `start_auto`): what `sys.exit` was given to say, an uncaught exception through `sys.excepthook` without the tracer's own frames, threads and `atexit` functions; the trace ends last, in the `atexit` function registered first
+- Functions of the interpreter it replaces (`_stand_in`): bound methods, which behave as the C functions do (kept in a class, pickled, copied, asked for their signature), so libraries that use them in other ways than a call go on working
 - Function ids → entities by file + definition line, then qualname, then the enclosing function (generator expressions, lambdas)
+- The same functions whichever Python runs them: a comprehension is part of the function it is in, as the interpreter has it since 3.12 (before, a function of its own: no id, `Tracer.fid`); the full name (`Class.method`), which the interpreter tells since 3.11, is the analysed function's before (`EntityLocator.qualname`)
 - Files and sockets (`_Io`, § 9): `open` / `io.open`, `os.open`, `os.rename` / `os.replace`, the methods of `socket.socket` and `ssl.SSLSocket`, `getaddrinfo` wrapped, counted per function, thread, operation and endpoint
   - File objects: `open` builds its layers (raw, buffered, text) from counting subclasses of `io`'s classes, and `io.FileIO` is replaced by the raw one, so `os.fdopen`, `pathlib`, `tempfile` and `shutil` files count too; only the outermost layer a call enters counts (a thread-local guard), so a text write is not counted again by the buffer below
   - Descriptor functions: `os.read` / `write` and their `p…` / `…v` forms, `sendfile`, `copy_file_range`, `splice`; a descriptor's endpoint from where it was opened, otherwise `/proc/self/fd` (a deleted temporary file: `(temporary)`)
@@ -477,6 +483,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - The program's own flags stay, so the header and the probes add no warning to a build that has none, in every standard from C89 and C++98, under GCC's and Clang's strictest warnings (`test/runtime-hygiene.test.ts` compiles `test/hygiene/` with and without the tracer): C++ casts only where a strict build allows them, `cgt_ll` / `cgt_ull` instead of `long long`, no macro that names itself, a function without `this` entered as `::cgt::scope cgt_s_(fid)` (no `nullptr` before C++11)
 - `cgt_at(fid)` after the arguments: where a hook stops the call (one load and a branch when the function has no hook)
 - `cgt::arg` / `cgt::ret`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address, other objects by value as `{…}`; one classification for both, written to an argument or to the return value
+  - A `const char *` need not be text (a number kept in a pointer, a buffer without its 0): the system is asked page by page what can be read (`cgt_readable`); what cannot is recorded as an address
 - Runtime (`cg_trace.c`)
   - Buffer and shadow stack per thread
   - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
@@ -495,6 +502,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - Files and sockets (`cg_io.c`, included by `cg_trace.c`; Linux, § 9)
   - The C library's socket and file functions (`connect`, `accept`, `send…`, `recv…`, `read`, `write`, `open`, `fopen`, `fwrite`, `fprintf`, `getaddrinfo` …, glibc's `__*_chk` forms) defined weak and exported with the same `--dynamic-list` (`dynamicList()` in `shims.ts`) → calls of the program and of the libraries it loads (libstdc++ streams, libcurl, database clients) pass through them
   - Each call goes on to the real function (`dlsym(RTLD_NEXT)`) with the same arguments, result and errno; what it did is counted per (function on top of the thread's shadow stack, thread, operation, endpoint) in fixed tables, written once at the end
+  - A failed call's address or path is read only where the system says it can be (`cgt_io_reads`): the call may have failed for that
   - Descriptors followed from `socket` / `open` / `accept` to their endpoints, `dup` and `close` included
   - A workspace C function named like one of them (its own `send`): left out of the list (`ownIoFunctions`), so it stays the program's
   - Buffered streams counted where the program hands bytes over: stdio one character at a time and by format (`fputc`, `getc`, `fscanf`, `printf`, `dprintf` …) through `cgt_io_stream_begin` / `_end`, which subtract what the C library flushes or reads ahead on that descriptor later (per-descriptor credit), so `fclose` or `exit` flushing a buffer counts nothing twice
@@ -629,6 +637,14 @@ end
 - `PauseSession` (extension host): hooks placed on the run's functions (`placeHooks`; unplaced ones listed), events read every 50 ms into `PauseState`; `runningTimer`: the time limit counts only time running
 - Linux: `PR_SET_PTRACER_ANY` at the first stop, so a debugger the editor starts may attach
 
+**Ending the trace** (`cgt_end_begin`, `cgt_end_by`, `cgt_finish` in `cg_trace.c`; `Tracer.stop`, `Tracer.finish` in `cg_tracer.py`)
+- A stop signal lands anywhere: in the middle of a probe, with the trace's or the C library's locks held, on a thread the program left the signal to. The last records need all of that (the buffers, the calibration)
+- One thread ends the trace, the others keep out: C/C++ switches the probes off and gives those already in one up to 100 ms to leave it (of a thread that has not, the whole lines are kept); Python takes the lock that every thread's next event waits for
+- C/C++: the thread the signal landed on ends it unless it was inside a probe (then as it leaves the probe, `cgt_take_due`); nothing after a signal or a fault allocates or frees. Python: a thread of the tracer's own does, as the interpreter runs signal handlers inside whatever the main thread was doing, and calls no hook to calibrate with from inside another
+- Then the process ends by the signal it was sent. A program that takes the signal itself keeps its handler, and the trace ends with the program
+- The runtimes' own threads (live view, hooks, the stop file) block every signal but faults, so the program's signals go to its own threads as they do untraced
+- Cases for every language: `test/stops.test.ts`
+
 **Several processes** (`mergeTraces` in `merge.ts`)
 - Each trace header: monotonic and wall clock at its time 0 (host clock shared by containers) → spans shifted onto one clock, re-sorted
 - Threads renumbered across processes, named `<service> · <thread>`
@@ -639,11 +655,13 @@ end
 
 **How a run ended** (`ending.ts`, `endingOf`): one reading for every language, a process or a container, in the host, the CLI and the view
 - Stop signals: `STOP_SIGNALS` (`SIGTERM`, `SIGINT`, `SIGHUP`) and a service's `stop_signal`; the runtimes handle the same list (`cgt_is_stop` in `cg_trace.c`, `STOP_SIGNALS` in `cg_tracer.py`) and record the one they received (`{"k":"stopped","sig"}`, Python's end record)
+- The signal that ended the program (`endSignal`): as its runner saw it, or as an exit code says it (128 + n from a container, Windows' codes for a fault)
 - In order
-  - A fault the runtime caught (`SIGSEGV`, `SIGABRT` …) → **crash**, whoever stopped the run
-  - Ended by a stop signal (as the runner saw it, or an exit code of 128 + n from a container) → **stopped** (by the user's Stop or cancel) or **timed out**
-  - Any other code but 0 → **failed**; 0 → **ok**
-- Stop and cancel alike end the run by the user's word (`runner.ts` `finish`); the `x` record of a stop signal is not an exception
+  - A crash a runtime recorded, a fault (`SIGSEGV`, `SIGABRT` …) or the exception that ended a Python program → **crash**, whoever stopped the run
+  - Ended by a stop signal, or by itself or a `SIGKILL` after CodeGraph stopped it → **stopped** (by the user's Stop or cancel) or **timed out**
+  - Ended by another signal: a fault (`FAULT_SIGNALS`) no runtime saw, as in a C extension of Python → **crash**; any other (`SIGKILL` when memory runs out, `SIGPIPE`) → **failed**, named
+  - Any other code but 0 → **failed**; 0 → **ok**; not known (a C/C++ process of a container that is not its main one) → **unknown**, shown as no more than ended
+- Stop and cancel alike end the run by the user's word (`runner.ts` `finish`); the `x` record of a stop signal is not an exception, nor is the `KeyboardInterrupt` Python makes of `SIGINT`
 - The view's flags (`endflag.ts`), the replay cards, the process list and the host's messages read the same `Ending`; no signal or exit code written anywhere else
 - `processTrace`: one process cut back out for a view per container
   - Its threads, spans, values, exceptions, call counts from its edges
@@ -755,6 +773,7 @@ end
 5. `examples/<language>/features/` with the same feature folders as the other languages (each with its README checklist), checks in `test/examples.test.ts`
 6. Run & Trace: a tracer writing the trace format of § 7, its files and sockets as the `io` record (same endpoint fields and operations as `cg_io.c` and `_Io`), so a run confirms Outside the same way; cases in `test/runio.test.ts`
    - Stop signals: the list of `STOP_SIGNALS` (`ending.ts`) plus `CODE_GRAPH_STOP_SIGNAL`, handled as a stop and recorded (§ 7 *How a run ended*); `CODE_GRAPH_STOP_FILE` watched every 50 ms and handled as `SIGTERM` (Windows); cases in `test/general.test.ts`
+   - The end of a run: the program ends as it does alone, and the trace is whole and says how, whatever the threads were doing (§ 7 *Ending the trace*); cases in `test/unchanged.test.ts` and `test/stops.test.ts`
    - Hooks: the process stopped while a pause not let go (or let go for a step) waits, decided from the control file in force (§ 7 *Hooks*); the same cases in `test/hooks.test.ts`
    - Heat: each thread's scheduler time (run, wait) at its start and end in the thread rows, so `busyStretch` applies (§ 8)
 7. Language server: the extension ids of the language's servers in `SERVERS` (`host/langserver.ts`), only to tell the user what to install; the questions and answers need nothing new
@@ -783,6 +802,10 @@ end
 - Tables whose keys come from the code read (APIs, fields, imported names, YAML maps): made with `table()` (no prototype), read with `lookup()` (its own entries only); a `Map` where the table changes often
 - Cases: fields and names called `constructor` / `__proto__` in every language (`test/general.test.ts`)
 - Kept by the lint rule `codegraph/name-table` (`scripts/lint/rules/name-table.mjs`): a plain object read or written under a name from data
+
+**Tests that compare a traced program with an untraced one** (`test/unchanged.test.ts`, `test/runtime-hygiene.test.ts`)
+- The same output, exit code and signal, with what a tracer puts in a program's way: its arguments, the functions it stands in for, failing calls, every way to end, strict builds
+- A program that tracing changes: a case there, in every language that can do it
 
 **Tests that time things** (`*.timing.test.ts`)
 - Run alone after the others (`scripts/test.mjs`, one at a time): the machine's other tests are not their load

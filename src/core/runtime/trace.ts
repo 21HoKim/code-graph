@@ -10,7 +10,8 @@
  *   ["c", t, th, fid, args]              Python call       args: [[name, kind, repr, id?, size?], …]
  *   ["c", t, th, fid, self, args]        C/C++ call        self: "0x…" (this) or null
  *   ["r", t, th, fid, value?]            return            value: [kind, repr, id?, size?]
- *   ["x", t, th, fid, type, message, line]   exception leaving fid (Python) / crash inside fid (C/C++)
+ *   ["x", t, th, fid, type, message, line]   exception leaving fid (Python; type and message null: not known, before
+ *                                        Python 3.12) / crash inside fid (C/C++)
  *   ["s", t, th, entryFid, name]         thread started by th (Python)
  *   ["e", t, th]                         thread finished
  *   {"k":"exc", t, th, type, msg, frames:[[fid,line]…], uncaught}   uncaught exception with its traceback
@@ -82,6 +83,7 @@ export interface TraceException {
   t: number;
   th: number;
   fn: number;
+  /** '' when not known: caught in the program, on a Python before 3.12 (which says that one left a call, not which). */
   type: string;
   msg: string;
   line?: number;
@@ -236,12 +238,14 @@ export interface ParseTraceOptions {
 
 /** Finds the static entity a traced Python function belongs to. */
 export class EntityLocator {
+  private byId = new Map<string, Entity>();
   private byDef = new Map<string, Entity>();
   private byFile = new Map<string, Entity[]>();
   private byQname = new Map<string, Entity[]>();
 
   constructor(private g: CodeGraph) {
     for (const e of g.entities) {
+      this.byId.set(e.id, e);
       const loc = e.def ?? e.decl;
       if (!loc) continue;
       if (e.kind === 'function' || e.kind === 'class') {
@@ -278,6 +282,19 @@ export class EntityLocator {
       if (d.line <= line && line <= (d.endLine ?? d.line) && (!best || d.line >= (best.def ?? best.decl)!.line)) best = e;
     }
     return best?.id ?? exact?.id ?? '';
+  }
+
+  /**
+   * A traced function's name with the classes and functions around it, as the interpreter has it since Python 3.11
+   * (`Class.method`, `outer.<locals>.inner`); before, it knows the name alone. `id`: what `locate` found for it.
+   */
+  qualname(id: string, name: string): string {
+    const e = this.byId.get(id);
+    // `locate` gives a lambda or a generator expression the function it is in
+    const around = e?.name === name ? this.byId.get(e.parent ?? '') : e;
+    if (around?.kind === 'class') return `${this.qualname(around.id, around.name)}.${name}`;
+    if (around?.kind === 'function') return `${this.qualname(around.id, around.name)}.<locals>.${name}`;
+    return name;
   }
 }
 
@@ -345,9 +362,10 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         const file = opts.mapFile && written ? opts.mapFile(written) : written;
         const line = Number(l.line ?? 0);
         const name = textOf(l.name, '?');
-        const id = locator.locate(file, line, name, typeof l.q === 'string' ? l.q : undefined);
+        const qual = typeof l.q === 'string' ? l.q : name;
+        const id = locator.locate(file, line, name, qual);
         pyFn.set(Number(l.id), fns.length);
-        fns.push({ id, name: typeof l.q === 'string' ? l.q : name, file, line });
+        fns.push({ id, name: qual === name ? locator.qualname(id, name) : qual, file, line });
         break;
       }
       case 't': {
@@ -392,6 +410,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       case 'end':
         end = l;
         if (typeof l.stopped === 'string') stopSignal = signalName(l.stopped) ?? stopSignal;
+        if (typeof l.crash === 'string') crash = l.crash; // Python: the exception no one caught
         break;
     }
   }
@@ -415,6 +434,8 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   const selfs: Record<number, string> = {};
   const stack = new Map<number, number[]>();
   const derivedEdges = new Map<string, number>();
+  /** Per thread, an exception of unknown type that has just left a call: the caller it leaves next is one it passes. */
+  const leaving = new Map<number, TraceException>();
   let tMax = 0;
   for (const ev of events) {
     const kind = ev[0];
@@ -423,6 +444,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     if (t > tMax) tMax = t;
     if (!threads.has(th)) threads.set(th, { id: th, name: th === 1 ? 'main' : `thread-${th}`, start: t });
     const st = stack.get(th) ?? stack.set(th, []).get(th)!;
+    if (kind !== 'x') leaving.delete(th);
     if (kind === 'c') {
       const fn = F(ev[3]);
       const i = spans.t.length;
@@ -465,18 +487,16 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         }
       } else if (kind === 'x' && st.length) span = st[st.length - 1]; // C/C++ crash: still inside
       if (kind === 'r' && isVal(ev[4]) && span >= 0) rets[span] = ev[4];
-      // a stop signal (Stop, time limit, docker stop): the run was stopped, not a failure — the spans end, nothing turns red
-      if (kind === 'x' && isStopSignal(textOf(ev[4]), [stopSignal, opts.exit?.stopSignal])) continue;
       if (kind === 'x') {
-        exceptions.push({
-          t,
-          th,
-          fn,
-          type: textOf(ev[4], 'error'),
-          msg: textOf(ev[5]),
-          line: Number(ev[6] ?? 0) || undefined,
-          span: span >= 0 ? span : undefined,
-        });
+        const type = textOf(ev[4]);
+        // a stop (Stop, time limit, docker stop) is no failure: the spans end, nothing turns red. C/C++ write its signal
+        // here, Python an exception of its own on SIGINT
+        const stop = type === 'KeyboardInterrupt' ? stopSignal === 'SIGINT' : type.startsWith('SIG') && isStopSignal(type, [stopSignal, opts.exit?.stopSignal]);
+        if (stop) continue;
+        if (!type && leaving.has(th)) continue;
+        const x: TraceException = { t, th, fn, type, msg: textOf(ev[5]), line: Number(ev[6] ?? 0) || undefined, span: span >= 0 ? span : undefined };
+        exceptions.push(x);
+        if (!type) leaving.set(th, x);
       }
     } else if (kind === 's') {
       // thread start request (python) — entry is known when the thread's first call arrives
@@ -501,17 +521,29 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
       if (!x.file) x.line = last[1];
     }
   }
+  nameUnknown(exceptions);
   // the crash event has the function; the uncaught record has the traceback: merge per thread
+  const keyOf = (x: TraceException) => JSON.stringify([x.th, x.type, x.msg]);
+  // (a program's own is known once the interpreter ends it, after its other threads: it left when it left its last function)
+  const lastLeft = new Map<string, number>();
+  for (const x of exceptions) if (!x.uncaught) lastLeft.set(keyOf(x), x.t);
+  for (const x of exceptions) if (x.uncaught) x.t = Math.min(x.t, lastLeft.get(keyOf(x)) ?? x.t);
   const merged: TraceException[] = [];
+  const alike = new Map<string, TraceException[]>();
   for (const x of exceptions) {
-    const twin = merged.find((m) => m.th === x.th && m.type === x.type && m.msg === x.msg && Math.abs(m.t - x.t) < 5e9);
+    const key = keyOf(x);
+    const same = alike.get(key) ?? alike.set(key, []).get(key)!;
+    const twin = x.type ? same.find((m) => Math.abs(m.t - x.t) < 5e9) : undefined;
     if (twin) {
       twin.frames ??= x.frames;
       twin.uncaught ||= x.uncaught;
       if (twin.fn < 0) twin.fn = x.fn;
       twin.line ??= x.line;
       twin.span ??= x.span;
-    } else merged.push(x);
+    } else {
+      merged.push(x);
+      same.push(x);
+    }
   }
   // C/C++ crash: the frames are the shadow stack of the crashing thread
   for (const x of merged) {
@@ -549,7 +581,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     started: opts.started ?? new Date().toISOString(),
     durationNs: endT,
     exit: {
-      ...(opts.exit ?? { code: typeof end?.exit === 'number' ? (end.exit as number) : null }),
+      ...opts.exit,
+      // as the process's runner knows it, else as the runtime wrote it (Python; one of several processes of a container)
+      code: opts.exit?.code ?? (typeof end?.exit === 'number' && !opts.exit?.signal ? end.exit : null),
       crash: crash ?? opts.exit?.crash,
       ...(stopSignal || opts.exit?.stopSignal ? { stopSignal: stopSignal ?? opts.exit?.stopSignal } : {}),
     },
@@ -576,6 +610,23 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   };
   trace.objects = collectObjects(trace, objectLabeler(trace, g));
   return trace;
+}
+
+/** An uncaught exception names those of unknown type that left the functions on its way out, the last ones of its thread. */
+function nameUnknown(exceptions: TraceException[]): void {
+  for (const known of exceptions) {
+    if (!known.uncaught || !known.frames) continue;
+    let outer = -1; // where on the way (outermost first) the exception looked at last left
+    for (let i = exceptions.length - 1; i >= 0; i--) {
+      const x = exceptions[i];
+      if (x.type || x.th !== known.th || x.t > known.t) continue;
+      const at = known.frames.findIndex(([fn], j) => j > outer && fn === x.fn);
+      if (at < 0) break;
+      outer = at;
+      x.type = known.type;
+      x.msg = known.msg;
+    }
+  }
 }
 
 // what the io record's fields may say, asked of whatever was read there
