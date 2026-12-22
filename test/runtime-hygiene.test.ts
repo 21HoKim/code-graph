@@ -273,7 +273,7 @@ describe('Run & Trace keeps a Python program clean (-W error -X dev)', { skip: !
       assert.equal(plain.status, 0, `user.py as written:\n${plain.stderr}`);
       assert.equal(plain.stderr, '', 'user.py runs clean by itself');
       const { graph, files } = await analysis();
-      const entry = findEntries(graph).find((e) => e.kind === 'python' && e.file === 'user.py');
+      const entry = findEntries(graph).find((e) => e.family === 'py' && e.file === 'user.py');
       assert.ok(entry, 'user.py is a program');
       const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-py-'));
       try {

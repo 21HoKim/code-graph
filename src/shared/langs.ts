@@ -21,6 +21,8 @@ export interface FamilyTraits {
    * records of the trace itself (file, line, name), where the runtime meets them.
    */
   readonly functions: 'numbered' | 'named';
+  /** Its programs are built before they run: by the project's own build where CodeGraph reads it, or by `run.build`. */
+  readonly built: boolean;
   /** What a compile check counts: translation units, or files. */
   readonly checks: 'units' | 'files';
   /** Text values in a trace: `bare`, or `written` as the language writes them (`'abc'`, `b'abc'`). */
@@ -30,8 +32,8 @@ export interface FamilyTraits {
 }
 
 const FAMILY_TABLE = {
-  cc: { name: 'C/C++', checks: 'units', functions: 'numbered', text: 'bare', native: true },
-  py: { name: 'Python', checks: 'files', functions: 'named', text: 'written', native: false },
+  cc: { name: 'C/C++', built: true, checks: 'units', functions: 'numbered', text: 'bare', native: true },
+  py: { name: 'Python', built: false, checks: 'files', functions: 'named', text: 'written', native: false },
 } as const satisfies Record<string, FamilyTraits>;
 
 export type Family = keyof typeof FAMILY_TABLE;

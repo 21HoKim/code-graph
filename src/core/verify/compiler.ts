@@ -7,6 +7,7 @@ import type { LangOf } from '../../shared/langs';
 import type { Diagnostic } from '../analysis/model';
 import { relativeTo } from '../paths';
 import { isMissingHeaderMessage } from './buildflags';
+import type { Toolchain } from './verify';
 
 /** What differs between the languages where CodeGraph calls a compiler with a command of its own. */
 export interface CompiledAs {
@@ -24,6 +25,12 @@ export const COMPILED_AS: Readonly<Record<LangOf<'cc'>, CompiledAs>> = {
   c: { name: 'C', compiler: 'cc', x: 'c', std: '-std=gnu11' },
   cpp: { name: 'C++', compiler: 'cxx', x: 'c++', std: '-std=c++17' },
 };
+
+/** A compiler for the runtimes' C sources: the C compiler, or the C++ one told that they are C. */
+export function cCompiler(tc: Toolchain): { cmd: string; flags: string[] } | undefined {
+  if (tc.cc) return { cmd: tc.cc, flags: [] };
+  return tc.cxx ? { cmd: tc.cxx, flags: ['-x', COMPILED_AS.c.x] } : undefined;
+}
 
 export function diagFlags(kind: 'gcc' | 'clang' | undefined): string[] {
   return kind === 'clang' ? ['-fno-color-diagnostics', '-ferror-limit=8'] : ['-fdiagnostics-color=never', '-fmax-errors=8'];

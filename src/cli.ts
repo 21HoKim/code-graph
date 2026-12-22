@@ -46,6 +46,7 @@ import { computeImpact, impactChain, impactCounts } from './core/analysis/impact
 import { findEntries, runAndTrace, type RunResult } from './core/runtime/runner';
 import { loadCompileCommands } from './core/verify/compiledb';
 import { checkedText, detectToolchain, verifyWorkspace } from './core/verify/verify';
+import { FAMILIES } from './shared/langs';
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
@@ -253,10 +254,11 @@ async function traceMain(argv: string[]): Promise<void> {
       pool.dispose();
       throw new Error(`no entry point${want ? ` matching ${want}` : ''}; found: ${entries.map((e) => e.label).join(', ') || 'none'}`);
     }
+    const isBuilt = FAMILIES[entry.family].built;
     const customBuild = run.build && run.program ? { command: run.build, program: run.program } : undefined;
     const compileCommands = loadCompileCommands(root);
     const built =
-      entry.kind === 'native' && !customBuild ? targetsFor((await readBuildTargets(root, { compileCommands })).targets, path.join(root, ...entry.file.split('/'))) : [];
+      isBuilt && !customBuild ? targetsFor((await readBuildTargets(root, { compileCommands })).targets, path.join(root, ...entry.file.split('/'))) : [];
     const wantTarget = targetArg ?? run.target;
     const target = wantTarget ? built.find((t) => t.name === wantTarget) : built[0];
     if (wantTarget && built.length && !target) {
@@ -264,7 +266,7 @@ async function traceMain(argv: string[]): Promise<void> {
       throw new Error(`no program "${wantTarget}" is built from ${entry.file}; found: ${built.map((t) => t.name).join(', ')}`);
     }
     if (!wantTarget && built.length > 1) console.error(`note: ${entry.file} goes into ${built.map((t) => t.name).join(', ')} — running ${target!.name} (--target to choose)`);
-    label = customBuild && entry.kind === 'native' ? `${entry.label} · ${customBuild.program}` : target ? `${entry.label} · ${target.name}` : entry.label;
+    label = customBuild && isBuilt ? `${entry.label} · ${customBuild.program}` : target ? `${entry.label} · ${target.name}` : entry.label;
     r = await runAndTrace({
       root,
       graph,
