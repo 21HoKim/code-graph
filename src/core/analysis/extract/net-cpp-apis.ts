@@ -3,8 +3,9 @@
  * Boost.Asio and Beast, and the client and server libraries (`LIB_FN` for functions, `LIB_CLASSES` for classes).
  * A library is added as a row here, with no code of its own; Python's tables are in net-python-apis.ts.
  */
-import type { BoundaryRole, FileMode, NetProto } from '../model';
+import type { AddrExpr, BoundaryRole, FileMode, NetProto, RawBoundary } from '../model';
 import type { HandleType } from '../outside';
+import { backendScheme } from '../urls';
 import { lookup, table } from './common';
 
 export interface SocketApi {
@@ -302,8 +303,11 @@ export const LIB_CLASSES: { type: RegExp; handle?: NetProto; ctor?: (argc: numbe
   { type: /\bQWebSocket\b/, handle: 'ws', methods: { open: { role: 'connect', proto: 'ws', url: 0 } } },
 ];
 
+/** Any of them, in one test: asked of every object a function makes, nearly none of which is one. */
+const ANY_LIB_CLASS = new RegExp(LIB_CLASSES.map((c) => c.type.source).join('|'));
+
 export function libClass(type: string | undefined): (typeof LIB_CLASSES)[number] | undefined {
-  return type ? LIB_CLASSES.find((c) => c.type.test(type)) : undefined;
+  return type && ANY_LIB_CLASS.test(type) ? LIB_CLASSES.find((c) => c.type.test(type)) : undefined;
 }
 
 /** A method of a library class: by the object's type when the function tells it, else by a name only one uses. */
@@ -318,6 +322,43 @@ export function libMethod(type: string | undefined, name: string, argc: number):
     if (m?.own) return m;
   }
   return undefined;
+}
+
+/** Methods of the library classes by name, for a call on an object whose type is declared elsewhere. */
+const LIB_METHODS = new Map<string, LibCall[]>();
+for (const c of LIB_CLASSES) for (const [name, m] of Object.entries(c.methods ?? {})) LIB_METHODS.set(name, [...(LIB_METHODS.get(name) ?? []), ...(Array.isArray(m) ? m : [m])]);
+
+/** Whether a method of this name with that many arguments may be a library class's (see `RawObjectCall`). */
+export function mayBeLibMethod(name: string, argc: number): boolean {
+  return !!LIB_METHODS.get(name)?.some((m) => (!m.arity || m.arity.includes(argc)) && argc > Math.max(-1, m.host ?? -1, m.port ?? -1, m.url ?? -1, m.path ?? -1, m.part ? 0 : -1));
+}
+
+/**
+ * The boundary a library call makes: its address or path from its arguments (`at`: an argument followed back, `text`:
+ * one as written). Undefined for a call that needs a database it does not name.
+ */
+export function libBoundary(lib: LibCall, call: { caller: string; line: number; api: string }, at: (i: number) => AddrExpr | undefined, text: (i: number) => string | undefined): RawBoundary | undefined {
+  const arg = (i: number | undefined) => (i === undefined ? undefined : at(i));
+  const written = lib.backend !== undefined ? text(lib.backend) : undefined;
+  const backend = written !== undefined ? backendScheme(written) : undefined;
+  if (lib.needsBackend && !backend) return undefined;
+  const b: RawBoundary = { ...call, role: lib.role };
+  if (lib.proto) b.proto = lib.proto;
+  const sch = backend ?? lib.scheme;
+  if (sch) b.scheme = sch;
+  if (lib.role === 'open') {
+    b.path = arg(lib.path);
+    if (lib.mode) b.mode = lib.mode;
+    return b;
+  }
+  const host = arg(lib.host);
+  const port = arg(lib.port);
+  const url = arg(lib.url);
+  if (host) b.host = host;
+  else if (lib.anyHost && port) b.host = { text: '*', value: '*', line: call.line };
+  if (port) b.port = port;
+  if (url) b.url = url;
+  return b;
 }
 
 /** Asio and Beast types of sockets, streams and acceptors; resolvers; endpoints (an address and a port). */

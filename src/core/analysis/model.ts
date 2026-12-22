@@ -237,6 +237,8 @@ export interface Endpoint {
 export interface EndpointRun {
   /** The trace's endpoints shown here (indices into the trace's io.eps). */
   eps: number[];
+  /** Its address in the run, where the code does not tell it: what its block is called while the run is shown. */
+  label?: string;
   /** As the run saw them: "db (172.18.0.3:5432)", "*:8080 ← 172.18.0.5", a path. */
   seen: string[];
   calls: number;
@@ -376,7 +378,8 @@ export interface RawCall {
  *  (`path`, `mode`); `read` / `write`: read or write through a handle that may be a file or a socket (`read(fd, …)`,
  *  `f.write(…)`, `out << x`), told apart by what the handle turns out to be. Not calls of their own: `address`, a
  *  function putting a host and port into an address for its caller to connect or bind with (`sockaddr_in
- *  endpoint(ip, port)`); `adopt`, a member taking a socket or file given as a parameter (`fd_(fd)`). */
+ *  endpoint(ip, port)`); `adopt`, a socket or file handed over
+ *  inside a function: a member taking a parameter (`fd_(fd)`), a stream made over a socket, a function's result. */
 export type BoundaryRole =
   | 'socket'
   | 'connect'
@@ -401,6 +404,10 @@ export interface SockRef {
   self?: string[];
   /** a module-level variable (Python) */
   global?: string;
+  /** what a function of the program returns (`stream.emplace(login(std::move(s)))`): its name as called */
+  call?: string;
+  /** what the function itself returns (`return stream;`): where an `adopt` hands it */
+  returned?: true;
 }
 
 /** An address part as written, followed back inside its function (see `RawBoundary`). */
@@ -478,6 +485,20 @@ export interface RawBoundary {
   /** the database a library was told to use, as a URL scheme (`soci::session(soci::postgresql, "host=db")`): the
    *  scheme of `url` when its value is written without one */
   scheme?: string;
+}
+
+/**
+ * A method called on an object whose type the file does not tell (a member declared in a header, a parameter), or a
+ * member built in an initializer list, by a name a client or server library's class uses (`db_.open(backend, dsn)`):
+ * core/analysis/outside.ts looks up the declared type and keeps it when that is such a class.
+ */
+export interface RawObjectCall {
+  caller: string;
+  line: number;
+  /** the method; absent for the object's construction */
+  method?: string;
+  on: SockRef;
+  args: AddrExpr[];
 }
 
 /** A call argument whose value or origin its function tells (see `FileFacts.passes`). */
@@ -578,6 +599,8 @@ export interface FileFacts {
   boundNames?: string[];
   /** Calls at the program's edge (sockets, HTTP clients, served routes). */
   boundaries?: RawBoundary[];
+  /** Calls on objects that may be a library's, told by a type declared elsewhere. */
+  objectCalls?: RawObjectCall[];
   /** Named values the file defines, for addresses written as names. */
   constants?: RawConstant[];
   /** Call arguments naming something the function knows the value or origin of (`connect_to(host)` after

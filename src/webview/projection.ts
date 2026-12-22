@@ -44,6 +44,8 @@ export interface TNode {
   /** Outside: the container (`OUTSIDE`) or one of its endpoints. */
   outside?: boolean;
   endpoint?: Endpoint;
+  /** What the block is wide enough for, when its label may change without the picture moving (see `addOutside`). */
+  widest?: string;
   /** A workspace analyzed in part: nothing in this node was analyzed — files read for what they declare, or not read. */
   partial?: FileReading;
   /** The block gathering a folder's folders and files with nothing read (`partial` is 'skipped'). */
@@ -126,6 +128,9 @@ export function buildTree(g: CodeGraph, mode: GroupMode, opts: TreeOptions = {})
   return t;
 }
 
+/** Room for the address a run finds where the code tells none: the block keeps its size, and the others their place. */
+const WIDEST_ADDRESS = '255.255.255.255:65535';
+
 /**
  * What the program talks to outside itself: one container at the top, as a file is (a block next to the files at
  * the File level, open below it), and a block per endpoint inside it (a server, a client, a file). The `net` wires
@@ -135,7 +140,7 @@ function addOutside(t: ViewTree, g: CodeGraph): void {
   if (!g.outside?.length) return;
   addNode(t, { id: OUTSIDE, kind: 'file', label: 'Outside', tag: 'net', parent: null, children: [], fnCount: 0, depth: 0, outside: true });
   for (const ep of g.outside) {
-    addNode(t, { id: ep.id, kind: 'namespace', label: ep.label, tag: ep.role === 'file' ? 'file' : (ep.proto ?? 'net'), parent: OUTSIDE, children: [], fnCount: 0, depth: 0, outside: true, endpoint: ep });
+    addNode(t, { id: ep.id, kind: 'namespace', label: ep.run?.label ?? ep.label, ...(ep.label.includes('?') && ep.label.length < WIDEST_ADDRESS.length ? { widest: WIDEST_ADDRESS } : {}), tag: ep.role === 'file' ? 'file' : (ep.proto ?? 'net'), parent: OUTSIDE, children: [], fnCount: 0, depth: 0, outside: true, endpoint: ep });
     t.entityNode.set(ep.id, ep.id);
   }
 }

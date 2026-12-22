@@ -88,6 +88,7 @@
 | `layout.ts` | ELK layered layout in a web worker |
 | `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |
 | `traceview.ts` | trace → what ran in the current view, time queries, data trails |
+| `iotimes.ts` | when a run's data went out to the outside and came in, in time order, for the replay |
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
 | `procbar.ts` | container cards (live and replay), shown containers |
@@ -683,7 +684,7 @@ end
 - Replay cards (`replaycards.ts`): per container its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
 - Swimlane axis (`axis.ts`): drawn last at the lanes' scroll offset, over the lanes, shared by the replay timeline and the live lanes
 - What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Renderer.blink`, a CSS animation, not restarted while running); selection dimming last in `style.css`, so it wins over every wire state
-- Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call
+- Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call, and along the `net` wires of what went out and came in (`RuntimeMap.ioIn`: `IoTimes`, built once per run, a binary search per frame; an operation's calls spread over the calls of the function that made them, as the trace has only its first and last time)
 
 ## 8. Heat (time per function)
 
@@ -731,7 +732,7 @@ end
   - Python calls through the file's imports and aliases; methods only on a known socket, session, app or file
   - C++: locals by their declared type (`tcp::socket s(io)`, `tcp::acceptor a(io, tcp::endpoint(tcp::v4(), port))`, `std::ifstream in(path)`), also when the grammar reads the line as a function declaration (`T x(a, f(b))`, `ctorItems`); Asio's distinctive methods (`async_read_some`, `send_to` …) make their object a socket, the generic ones (`connect`, `read`, `open` …) count on an object known to be one
 - `RawBoundary` per call
-  - Role: `socket`, `connect`, `listen`, `accept`, `send`, `recv`, `request`, `route`, `address`, `adopt` (a member set from a parameter), `open` (a file, with its `path` and `mode`), `read` / `write` (through a handle that may be a file or a socket)
+  - Role: `socket`, `connect`, `listen`, `accept`, `send`, `recv`, `request`, `route`, `address`, `adopt` (a handle handed over inside a function: a member set from a parameter, a stream made over a socket, the function's result), `open` (a file, with its `path` and `mode`), `read` / `write` (through a handle that may be a file or a socket)
   - The socket it acts on and the one it makes (`SockRef`: a parameter, a local, a member path, a file variable), the protocol when the call tells it
   - Host, port or URL as an `AddrExpr`: the value when written; otherwise what decides it — an environment variable and its default, `argv[i]`, an option (`argparse`) and its default, a configuration key and its default, a parameter, a member, a constant's name — followed back through the function's own assignments (`via`), each the last one before the use by position; a value built from `parts` (`join`: as written, as a path, or `+` of unknown types) or what a program function returns (`ret`), resolved once linked
 - `RawReturn`: what a function returns when it can be an address or a path (a value, or a pair's host and port), for the functions using it
@@ -741,6 +742,10 @@ end
 **Resolved across files** (`outside.ts`, called by `link.ts` once the calls are linked)
 - Sockets and files by identity (`P|fn|i` a parameter, `L|fn|name` a local, `M|class|member`, `G|file|name`), flowing through call and thread arguments, members set from parameters and the constructors reached by `instantiate`
   - Also by type: parameters and members whose declared type is a socket or a file (`handleType`: `cppHandleType`, `pyHandleType` in the scanners)
+  - Inside a function too: `adopt` hand-overs (a stream made over a socket, a move into another name, `return`), found by `handOver` in the scanners; Python's wrappers in `HANDLE_WRAP`
+  - What a function returns (`Results`): the variable taking it (`CallSite.into`, read by every extractor) holds what the function's `return` hands back; a returned parameter is that call's own argument, so callers do not mix
+  - Library objects whose type is declared in another file (`RawObjectCall`, `objectSites`): the call kept with its arguments when its name is one of a library class, made a `RawBoundary` once the member's or parameter's declared type says so
+  - `findLocalBinds`: a bind on a socket nothing listens or accepts on, that connects or asks for port 0: no server
 - An accepted connection: the listening socket's endpoint (an acceptor without an address: one decided at run time, shared with what it accepts)
 - A connect without an address of its own: the one a function it calls makes, or one a caller up to three calls away resolved (Asio's `resolve` in `main`, the endpoints handed down), or another method of its class
 - A read or a write: to the endpoints its handle is tied to; on a socket tied to none, one decided at run time; nothing otherwise (a standard stream)
@@ -758,10 +763,10 @@ end
 - `runEndpoints`: the trace's endpoints gathered as shown (a client per address and name, a server per process and port, a file per path), files of the system and the interpreter left out (`SYSTEM_FILE`)
 - `runLinks`: a client's connection paired with the server that took it — the address it reached among the server process's own (`ips`, its endpoints' addresses), its Compose service or container name, loopback only within one container, a unix socket by path
 - `overlayIo`
-  - Each run endpoint matched to the code's (`matchStatic`): the same role, then the address (`addrFit`) and the functions using it — the same address first; an address the code leaves to run time, or a default the run changed, only when the same function uses it; port 0 (any the system gives) fits every port. The best match gets `Endpoint.run`
-  - Not matched: an endpoint of the run's own (`net:run:N`, `run.only`)
-  - A function ↔ endpoint pair the code does not have, and a client function → server function across a paired connection: a `net` relation `via: 'runtime'`
-- `ioWires`: the pairs the run used, with calls and bytes, for the view (lit, as thick as their bytes); `ioSummary`: the CLI's `talked to:` line
+  - Each run endpoint matched to the code's (`matchStatic`): the same role, then the address (`addrFit`) and the functions using it — the same address first; an address the code leaves to run time, or a default the run changed, only when the same function uses it; port 0 (any the system gives) fits every port. Matches given out best first; an endpoint whose address the code does not tell takes one address of the run (`run.label`, shown in place of its `?` in a block sized for one, `TNode.widest`, so the picture does not move)
+  - Not matched, or another address where the code tells none: an endpoint of the run's own (`net:run:N`, `run.only`)
+  - A function ↔ endpoint pair the code does not have, and the function that sent → the function that received across a paired connection, both ways: a `net` relation `via: 'runtime'`
+- `ioWires`: the pairs the run used, with calls and bytes, for the view (lit, as thick as their bytes); `ioMoves`: the same pairs per thread with their first and last time, for the replay; `ioSummary`: the CLI's `talked to:` line
 - Turned off by `CODE_GRAPH_IO=0` (`codeGraph.run.captureIo`, CLI `--no-io`); `CODE_GRAPH_VALUES=0` leaves the addresses and paths out
 
 ## 10. Adding a language

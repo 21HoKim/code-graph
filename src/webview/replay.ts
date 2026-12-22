@@ -22,6 +22,9 @@ import type { App } from './main';
 /** Replay time shown before the first call when a replay starts before it (ms on screen). */
 const LEAD_MS = 300;
 
+/** Wires pulsing at once from one moment of a replay: more would run together. */
+const MAX_PULSES = 40;
+
 /** A container card's calls per second: over this much of the run. */
 const RATE_WINDOW_MS = 1000;
 
@@ -440,7 +443,7 @@ export function rate(this: App): number {
   return replayRate(this.replay.speed);
 }
 
-/** Calls / returns / exceptions in (t0, t1]: pulses on wires, values on blocks. */
+/** Calls / returns / exceptions in (t0, t1], and what goes out to the outside and comes in: pulses on wires, values on blocks. */
 export function fire(this: App, t0: number, t1: number): void {
   const m = this.trace;
   const rt = this.rtmap;
@@ -477,7 +480,7 @@ export function fire(this: App, t0: number, t1: number): void {
       blinked.add(callee);
       this.renderer.blink(callee, color);
     }
-    if (edge && !seen.has(edge) && seen.size < 40) {
+    if (edge && !seen.has(edge) && seen.size < MAX_PULSES) {
       seen.add(edge);
       this.flow.pulse(edge, color, false, readable ? 700 : 450);
     }
@@ -485,6 +488,19 @@ export function fire(this: App, t0: number, t1: number): void {
       const node = rt.fnNode[f];
       const txt = argsText(tr.args[i], tr.lang);
       if (node && txt) this.live.push({ node, text: txt, color, born: now });
+    }
+  }
+  // what went out to the outside and came in, along its wires
+  const moved = new Set<string>();
+  for (const x of rt.ioIn(t0, t1, 600)) {
+    if (moved.size >= MAX_PULSES) break;
+    if (moved.has(x.edge) || !this.showsThread(x.th) || (lit && !lit.edges.has(x.edge))) continue;
+    moved.add(x.edge);
+    const color = threadColor(x.th);
+    this.flow.pulse(x.edge, color, false, 700);
+    if (x.endpoint && !blinked.has(x.endpoint)) {
+      blinked.add(x.endpoint);
+      this.renderer.blink(x.endpoint, color);
     }
   }
   const ends = m.endedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]) && mine(i));

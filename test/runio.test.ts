@@ -14,11 +14,12 @@ import { loadParsers } from '../src/core/analysis/extract';
 import type { CodeGraph, Endpoint } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, ioCaptureNote, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
-import { ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
+import { ioMoves, ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
 import { IO_FUNCTIONS, IO_STREAM_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/runtime/shims';
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
+import { IoTimes } from '../src/webview/iotimes';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -113,7 +114,7 @@ describe('what the run talked to', () => {
 
   it('leaves the system files out, gathers a server per process and port, sums calls and bytes', () => {
     const tr = cTrace(
-      '"eps":[["file","file","/etc/ssl/certs/ca.pem","","","","r"],["file","file","/proc/self/status","","","","r"],["file","file","/data/x.db","","","","rw"],' +
+      '"eps":[["file","file","/etc/crypto-policies/back-ends/opensslcnf.config","","","","r"],["file","file","/proc/self/status","","","","r"],["file","file","/data/x.db","","","","rw"],' +
         '["tcp","server","*:8080","","","",""],["tcp","server","10.0.0.2:8080","","","10.0.0.9",""],["tcp","server","10.0.0.2:8080","","","10.0.0.8",""]],' +
         '"rows":[[1,1,"read",0,1,100,1,1,0],[1,1,"read",2,2,64,1,1,0],[1,1,"write",2,1,32,1,1,0],[0,1,"listen",3,1,0,1,1,0],[2,1,"recv",4,4,400,1,1,0],[2,1,"recv",5,1,50,1,1,0],[2,1,"accept",4,1,0,1,1,0]],"lost":0',
     );
@@ -192,6 +193,106 @@ describe('what the run talked to', () => {
     );
     assert.equal(wires.find((w) => w.from === 'cc:talk' && w.to === 'cc:serve')?.bytes, 40);
     assert.equal(g.outside![0].run, undefined, 'the static graph is left as it was');
+  });
+});
+
+/** A graph of the trace's functions with the given endpoints, each used by `fn` (out: written or sent to). */
+function withOutside(ends: { fn: string; ep: Partial<Endpoint> & Pick<Endpoint, 'role' | 'label'> }[]): CodeGraph {
+  const out: Endpoint[] = ends.map((x, i) => ({ id: `net:${i}`, conf: 'unknown', ...x.ep }));
+  return {
+    ...empty(),
+    entities: ['main', 'talk', 'serve'].map((n, i) => ({ id: `cc:${n}`, kind: 'function', name: n, qname: n, lang: 'c', def: { file: 'a.c', line: 10 * (i + 1), endLine: 10 * (i + 1) + 5 } })),
+    outside: out,
+    relations: ends.map((x, i) =>
+      x.ep.role === 'server' || x.ep.access === 'r'
+        ? { id: `r${i}`, kind: 'net', from: `net:${i}`, to: `cc:${x.fn}`, conf: 'exact', count: 1 }
+        : { id: `r${i}`, kind: 'net', from: `cc:${x.fn}`, to: `net:${i}`, conf: 'exact', count: 1 },
+    ),
+  };
+}
+
+describe('an address the code does not tell', () => {
+  const shown = (g: CodeGraph) => g.outside!.map((e) => `${e.id.startsWith('net:run:') ? 'run' : e.id} ${e.role} ${e.proto ?? '-'} ${e.run ? (e.run.label ?? e.label) : 'not seen'}`);
+
+  it('stands for one address of the run; the others its functions used are blocks of their own', () => {
+    const g = withOutside([{ fn: 'talk', ep: { role: 'client', proto: 'http', label: '?' } }]);
+    const tr = cTrace('"eps":[["tcp","client","192.0.2.1:80","","","",""],["tcp","client","192.0.2.2:80","","","",""],["tcp","client","192.0.2.1:80","","","",""]],"rows":[[1,1,"send",0,1,5,21,21,0],[1,1,"send",1,1,6,22,22,0],[1,1,"recv",2,1,7,23,23,0]],"lost":0');
+    const o = overlayIo(g, tr);
+    assert.deepEqual(shown(o), ['net:0 client http 192.0.2.1:80', 'run client http 192.0.2.2:80']);
+    assert.equal(o.outside![0].label, '?', 'the code still tells none');
+    assert.equal(o.outside![0].run!.bytesIn, 7);
+    assert.deepEqual(ioWires(o, tr).map((w) => `${w.from} → ${w.to} ${w.bytes}`), ['cc:talk → net:0 5', 'net:0 → cc:talk 7', 'cc:talk → net:run:0 6']);
+  });
+
+  it('several of one function take one each, by how they are used; one not opened stays not seen', () => {
+    const file = (access: 'r' | 'w') => ({ fn: 'talk', ep: { role: 'file' as const, access, label: '?' } });
+    const g = withOutside([file('r'), file('w'), file('w')]);
+    const tr = cTrace('"eps":[["file","file","out.log","","","","w"],["file","file","in.txt","","","","r"]],"rows":[[1,1,"write",0,1,5,21,21,0],[1,1,"read",1,1,6,22,22,0]],"lost":0');
+    assert.deepEqual(shown(overlayIo(g, tr)), ['net:0 file - in.txt', 'net:1 file - out.log', 'net:2 file - not seen']);
+  });
+
+  it('an address told in part goes first to the run\u2019s that fits it', () => {
+    const g = withOutside([
+      { fn: 'talk', ep: { role: 'client', proto: 'tcp', label: '?' } },
+      { fn: 'talk', ep: { role: 'client', proto: 'tcp', label: '$HOST:7000', port: { value: '7000', steps: [] } } },
+    ]);
+    const tr = cTrace('"eps":[["tcp","client","192.0.2.1:7000","","","",""],["tcp","client","192.0.2.2:9000","","","",""]],"rows":[[1,1,"send",0,1,5,21,21,0],[1,1,"send",1,1,6,22,22,0]],"lost":0');
+    assert.deepEqual(shown(overlayIo(g, tr)), ['net:0 client tcp 192.0.2.2:9000', 'net:1 client tcp $HOST:7000']);
+  });
+});
+
+describe('what flows during a replay', () => {
+  const both = () =>
+    mergeTraces(
+      [
+        {
+          name: 'api',
+          trace: cTrace('"eps":[["tcp","server","*:7000","","","",""]],"rows":[[0,1,"listen",0,1,0,5,5,0],[2,1,"accept",0,1,0,21,21,0],[2,1,"recv",0,1,40,24,24,0],[2,1,"send",0,2,90,26,28,0]],"ips":["172.18.0.3"],"lost":0', { mono: 1000 }),
+        },
+        { name: 'web', trace: cTrace('"eps":[["tcp","client","172.18.0.3:7000","","","",""]],"rows":[[1,1,"connect",0,1,0,20,20,0],[1,1,"send",0,1,40,23,23,0],[0,1,"recv",0,2,90,27,29,0]],"lost":0', { mono: 1000 }) },
+      ],
+      empty(),
+      { command: 'compose' },
+    );
+
+  it('what a server sends goes to the client\u2019s functions that receive, as the other way', () => {
+    const tr = both();
+    const o = overlayIo(withOutside([]), tr);
+    const fns = ioWires(o, tr).filter((w) => w.from.startsWith('cc:') && w.to.startsWith('cc:'));
+    assert.deepEqual(fns.map((w) => `${w.from} → ${w.to} ${w.bytes}`), ['cc:talk → cc:serve 40', 'cc:serve → cc:main 90']);
+    assert.ok(o.relations.some((r) => r.via === 'runtime' && r.from === 'cc:serve' && r.to === 'cc:main'));
+  });
+
+  it('tells when each wire was used, for the same pairs ioWires has', () => {
+    const tr = both();
+    const o = overlayIo(withOutside([]), tr);
+    const moves = ioMoves(o, tr);
+    const pairs = (list: { from: string; to: string }[]) => [...new Set(list.map((w) => `${w.from} → ${w.to}`))].sort();
+    assert.deepEqual(pairs(moves), pairs(ioWires(o, tr)));
+    const times = new IoTimes(moves, tr);
+    const at = (a: number, b: number) => [...times.in(a, b, 99)].map((k) => `${moves[k].from.replace(/^net:run:\d+/, 'net')} → ${moves[k].to.replace(/^net:run:\d+/, 'net')}`).sort();
+    assert.deepEqual(at(5, 20), ['cc:talk → cc:serve', 'cc:talk → net'], 'connect');
+    assert.deepEqual(at(20, 21), ['net → cc:serve'], 'accept');
+    assert.deepEqual(at(21, 23), ['cc:talk → cc:serve', 'cc:talk → net'], 'the request goes out');
+    assert.deepEqual(at(25, 26), ['cc:serve → cc:main', 'cc:serve → net'], 'the answer starts');
+    assert.deepEqual(at(30, 100), []);
+  });
+
+  it('spreads the calls of a function that ran several times over them', () => {
+    const text = [
+      '{"k":"h","schema":"code-graph-trace/1","lang":"c","clock":"ns","pid":7,"mono":0}',
+      '{"k":"t","id":1,"t":0,"name":"main"}',
+      '["c",10,1,0,null,[]]',
+      ...[100, 500, 900].flatMap((t) => [`["c",${t},1,1,null,[]]`, `["r",${t + 10},1,1]`]),
+      '["r",990,1,0]',
+      '{"k":"io","eps":[["file","file","a.log","","","","w"]],"rows":[[1,1,"write",0,3,30,105,908,0]],"lost":0}',
+      '{"k":"end","t":1000,"events":8,"dropped":0}',
+    ].join('\n');
+    const tr = parseTrace(text, empty(), { fns: [{ id: 'cc:main', name: 'main' }, { id: 'cc:talk', name: 'talk' }] });
+    const o = overlayIo(withOutside([{ fn: 'talk', ep: { role: 'file', access: 'w', label: 'a.log', path: { value: 'a.log', steps: [] }, conf: 'known' } }]), tr);
+    const times = new IoTimes(ioMoves(o, tr), tr);
+    const windows = [[99, 111], [111, 499], [499, 511], [511, 899], [899, 911]] as const;
+    assert.deepEqual(windows.map(([a, b]) => times.in(a, b, 9).size), [1, 0, 1, 0, 1]);
   });
 });
 

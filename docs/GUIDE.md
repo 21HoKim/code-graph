@@ -161,6 +161,8 @@
   - **Wires ▾ → talks outside**: shown or hidden
 - **A socket or a file followed through the code**, from where it is made or opened to where it is used: a variable, a member set in a constructor, an argument of a call or of a new thread, a connection accepted from a listening socket, a server's handlers and routes
   - Types tell too: a parameter or a member declared `tcp::socket&`, `std::ofstream`, `FILE *`
+  - A TLS or WebSocket stream made over a socket (`ssl::stream<tcp::socket> tls(std::move(socket), ctx)`, `ctx.wrap_socket(sock)`) and what a function returns (`fd = dial()`) are the same connection, also in a function of another file that is handed it
+  - A `bind` that only picks the address a client connects from (port 0, or a socket that then connects) serves nothing: no endpoint
   - A read or a write (`read(fd, …)`, `out << x`, `f.write(…)`, `json.dump(obj, f)`) goes to what its handle turns out to be: a file, a socket, or nothing (`stdout`, `std::cout`, a string stream)
 - **Files**: each file the program opens, its path followed like an address (**path in the code**, a default the environment may change, **path decided at run time**), read, written or both
 - **Where the address comes from**: an endpoint's details give its host, port, URL or path, each with the steps back to where it is written, linked to the code
@@ -194,10 +196,12 @@
   - Compose files as `docker compose` reads them, or the ones `.codegraph.json` names (`compose.files`)
 - **Confirmed by a run**: once there is a run (**▶ Run**, a Compose run, a loaded trace), what the program did at each endpoint
   - Used in the run: solid border and the bytes it moved (`5 B`) / not used: faded / **only the run found it** (dotted border): an endpoint the code does not show, such as an address read from a file or a connection made inside a library
+  - An address the code does not give (`?`): the block takes the address the run used; several addresses there (a file per name, a connection per host): a block for each
   - The **Outside** block's list: ✓ and the bytes for an endpoint the run used, *Not used in this run* for the others
   - An endpoint's details, **Seen in the run**: the address as it ran (the address reached and the name looked up for it, the port served on, the path opened), each function's calls (`connect, send ×3, recv ×3`) and failures, the bytes sent and received (written and read for a file), the processes, **Other end of its connections**
   - Wires: the function ↔ endpoint pairs the run used lit, thicker with the bytes they moved; a pair the code does not show: a dotted wire of its own
-  - A connection paired with the server that took it (another thread, process or container of the run): by the address it reached (the server's own addresses, its Compose service name; loopback only within one container) → a wire from the function that sent to the function that received, across containers and languages (a Python client, a C server)
+  - A connection paired with the server that took it (another thread, process or container of the run): by the address it reached (the server's own addresses, its Compose service name; loopback only within one container) → a wire from the function that sent to the function that received, in both directions, across containers and languages (a Python client, a C server)
+  - Replay: what goes out and what comes in flows along these wires as it happens; between the first and the last time of an operation, its calls are spread over the calls of the function that made them (the run records how many there were, not when each was)
   - Recorded in C/C++ on Linux: every socket and file function of the C library, also when a library the program loads calls it (libcurl, a database client, `std::ofstream`)
   - Recorded in Python on every system: sockets (`socket`, `ssl`) and files (`open`, `os.open`, renames); on Linux also the sockets of C extensions (database drivers, gRPC), when a C compiler is at hand
   - Left out: files of the system and the interpreter (`/proc`, `/dev`, `/usr/lib`, `/etc/ssl`, `/etc/resolv.conf`, the standard library, installed packages)
@@ -484,7 +488,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Python: asyncio with its default event loop on Linux and macOS (the proactor loop of Windows: bytes counted for the loop, not the function); files a C extension opens itself (sqlite3's database) not seen; sockets of C extensions only on Linux with a C compiler at hand
   - A connection paired with its server by address: through a proxy or a NAT that changes the address, left unpaired
   - Per process, beyond 2,048 endpoints (C/C++: or 8,192 rows of function, thread, operation and endpoint): the calls counted as not kept
-- **Outside, in the code**: a library class's methods known by the declared type of a local (a member only by a method name no other library uses, such as Qt's `connectToHost`); what a function returns followed into it for its first return of an address or a path (a string, a path, an endpoint, a pair; in C/C++ any other return type only for a value written, a constant, the environment or an argument)
+- **Outside, in the code**: a library class's methods known by the declared type of a local, a variable of the file, a parameter or a member of the class (not through a type alias or a member inherited from another class); what a function returns followed into it for its first return of an address or a path (a string, a path, an endpoint, a pair; in C/C++ any other return type only for a value written, a constant, the environment or an argument)
 
 - Contributions: welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md)
 - License: MIT © 김호 (21HoKim); third-party components in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

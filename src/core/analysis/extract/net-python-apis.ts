@@ -188,6 +188,14 @@ export const PATH_TYPES = new Set(['pathlib.Path', 'pathlib.PurePath', 'pathlib.
 /** Functions joining path parts (an absolute part starts over). */
 export const PATH_JOIN = new Set(['os.path.join', 'posixpath.join', 'ntpath.join']);
 
+/** Calls giving the same connection back under another object: over an argument (`ctx.wrap_socket(sock)`), or over the
+ *  object itself (`sock.makefile("rb")`). */
+export const HANDLE_WRAP: Record<string, 'object' | { arg: number; kw: string }> = table<'object' | { arg: number; kw: string }>({
+  wrap_socket: { arg: 0, kw: 'sock' },
+  makefile: 'object',
+  dup: 'object',
+});
+
 /** Methods, on an object that must turn out to be a socket, connection, session or web app. */
 export const METHOD_API: Record<string, Api> = table({
   // `(host, port)`, or a host and a port (paho's and paramiko's `connect(host, port)`), or a URL (ZeroMQ)

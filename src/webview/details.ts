@@ -42,6 +42,9 @@ const CONF_TEXT = { known: 'confKnown', likely: 'confLikely', unknown: 'confUnkn
 
 const CONF_PATH = { known: 'confKnownPath', likely: 'confLikely', unknown: 'confUnknownPath' } as const;
 
+/** An endpoint's address: the code's, or where that tells none, the run's. */
+const epLabel = (ep: Endpoint): string => ep.run?.label ?? ep.label;
+
 function epConfText(ep: Endpoint): string {
   if (ep.run?.only) return t('confRun');
   return t((ep.role === 'file' ? CONF_PATH : CONF_TEXT)[ep.conf]);
@@ -222,7 +225,10 @@ export function wireText(this: App, e: PEdge, max = 46): string {
 
 export function nameOf(this: App, id: string): string {
   if (id.startsWith('f:')) return id.slice(2);
-  if (id.startsWith('net:')) return this.graph?.outside?.find((x) => x.id === id)?.label ?? id;
+  if (id.startsWith('net:')) {
+    const ep = this.graph?.outside?.find((x) => x.id === id);
+    return ep ? epLabel(ep) : id;
+  }
   return this.entities.get(id)?.qname ?? id;
 }
 
@@ -234,7 +240,7 @@ export function outsideSection(this: App, tn: TNode): string {
     let html = `<div class="row q">${esc(t('outsideHint'))}</div><ul class="lst">`;
     for (const x of this.graph.outside) {
       const run = x.run ? `✓ ${epBytesText(x) || `×${x.run.calls}`}` : this.trace ? t('runNotSeen') : '';
-      html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(x.label)}</a><span class="cnt">${esc(epRoleText(x))}</span><span class="args">${esc([x.proto?.toUpperCase(), epConfText(x), run].filter(Boolean).join(' · '))}</span></li>`;
+      html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(x.id)}">${esc(epLabel(x))}</a><span class="cnt">${esc(epRoleText(x))}</span><span class="args">${esc([x.proto?.toUpperCase(), epConfText(x), run].filter(Boolean).join(' · '))}</span></li>`;
     }
     return html + '</ul>';
   }
@@ -279,7 +285,7 @@ export function endpointRunSection(this: App, ep: Endpoint): string {
   if (peers.length) {
     html += `<h3>${esc(t('runPeers'))}</h3><ul class="lst">`;
     for (const p of peers)
-      html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(p.id)}">${esc(p.label)}</a><span class="cnt">${esc(epRoleText(p))}</span><span class="args">${esc(p.run?.procs?.join(', ') ?? '')}</span></li>`;
+      html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(p.id)}">${esc(epLabel(p))}</a><span class="cnt">${esc(epRoleText(p))}</span><span class="args">${esc(p.run?.procs?.join(', ') ?? '')}</span></li>`;
     html += '</ul>';
   }
   return html;

@@ -15,6 +15,8 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { openDemo, relayout, SAMPLE, settle } from './demo.mjs';
+import type { CodeGraph } from '../../src/core/analysis/model';
+import { parseTrace } from '../../src/core/runtime/trace';
 
 let errors: string[] = [];
 
@@ -89,6 +91,72 @@ test.describe('the same picture with or without a run', () => {
       }
     });
   }
+});
+
+test('a run and the outside: a block keeps its place under the address the run saw, and data flows out and in', async ({ page }) => {
+  const fn = (name: string, line: number) => ({ id: `cc:${name}`, kind: 'function' as const, name, qname: name, lang: 'c' as const, parent: undefined, def: { file: 'a.c', line, endLine: line + 5 } });
+  const graph: CodeGraph = {
+    schema: 1,
+    root: '/x',
+    generatedAt: '',
+    files: [{ id: 'f:a.c', path: 'a.c', lang: 'c', lines: 40, entities: 2 } as unknown as CodeGraph['files'][number]],
+    entities: [fn('main', 1), fn('ask', 10)],
+    outside: [{ id: 'net:0', label: '?', role: 'client', proto: 'tcp', conf: 'unknown' }],
+    relations: [
+      { id: 'c', kind: 'call', from: 'cc:main', to: 'cc:ask', conf: 'exact', count: 1 },
+      { id: 'o', kind: 'net', from: 'cc:ask', to: 'net:0', conf: 'exact', count: 1 },
+      { id: 'i', kind: 'net', from: 'net:0', to: 'cc:ask', conf: 'exact', count: 1 },
+    ],
+    stats: { files: 1, functions: 2 } as unknown as CodeGraph['stats'],
+  };
+  const trace = parseTrace(
+    [
+      '{"k":"h","schema":"code-graph-trace/1","lang":"c","clock":"ns","pid":7,"mono":0}',
+      '{"k":"t","id":1,"t":0,"name":"main"}',
+      '["c",1000,1,0,null,[]]',
+      '["c",2000,1,1,null,[]]',
+      '["r",990000000,1,1]',
+      '["r",999000000,1,0]',
+      '{"k":"io","eps":[["tcp","client","192.0.2.7:7000","","","",""],["tcp","client","192.0.2.8:7000","","","",""]],"rows":[[1,1,"send",0,60,600,3000,980000000,0],[1,1,"recv",0,60,600,4000,981000000,0],[1,1,"send",1,1,5,5000,5000,0]],"lost":0}',
+      '{"k":"end","t":1000000000,"events":4,"dropped":0}',
+    ].join('\n'),
+    graph,
+    { fns: [{ id: 'cc:main', name: 'main' }, { id: 'cc:ask', name: 'ask' }] },
+  );
+  const load = (run: unknown) =>
+    page.evaluate(
+      ([g, r]) => {
+        const app = (window as unknown as { codeGraph: AppLike & { loadDemo(g: unknown, s: unknown, t?: unknown): void; settings: unknown } }).codeGraph;
+        app.loadDemo(g, app.settings, r ?? undefined);
+      },
+      [graph, run] as const,
+    );
+  await load(null);
+  await settle(page);
+  await level(page, 'function');
+  const box = () => page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.layout.boxes.get('net:0'));
+  const code = await box();
+  await expect(page.locator('svg .n[data-id="net:0"]')).toContainText('?');
+  await load(trace);
+  await settle(page);
+  await level(page, 'function');
+  const ran = await box();
+  expect([ran?.w, ran?.h]).toEqual([code?.w, code?.h]);
+  await expect(page.locator('svg .n[data-id="net:0"]')).toContainText('192.0.2.7:7000');
+  await expect(page.locator('svg .n[data-id="net:run:0"]'), 'the other address: a block of its own').toContainText('192.0.2.8:7000');
+  // the replay: what goes out and what comes in, each along its wire
+  await page.evaluate(() => {
+    const app = (window as unknown as { codeGraph: AppLike & { flow: { pulse(edge: string, ...rest: unknown[]): void } } }).codeGraph;
+    const seen = ((window as unknown as { pulsed: string[] }).pulsed = [] as string[]);
+    const pulse = app.flow.pulse.bind(app.flow);
+    app.flow.pulse = (edge, ...rest) => {
+      const e = app.proj.edges.find((x) => x.id === edge);
+      if (e?.kind === 'net') seen.push(`${e.src.startsWith('net:') ? 'in' : 'out'}`);
+      pulse(edge, ...rest);
+    };
+  });
+  await page.click('.tl-head [data-a=play]');
+  await expect.poll(() => page.evaluate(() => [...new Set((window as unknown as { pulsed: string[] }).pulsed)].sort())).toEqual(['in', 'out']);
 });
 
 test('wires keep one range of widths with or without a run', async ({ page }) => {
