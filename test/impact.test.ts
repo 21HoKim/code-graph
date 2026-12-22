@@ -187,6 +187,19 @@ describe('change impact', () => {
     assert.equal(reach(imp, graph)['b.g'], 'behavior 1');
   });
 
+  it('C, C++: a renamed file with the same code is no change, names that only it sees and their overloads included', async () => {
+    const code = (step: number) =>
+      `#include <string>\nstatic int size(int n) { return n; }\nstatic int size(const std::string& s) { return (int)s.size() + ${step}; }\nint total(const std::string& s) { return size(1) + size(s); }\n`;
+    const c = 'static int twice(int n) { return 2 * n; }\nint four(void) { return twice(2); }\n';
+    const dir = repo({ 'size.cpp': code(0), 'num.c': c });
+    git(dir, 'mv', 'size.cpp', 'length.cpp');
+    git(dir, 'mv', 'num.c', 'number.c');
+    assert.deepEqual((await changes(dir)).cs.changes, []);
+    // one of the overloads changed as well: that one alone
+    write(dir, { 'length.cpp': code(1) });
+    assert.deepEqual((await changes(dir)).cs.changes.map((x) => [x.id, x.kind]), [['cc:size@length.cpp(std::string&)', 'body']]);
+  });
+
   it('part of a workspace analyzed: the files known by their path alone are not compared', async () => {
     const dir = repo({
       'app/run.py': 'from lib.util import helper\n\ndef run():\n    return helper()\n',

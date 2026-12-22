@@ -89,8 +89,8 @@ export function buildOverlay(p: Projection, g: CodeGraph, h: Health): Overlay {
   for (const [target, diags] of h.broken) {
     const v = p.repOf(target);
     if (!v) continue;
-    // a python module and its file are the same block: count once
-    const dup = target.startsWith('py:mod:') && h.broken.get('f:' + target.slice(7)) === diags;
+    // a module and its file are the same block: count once
+    const dup = h.sameAsFile.has(target);
     if (p.nodes.get(v)?.container) {
       if (!dup) mark(v, diags.length, true);
       continue;

@@ -10,6 +10,7 @@ import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AnalysisSession } from './analyze';
+import { movedId } from './ids';
 import type { ChangeSet, ChangedEntity, ChangedFile } from './impact';
 import { fileKind, LANGS } from '../../shared/langs';
 import { normalize } from '../source/lexical';
@@ -118,16 +119,18 @@ export function compare(
 ): ChangedEntity[] {
   const nowFiles = new Set(files.filter((f) => f.status !== 'deleted').map((f) => f.path));
   const baseFiles = new Set(files.filter((f) => f.status !== 'added').map((f) => (f.status === 'renamed' ? f.from! : f.path)));
-  const renamed = files.filter((f) => f.status === 'renamed');
-  // an id as it reads after the renames (Python ids and file-local C/C++ names carry their file)
-  const later = (id: string) => {
-    for (const f of renamed) {
-      if (id === `py:mod:${f.from}`) return `py:mod:${f.path}`;
-      if (id.startsWith(`py:${f.from}:`)) return `py:${f.path}:` + id.slice(f.from!.length + 4);
-      if (id.endsWith('@' + f.from)) return id.slice(0, -f.from!.length) + f.path;
+  // ids of the base version as they read after the renames: some carry their file (core/analysis/ids.ts)
+  const renamed = new Map(files.flatMap((f) => (f.from === undefined || f.status !== 'renamed' ? [] : [[f.from, f.path]])));
+  const laterIds = new Map<string, string>();
+  for (const e of before.entities) {
+    let id = e.id;
+    for (const file of new Set([e.def?.file, e.decl?.file])) {
+      const to = file === undefined ? undefined : renamed.get(file);
+      if (to !== undefined) id = movedId(id, file!, to);
     }
-    return id;
-  };
+    if (id !== e.id) laterIds.set(e.id, id);
+  }
+  const later = (id: string) => laterIds.get(id) ?? id;
   const touched = (e: Entity, set: Set<string>) => [e.def, e.decl].some((l) => l && set.has(l.file));
   const kept = (e: Entity) => e.kind !== 'namespace' || e.sub === 'module';
   const all = new Map(before.entities.filter(kept).map((e) => [later(e.id), e]));

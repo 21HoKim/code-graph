@@ -21,27 +21,25 @@
  * A read or a write goes to what its handle turns out to be: a file's endpoint, a socket's, or nothing (a standard
  * stream, a string stream).
  */
+import { familyOf, sameFamily, type Family } from '../../shared/langs';
 import type { AddrExpr, AddrInfo, AddrStep, CallSite, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawPass, RawReturn, Relation, SockRef } from './model';
 import { cppHandleType, libBoundary, libClass, libMethod } from './extract/net-cpp-apis';
 import { pyHandleType } from './extract/net-python-apis';
 import type { ComposeEnv } from '../docker/composeenv';
 import { dbFilePath, isFileScheme, parseUrl, schemeProto, withScheme } from './urls';
 
-/** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `handleType`. */
+/** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `HANDLE_TYPES`. */
 export interface HandleType {
   kind: 'socket' | 'file';
   proto?: NetProto;
   mode?: FileMode;
 }
 
-/** What a parameter's or member's type says of it, in its language. */
-function handleType(lang: Lang, type: string | undefined): HandleType | undefined {
-  if (!type) return undefined;
-  return lang === 'python' ? pyHandleType(type) : cppHandleType(type);
-}
+/** What a parameter's or member's type says of it, in each family of languages. */
+const HANDLE_TYPES: Record<Family, (type: string) => HandleType | undefined> = { cc: cppHandleType, py: pyHandleType };
 
 export interface OutsideInput {
-  facts: FileFacts[];
+  facts: readonly FileFacts[];
   entities: Map<string, Entity>;
   /** The entity a function key of a file stands for ('' = the file's own code: a Python module). */
   entityOf(f: FileFacts, key: string): Entity | undefined;
@@ -186,7 +184,7 @@ class OutsideFinder {
     const typeOf = (lang: Lang, type: string | undefined) => {
       if (!type) return undefined;
       const k = lang + ' ' + type;
-      if (!types.has(k)) types.set(k, handleType(lang, type));
+      if (!types.has(k)) types.set(k, HANDLE_TYPES[familyOf(lang)](type));
       return types.get(k);
     };
     for (const e of i.entities.values()) {
@@ -589,7 +587,7 @@ class OutsideFinder {
     const name = s.b.handler!.split('.').pop()!;
     const out: Entity[] = [];
     for (const e of this.byName.get(name) ?? []) {
-      if ((e.lang === 'python') !== (s.f.lang === 'python')) continue;
+      if (!sameFamily(e.lang, s.f.lang)) continue;
       if (e.kind === 'function') out.push(e);
       else if (e.kind === 'class')
         for (const m of this.children.get(e.id) ?? []) if (m.kind === 'function' && /^(handle|do_[A-Z]+|setup|finish)$/.test(m.name)) out.push(m);
@@ -793,7 +791,7 @@ class OutsideFinder {
       const c = r.sites?.find((x) => x.line === line) ?? r.sites?.[0];
       return { ret: got.ret, site: { b: s.b, f: got.f, fn }, call: c && { args: c.args, file: c.file, line: c.line, from: s.fn } };
     }
-    const named = (this.byName.get(last) ?? []).filter((e) => e.kind === 'function' && this.returnsOf.has(e.id) && (e.lang === 'python') === (s.f.lang === 'python'));
+    const named = (this.byName.get(last) ?? []).filter((e) => e.kind === 'function' && this.returnsOf.has(e.id) && sameFamily(e.lang, s.f.lang));
     if (named.length !== 1) return undefined;
     const got = this.returnsOf.get(named[0].id)!;
     return { ret: got.ret, site: { b: s.b, f: got.f, fn: named[0] } };

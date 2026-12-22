@@ -97,11 +97,6 @@ interface FileState {
 const TAIL = 1 << 20;
 const MAX_READ = 64 << 20;
 
-/** `cc:net::Server::serve` → serve, `py:app.py:Runner._pump` → _pump, `cc:work@main.c` → work. */
-function shortName(entity: string): string {
-  return entity.replace(/@[^@]*$/, '').split(/::|\.|:/).pop() || entity;
-}
-
 export class LiveTail {
   private files = new Map<string, FileState>();
   private ids = new Map<string, number>();
@@ -244,7 +239,7 @@ export class LiveTail {
         if (g === undefined) this.ids.set(key, (g = this.ids.size + 1));
         const fns = stack.map(ent).filter(Boolean);
         // threads the OS left unnamed are called after the function they run, as in the trace
-        if (/^(thread-\d+|Dummy-\d+|Thread-\d+( \(.*\))?)$/.test(String(name)) && fns.length) this.names.set(key, shortName(fns[0]));
+        if (/^(thread-\d+|Dummy-\d+|Thread-\d+( \(.*\))?)$/.test(String(name)) && fns.length) this.names.set(key, this.locator.nameOf(fns[0]));
         threads.push({ id: g, name: this.names.get(key) ?? String(name), proc });
         stacks.push({ th: g, fns });
       }

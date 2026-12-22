@@ -284,6 +284,11 @@ export class EntityLocator {
     return best?.id ?? exact?.id ?? '';
   }
 
+  /** What the entity of an id is called; a file by its name. */
+  nameOf(id: string): string {
+    return this.byId.get(id)?.name ?? id.slice(Math.max(id.indexOf(':'), id.lastIndexOf('/')) + 1);
+  }
+
   /**
    * A traced function's name with the classes and functions around it, as the interpreter has it since Python 3.11
    * (`Class.method`, `outer.<locals>.inner`); before, it knows the name alone. `id`: what `locate` found for it.

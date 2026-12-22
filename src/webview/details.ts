@@ -433,7 +433,7 @@ export function showProblems(this: App): void {
   const impactOf = new Map<string, number>();
   for (const a of h.affected.values()) impactOf.set(a.cause, (impactOf.get(a.cause) ?? 0) + 1);
   for (const [target, diags] of h.broken) {
-    if (target.startsWith('py:mod:') && h.broken.get('f:' + target.slice(7)) === diags) continue;
+    if (h.sameAsFile.has(target)) continue;
     const n = impactOf.get(target) ?? 0;
     html +=
       `<h3><a data-entity="${esc(target)}" class="bad">✕ ${esc(this.nameOf(target))}</a>${n ? ` <span class="nocase warn">→ ${esc(t('affectedN', { n }))}</span>` : ''}</h3>` +
