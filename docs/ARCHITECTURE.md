@@ -559,6 +559,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 | `entrypoint` / `command` | `/codegraph/bin/cg-run` + the service's own entrypoint and command (from the image when the compose file has none) |
 | `environment` | `CODE_GRAPH_TRACE=/codegraph/trace/<service>/{host}-{pid}.jsonl`, Python roots, event cap, values, files and sockets (`CODE_GRAPH_IO`) |
 
+- The scripts: POSIX sh for the image's own `/bin/sh` (dash, BusyBox ash …), ShellCheck-clean (`npm test`); every path quoted, since for `run.build` the folder is wherever the host keeps it (on macOS under `Application Support`)
 - `cg-run`: `umask 0` (host able to delete what a root container builds), then `cg-setup`
 - `cg-setup`
   - Every C/C++ compiler and Python interpreter on `PATH` (`gcc`, `g++-12`, `clang++-17`, `aarch64-linux-gnu-gcc`, `python3.12` …; not `ar`, `ccache` or `*-config`) linked to a shim in `/tmp/codegraph-bin`, first on `PATH`
@@ -568,7 +569,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - `-include /codegraph/rt/cg_trace.h` on every compile
   - Program link: runtime compiled once per container and appended (`-Wl,--dynamic-list` exports `cgt_*`, the thread starts and the socket and file functions; GNU ld's option, so on Linux only)
 - Python
-  - Shim: scripts under a source root started under the tracer
+  - Shim: scripts under a source root started under the tracer, the interpreter's options and the program's arguments passed word for word
   - `PYTHONPATH` with `/codegraph/rt/py`, whose `sitecustomize` starts the tracer in every other Python process (full path, gunicorn, multiprocessing children)
   - Trace file created only once workspace code runs; own file for a forked child
   - `libcg_io.so` built by `cg-run` with the container's C compiler, when it has one, and preloaded; without one, the tracer's own wrappers
