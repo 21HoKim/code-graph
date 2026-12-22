@@ -36,7 +36,10 @@
  *   {"k":"io", eps:[[kind,role,addr,host,local,peer,mode]…], rows:[[fid,th,op,ep,n,bytes,first,last,errors]…], ips, lost}
  *                                        what the program talked to outside itself: the sockets and files it used
  *                                        (endpoints) and, per function, thread and operation on each, the calls,
- *                                        bytes, first and last time and failures (see RunIo; runtime/c/cg_io.c)
+ *                                        bytes, first and last time and failures (see RunIo; runtime/c/cg_io.c).
+ *                                        Also conns:[[ep,own,other,outAt,inAt,flags,fid,th,t]…],
+ *                                        flow:[[conn,dir,fid,th,n,bytes,first,last]…]: the sockets' connections and the
+ *                                        order of the bytes of each (see IoConn, ioflow.ts; absent in older traces)
  *   {"k":"end", t, exit?, events, dropped, stopped?, crash?, held?}   stopped: the signal that asked for it (Python);
  *                                        crash: the exception no one caught (Python); held: [how often, ns] hooks held
  *                                        the program, which no time of the trace counts
@@ -171,10 +174,34 @@ export type IoOp = 'connect' | 'listen' | 'accept' | 'send' | 'recv' | 'open' | 
 /** Per function (index into fns, -1: outside traced functions), thread, operation and endpoint (index into eps). */
 export type IoRow = [fn: number, th: number, op: IoOp, ep: number, calls: number, bytes: number, first: number, last: number, errors: number];
 
+/** One connection of a socket (a datagram socket: what it exchanged with one address). */
+export interface IoConn {
+  /** index into eps */
+  ep: number;
+  /** The address of this end and of the other, "ip:port" ("*" for an ip not told); a Unix socket: "#<pid>" is the process that connected, '' the server. */
+  own: string;
+  other: string;
+  /** Bytes sent and received on it before this process counted: a `fork`ed child goes on with its parent's. */
+  since: [sent: number, received: number];
+  /** Sent, received: counted decrypted, not as the other end sees them go over the wire. */
+  plain: [sent: boolean, received: boolean];
+  /** Sent, received: the order of the bytes is told up to here only (the runtime had no room for more). */
+  cut: [sent: boolean, received: boolean];
+  /** Who connected or accepted it; absent: another process did, before a `fork`. */
+  by?: { fn: number; th: number; t: number };
+}
+
+/** Bytes of a connection moved in a row by one function on one thread, `n` calls: rows of one connection (index into conns)
+ *  and direction (0 out, 1 in) are in the order the bytes went. */
+export type IoFlow = [conn: number, dir: 0 | 1, fn: number, th: number, calls: number, bytes: number, first: number, last: number];
+
 /** What the program talked to outside itself (Linux C/C++: every socket and file call; Python: its sockets and opens). */
 export interface RunIo {
   eps: IoEndpoint[];
   rows: IoRow[];
+  /** The connections and the order of their bytes, where the runtime tells them. */
+  conns?: IoConn[];
+  flow?: IoFlow[];
   /** The machine's own addresses (a single process's trace; see TraceProcess.ips for several). */
   ips?: string[];
   /** Rows the runtime had no room for. */
@@ -760,8 +787,25 @@ function readIo(l: Record<string, unknown>, F: (fid: unknown) => number, mapPath
     rows.push([fid >= 0 ? F(fid) : -1, nums[1], r[2] as IoOp, ep, nums[2], nums[3], nums[4], nums[5], nums[6]]);
   }
   if (!eps.length) return undefined;
+  const conns: IoConn[] = [];
+  const connMap = items(l.conns).map((item) => {
+    const c = items(item);
+    const ep = epMap[Number(c[0])] ?? -1;
+    const nums = c.slice(3, 9).map(Number);
+    if (ep < 0 || nums.length < 6 || !nums.every(Number.isFinite)) return -1;
+    const [outAt, inAt, flags, fid, th, t] = nums;
+    const has = (bit: number): [boolean, boolean] => [(flags & bit) !== 0, (flags & (bit << 1)) !== 0];
+    return conns.push({ ep, own: str(c[1]), other: str(c[2]), since: [outAt, inAt], plain: has(1), cut: has(4), ...(fid > -2 ? { by: { fn: fid >= 0 ? F(fid) : -1, th, t } } : {}) }) - 1;
+  });
+  const flow: IoFlow[] = [];
+  for (const item of items(l.flow)) {
+    const r = items(item).map(Number);
+    const conn = connMap[r[0]] ?? -1;
+    if (conn < 0 || r.length < 8 || !r.every(Number.isFinite) || (r[1] !== 0 && r[1] !== 1)) continue;
+    flow.push([conn, r[1], r[2] >= 0 ? F(r[2]) : -1, r[3], r[4], r[5], r[6], r[7]]);
+  }
   const ips = items(l.ips).filter((x): x is string => typeof x === 'string' && !!x);
-  return { eps, rows, ...(ips.length ? { ips } : {}), lost: Number(l.lost ?? 0) || 0 };
+  return { eps, rows, ...(conns.length ? { conns, flow } : {}), ...(ips.length ? { ips } : {}), lost: Number(l.lost ?? 0) || 0 };
 }
 
 /**

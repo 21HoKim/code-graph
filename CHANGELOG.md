@@ -44,6 +44,7 @@
   - One block per address the run used where the code gives none, instead of one `?` for all of them
   - Replay: data flowing out to the endpoints and in from them, as it happened
   - A connection paired with the server that took it, across threads, processes and the containers of a Compose run, whatever their languages: a wire from the function that sent to the function that received, in both directions
+  - Which function received what: told by the place of the bytes in each connection, so a server that sends two kinds of messages is wired to the function that reads each, not both to both; estimated from the totals, and marked likely, where that cannot be told (UDP, one end decrypted only)
   - C/C++ (Linux): every socket and file function of the C library, also when a library the program loads calls it (C++ file streams, libcurl, database clients)
   - Python: sockets, TLS sockets and files on every system; on Linux with a C compiler at hand, the sockets of C extensions (database drivers, gRPC) too
   - Files of the system and the interpreter left out; addresses and paths left out with `run.captureValues` off
@@ -147,6 +148,7 @@
   - Under Docker Compose too: how a C/C++ process that is not its container's main one ended was not known, a process that had ended before the stop was shown as stopped, and processes of one container that share a server showed it once each
   - Files and sockets: a connection still open in a program that starts another (`subprocess`, `posix_spawn`) was forgotten, and what went through it afterwards shown as another connection's
   - Hooks did not stop a C/C++ child
+- Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
 - C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
 - A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too

@@ -194,6 +194,83 @@ const LOOPS: Readonly<Record<Lang, (calls: number) => SourceFile>> = {
   }),
 };
 
+/** One connection of a program to itself, `n` messages of 16 bytes sent and received: what one costs, told in ns. */
+const messagesInC = (rel: string) => (n: number): SourceFile => ({
+  rel,
+  text: lines(
+    '#include <arpa/inet.h>',
+    '#include <stdio.h>',
+    '#include <string.h>',
+    '#include <sys/socket.h>',
+    '#include <time.h>',
+    '',
+    'static long now(void) {',
+    '  struct timespec t;',
+    '  clock_gettime(CLOCK_MONOTONIC, &t);',
+    '  return t.tv_sec * 1000000000 + t.tv_nsec;',
+    '}',
+    '',
+    'int main(void) {',
+    '  struct sockaddr_in a;',
+    '  socklen_t size = sizeof a;',
+    '  memset(&a, 0, sizeof a);',
+    '  a.sin_family = AF_INET;',
+    '  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);',
+    '  int server = socket(AF_INET, SOCK_STREAM, 0), out = socket(AF_INET, SOCK_STREAM, 0);',
+    '  bind(server, (struct sockaddr *)&a, sizeof a);',
+    '  listen(server, 1);',
+    '  getsockname(server, (struct sockaddr *)&a, &size);',
+    '  connect(out, (struct sockaddr *)&a, sizeof a);',
+    '  int in = accept(server, 0, 0);',
+    '  char b[16] = {0};',
+    '  long best = 0;',
+    '  for (int round = 0; round < 10; round++) {',
+    '    long start = now();',
+    `    for (int i = 0; i < ${n}; i++) {`,
+    '      send(out, b, sizeof b, 0);',
+    '      recv(in, b, sizeof b, MSG_WAITALL);',
+    '    }',
+    '    long took = now() - start;',
+    '    if (!round || took < best) best = took;',
+    '  }',
+    '  printf("took %ld\\n", best);',
+    '  return 0;',
+    '}',
+  ),
+});
+
+const MESSAGES: Readonly<Record<Lang, (n: number) => SourceFile>> = {
+  c: messagesInC('main.c'),
+  cpp: messagesInC('main.cpp'),
+  python: (n) => ({
+    rel: 'main.py',
+    text: lines(
+      'import socket',
+      'import time',
+      '',
+      '',
+      'def main():',
+      '    server = socket.create_server(("127.0.0.1", 0))',
+      '    out = socket.create_connection(server.getsockname())',
+      '    inside, _ = server.accept()',
+      '    data = bytes(16)',
+      '    rounds = []',
+      '    for _ in range(10):',
+      '        start = time.perf_counter_ns()',
+      `        for _ in range(${n}):`,
+      '            out.sendall(data)',
+      '            inside.recv(16)',
+      '        rounds.append(time.perf_counter_ns() - start)',
+      '    print("took", min(rounds))',
+      '',
+      '',
+      'if __name__ == "__main__":',
+      '    main()',
+    ),
+  }),
+};
+
+export const messagesIn = (lang: Lang, n: number): SourceFile => MESSAGES[lang](n);
 export const loopIn = (lang: Lang, calls: number): SourceFile => LOOPS[lang](calls);
 /** Whether its programs are built before they run (test/host-perf.mjs asks: a call costs an interpreter more). */
 export const isBuilt = (lang: Lang): boolean => familyTraits(lang).built;
