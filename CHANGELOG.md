@@ -82,9 +82,7 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
-- Circuit view zoomed out: what can be read stays, and names stay readable. Below 50% signatures, tags and badges used to disappear, and below 24% every block's name
-  - Signatures, tags, badges and pins drawn down to 45%; below that each block's name alone, as large as its block holds (on two lines when that is larger), its badges kept
-  - Names of folders, files, namespaces and classes at one size on screen at any scale, beside each other where containers are nested; a click on one is a click on its container
+- Circuit view zoomed out: the same picture, only smaller, like a sheet of paper seen from farther away. Signatures, tags and badges used to disappear below 50%, block names and dashes below 24%, and some names were enlarged
 - The CodeGraph sidebar redone: **Open Circuit View** on top, a **Show one folder** box (type a path or walk the folder list below it, which shows the folders inside the one typed with their file counts; ↑ ↓, Tab, Enter; a folder dialog) and **Verify** / **Run & Trace** (and **Run with Docker Compose**) with one line each. Buttons other places already have left it: Show Current File (editor title bar, status bar, explorer), Create .codegraph.json and Load Trace File… (the sidebar's **⋯** menu)
 - Charges on the wires are drawn in a web worker on an OffscreenCanvas: with charges flowing, the page's thread does no drawing for them (idle 0%, hovering and panning as light as without them) and they keep flowing at the display's frame rate during a pan or zoom. Where no worker can draw, they are drawn on the page as before
 - Charges on the wires flow only while a run is followed live or replayed (`codeGraph.flow.mode` `run`, the new default; the Flow button and `all` keep them on for the code alone). The code alone stays still and the view does no work while nothing changes: before, the charges alone kept a quarter to half of the main thread busy, and hovering cost up to three times as much
@@ -104,7 +102,6 @@
 - Korean UI and documents: one formal writing style and consistent terms throughout (workspace, return value, external endpoint, auto-detected builds, maximum files analyzed)
 - Large workspaces
   - A picture over 3,000 blocks or 10,000 wires: open blocks folded from the inside out until it fits, the busiest first, the block just opened kept, with a notice; one still too big not drawn, the picture on screen kept — wires counted as well as blocks (before: only more than 6,000 blocks refused)
-  - Zoomed far out, wires drawn without their dashes (about a pixel there): a view of 10,000 wires redrawn in about 1 s instead of 6–18 s (measured without a GPU)
   - The note on a large view's fast layout and simplified wiring only when it has wires (not over the folders of a workspace not analyzed yet)
   - Linking much faster: finding what the program talks to (Outside) no longer scans the whole workspace for each call, file and class; about 10× on a workspace of a few thousand files, results unchanged
   - Moving charges drawn more sparsely while a view full of wires makes them slow, so panning and clicks stay smooth; charges off screen not drawn; small views look the same

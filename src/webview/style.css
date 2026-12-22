@@ -332,19 +332,6 @@ button, input { font: inherit; color: inherit; }
 .dl.k-inherit { --w: var(--cc-inherit); }
 .dl.k-include, .dl.k-import { --w: var(--cc-include); }
 
-/* zoomed out (names.ts): everything drawn as it is while it can be read; then a block's name alone, filling the block,
-   and the containers' names at one size on screen */
-.n .tf { display: none; }
-.far .n .tf { display: inline; }
-.far .n .t1:not(.tf), .far .t2, .far .tg, .far .tt, .far .pin { display: none; }
-.z.named .zt { display: none; }
-.nm { cursor: pointer; }
-.nm rect { fill: color-mix(in srgb, var(--k) 24%, var(--cc-bg)); }
-.nm text { fill: var(--cc-fg); font: 600 12px var(--cc-font); }
-.has-sel .names { opacity: 0.6; }
-/* dashes this far out are about a pixel: hardly seen, yet thousands of dashed wires take seconds to draw */
-.veryfar .edges > .e { stroke-dasharray: none; }
-
 /* ---------- side panel ---------- */
 .details {
   width: 320px;
@@ -827,7 +814,6 @@ body.vscode-light .n .pi.ty-list { stroke: #9a6700; }
 body.vscode-light .n .pi.ty-obj { stroke: #0969da; }
 /* replay values on the pins, in the colour of the thread that made the call; a new one flashes */
 .n .pv { fill: var(--pv, var(--cc-accent)); font-weight: 600; }
-.far .n .pl, .far .n .pr, .far .n .pmore, .far .n .pdiv { display: none; }
 .n .pr .prun { fill: var(--cc-muted); font-style: italic; }
 
 /* Selection dimming of wires and containers, last: a selected block, wire or thread keeps only its own wires lit,

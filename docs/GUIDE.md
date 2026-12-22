@@ -115,8 +115,7 @@
 - **A picture kept light**: at most 3,000 blocks and 10,000 wires drawn at once
   - Over that (a fine level, many blocks open): open blocks folded from the inside out, the ones holding the most blocks and wires first; those apart from the block just opened before those inside it, never that block itself; a notice with how many
   - The block just opened too big by itself: the picture on screen kept, with a notice
-  - Zoomed out: signatures, tags and badges drawn as long as they can be read (down to 45%), then each block's name as large as its block holds, with its badges; the names of folders, files and classes at one readable size at any scale
-  - Zoomed far out: wires without their dashes (about a pixel there, slow to draw by the thousand), their colour telling their kind
+  - Zoomed out: the same picture, only smaller; names, signatures, badges and dashes stay at every scale
 
 ## Compile check
 

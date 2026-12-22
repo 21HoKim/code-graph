@@ -143,8 +143,7 @@ test('search finds a function and selects it', async ({ page }) => {
 test('class details: where members are read and written lights up those functions', async ({ page }) => {
   const header = block(page, 'Router', '.z');
   await expect(header).toHaveCount(1);
-  // its name: in the header, or over it when zoomed out
-  await page.locator('svg :is(.zt, .nm text):visible', { hasText: /^Router$/ }).first().click();
+  await header.locator('text', { hasText: /^Router$/ }).first().click();
   const uses = page.locator('.details .mu');
   expect(await uses.count()).toBeGreaterThan(0);
   await uses.first().locator('.mu-h').click();

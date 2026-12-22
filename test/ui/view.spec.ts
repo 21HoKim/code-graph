@@ -11,7 +11,7 @@
  *   - values of a replay that cover no block
  *   - a zoom of a large view that keeps up with the wheel: wires drawn in the forms that cost little, and a limit on
  *     how long drawing the picture again may hold the view back
- *   - zoomed out, nothing dropped that can be read, and names that still can be
+ *   - zoomed out, the same picture only smaller: nothing left out, nothing enlarged
  */
 import { expect, test, type Page } from '@playwright/test';
 import { openDemo, relayout, SAMPLE, settle } from './demo.mjs';
@@ -465,57 +465,34 @@ test.describe('a zoom of a large view keeps up with the wheel', () => {
   });
 });
 
-test.describe('zoomed out', () => {
-  const visible = (page: Page, selector: string) =>
-    page.locator(selector).evaluateAll((els) => els.filter((e) => getComputedStyle(e).display !== 'none' && e.getClientRects().length).length);
-
-  test('while text can be read, nothing of a block is dropped', async ({ page }) => {
-    await level(page, 'function');
-    const all = async () => Promise.all(['.t1', '.t2', '.tg', '.bd', '.pin'].map((c) => visible(page, `svg .n ${c}`)));
-    await drawAt(page, 1);
-    const near = await all();
-    expect(Math.min(...near), 'names, signatures, tags, badges, pins').toBeGreaterThan(0);
-    await drawAt(page, 0.5);
-    expect(await all()).toEqual(near);
-  });
-
-  for (const k of [0.4, 0.22, 0.12]) {
-    test(`at ${k}: every block has its name, larger than in the circuit's scale, and its badges`, async ({ page }) => {
-      await level(page, 'function');
-      await drawAt(page, k);
-      const names = await page.locator('svg .n').evaluateAll((els) =>
-        els.map((n) => {
-          const shown = [...n.querySelectorAll<SVGTextElement>('.t1')].filter((t) => getComputedStyle(t).display !== 'none');
-          const block = n.querySelector('.nb')!.getBoundingClientRect();
-          const text = shown[0]?.getBoundingClientRect();
-          return { shown: shown.length, name: shown[0]?.textContent, size: parseFloat(getComputedStyle(shown[0]).fontSize), over: text ? Math.max(block.left - text.left, text.right - block.right) / block.width : 1 };
-        }),
-      );
-      for (const n of names) {
-        expect(n.shown, `${n.name}: one name`).toBe(1);
-        expect(n.size, `${n.name}: font size`).toBeGreaterThanOrEqual(12);
-        expect(n.over, `${n.name}: past the edge of its block`).toBeLessThan(0.05);
+test('zoomed out, the picture is the same one, only smaller: nothing left out, nothing enlarged', async ({ page }) => {
+  /** Every element of the circuit as it is drawn, and how tall each text is on screen. */
+  const drawn = () =>
+    page.evaluate(() => {
+      const looks: string[] = [];
+      const heights: number[] = [];
+      for (const el of document.querySelectorAll<SVGElement>('svg.cc-svg .world *')) {
+        const c = getComputedStyle(el);
+        looks.push(`${el.getAttribute('class') ?? el.tagName}: ${c.display} ${c.visibility} ${c.opacity} ${c.fontSize} ${c.strokeWidth} ${c.strokeDasharray}`);
+        if (el.tagName === 'text' && c.display !== 'none') heights.push(el.getBoundingClientRect().height);
       }
-      expect(await visible(page, 'svg .n .bd:not(.bd-hover)')).toBeGreaterThan(0);
+      return { looks, heights };
     });
+  // a run with its badges and threads, a function with its pins
+  await level(page, 'function');
+  await page.locator('svg .n', { has: page.locator('text', { hasText: /^route$/ }) }).first().click();
+  await relayout(page, () => page.keyboard.press('p'));
+  await page.keyboard.press('Escape');
+  await page.mouse.move(1, 1);
+  await drawAt(page, 1);
+  const near = await drawn();
+  expect(near.heights.length, 'texts').toBeGreaterThan(150);
+  for (const k of [0.45, 0.2, 0.05]) {
+    await drawAt(page, k);
+    const far = await drawn();
+    expect(far.looks, `drawn at ${k}`).toEqual(near.looks);
+    // the browser rounds a line of text to whole pixels
+    const off = far.heights.filter((h, i) => Math.abs(h - near.heights[i] * k) > 1.6);
+    expect(off, `texts out of proportion at ${k}`).toEqual([]);
   }
-
-  test('the names of containers keep a size that can be read, and cover no other name', async ({ page }) => {
-    await level(page, 'function');
-    for (const k of [0.6, 0.4, 0.22]) {
-      await drawAt(page, k);
-      const names = await page.locator('svg .nm').evaluateAll((els) =>
-        els.map((e) => ({ text: e.textContent!, size: parseFloat(getComputedStyle(e.querySelector('text')!).fontSize), r: e.querySelector('rect')!.getBoundingClientRect().toJSON() as DOMRect })),
-      );
-      expect(names.length, `names at ${k}`).toBeGreaterThan(5);
-      for (const [i, a] of names.entries()) {
-        expect(a.size * k, `${a.text}: px on screen`).toBeGreaterThan(7.9);
-        for (const b of names.slice(i + 1))
-          expect(a.r.left < b.r.right && b.r.left < a.r.right && a.r.top < b.r.bottom && b.r.top < a.r.bottom, `${a.text} over ${b.text} at ${k}`).toBe(false);
-      }
-    }
-    // a click on the name is a click on the container
-    await page.locator('svg .nm', { hasText: 'router.h' }).click();
-    await expect(page.locator('.details h2')).toContainText('router.h');
-  });
 });
