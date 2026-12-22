@@ -19,8 +19,8 @@
  *   daemon               the process ends inside the C library, and its child goes on
  *
  * so on Linux and macOS the program's calls of them come here first, which ends the trace, and go on to the C library
- * (weak definitions, as cg_io.c's: a function of the program's own with such a name wins; on Linux the libraries it
- * loads call them too, see PROCESS_FUNCTIONS in src/core/runtime/shims.ts). On Windows the loader says that the process
+ * (CGT_STAND_IN: a function of the program's own with such a name wins; on Linux the libraries it loads call them too,
+ * see PROCESS_FUNCTIONS in src/core/runtime/shims.ts). On Windows the loader says that the process
  * ends, whichever way it does (cgt_on_detach).
  *
  * A child that shares its parent's memory (vfork) is no process of its own here: what it runs until it ends or becomes
@@ -258,13 +258,13 @@ static void __attribute__((noreturn)) cgt_gone(int status) {
 #endif
 }
 
-__attribute__((weak, noreturn)) void _exit(int status) {
+CGT_STAND_IN __attribute__((noreturn)) void _exit(int status) {
   cgt_end_now(status);
   CGT_GONE(g_real_exit, status);
   cgt_gone(status);
 }
 
-__attribute__((weak, noreturn)) void _Exit(int status) {
+CGT_STAND_IN __attribute__((noreturn)) void _Exit(int status) {
   cgt_end_now(status);
   CGT_GONE(g_real_Exit, status);
   cgt_gone(status);
@@ -277,7 +277,7 @@ static void cgt_on_quick_exit(void) { cgt_end_now(g_exit); }
 
 #ifdef CGT_INTERPOSE
 /* its status, which it tells none of them */
-__attribute__((weak, noreturn)) void quick_exit(int status) {
+CGT_STAND_IN __attribute__((noreturn)) void quick_exit(int status) {
   if (cgt_own()) g_exit = status & 0xFF;
   CGT_GONE(g_quick_exit, status);
   cgt_gone(status);
@@ -332,19 +332,19 @@ static int cgt_goes_on(int r, int ended) {
   return r;
 }
 
-__attribute__((weak)) int execve(const char *path, char *const argv[], char *const envp[]) {
+CGT_STAND_IN int execve(const char *path, char *const argv[], char *const envp[]) {
   cgt_find_real();
   int ended = cgt_becomes(path);
   return cgt_goes_on(g_execve ? g_execve(path, argv, envp) : cgt_missing(), ended);
 }
 
-__attribute__((weak)) int execv(const char *path, char *const argv[]) {
+CGT_STAND_IN int execv(const char *path, char *const argv[]) {
   cgt_find_real();
   int ended = cgt_becomes(path);
   return cgt_goes_on(g_execv ? g_execv(path, argv) : cgt_missing(), ended);
 }
 
-__attribute__((weak)) int execvp(const char *file, char *const argv[]) {
+CGT_STAND_IN int execvp(const char *file, char *const argv[]) {
   cgt_find_real();
   int ended = cgt_becomes_found(file);
   return cgt_goes_on(g_execvp ? g_execvp(file, argv) : cgt_missing(), ended);
@@ -362,7 +362,7 @@ static size_t cgt_arguments(char **argv, const char *arg, va_list *ap) {
   }
 }
 
-__attribute__((weak)) int execl(const char *path, const char *arg, ...) {
+CGT_STAND_IN int execl(const char *path, const char *arg, ...) {
   va_list ap;
   va_start(ap, arg);
   char **argv = (char **)__builtin_alloca(cgt_arguments(NULL, arg, &ap) * sizeof *argv);
@@ -373,7 +373,7 @@ __attribute__((weak)) int execl(const char *path, const char *arg, ...) {
   return execv(path, argv);
 }
 
-__attribute__((weak)) int execlp(const char *file, const char *arg, ...) {
+CGT_STAND_IN int execlp(const char *file, const char *arg, ...) {
   va_list ap;
   va_start(ap, arg);
   char **argv = (char **)__builtin_alloca(cgt_arguments(NULL, arg, &ap) * sizeof *argv);
@@ -384,7 +384,7 @@ __attribute__((weak)) int execlp(const char *file, const char *arg, ...) {
   return execvp(file, argv);
 }
 
-__attribute__((weak)) int execle(const char *path, const char *arg, ...) {
+CGT_STAND_IN int execle(const char *path, const char *arg, ...) {
   va_list ap;
   va_start(ap, arg);
   char **argv = (char **)__builtin_alloca(cgt_arguments(NULL, arg, &ap) * sizeof *argv);
@@ -397,7 +397,7 @@ __attribute__((weak)) int execle(const char *path, const char *arg, ...) {
 }
 
 /* daemon(3) forks, and ends the parent: that is the end of the parent's trace (cgt_forked) */
-__attribute__((weak)) int daemon(int nochdir, int noclose) {
+CGT_STAND_IN int daemon(int nochdir, int noclose) {
   cgt_find_real();
   if (!g_daemon) return cgt_missing();
   t_daemon = cgt_own();
@@ -407,13 +407,13 @@ __attribute__((weak)) int daemon(int nochdir, int noclose) {
 }
 
 #ifdef __linux__
-__attribute__((weak)) int execvpe(const char *file, char *const argv[], char *const envp[]) {
+CGT_STAND_IN int execvpe(const char *file, char *const argv[], char *const envp[]) {
   cgt_find_real();
   int ended = cgt_becomes_found(file);
   return cgt_goes_on(g_execvpe ? g_execvpe(file, argv, envp) : cgt_missing(), ended);
 }
 
-__attribute__((weak)) int fexecve(int fd, char *const argv[], char *const envp[]) {
+CGT_STAND_IN int fexecve(int fd, char *const argv[], char *const envp[]) {
   cgt_find_real();
   char path[40];
   snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
@@ -439,7 +439,7 @@ static int cgt_clone_child(void *p) {
   return status;
 }
 
-__attribute__((weak)) int clone(int (*fn)(void *), void *stack, int flags, void *arg, ...) {
+CGT_STAND_IN int clone(int (*fn)(void *), void *stack, int flags, void *arg, ...) {
   va_list ap;
   va_start(ap, arg);
   void *ptid = va_arg(ap, void *), *tls = va_arg(ap, void *), *ctid = va_arg(ap, void *);
@@ -453,7 +453,7 @@ __attribute__((weak)) int clone(int (*fn)(void *), void *stack, int flags, void 
 }
 
 #if defined(__GLIBC__) && __GLIBC_PREREQ(2, 34)
-__attribute__((weak)) pid_t _Fork(void) {
+CGT_STAND_IN pid_t _Fork(void) {
   cgt_find_real();
   if (!g_Fork) return cgt_missing();
   pid_t pid = g_Fork();
@@ -499,7 +499,7 @@ static void cgt_make_way(int fd) {
 }
 
 #ifndef CGT_IO /* (else cg_io.c's, which follow the program's descriptors) */
-__attribute__((weak)) int close(int fd) {
+CGT_STAND_IN int close(int fd) {
   typedef int (*fn)(int);
   static fn real;
   if (!real) real = (fn)cgt_next("close");
@@ -510,7 +510,7 @@ __attribute__((weak)) int close(int fd) {
   return real ? real(fd) : cgt_missing();
 }
 
-__attribute__((weak)) int dup2(int fd, int to) {
+CGT_STAND_IN int dup2(int fd, int to) {
   typedef int (*fn)(int, int);
   static fn real;
   if (!real) real = (fn)cgt_next("dup2");
@@ -521,11 +521,12 @@ __attribute__((weak)) int dup2(int fd, int to) {
 #endif
 
 #ifdef _WIN32
-/* The loader's word that the process ends, after exit() and ExitProcess, _exit and quick_exit alike. The program's other
-   threads are gone by then, wherever they were. */
-static void NTAPI cgt_on_detach(PVOID module, DWORD reason, PVOID ending) {
+/* The loader's word that the process ends, after exit() and ExitProcess, _exit and quick_exit alike (or that the library
+   this is in is unloaded). The program's other threads are gone by then, wherever they were. */
+static void NTAPI cgt_on_detach(PVOID module, DWORD reason, PVOID reserved) {
   (void)module;
-  if (reason == DLL_PROCESS_DETACH && ending) cgt_end_now(-1);
+  (void)reserved;
+  if (reason == DLL_PROCESS_DETACH) cgt_end_now(-1);
 }
 __attribute__((section(".CRT$XLD"), used)) static const PIMAGE_TLS_CALLBACK cgt_tls_callback = cgt_on_detach;
 #endif

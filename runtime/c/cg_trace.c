@@ -117,6 +117,15 @@ static void cgt_io_child(void);
 #define cgt_io_child() ((void)0)
 #endif
 
+/* A function that stands in for the C library's: one of the program's own with that name wins (weak). On macOS it is
+   not exported: a weak function that is gives way to a library's of that name when the program is loaded, and no
+   library calls it either way (each names the library it takes a function from). */
+#ifdef __APPLE__
+#define CGT_STAND_IN __attribute__((weak, visibility("hidden")))
+#else
+#define CGT_STAND_IN __attribute__((weak))
+#endif
+
 #define CGT_BUF (64 * 1024)
 #define CGT_DEPTH 256
 #define CGT_RV 360 /* a return value as written on its return line */
@@ -702,8 +711,8 @@ static void cgt_exe_path(char *out, size_t cap) {
   ssize_t n = readlink("/proc/self/exe", out, cap - 1);
   out[n > 0 ? n : 0] = 0;
 #elif defined(_WIN32)
-  char *p = 0;
-  if (_get_pgmptr(&p) == 0 && p && strlen(p) < cap) strcpy(out, p);
+  DWORD n = GetModuleFileNameA(0, out, (DWORD)cap); /* (the C library's _pgmptr is not there in every one) */
+  if (n == 0 || n >= cap) out[0] = 0;
 #elif defined(__APPLE__)
   char raw[4096];
   uint32_t size = sizeof raw;
@@ -772,7 +781,7 @@ static void *cgt_trampoline(void *p) {
   return s.fn(s.arg);
 }
 
-__attribute__((weak)) int pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
+CGT_STAND_IN int pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
   cgt_create_fn real = cgt_real_create();
   if (!real) return EAGAIN;
   cgt_ts *ts = t_busy ? t_ts : cgt_thread();
@@ -807,7 +816,7 @@ static int cgt_thrd_trampoline(void *p) {
   return s.fn(s.arg);
 }
 
-__attribute__((weak)) int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *arg) {
+CGT_STAND_IN int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *arg) {
   static cgt_thrd_create_fn real;
   if (!real) real = (cgt_thrd_create_fn)cgt_next("thrd_create");
   if (!real) return 3;

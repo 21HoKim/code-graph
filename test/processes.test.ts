@@ -245,6 +245,9 @@ for (const s of SAMPLES) {
   const outer = s.lang === 'Python' ? ['<module>', 'main'] : ['main'];
   /** What a call of `work` is: C++ goes on to a member function. */
   const work: Record<string, number> = s.lang === 'C++' ? { work: 1, 'job::Worker::work': 1 } : { work: 1 };
+  /** The status of a child that calls `exit` or returns from `main`, in its own trace: of the C libraries, glibc alone
+   *  tells it to what is registered for the end. */
+  const told = (code: number): number | null => (s.lang === 'Python' || process.platform === 'linux' ? code : null);
 
   describe(`the processes of a ${s.lang} program`, { skip: (!s.ok && `no ${s.lang} toolchain`) || (windows && 'no fork') }, () => {
     it('each writes a trace of its own, whole however it ended, in the calls it was made in', async () => {
@@ -255,10 +258,10 @@ for (const s of SAMPLES) {
       assert.deepEqual(byProcess(tr), [
         { code: 0, calls: { ...Object.fromEntries(outer.map((f) => [f, 1])), each: 1 }, within: [] },
         { code: 11, ...child },
-        { code: 12, ...child },
+        { code: told(12), ...child },
         { code: 13, ...child },
         { code: null, ...child }, // another program from then on: how that ended is not its own
-        { code: 15, ...child },
+        { code: told(15), ...child },
       ]);
       // each call is counted once, and the calls the children go on in are their parent's
       assert.deepEqual(['main', 'each', 'child', 'work'].map((f) => calls(tr, f)), [1, 1, 5, 5]);
@@ -290,7 +293,7 @@ for (const s of SAMPLES) {
       const { tr } = await traced(s, ['background', log]);
       assert.equal(fs.readFileSync(log, 'utf8'), 'descriptor 0\n');
       assert.equal(tr.exit.code, 0, "the program's own end, not its daemon's");
-      assert.deepEqual(byProcess(tr).map((p) => [p.code, p.calls.work ?? 0]), [[0, 0], [0, 0], [6, 1]]);
+      assert.deepEqual(byProcess(tr).map((p) => [p.code, p.calls.work ?? 0]), [[0, 0], [told(0), 0], [told(6), 1]]);
     });
 
     it('a stop reaches every one of them, whatever session it is in', async () => {
@@ -328,7 +331,7 @@ for (const s of SAMPLES) {
       const id = (name: string) => g.entities.find((e) => e.kind === 'function' && e.name === name)!.id;
       assert.deepEqual([seen[0].fn, seen[0].stack.slice(-3)], [id('child'), [id('main'), id('each'), id('child')]]);
       const last = tr.procs!.at(-1)!;
-      assert.equal(last.exit.code, 15);
+      assert.equal(last.exit.code, told(15));
       assert.equal(seen[0].proc, last.name, 'the stopped thread says which process it is in');
       const names = new Set(updates.flatMap((u) => u.procs?.map((p) => p.name) ?? []));
       assert.ok(names.has(last.name), [...names].join());
@@ -422,7 +425,7 @@ describe('the traces of several processes', () => {
 describe('what the C runtime stands in for so that every process has a whole trace', () => {
   it('is what traced programs export, and nothing else', () => {
     const src = fs.readFileSync(path.join(ROOT, 'runtime', 'c', 'cg_proc.c'), 'utf8');
-    const defined = [...src.matchAll(/^__attribute__\(\(weak(?:, noreturn)?\)\) [^(]*?\b(\w+)\s*\(/gm)].map((m) => m[1]);
+    const defined = [...src.matchAll(/^CGT_STAND_IN (?:__attribute__\(\(noreturn\)\) )?\w+ (\w+)\(/gm)].map((m) => m[1]);
     // closing and moving descriptors: cg_io.c's where it follows them (IO_FUNCTIONS)
     const descriptors = ['close', 'dup2'];
     assert.deepEqual(defined.filter((n) => !descriptors.includes(n)).sort(), [...PROCESS_FUNCTIONS].sort());
