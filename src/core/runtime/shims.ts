@@ -30,26 +30,26 @@ export const MOUNT = '/codegraph';
  */
 export const IO_FUNCTIONS: readonly string[] = [
   // sockets
-  ...['socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'send', 'sendto', 'sendmsg', 'recv', 'recvfrom', 'recvmsg'],
-  ...['getaddrinfo', 'gethostbyname'],
-  ...['sendmmsg', 'recvmmsg'],
+  'socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'send', 'sendto', 'sendmsg', 'recv', 'recvfrom', 'recvmsg',
+  'getaddrinfo', 'gethostbyname',
+  'sendmmsg', 'recvmmsg',
   // descriptors: sockets and files alike
-  ...['read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'preadv', 'pwritev', 'sendfile', 'sendfile64'],
-  ...['splice', 'copy_file_range', 'close', 'dup', 'dup2', 'dup3'],
+  'read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'preadv', 'pwritev', 'sendfile', 'sendfile64',
+  'splice', 'copy_file_range', 'close', 'dup', 'dup2', 'dup3',
   // files
-  ...['open', 'open64', 'openat', 'openat64', 'creat', 'creat64', 'rename', 'renameat'],
-  ...['tmpfile', 'mkstemp', 'mkostemp', 'mkstemps', 'mkostemps'],
-  ...['fopen', 'fopen64', 'freopen', 'freopen64', 'fclose', 'fread', 'fwrite', 'fgets', 'fputs', 'fprintf', 'vfprintf', 'getline', 'getdelim'],
-  ...['fputc', 'putc', 'fgetc', 'getc', 'fscanf', 'vfscanf', 'dprintf', 'vdprintf'],
-  ...['fputc_unlocked', 'putc_unlocked', 'fgetc_unlocked', 'getc_unlocked', 'fwrite_unlocked', 'fread_unlocked', 'fputs_unlocked', 'fgets_unlocked'],
+  'open', 'open64', 'openat', 'openat64', 'creat', 'creat64', 'rename', 'renameat',
+  'tmpfile', 'mkstemp', 'mkostemp', 'mkstemps', 'mkostemps',
+  'fopen', 'fopen64', 'freopen', 'freopen64', 'fclose', 'fread', 'fwrite', 'fgets', 'fputs', 'fprintf', 'vfprintf', 'getline', 'getdelim',
+  'fputc', 'putc', 'fgetc', 'getc', 'fscanf', 'vfscanf', 'dprintf', 'vdprintf',
+  'fputc_unlocked', 'putc_unlocked', 'fgetc_unlocked', 'getc_unlocked', 'fwrite_unlocked', 'fread_unlocked', 'fputs_unlocked', 'fgets_unlocked',
   // the standard streams, when they are a file or a socket
-  ...['printf', 'vprintf', 'puts', 'putchar', 'getchar', 'scanf', 'vscanf'],
+  'printf', 'vprintf', 'puts', 'putchar', 'getchar', 'scanf', 'vscanf',
   // glibc: what its headers turn some of the calls above into (_FORTIFY_SOURCE, large files, the C standard asked for)
-  ...['__open_2', '__open64_2', '__openat_2', '__openat64_2', '__getdelim', '__fread_chk', '__fgets_chk', '__fprintf_chk', '__vfprintf_chk'],
-  ...['__read_chk', '__pread_chk', '__pread64_chk', '__recv_chk', '__recvfrom_chk'],
-  ...['preadv64', 'pwritev64', 'preadv2', 'pwritev2', 'preadv64v2', 'pwritev64v2', 'tmpfile64', 'mkstemp64', 'mkostemp64', 'mkstemps64', 'mkostemps64'],
-  ...['_IO_putc', '_IO_getc', '__isoc99_fscanf', '__isoc99_vfscanf', '__isoc23_fscanf', '__isoc23_vfscanf'],
-  ...['__isoc99_scanf', '__isoc99_vscanf', '__isoc23_scanf', '__isoc23_vscanf', '__printf_chk', '__vprintf_chk', '__dprintf_chk', '__vdprintf_chk'],
+  '__open_2', '__open64_2', '__openat_2', '__openat64_2', '__getdelim', '__fread_chk', '__fgets_chk', '__fprintf_chk', '__vfprintf_chk',
+  '__read_chk', '__pread_chk', '__pread64_chk', '__recv_chk', '__recvfrom_chk',
+  'preadv64', 'pwritev64', 'preadv2', 'pwritev2', 'preadv64v2', 'pwritev64v2', 'tmpfile64', 'mkstemp64', 'mkostemp64', 'mkstemps64', 'mkostemps64',
+  '_IO_putc', '_IO_getc', '__isoc99_fscanf', '__isoc99_vfscanf', '__isoc23_fscanf', '__isoc23_vfscanf',
+  '__isoc99_scanf', '__isoc99_vscanf', '__isoc23_scanf', '__isoc23_vscanf', '__printf_chk', '__vprintf_chk', '__dprintf_chk', '__vdprintf_chk',
 ];
 
 /**
@@ -72,9 +72,9 @@ export const IO_STREAM_FUNCTIONS: readonly string[] = [
  * loaded — on macOS by telling the linker so (`-U`), which refuses undefined symbols in a library by default.
  */
 export const PROBE_FUNCTIONS = [
-  ...['cgt_enter', 'cgt_at', 'cgt_leave', 'cgt_values', 'cgt_rets', 'cgt_note_exception', 'cgt_cal_set'],
-  ...['cgt_arg_i', 'cgt_arg_u', 'cgt_arg_d', 'cgt_arg_b', 'cgt_arg_s', 'cgt_arg_p', 'cgt_arg_c', 'cgt_arg_o'],
-  ...['cgt_ret_i', 'cgt_ret_u', 'cgt_ret_d', 'cgt_ret_b', 'cgt_ret_s', 'cgt_ret_p', 'cgt_ret_c', 'cgt_ret_o'],
+  'cgt_enter', 'cgt_at', 'cgt_leave', 'cgt_values', 'cgt_rets', 'cgt_note_exception', 'cgt_cal_set',
+  'cgt_arg_i', 'cgt_arg_u', 'cgt_arg_d', 'cgt_arg_b', 'cgt_arg_s', 'cgt_arg_p', 'cgt_arg_c', 'cgt_arg_o',
+  'cgt_ret_i', 'cgt_ret_u', 'cgt_ret_d', 'cgt_ret_b', 'cgt_ret_s', 'cgt_ret_p', 'cgt_ret_c', 'cgt_ret_o',
 ];
 
 /**
@@ -94,6 +94,15 @@ export function ownIoFunctions(graph: CodeGraph): string[] {
   const io = new Set(IO_FUNCTIONS);
   const own = graph.entities.filter((e) => e.kind === 'function' && e.lang === 'c' && e.def && !e.parent && io.has(e.name) && !e.flags?.includes('static'));
   return [...new Set(own.map((e) => e.name))].sort();
+}
+
+/**
+ * `s` as one word of POSIX sh, whatever it holds: in single quotes, each `'` closed, escaped and opened again. The
+ * folder the scripts are seen at can be anywhere for a local build (VS Code's own storage on macOS is under
+ * `Application Support`).
+ */
+export function shWord(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
 /** Clean PATH (without the shim folders) and find_real NAME — shared by the shims. */
@@ -120,7 +129,7 @@ export function ccShim(nfn: number, base = MOUNT, tag = String(Math.max(1, nfn))
   return `#!/bin/sh
 # CodeGraph Run & Trace — stands in for the compiler of the same name. Compiles with the tracer header
 # and links the tracer runtime into every program, then runs the real compiler.
-CG=${base}
+CG=${shWord(base)}
 self=\${0##*/}
 ${FIND_REAL}
 real=$(find_real "$self") || { echo "codegraph: no $self on PATH" >&2; exit 127; }
@@ -152,30 +161,30 @@ fi
 case "$self" in *++*) cxx=1 ;; *) cxx=0 ;; esac
 rt=/tmp/codegraph-rt-${tag}; mkdir -p "$rt" 2>/dev/null && [ -w "$rt" ] || rt=$(mktemp -d)
 cc=$(find_real gcc || find_real cc || find_real clang) || cc=
+# (each flag and file one word, quoted: the folders may hold spaces)
 if [ $cxx = 1 ]; then rtc="$rt/cg_trace_cpp"; lang=-DCGT_LANG_CPP; else rtc="$rt/cg_trace_c"; lang=; fi
 # a static program has no dynamic loader to find the real pthread_create with: no thread-start trampoline
-if [ $static = 1 ]; then rtc="$rtc-static.o"; lang="$lang -DCGT_NO_INTERPOSE"; else rtc="$rtc.o"; fi
+if [ $static = 1 ]; then rtc="$rtc-static.o"; alone=-DCGT_NO_INTERPOSE; else rtc="$rtc.o"; alone=; fi
 if [ ! -f "$rtc" ]; then
-  if [ -n "$cc" ]; then "$cc" -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" -DCGT_NFN=${n} $lang
-  else "$real" -x c -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" -DCGT_NFN=${n} $lang; fi && mv -f "$rtc.$$" "$rtc"
+  if [ -n "$cc" ]; then "$cc" -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" -DCGT_NFN=${n} \${lang:+"$lang"} \${alone:+"$alone"}
+  else "$real" -x c -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" -DCGT_NFN=${n} \${lang:+"$lang"} \${alone:+"$alone"}; fi && mv -f "$rtc.$$" "$rtc"
 fi
-objs="$rtc"
+rtx=
 if [ $cxx = 1 ]; then
   # the stand-ins for the stream calls find the C++ standard library's own through the dynamic loader: not when it
   # is linked into the program
   rtx="$rt/cg_trace_cxx.o"; xflags=
   if [ $static = 1 ] || [ $staticxx = 1 ]; then rtx="$rt/cg_trace_cxx-static.o"; xflags=-DCGT_NO_INTERPOSE; fi
   if [ ! -f "$rtx" ]; then
-    "$real" -O2 -std=c++11 $xflags -c "$CG/rt/cg_trace_cxx.cpp" -o "$rtx.$$" && mv -f "$rtx.$$" "$rtx"
+    "$real" -O2 -std=c++11 \${xflags:+"$xflags"} -c "$CG/rt/cg_trace_cxx.cpp" -o "$rtx.$$" && mv -f "$rtx.$$" "$rtx"
   fi
-  objs="$objs $rtx"
 fi
 # exported to the libraries the program loads: the runtime (shared libraries built with probes call it) and its
 # socket and file functions (cgt.dynlist). GNU ld's option, and Linux is where the runtime stands in for the C library
-dyn=; [ $static = 0 ] && [ "$(uname -s 2>/dev/null)" = Linux ] && dyn="-Wl,--dynamic-list=$CG/rt/cgt.dynlist -ldl"
+dyn=; [ $static = 0 ] && [ "$(uname -s 2>/dev/null)" = Linux ] && dyn="-Wl,--dynamic-list=$CG/rt/cgt.dynlist"
 # an -rpath as RPATH, not RUNPATH: libraries found there load theirs from there too (Boost.JSON → Boost.Container)
-[ $rpath = 1 ] && [ "$(uname -s 2>/dev/null)" = Linux ] && dyn="$dyn -Wl,--disable-new-dtags"
-exec "$real" -include "$CG/rt/cg_trace.h" "$@" $objs -pthread $dyn
+dtags=; [ $rpath = 1 ] && [ "$(uname -s 2>/dev/null)" = Linux ] && dtags=-Wl,--disable-new-dtags
+exec "$real" -include "$CG/rt/cg_trace.h" "$@" "$rtc" \${rtx:+"$rtx"} -pthread \${dyn:+"$dyn"} \${dyn:+-ldl} \${dtags:+"$dtags"}
 `;
 }
 
@@ -184,24 +193,12 @@ export function pyShim(base = MOUNT): string {
   return `#!/bin/sh
 # CodeGraph Run & Trace — stands in for the Python interpreter of the same name. A script or module
 # under a source root (CODE_GRAPH_PY_ROOTS) runs under the tracer; anything else runs as it is.
-CG=${base}
+CG=${shWord(base)}
 self=\${0##*/}
 ${FIND_REAL}
 real=$(find_real "$self") || { echo "codegraph: no $self on PATH" >&2; exit 127; }
 PATH=$clean; export PATH
 [ -n "\${CODE_GRAPH_TRACE:-}" ] && [ -n "\${CODE_GRAPH_PY_ROOTS:-}" ] || exec "$real" "$@"
-opts=; mod=
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -c|-|--version|-V|--help|-h) exec "$real" $opts "$@" ;;
-    -m) mod=$2; shift 2; break ;;
-    -m*) mod=\${1#-m}; shift; break ;;
-    -X|-W|-Q) opts="$opts $1 $2"; shift 2 ;;
-    --) shift; break ;;
-    -*) opts="$opts $1"; shift ;;
-    *) break ;;
-  esac
-done
 root_of() {
   _ifs=$IFS; IFS=:
   for _r in $CODE_GRAPH_PY_ROOTS; do
@@ -209,26 +206,51 @@ root_of() {
   done
   IFS=$_ifs; return 1
 }
-# (the sitecustomize leaves the process this starts to the tracer; its children trace themselves)
-tracer() {
-  _root=$1; shift
-  CODE_GRAPH_PY_SHIM_PID=$$; export CODE_GRAPH_PY_SHIM_PID
-  exec "$real" $opts "$CG/rt/cg_tracer.py" --root "$_root" --out "$CODE_GRAPH_TRACE" --max-events "\${CODE_GRAPH_MAX_EVENTS:-200000}" --values "\${CODE_GRAPH_VALUES:-1}" "$@"
-}
+# The interpreter's own options come first, then what it runs: read without changing the arguments, so that each
+# word reaches the interpreter as it was given (spaces and all). \`opts\`: how many words the options are; \`ran\`: how
+# many words then name what it runs (\`-m mod\`, \`-mmod\`, \`-- script\`, \`script\`), which the tracer's own take the place of.
+opts=0; ran=0; mod=; script=; next=
+for a in "$@"; do
+  case "$next" in
+    value) next=; opts=$((opts + 1)); continue ;;
+    module) mod=$a; ran=2; break ;;
+    script) script=$a; ran=2; break ;;
+  esac
+  case "$a" in
+    -c|-|--version|-V|--help|-h) exec "$real" "$@" ;;
+    -m) next=module ;;
+    -m*) mod=\${a#-m}; ran=1; break ;;
+    -X|-W|-Q) opts=$((opts + 1)); next=value ;;
+    --) next=script ;;
+    -*) opts=$((opts + 1)) ;;
+    *) script=$a; ran=1; break ;;
+  esac
+done
+root=
 if [ -n "$mod" ]; then
-  # python -m finds the module from the current folder first, then the roots
+  # python -m finds the module in the current folder first, then on the roots
   top=\${mod%%.*}
-  for r in "$PWD" $(echo "$CODE_GRAPH_PY_ROOTS" | tr ':' ' '); do
-    { [ -e "$r/$top" ] || [ -e "$r/$top.py" ]; } || continue
-    root=$(root_of "$r") && tracer "$root" --module "$mod" "$@"
+  _ifs=$IFS; IFS=:
+  for r in "$PWD" $CODE_GRAPH_PY_ROOTS; do
+    if [ -e "$r/$top" ] || [ -e "$r/$top.py" ]; then root=$(root_of "$r") && break; fi
   done
-  exec "$real" $opts -m "$mod" "$@"
+  IFS=$_ifs
+elif [ -f "$script" ]; then
+  case "$script" in /*) ;; *) script=$PWD/$script ;; esac
+  root=$(root_of "$script") || root=
 fi
-[ $# -gt 0 ] && [ -f "$1" ] || exec "$real" $opts "$@"
-case "$1" in /*) script=$1 ;; *) script=$PWD/$1 ;; esac
-root=$(root_of "$script") || exec "$real" $opts "$@"
-shift
-tracer "$root" "$script" "$@"
+[ -n "$root" ] || exec "$real" "$@"
+# the options, then the tracer and its own arguments in place of what it runs, then the program's arguments: the
+# words go round to the back in that order (the options first, then the program's arguments after the tracer's)
+rest=$(($# - opts - ran))
+i=0; while [ $i -lt $opts ]; do set -- "$@" "$1"; shift; i=$((i + 1)); done
+shift $ran
+set -- "$@" "$CG/rt/cg_tracer.py" --root "$root" --out "$CODE_GRAPH_TRACE" --max-events "\${CODE_GRAPH_MAX_EVENTS:-200000}" --values "\${CODE_GRAPH_VALUES:-1}"
+if [ -n "$mod" ]; then set -- "$@" --module "$mod"; else set -- "$@" "$script"; fi
+i=0; while [ $i -lt $rest ]; do set -- "$@" "$1"; shift; i=$((i + 1)); done
+# (the sitecustomize leaves the process this starts to the tracer; its children trace themselves)
+CODE_GRAPH_PY_SHIM_PID=$$; export CODE_GRAPH_PY_SHIM_PID
+exec "$real" "$@"
 `;
 }
 
@@ -237,7 +259,7 @@ export function setupScript(base = MOUNT): string {
   return `#!/bin/sh
 # CodeGraph Run & Trace — usage: cg-setup DIR. Links a shim named like every C/C++ compiler and Python
 # interpreter on PATH into DIR (only for those that exist, so build scripts that probe still see the truth).
-CG=${base}
+CG=${shWord(base)}
 dir=\${1:-/tmp/codegraph-bin}
 mkdir -p "$dir" 2>/dev/null || exit 0
 shimdirs=":\${CODE_GRAPH_SHIM_DIRS:-$dir:$CG/bin}:$dir:"
@@ -273,7 +295,7 @@ exit 0
 export function runScript(base = MOUNT, ioTag = 'io'): string {
   return `#!/bin/sh
 # CodeGraph Run & Trace — runs the service's own command with its compilers (and Python) wrapped
-CG=${base}
+CG=${shWord(base)}
 # what the build creates in the traced copy stays removable from the host (containers often run as root)
 umask 0000
 # Python: libcg_io.so (rt/cg_io.c built alone, with the image's own compiler) preloaded, so the tracer sees the
@@ -289,16 +311,15 @@ fi
 home=\${CODE_GRAPH_SHIM_HOME:-/tmp/codegraph-bin}
 CODE_GRAPH_SHIM_DIRS="$home:$CG/bin"; export CODE_GRAPH_SHIM_DIRS
 PATH=\${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
-# CC / CXX given as a full path: wrap that compiler by name, and remember where the real one is
-for v in CC CXX; do
-  eval "p=\\\${$v:-}"
-  case "$p" in
-    /*) if [ -x "$p" ] && [ "\${p#* }" = "$p" ]; then
-          CODE_GRAPH_REAL_PATH="\${CODE_GRAPH_REAL_PATH:+$CODE_GRAPH_REAL_PATH:}\${p%/*}"
-          eval "$v=\\\${p##*/}"; export "$v"
-        fi ;;
-  esac
-done
+# CC / CXX given as a full path to a compiler (no arguments after it): wrap that compiler by name, and remember where
+# the real one is
+compiler_path() { case "$1" in /*) [ -x "$1" ] && [ "\${1#* }" = "$1" ] ;; *) return 1 ;; esac; }
+if compiler_path "\${CC:-}"; then
+  CODE_GRAPH_REAL_PATH="\${CODE_GRAPH_REAL_PATH:+$CODE_GRAPH_REAL_PATH:}\${CC%/*}"; CC=\${CC##*/}; export CC
+fi
+if compiler_path "\${CXX:-}"; then
+  CODE_GRAPH_REAL_PATH="\${CODE_GRAPH_REAL_PATH:+$CODE_GRAPH_REAL_PATH:}\${CXX%/*}"; CXX=\${CXX##*/}; export CXX
+fi
 export CODE_GRAPH_REAL_PATH
 sh "$CG/bin/cg-setup" "$home"
 PATH="$home:$CG/bin:$PATH"; export PATH

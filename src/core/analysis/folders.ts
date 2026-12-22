@@ -62,11 +62,11 @@ export function matchFolders(folders: readonly SourceFolder[], query: string, li
 export function normalizeFolder(text: string, root?: string): string {
   let p = text.trim().replace(/\\/g, '/');
   if (root) {
-    const r = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    const r = root.replace(/\\/g, '/').replace(/(?<!\/)\/+$/, '');
     const fold = /^[a-z]:/i.test(r); // Windows drive paths ignore case
     const head = p.slice(0, r.length);
     if ((fold ? head.toLowerCase() === r.toLowerCase() : head === r) && (p.length === r.length || p[r.length] === '/')) p = p.slice(r.length);
   }
-  p = p.replace(/^(\.\/)+/, '').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
+  p = p.replace(/^(\.\/)+/, '').replace(/^\/+|(?<!\/)\/+$/g, '').replace(/\/{2,}/g, '/');
   return p === '.' ? '' : p;
 }

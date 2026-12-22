@@ -8,7 +8,7 @@
 import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import type { CodeGraph } from '../analysis/model';
-import { EntityLocator, type TraceFn } from './trace';
+import { EntityLocator, textOf, type TraceFn } from './trace';
 
 export interface LiveThread {
   /** Numbered across all processes, in the order they showed up. */
@@ -190,8 +190,9 @@ export class LiveTail {
     if (/^\{"k": ?"f"/.test(l)) {
       try {
         const r = JSON.parse(l) as Record<string, unknown>;
-        const file = r.file ? (st.map ? st.map(String(r.file)) : String(r.file)) : '';
-        st.py.set(Number(r.id), this.locator.locate(file, Number(r.line ?? 0), String(r.name ?? '?'), typeof r.q === 'string' ? r.q : undefined));
+        const written = textOf(r.file);
+        const file = written && st.map ? st.map(written) : written;
+        st.py.set(Number(r.id), this.locator.locate(file, Number(r.line ?? 0), textOf(r.name, '?'), typeof r.q === 'string' ? r.q : undefined));
       } catch {
         /* half a line */
       }
@@ -227,7 +228,7 @@ export class LiveTail {
       const native = st.header?.lang !== 'python';
       const ent = (f: number) => (native ? (st.src.fns?.[f]?.id ?? '') : (st.py.get(f) ?? ''));
       const proc =
-        st.src.proc !== undefined && (perProc.get(st.src.proc) ?? 0) > 1 ? `${st.src.proc}/${String(st.header?.pid ?? '?')}` : st.src.proc;
+        st.src.proc !== undefined && (perProc.get(st.src.proc) ?? 0) > 1 ? `${st.src.proc}/${textOf(st.header?.pid, '?')}` : st.src.proc;
       const gone = st.ended === 'shown';
       if (st.ended === 'now') st.ended = 'shown';
       const pr = proc === undefined ? undefined : (procs.get(proc) ?? procs.set(proc, { name: proc, calls: 0, recent: 0, threads: 0 }).get(proc)!);

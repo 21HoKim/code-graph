@@ -444,6 +444,7 @@
   - Event loops: a socket call that finds nothing ready (`BlockingIOError`) leaves its function waiting on that socket, and the loop's later send or receive there counts for it; asyncio's selector transports and `StreamReader` count for the protocol method or the coroutine that asked (`act` / `unact`, with `libcg_io.so` told through `cgio_quiet` / `cgio_moved`), patched when asyncio is first imported (`_after_import`)
   - Wrappers rather than audit hooks: a hook sees a call before it happens, neither its result (bytes, the accepted peer) nor its failure
   - `libcg_io.so` preloaded (Linux, built where a C compiler is at hand): it counts every socket of the process instead, those of C extensions (database drivers, gRPC) too; the tracer starts it (`cgio_start`) and writes the function running on each thread into its slots as calls begin and end
+- The program runs as it would alone: under `-W error -X dev` (every warning an error, development mode's checks on) a traced program prints the same, warns of nothing and has every function recorded, with every Python version found (`test/runtime-hygiene.test.ts` runs `test/hygiene/user.py`)
 
 **C/C++** (`instrument.ts` + `runtime/c`)
 - Sources and headers copied byte-exact (latin1) into the extension's storage
@@ -460,22 +461,23 @@ int Router::route(const Packet& pkt) { ::cgt::scope cgt_s_(12u, this); ::cgt::ar
 ```cpp
 CGT_RETURN(0, (a + b));      // binds the value, cgt::ret, returns it as it was (a reference stays one)
 CGT_RETURN_NAME(0, result);  // `return x;`: records x, then `return x;` as written (still moved or elided)
-do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);  // C, the declared type
+do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (0);  // C, the declared type
 ```
 
   - Left as written: no value (`void`, constructors), return types not spelled out (`auto`, `decltype(auto)`, a template parameter: the value may be `void`), `return {…};`, a preprocessor line inside the value; in C, types without a summary (structs by value)
   - Lambdas and local classes inside keep their own returns (`ownReturnNodes`, shared with the extractors)
 - Skipped: constexpr functions, coroutines, function-try-blocks
 - `cg_trace.h` force-included (`-include`), no added `#include`
-  - ELF: every probe called through a weak reference test, so a shared library with probes loaded by a program without the runtime runs untraced instead of crashing
+  - ELF: every probe called through a weak reference test (an always-inlined wrapper per probe), so a shared library with probes loaded by a program without the runtime runs untraced instead of crashing
+  - The program's own flags stay, so the header and the probes add no warning to a build that has none, in every standard from C89 and C++98, under GCC's and Clang's strictest warnings (`test/runtime-hygiene.test.ts` compiles `test/hygiene/` with and without the tracer): C++ casts only where a strict build allows them, `cgt_ll` / `cgt_ull` instead of `long long`, no macro that names itself, a function without `this` entered as `::cgt::scope cgt_s_(fid)` (no `nullptr` before C++11)
 - `cgt_at(fid)` after the arguments: where a hook stops the call (one load and a branch when the function has no hook)
 - `cgt::arg` / `cgt::ret`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address, other objects by value as `{…}`; one classification for both, written to an argument or to the return value
 - Runtime (`cg_trace.c`)
   - Buffer and shadow stack per thread
   - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
   - Whole lines appended to the trace under one mutex (a full buffer keeps the line being written)
-  - On `SIGSEGV`/`SIGABRT`/…: every thread's stack written before re-raising
-  - Windows: faults come as exceptions, seen on every thread by a filter for the whole process (`cgt_on_fault`, after the program's own handlers): the C library's `SIGSEGV`, `SIGILL` and `SIGFPE` handlers belong to the thread that set them there; the process then ends with the exception's code, as it would untraced
+  - On a fault (`SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGTRAP`) or `SIGABRT`: every thread's stack written before re-raising; `SIGTRAP` is a trap instruction, which a failed check runs (`__builtin_trap()` on ARM, the heap's checks on macOS on Apple silicon)
+  - Windows: faults come as exceptions, seen on every thread by a filter for the whole process (`cgt_on_fault`, after the program's own handlers): the C library's `SIGSEGV`, `SIGILL` and `SIGFPE` handlers belong to the thread that set them there; a breakpoint exception (`__debugbreak()`, an `int3`) is recorded as `SIGTRAP` (it reaches the filter only with no debugger attached); the process then ends with the exception's code, as it would untraced
   - Addresses written `0x…` on every system (`CGT_PTR`; `%p` writes none with MinGW), so identities read the same
 - `cg_trace_cxx.cpp`: type and `what()` of an uncaught exception
 - `pthread_create` defined by the runtime
@@ -561,6 +563,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
 | `entrypoint` / `command` | `/codegraph/bin/cg-run` + the service's own entrypoint and command (from the image when the compose file has none) |
 | `environment` | `CODE_GRAPH_TRACE=/codegraph/trace/<service>/{host}-{pid}.jsonl`, Python roots, event cap, values, files and sockets (`CODE_GRAPH_IO`) |
 
+- The scripts: POSIX sh for the image's own `/bin/sh` (dash, BusyBox ash …), ShellCheck-clean (`npm test`); every path quoted, since for `run.build` the folder is wherever the host keeps it (on macOS under `Application Support`)
 - `cg-run`: `umask 0` (host able to delete what a root container builds), then `cg-setup`
 - `cg-setup`
   - Every C/C++ compiler and Python interpreter on `PATH` (`gcc`, `g++-12`, `clang++-17`, `aarch64-linux-gnu-gcc`, `python3.12` …; not `ar`, `ccache` or `*-config`) linked to a shim in `/tmp/codegraph-bin`, first on `PATH`
@@ -570,7 +573,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } whil
   - `-include /codegraph/rt/cg_trace.h` on every compile
   - Program link: runtime compiled once per container and appended (`-Wl,--dynamic-list` exports `cgt_*`, the thread starts and the socket and file functions; GNU ld's option, so on Linux only)
 - Python
-  - Shim: scripts under a source root started under the tracer
+  - Shim: scripts under a source root started under the tracer, the interpreter's options and the program's arguments passed word for word
   - `PYTHONPATH` with `/codegraph/rt/py`, whose `sitecustomize` starts the tracer in every other Python process (full path, gunicorn, multiprocessing children)
   - Trace file created only once workspace code runs; own file for a forked child
   - `libcg_io.so` built by `cg-run` with the container's C compiler, when it has one, and preloaded; without one, the tracer's own wrappers
@@ -750,6 +753,7 @@ end
    - Hooks: the process stopped while a pause not let go (or let go for a step) waits, decided from the control file in force (§ 7 *Hooks*); the same cases in `test/hooks.test.ts`
    - Heat: each thread's scheduler time (run, wait) at its start and end in the thread rows, so `busyStretch` applies (§ 8)
 7. Language server: the extension ids of the language's servers in `SERVERS` (`host/langserver.ts`), only to tell the user what to install; the questions and answers need nothing new
+8. Lint: the language's name in `LANGS` of `scripts/lint/rules/lang-branch.mjs`, so that a branch on it alone is reported like one on the others
 
 - Rules shared by every extractor (same behaviour in every language)
   - A call anywhere in a function body, a `return` included: a call of that function
@@ -773,6 +777,7 @@ end
 - A plain object answers names it never stored: `constructor`, `toString`, `__proto__` (a field, a function, an environment variable named so)
 - Tables whose keys come from the code read (APIs, fields, imported names, YAML maps): made with `table()` (no prototype), read with `lookup()` (its own entries only); a `Map` where the table changes often
 - Cases: fields and names called `constructor` / `__proto__` in every language (`test/general.test.ts`)
+- Kept by the lint rule `codegraph/name-table` (`scripts/lint/rules/name-table.mjs`): a plain object read or written under a name from data
 
 **Tests that time things** (`*.timing.test.ts`)
 - Run alone after the others (`scripts/test.mjs`, one at a time): the machine's other tests are not their load

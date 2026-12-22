@@ -211,7 +211,7 @@ export class CircuitPanel implements vscode.Disposable {
   static publishTrace(service: AnalysisService): void {
     const last = service.lastTrace;
     CircuitPanel.current?.post({ type: 'trace', trace: last?.trace ?? null, notes: last?.notes });
-    for (const p of [...CircuitPanel.scoped.values()]) p.postScopedTrace();
+    for (const p of CircuitPanel.scoped.values()) p.postScopedTrace(); // a panel that closes leaves the map as it goes
   }
 
   private postScopedTrace(): void {

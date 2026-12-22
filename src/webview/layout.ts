@@ -403,7 +403,7 @@ const LAYOUT_CACHE_CHARS = 24_000_000;
 async function layoutOnce(elk: ElkLike, g: ElkNode): Promise<ElkNode> {
   const input = JSON.stringify(g);
   let cache = layoutCache.get(elk);
-  if (!cache) layoutCache.set(elk, (cache = new Map()));
+  if (!cache) layoutCache.set(elk, (cache = new Map<string, string>()));
   const hit = cache.get(input);
   if (hit !== undefined) {
     // the newest again

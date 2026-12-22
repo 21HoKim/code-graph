@@ -1,0 +1,8 @@
+# The Python-side tools that `npm run lint` runs (scripts/lint/run.mjs), at the versions the `lint` job in CI uses:
+#   python -m pip install -r scripts/lint/requirements.txt
+ruff==0.17.8
+vermin==1.9.3
+shellcheck-py==0.12.0.1
+actionlint-py==1.7.12.25
+zizmor==1.33.1
+clang-tidy==23.1.7

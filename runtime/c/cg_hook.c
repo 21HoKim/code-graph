@@ -233,9 +233,9 @@ static void cgt_ev_go(unsigned id, int step) {
 /* -- conditions ------------------------------------------------------------------------------------------------- */
 
 typedef struct {
-  char t; /* n nil · x number · b bool · s string · c container · p pointer · o object */
   long double x;
   const char *s;
+  char t;        /* n nil · x number · b bool · s string · c container · p pointer · o object */
   char own[256]; /* a string literal, decoded */
 } cgt_val;
 
@@ -397,7 +397,7 @@ static cgt_ctl *cgt_ctl_parse(char *text, unsigned long long *seq, int *hold, lo
       continue;
     }
     if (n == 2 && !strcmp(w[0], "hold")) *hold = w[1][0] == '1';
-    else if (n == 2 && !strcmp(w[0], "run")) *runs = atoll(w[1]);
+    else if (n == 2 && !strcmp(w[0], "run")) *runs = strtoll(w[1], 0, 10);
     else if (n == 4 && !strcmp(w[0], "go") && !strcmp(w[1], g_tok) && c->nrel < CGT_RELEASES) {
       c->rel[c->nrel].id = (unsigned)strtoul(w[2], 0, 10);
       c->rel[c->nrel++].step = w[3][0] == '1';
@@ -405,7 +405,7 @@ static cgt_ctl *cgt_ctl_parse(char *text, unsigned long long *seq, int *hold, lo
       cgt_hook *h = &c->hooks[c->nhooks];
       snprintf(h->id, sizeof h->id, "%s", w[1]);
       h->callee = (unsigned)strtoul(w[3], 0, 10);
-      h->caller = atoll(w[4]);
+      h->caller = strtoll(w[4], 0, 10);
       if (h->callee >= CGT_NFN) continue;
       h->ntok = 0;
       for (int i = 5; i < n && h->ntok < CGT_HOOK_TOKS; i++) h->tok[h->ntok++] = w[i];
@@ -421,11 +421,17 @@ static void cgt_ctl_free(cgt_ctl *c) {
   free(c);
 }
 
+/* no function hooked: a store per flag, as the threads reading them without the lock see them (memset is not for
+   volatile memory) */
+static void cgt_unhook_all(void) {
+  for (size_t i = 0; i < sizeof g_hooked; i++) g_hooked[i] = 0;
+}
+
 /* under g_pmu: what this process's threads go by now */
 static void cgt_ctl_apply(cgt_ctl *c, int hold, long long runs) {
   cgt_ctl *old = g_ctlv;
   g_ctlv = c;
-  memset((void *)g_hooked, 0, sizeof g_hooked);
+  cgt_unhook_all();
   if (c)
     for (int i = 0; i < c->nhooks; i++) g_hooked[c->hooks[i].callee] = 1;
   g_hold_ext = hold;
@@ -505,7 +511,7 @@ static void cgt_ctl_child(void) {
   g_ctlv = 0;
   g_ev = 0;
   g_npaused = g_nstep = g_nwait = g_wait_over = 0;
-  memset((void *)g_hooked, 0, sizeof g_hooked);
+  cgt_unhook_all();
   __atomic_store_n(&g_frz, 0, __ATOMIC_RELEASE);
 }
 #endif

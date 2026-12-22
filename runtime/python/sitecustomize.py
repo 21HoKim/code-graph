@@ -33,7 +33,7 @@ def _codegraph():
         if spec is not None and spec.loader is not None and spec.origin and os.path.abspath(spec.origin) != os.path.abspath(__file__):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - as Python reports a sitecustomize that fails, and goes on
         sys.stderr.write("codegraph: the image's sitecustomize failed: %s\n" % e)
 
 

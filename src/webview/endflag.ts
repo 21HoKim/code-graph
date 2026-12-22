@@ -17,7 +17,7 @@ export function endingFlag(end: Ending, t: Tr, good = false): string {
       return `<span class="flag warn">⏱ ${esc(t('stopped'))}</span>`;
     case 'ok':
       return `<span class="flag${good ? ' good' : ''}">${good ? '✓ ' : ''}${esc(t('exitOk'))}</span>`;
-    default:
+    case 'unknown':
       return '';
   }
 }

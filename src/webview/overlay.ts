@@ -40,14 +40,16 @@ export interface Overlay {
   impact?: boolean;
 }
 
-const STATE_ORDER: Record<string, number> = { changed: 0, cut: 1, risk: 2, behavior: 3 };
+/** What change impact makes of a block, gravest first. */
+type ImpactState = 'changed' | ImpactLevel;
+const STATE_ORDER: Record<ImpactState, number> = { changed: 0, cut: 1, risk: 2, behavior: 3 };
 const CHANGE_ORDER: Record<ChangeKind, number> = { removed: 0, signature: 1, added: 2, body: 3 };
 
 export function buildImpactOverlay(p: Projection, imp: Impact): Overlay {
-  const blocks = new Map<string, BlockStatus>();
+  const blocks = new Map<string, BlockStatus & { state: ImpactState }>();
   const zones = new Map<string, ZoneStatus>();
   // a block holding several: changed before cut before risk before behavior; then the nearest, the gravest change
-  const put = (v: string, st: BlockStatus) => {
+  const put = (v: string, st: BlockStatus & { state: ImpactState }) => {
     const cur = blocks.get(v);
     const better =
       !cur ||

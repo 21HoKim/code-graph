@@ -85,7 +85,7 @@ export class HomeView implements vscode.WebviewViewProvider, vscode.Disposable {
       .then((paths) => {
         this.folders = sourceFolders(paths);
       })
-      .catch((e) => {
+      .catch((e: unknown) => {
         this.service.log.appendLine(`sidebar: listing folders failed: ${e instanceof Error ? e.message : String(e)}`);
         this.folders = [];
       })

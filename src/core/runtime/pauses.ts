@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CodeGraph } from '../analysis/model';
 import { controlText, placeHooks, type ControlHook, type Hook } from './hooks';
-import { EntityLocator, type ArgVal, type TraceFn } from './trace';
+import { EntityLocator, textOf, type ArgVal, type TraceFn } from './trace';
 
 export interface PauseFrame {
   /** The function (entity id, '' when not in the graph) and the line it is at. */
@@ -246,7 +246,7 @@ export class PauseSession {
       return false;
     }
     if (r.k === 'hello') {
-      const tok = String(r.tok ?? '');
+      const tok = textOf(r.tok);
       file.tok = tok;
       const lang = r.lang === 'python' ? 'python' : r.lang === 'cpp' ? 'cpp' : 'c';
       const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
@@ -269,8 +269,8 @@ export class PauseSession {
     if (proc.lang === 'python' && r.fns && typeof r.fns === 'object') {
       for (const [fid, v] of Object.entries(r.fns as Record<string, unknown[]>)) {
         if (proc.py.has(Number(fid)) || !Array.isArray(v)) continue;
-        const file = proc.map ? proc.map(String(v[0])) : String(v[0]);
-        proc.py.set(Number(fid), this.locator.locate(file, Number(v[1] ?? 0), String(v[2] ?? '?'), typeof v[3] === 'string' ? v[3] : undefined));
+        const file = proc.map ? proc.map(textOf(v[0])) : textOf(v[0]);
+        proc.py.set(Number(fid), this.locator.locate(file, Number(v[1] ?? 0), textOf(v[2], '?'), typeof v[3] === 'string' ? v[3] : undefined));
       }
     }
     const ent = (fid: unknown): string => {
@@ -289,7 +289,7 @@ export class PauseSession {
       exe: proc.exe,
       tid: typeof r.tid === 'number' && r.tid > 0 ? r.tid : undefined,
       th: Number(r.th ?? 0),
-      thread: String(r.name ?? `thread-${String(r.th)}`),
+      thread: textOf(r.name, `thread-${Number(r.th ?? 0)}`),
       lang: proc.lang,
       why: r.why === 'hook' || r.why === 'step' ? r.why : 'hold',
       hook: typeof r.hook === 'string' ? r.hook : undefined,

@@ -34,7 +34,9 @@ function kindOf(uiTheme: string | undefined): vscode.ColorThemeKind {
       return vscode.ColorThemeKind.HighContrast;
     case 'hc-light':
       return vscode.ColorThemeKind.HighContrastLight;
-    default:
+    case 'vs-dark':
+    case undefined:
+    default: // a value VS Code does not know either
       return vscode.ColorThemeKind.Dark;
   }
 }

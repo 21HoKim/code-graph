@@ -12,7 +12,7 @@ const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 
 /** What the view receives: the graph as JSON. */
-const wire = (g: unknown) => JSON.parse(JSON.stringify(g));
+const wire = <T>(g: T): T => JSON.parse(JSON.stringify(g)) as T;
 const kept = (p: GraphPatch) => [p.entities, p.relations, p.files].flat().reduce((n, r) => n + ('keep' in r ? r.keep : 0), 0);
 const added = (p: GraphPatch) => [p.entities, p.relations, p.files].flat().reduce((n, r) => n + ('add' in r ? r.add.length : 0), 0);
 

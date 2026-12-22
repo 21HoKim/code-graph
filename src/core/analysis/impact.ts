@@ -157,7 +157,13 @@ function overrides(g: CodeGraph, ents: Map<string, Entity>, subclasses: Map<stri
   if (!name || !owner || (m && m.kind !== 'function') || !subclasses.has(owner)) return [];
   const subs = new Set<string>();
   const queue = [owner];
-  while (queue.length) for (const s of subclasses.get(queue.shift()!) ?? []) if (!subs.has(s)) subs.add(s), queue.push(s);
+  while (queue.length) {
+    for (const s of subclasses.get(queue.shift()!) ?? []) {
+      if (subs.has(s)) continue;
+      subs.add(s);
+      queue.push(s);
+    }
+  }
   return g.entities.filter((e) => e.kind === 'function' && e.name === name && e.parent && subs.has(e.parent)).map((e) => e.id);
 }
 
@@ -201,7 +207,11 @@ export function whatIfRemoved(g: CodeGraph, id: string): ChangeSet {
   // a class goes with its methods (and nested classes); a function with its nested functions
   for (let grew = true; grew; ) {
     grew = false;
-    for (const e of g.entities) if (e.parent && gone.has(e.parent) && !gone.has(e.id)) gone.add(e.id), (grew = true);
+    for (const e of g.entities) {
+      if (!e.parent || !gone.has(e.parent) || gone.has(e.id)) continue;
+      gone.add(e.id);
+      grew = true;
+    }
   }
   const changes: ChangedEntity[] = [...gone].map((x) => {
     const e = ents.get(x);

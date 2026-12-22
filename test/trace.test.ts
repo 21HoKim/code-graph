@@ -19,6 +19,8 @@ const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const tc = detectToolchain();
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `cc-test-${name}-`));
+/** Number pairs in order (the default sort compares them as text: [0, 10] before [0, 2]). */
+const byPair = (a: readonly number[], b: readonly number[]) => a[0] - b[0] || a[1] - b[1];
 
 async function analyze(dir: string): Promise<{ g: CodeGraph; session: AnalysisSession; files: ReturnType<typeof walk>['files'] }> {
   const session = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
@@ -50,6 +52,20 @@ async function trace(dir: string, entryFile?: string, args: string[] = [], extra
     ...extra,
   });
   return { r, g };
+}
+
+/** How a program ends untraced, built by the toolchain Run & Trace uses: the signal that ended it, or its exit code. */
+function untraced(dir: string, file: string): { signal: NodeJS.Signals | null; code: number | null } {
+  const out = tmp('untraced');
+  try {
+    const exe = path.join(out, process.platform === 'win32' ? 'program.exe' : 'program');
+    const b = spawnSync(file.endsWith('.c') ? tc.cc! : tc.cxx!, [path.join(dir, file), '-o', exe], { encoding: 'utf8' });
+    assert.equal(b.status, 0, b.stderr);
+    const r = spawnSync(exe, [], { encoding: 'utf8', timeout: 20_000 });
+    return { signal: r.signal, code: r.status };
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
 }
 
 describe('trace parsing', () => {
@@ -135,7 +151,7 @@ describe('traces of several processes', () => {
     for (let i = 0; i < m.spans.t.length; i++) if (m.spans.parent[i] >= 0) assert.equal(m.spans.th[m.spans.parent[i]], m.spans.th[i]);
     // the same address in two processes is two objects
     assert.deepEqual(m.objects.map((o) => o.id).sort(), ['node-a/0x10', 'node-b/0x10']);
-    assert.deepEqual(m.calls.sort(), [
+    assert.deepEqual(m.calls.sort(byPair), [
       [0, 2],
       [1, 4],
     ]);
@@ -162,7 +178,7 @@ describe('traces of several processes', () => {
     assert.ok(b.spans.th.every((th) => th === 2));
     assert.equal(b.durationNs, m.durationNs, 'the views share one time axis');
     assert.deepEqual(b.objects.map((o) => o.id), ['node-b/0x10']);
-    assert.deepEqual(b.calls.sort(), [
+    assert.deepEqual(b.calls.sort(byPair), [
       [0, 1],
       [1, 2],
     ]);
@@ -219,14 +235,14 @@ describe('C/C++ instrumentation', () => {
     const lines = text.split('\n');
     // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
     assert.equal(lines.length, 12, 'line numbers are preserved');
-    assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u, nullptr\);/);
-    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(long long x\) \{ ::cgt::scope cgt_s_\(4u, nullptr\); ::cgt::arg\("x", x, 0\);.*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \}$/);
+    assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u\);/);
+    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(cgt_ll x\) \{ ::cgt::scope cgt_s_\(4u\); ::cgt::arg\("x", x, 0\);.*CGT_OWN_CTOR_BEGIN_ static void .*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \} CGT_OWN_CTOR_END_$/);
     assert.equal(lines[11], '');
-    assert.match(lines[1], /cgt_s_\(\d+u, nullptr\)/, 'static member: no this');
+    assert.match(lines[1], /cgt_s_\(\d+u\)/, 'static member: no this');
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);
     assert.doesNotMatch(lines[3], /cgt/, 'constexpr is left alone');
     // the arguments are in: where a hook stops the call (runtime/c/cg_hook.c)
-    assert.match(lines[6], /cgt_s_\((\d+)u, nullptr\); ::cgt::arg\("n", n, 0\); \(void\)cgt_at\(\1u\);$/);
+    assert.match(lines[6], /cgt_s_\((\d+)u\); ::cgt::arg\("n", n, 0\); \(void\)cgt_at\(\1u\);$/);
     // each own `return e;` records its value first, on the same line
     assert.match(lines[2], /CGT_RETURN\(0, \( o\.v \+ \*p \+ \(int\)d\)\);/);
     assert.match(lines[7], /^  CGT_RETURN_NAME\(0, n\);$/, 'a name: returned as written, so it can still be moved');
@@ -246,8 +262,8 @@ describe('C/C++ instrumentation', () => {
     const r = instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
     const main = fs.readFileSync(path.join(out, 'main.c'), 'utf8').split('\n');
     assert.equal(main.length, 4, 'two lines of the program, the calibration, the final newline');
-    assert.match(main[2], new RegExp(`cgt_cal_probed_\\(long long x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));
-    assert.match(main[2], /do \{ long long cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
+    assert.match(main[2], new RegExp(`cgt_cal_probed_\\(cgt_ll x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));
+    assert.match(main[2], /do \{ cgt_ll cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
     for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(path.join(out, f), 'utf8'), /cgt_cal/, f);
   });
 
@@ -588,6 +604,43 @@ describe('Run & Trace (failures)', () => {
     assert.match(d.message, /out_of_range/);
     assert.deepEqual(tr.exceptions[0].frames?.map(([f]) => tr.fns[f].name), ['main', 'pick']);
   });
+
+  for (const [lang, file] of [['C', 'main.c'], ['C++', 'main.cpp']] as const) {
+    it(`${lang}: a crash the C library's heap reports (memory freed twice) ends the run at once, recorded as it ends untraced`, { skip: !native }, async (t) => {
+      // glibc: a block too big for the per-thread cache, which free finds already free holding the heap's lock; the
+      // tracer ending the trace in the abort's signal handler must not wait on that lock (it hung until the time
+      // limit). How the heap ends the program is the system's: SIGABRT from glibc, SIGTRAP from macOS on Apple silicon
+      // for a block this small, an exception no handler sees on Windows
+      const dir = tmp('heap');
+      fs.writeFileSync(
+        path.join(dir, file),
+        ['#include <stdlib.h>', '#include <string.h>', 'void corrupt(char *p) {', '  free(p);', '  free(p);', '}', 'int main(void) {', '  char *a = (char *)malloc(5000), *b = (char *)malloc(5000);', '  memset(a, 1, 5000);', '  corrupt(a);', '  free(b);', '  return 0;', '}'].join('\n'),
+      );
+      const plain = untraced(dir, file);
+      if (!plain.signal) return t.skip(`the heap here ends the program without a signal (exit code ${plain.code})`);
+      const { r } = await trace(dir);
+      const tr = r.trace!;
+      assert.equal(tr.exit.timedOut, false, 'ended by the crash, not by the time limit');
+      assert.equal(tr.exit.crash, plain.signal, `untraced, it ends by ${plain.signal}`);
+      assert.deepEqual(tr.exceptions[0].frames?.map(([f]) => tr.fns[f].name), ['main', 'corrupt']);
+    });
+
+    // the instruction a failed check runs: __builtin_trap() on ARM, the heap's checks on macOS, an assertion that
+    // calls __debugbreak(); POSIX sends SIGTRAP, Windows raises a breakpoint exception (recorded as SIGTRAP)
+    it(`${lang}: a trap ends the run as a crash, recorded where it happened`, { skip: (!native || !['x64', 'ia32', 'arm64'].includes(process.arch)) && 'needs a C/C++ compiler for x86 or 64-bit ARM' }, async () => {
+      const dir = tmp('trap');
+      fs.writeFileSync(
+        path.join(dir, file),
+        ['#include <stdio.h>', 'void check(int ok) {', '  if (!ok) {', '#if defined(__x86_64__) || defined(__i386__)', '    __asm__ __volatile__("int3");', '#else', '    __asm__ __volatile__("brk #0x1");', '#endif', '  }', '}', 'int main(void) {', '  puts("checking");', '  check(0);', '  return 0;', '}'].join('\n'),
+      );
+      const { r } = await trace(dir);
+      const tr = r.trace!;
+      assert.equal(tr.exit.timedOut, false, 'ended by the trap, not by the time limit');
+      assert.equal(tr.exit.crash, 'SIGTRAP', `${JSON.stringify(tr.exit)}\n${r.output}`);
+      assert.deepEqual(tr.exceptions[0].frames?.map(([f]) => tr.fns[f].name), ['main', 'check']);
+      assert.ok(r.runtimeDiagnostics.some((d) => d.target === 'cc:check' && /trap/.test(d.message)), 'the function that trapped is marked');
+    });
+  }
 
   it('build errors come back as diagnostics instead of a trace', { skip: !native }, async () => {
     const { r } = await trace(path.join(ROOT, 'examples', 'cpp/features/problems'));

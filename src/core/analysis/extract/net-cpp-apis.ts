@@ -42,9 +42,9 @@ export const ADDR_API: Record<string, { host?: number; port?: number }> = table(
 
 /** One-argument conversions a host or port goes through without changing what it is (Asio's `make_address` too). */
 export const CONVERT = new Set([
-  ...['atoi', 'atol', 'atoll', 'strtol', 'strtoul', 'htons', 'htonl', 'stoi', 'stol', 'stoul', 'string', 'string_view', 'c_str', 'data', 'to_string', 'path', 'u8path', 'native', 'generic_string'],
+  'atoi', 'atol', 'atoll', 'strtol', 'strtoul', 'htons', 'htonl', 'stoi', 'stol', 'stoul', 'string', 'string_view', 'c_str', 'data', 'to_string', 'path', 'u8path', 'native', 'generic_string',
   // the string and URL wrappers of libraries: Qt (`QUrl("…")`, `QNetworkRequest(url)`), cpprestsdk (`U("…")`), POCO
-  ...['QString', 'QStringLiteral', 'QLatin1String', 'QUrl', 'QNetworkRequest', 'QHostAddress', 'U', 'uri', 'to_string_t', 'URI', 'toStdString', 'toUtf8', 'constData'],
+  'QString', 'QStringLiteral', 'QLatin1String', 'QUrl', 'QNetworkRequest', 'QHostAddress', 'U', 'uri', 'to_string_t', 'URI', 'toStdString', 'toUtf8', 'constData',
 ]);
 
 export const ASIO_ADDRESS = new Set(['make_address', 'make_address_v4', 'make_address_v6', 'from_string']);

@@ -137,8 +137,20 @@ describe('preprocessor chains', () => {
     assert.equal(one.length, SPLIT_BRACES.length);
     assert.deepEqual(one.split('\n').map((l) => l.trim()), ['int pick(int a) {', '', 'if (a > 0) {', '', '', '', 'return 1;', '}', 'return 0;', '}', 'int use_pick(void) { return pick(2); }', '']);
     // `#if 0` keeps the next branch
-    assert.match(oneBranchText('#if 0\nold();\n#else\nnew_();\n#endif\n')!, /^\s+\n\s+\n\s+\nnew_\(\);\n\s+\n$/);
+    assert.match(oneBranchText('#if 0\nold();\n#else\nnew_();\n#endif\n')!, /^ +\n +\n +\nnew_\(\);\n +\n$/);
     assert.equal(oneBranchText('int x;\n#ifdef A\nint y;\n#endif\n'), undefined);
+  });
+
+  it('reads a file with CRLF line endings as the same file with LF', () => {
+    const crlf = (s: string) => s.replace(/\n/g, '\r\n');
+    const text = '#if defined(A) // node a\n#ifdef B\nx\n#endif\n#elif C\ny\n#else\nz\n#endif\n';
+    const branches = (t: string) => conditionalChains(t).map((c) => c.branches.map((b) => [b.kind, b.cond, b.line, b.end]));
+    assert.deepEqual(branches(crlf(text)), branches(text));
+    assert.equal(branches(text).length, 2);
+    const guarded = '#if defined(A)\n#elif defined(B)\n#else\n#error "pick one"\n#endif\n';
+    assert.deepEqual(configurationGuard(crlf(guarded), 3)?.sets, [['A'], ['B']]);
+    // one branch kept, at the same positions, each line keeping its \r
+    assert.equal(oneBranchText(crlf(SPLIT_BRACES)), crlf(oneBranchText(SPLIT_BRACES)!));
   });
 });
 
@@ -147,13 +159,15 @@ describe('preprocessor branches, the same in C and C++', () => {
     const ext = lang === 'c' ? 'c' : 'cpp';
     const compiler = lang === 'c' ? tc.cc : tc.cxx;
 
-    it(`${lang}: no parse warning for branches that open the same block`, async () => {
-      const dir = workspace({ [`pick.${ext}`]: SPLIT_BRACES });
-      const session = new AnalysisSession(dir, new ParsePool(path.join(ROOT, 'dist', 'wasm'), undefined, 0));
-      const g = await session.analyze(walk(dir).files);
-      assert.deepEqual((g.diagnostics ?? []).filter((d) => d.source === 'syntax'), []);
-      assert.ok(g.entities.some((e) => e.name === 'pick'));
-      assert.ok(g.relations.some((r) => r.kind === 'call' && r.to.endsWith(':pick') && r.from.endsWith('use_pick')));
+    it(`${lang}: no parse warning for branches that open the same block, with LF or CRLF line endings`, async () => {
+      for (const text of [SPLIT_BRACES, SPLIT_BRACES.replace(/\n/g, '\r\n')]) {
+        const dir = workspace({ [`pick.${ext}`]: text });
+        const session = new AnalysisSession(dir, new ParsePool(path.join(ROOT, 'dist', 'wasm'), undefined, 0));
+        const g = await session.analyze(walk(dir).files);
+        assert.deepEqual((g.diagnostics ?? []).filter((d) => d.source === 'syntax'), []);
+        assert.ok(g.entities.some((e) => e.name === 'pick'));
+        assert.ok(g.relations.some((r) => r.kind === 'call' && r.to.endsWith(':pick') && r.from.endsWith('use_pick')));
+      }
     });
 
     it(`${lang}: no parse warning when only the last branches read, or the chains are nested`, async () => {

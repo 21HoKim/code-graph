@@ -231,7 +231,7 @@ test.describe('charges of a run', () => {
     await level(page, 'function');
     expect(await page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.runningWires), 'before the replay starts: every wire of the run').toBeNull();
     await page.click('.tl-head [data-a=play]');
-    await page.waitForFunction((a) => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.runningWires !== null);
+    await page.waitForFunction(() => (window as unknown as { codeGraph: AppLike }).codeGraph.flow.runningWires !== null);
     const edges = new Set(await page.evaluate(() => (window as unknown as { codeGraph: AppLike }).codeGraph.proj.edges.map((e) => e.id)));
     // the Flow button through all its states, while it plays
     for (let k = 0; k < 3; k++) {
@@ -271,22 +271,21 @@ test.describe('charges of a run', () => {
 
   test('values of a replay cover no block and no container title', async ({ page }) => {
     await level(page, 'file');
-    await page.selectOption('.tl-head select[data-a=speed]', '0.1');
+    // a frame with more than a few calls shows no values (replay.ts `fire`). The sample calls in bursts: this slow, its
+    // calls come a few a frame; faster, whether any frame shows a value hangs on where the frames fall between bursts
+    await page.selectOption('.tl-head select[data-a=speed]', '0.001');
     await page.click('.tl-head [data-a=play]');
-    let seen = 0;
+    await expect(page.locator('svg .lv').first(), 'values are shown').toBeAttached();
     for (let k = 0; k < 12; k++) {
-      await page.waitForTimeout(120);
-      const r = await page.evaluate(() => {
+      const hit = await page.evaluate(() => {
         const rect = (e: Element) => e.getBoundingClientRect();
         const covers = [...document.querySelectorAll('svg .n .nb, svg .z .zh')].map(rect);
         const labels = [...document.querySelectorAll('svg .lv rect')].map(rect);
-        const hit = labels.filter((l) => covers.some((c) => l.left < c.right - 1 && c.left < l.right - 1 && l.top < c.bottom - 1 && c.top < l.bottom - 1));
-        return { labels: labels.length, hit: hit.length };
+        return labels.filter((l) => covers.some((c) => l.left < c.right - 1 && c.left < l.right - 1 && l.top < c.bottom - 1 && c.top < l.bottom - 1)).length;
       });
-      seen += r.labels;
-      expect(r.hit, 'labels over a block or a container title').toBe(0);
+      expect(hit, 'labels over a block or a container title').toBe(0);
+      await page.waitForTimeout(120);
     }
-    expect(seen, 'values were shown').toBeGreaterThan(0);
     await page.click('.tl-head [data-a=play]');
   });
 });

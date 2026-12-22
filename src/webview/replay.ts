@@ -233,7 +233,7 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
   }
   this.flow.setRunning(running);
   // something selected: only the threads in what it lights up
-  if (lit) for (const n of [...active.keys()]) if (!lit.nodes.has(n)) active.delete(n);
+  if (lit) for (const n of active.keys()) if (!lit.nodes.has(n)) active.delete(n);
   this.renderer.setActive(active);
   if (!fresh) {
     this.paintLiveFocus(focused);
@@ -283,9 +283,7 @@ export function paintLiveFocus(this: App, focused: boolean): void {
     this.renderer.highlight(null);
     return;
   }
-  const nodes = new Set(this.liveLit.nodes);
-  for (const n of [...nodes]) for (const a of this.ancestorsVisible(n)) nodes.add(a);
-  this.renderer.highlight({ nodes, edges: this.liveLit.edges });
+  this.renderer.highlight({ nodes: this.withAncestors(this.liveLit.nodes), edges: this.liveLit.edges });
 }
 
 /** Nothing selected any more: a run lights up again what its thread or container choice shows. */
@@ -655,8 +653,7 @@ export function setSolo(this: App, th: number | null, fromPanel = true): void {
     const edges = new Set<string>();
     for (const [id, b] of rt.overlay.blocks) if (b.threads.some((x) => ths.has(x))) nodes.add(id);
     for (const [id, w] of rt.overlay.wires) if (w.threads.some((x) => ths.has(x))) edges.add(id);
-    for (const n of [...nodes]) for (const a of this.ancestorsVisible(n)) nodes.add(a);
-    this.renderer.highlight({ nodes, edges, color: th !== null ? threadColor(th) : undefined });
+    this.renderer.highlight({ nodes: this.withAncestors(nodes), edges, color: th !== null ? threadColor(th) : undefined });
     this.flow.setFocus(edges);
   }
   this.applyReplay();
@@ -689,8 +686,7 @@ export function setFollow(this: App, id: string | null): void {
     }
     prev = f;
   }
-  for (const n of [...nodes]) for (const a of this.ancestorsVisible(n)) nodes.add(a);
-  this.renderer.highlight({ nodes, edges });
+  this.renderer.highlight({ nodes: this.withAncestors(nodes), edges });
   this.flow.setFocus(edges);
   this.timeline?.setMarks(sights.map((x) => ({ t: s.t[x.span], th: s.th[x.span] })));
   const obj = m.tr.objects.find((o) => o.id === id);

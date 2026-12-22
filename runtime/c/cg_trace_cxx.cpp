@@ -41,9 +41,9 @@ void on_terminate() {
 }
 
 struct Init {
-  Init() { g_prev = std::set_terminate(on_terminate); }
+  Init() noexcept { g_prev = std::set_terminate(on_terminate); }
 } init;
 }  // namespace
 
 /* the calls a program makes on its streams, counted where they are made (Linux, GCC's standard library) */
-#include "cg_io_cxx.cpp"
+#include "cg_io_cxx.cpp" // NOLINT(bugprone-suspicious-include): one translation unit, as cg_trace.c

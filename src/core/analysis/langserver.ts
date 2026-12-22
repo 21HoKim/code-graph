@@ -105,14 +105,14 @@ export class AnswerBook implements Answers {
   forget(file: string): void {
     this.kinds.delete(file);
     const prefix = file + '\u0000';
-    for (const [k, to] of [...this.targets]) {
+    for (const [k, to] of this.targets) {
       if (k.startsWith(prefix)) this.targets.delete(k);
       else if (to.file === file) {
         this.targets.delete(k);
         this.asked.delete(k + '\u0000target');
       }
     }
-    for (const k of [...this.asked]) if (k.startsWith(prefix)) this.asked.delete(k);
+    for (const k of this.asked) if (k.startsWith(prefix)) this.asked.delete(k);
   }
 
   /**
@@ -128,7 +128,7 @@ export class AnswerBook implements Answers {
 
   /** Forget the files not in `live` (no longer analyzed), as they would be if they had changed. */
   keepOnly(live: ReadonlySet<string>): void {
-    for (const f of [...this.hashes.keys()]) {
+    for (const f of this.hashes.keys()) {
       if (live.has(f)) continue;
       this.forget(f);
       this.hashes.delete(f);
@@ -374,7 +374,7 @@ export function askInRounds<G>(
       }
     };
     rounds()
-      .catch((e) => o.log?.(String(e)))
+      .catch((e: unknown) => o.log?.(String(e)))
       .finally(() => stopWaiting(undefined));
   });
 }

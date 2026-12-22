@@ -1,0 +1,128 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Lint for the TypeScript and JavaScript of this repository: defects only, never style (CONTRIBUTING "Lint").
+  // Run with `npm run lint` (scripts/lint/run.mjs). Paths here are relative to this file.
+  "options": { "typeAware": true, "denyWarnings": true, "reportUnusedDisableDirectives": "error" },
+  "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "node"],
+  "jsPlugins": ["./scripts/lint/plugin.mjs"],
+  "categories": { "correctness": "error" },
+  "env": { "builtin": true, "es2024": true },
+  "ignorePatterns": ["dist/**", "out/**", "out-test/**", "examples/**", "**/node_modules/**", "test/ui/results/**", "test/ui/report/**", "test/lint/**"],
+  "rules": {
+    // arrays sized up front on purpose
+    "unicorn/no-new-array": "off",
+
+    // errors that go unhandled
+    "typescript/no-floating-promises": [
+      "error",
+      { "allowForKnownSafeCalls": [{ "from": "package", "package": "node:test", "name": ["test", "it", "describe", "suite", "before", "after", "beforeEach", "afterEach"] }] }
+    ],
+    "typescript/no-misused-promises": "error",
+    "typescript/only-throw-error": "error",
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/use-unknown-in-catch-callback-variable": "error",
+    "typescript/return-await": "error",
+
+    // a case left out: a new language, kind of run ending or message falls through
+    "typescript/switch-exhaustiveness-check": "error",
+    "eslint/no-fallthrough": "error",
+
+    // values of the wrong kind: `any` flowing into typed code, objects where text goes, `this` lost
+    "typescript/no-explicit-any": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-base-to-string": "error",
+    "typescript/restrict-template-expressions": [
+      "error",
+      { "allow": [{ "from": "lib", "name": ["Error", "URL", "URLSearchParams"] }, { "from": "package", "package": "vscode", "name": "Uri" }] }
+    ],
+    "typescript/unbound-method": "error",
+    "typescript/require-array-sort-compare": ["error", { "ignoreStringArrays": true }],
+    "typescript/no-deprecated": "error",
+
+    // code that does nothing or is not what it looks like
+    "eslint/no-unused-expressions": "error",
+    "eslint/eqeqeq": "error",
+    "eslint/array-callback-return": "error",
+    "eslint/no-self-compare": "error",
+    "eslint/no-constructor-return": "error",
+    "eslint/no-unmodified-loop-condition": "error",
+    "eslint/no-useless-call": "error",
+    "eslint/no-console": ["error", { "allow": ["warn", "error"] }],
+    "import/no-cycle": "error",
+    "import/no-self-import": "error",
+
+    // work that grows faster than its input (not oxc/no-map-spread: the copies it finds are copies the code needs,
+    // of a merged trace or the analysis's graph that stay in use, and none is made per call of a run)
+    "oxc/no-accumulating-spread": "error",
+    "unicorn/no-useless-spread": "error",
+    "unicorn/prefer-set-has": "error",
+    "unicorn/prefer-array-find": "error",
+    "unicorn/prefer-array-flat-map": "error",
+
+    // this repository's own rules (scripts/lint/rules/)
+    "codegraph/name-table": "error",
+    "codegraph/lang-branch": "error",
+    "codegraph/raw-html": "error",
+    "codegraph/regex-time": "error"
+  },
+  "overrides": [
+    {
+      // the analyzer runs in the CLI, the parse workers and the tests (CONTRIBUTING "Layout")
+      "files": ["src/core/**", "src/shared/**"],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [{ "name": "vscode", "message": "src/core and src/shared run without VS Code (the CLI, the parse workers, the tests)" }],
+            "patterns": [{ "group": ["**/host/*", "**/webview/*"], "message": "src/core and src/shared do not depend on the extension host or the view" }]
+          }
+        ]
+      }
+    },
+    {
+      // the view is browser code that talks to the host through messages
+      "files": ["src/webview/**"],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [{ "name": "vscode", "message": "the view talks to the host through messages (src/shared/protocol.ts)" }],
+            "patterns": [{ "group": ["node:*", "fs", "path", "os", "child_process", "worker_threads", "**/host/*"], "message": "browser code: no Node API, no extension host module" }]
+          }
+        ]
+      }
+    },
+    {
+      // the extension host thread is shared by every extension: no file or process work that blocks it
+      "files": ["src/host/**", "src/extension.ts"],
+      "rules": { "node/no-sync": "error" }
+    },
+    {
+      // programs that print on purpose
+      "files": ["src/cli.ts", "scripts/**", "test/**"],
+      "rules": { "eslint/no-console": "off" }
+    },
+    {
+      // TypeScript checks default and namespace imports itself, with the modules .d.ts files declare
+      // (src/webview/worker.d.ts: `?worker` imports), which these rules do not read
+      "files": ["**/*.ts", "**/*.mts", "**/*.cts"],
+      "rules": { "import/default": "off", "import/namespace": "off" }
+    },
+    {
+      // JavaScript files carry no types to check against
+      "files": ["**/*.mjs", "**/*.js"],
+      "rules": {
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-return": "off",
+        "typescript/restrict-template-expressions": "off"
+      }
+    }
+  ]
+}

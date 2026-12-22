@@ -40,6 +40,7 @@ import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
 import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces } from '../runtime/merge';
 import { parseCompilerOutput, placeElsewhere, run } from '../verify/verify';
+import { lookup, table } from '../../shared/table';
 
 export { mirrorWorkspace };
 
@@ -155,14 +156,17 @@ export function planServices(
   const cfg = o.config ?? {};
   for (const [name, s] of Object.entries(project.services)) {
     if (o.only?.length && !o.only.includes(name)) continue;
-    const asked = !!(o.only?.includes(name) || cfg.services?.includes(name) || cfg.build?.[name] || cfg.sourcePath?.[name] || cfg.env?.[name]);
+    // per-service settings are tables keyed by service names: a service may be called `constructor`
+    const prebuild = lookup(cfg.build ?? {}, name);
+    const configured = lookup(cfg.sourcePath ?? {}, name);
+    const env = lookup(cfg.env ?? {}, name);
+    const asked = !!(o.only?.includes(name) || cfg.services?.includes(name) || prebuild || configured || env);
     const mounts: ServicePlan['mounts'] = [];
     for (const v of s.volumes ?? []) {
       if (v.type !== 'bind' || !v.source) continue;
       const rel = inside(root, v.source);
       if (rel !== undefined) mounts.push({ rel, target: v.target, ...(v.bind && Object.keys(v.bind).length ? { bind: v.bind } : {}) });
     }
-    const configured = cfg.sourcePath?.[name];
     if (configured && !mounts.some((m) => m.target === configured)) mounts.push({ rel: '', target: configured });
     const mounted = (rel: string) => mounts.some((m) => m.rel === '' || rel === m.rel || rel.startsWith(m.rel + '/'));
 
@@ -217,8 +221,8 @@ export function planServices(
       name,
       mounts,
       image,
-      prebuild: cfg.build?.[name],
-      env: cfg.env?.[name],
+      prebuild,
+      env,
       roots,
       native: seen ? seen.some((f) => f.lang !== 'python') : true,
       python: seen ? seen.some((f) => f.lang === 'python') : true,
@@ -229,8 +233,14 @@ export function planServices(
   return { plans, skipped };
 }
 
+/** The part of an image's `.Config` (`docker image inspect`) that gives its command. */
+export interface ImageConfig {
+  Entrypoint?: string[] | null;
+  Cmd?: string[] | null;
+}
+
 /** What a container runs: [entrypoint…, command…] the way Docker combines compose and image settings. */
-export function effectiveCommand(s: ComposeService, image?: { Entrypoint?: string[] | null; Cmd?: string[] | null }): string[] | undefined {
+export function effectiveCommand(s: ComposeService, image?: ImageConfig): string[] | undefined {
   const entry = s.entrypoint ?? image?.Entrypoint ?? [];
   const cmd = s.command ?? (s.entrypoint ? [] : (image?.Cmd ?? []));
   const all = [...(entry ?? []), ...(cmd ?? [])];
@@ -242,7 +252,7 @@ export function composeOverride(
   plans: ServicePlan[],
   o: { mirror: string; codegraph: string; maxEvents: number; values: boolean; io?: boolean; dockerfiles?: Map<string, string>; live?: boolean; control?: boolean },
 ): { services: Record<string, unknown> } {
-  const out: Record<string, unknown> = {};
+  const out = table<unknown>();
   for (const p of plans) {
     const selinux = p.mounts.find((m) => m.bind?.selinux)?.bind?.selinux;
     const svc: Record<string, unknown> = {
@@ -256,7 +266,7 @@ export function composeOverride(
         { type: 'bind', source: o.codegraph, target: MOUNT, ...(selinux ? { bind: { selinux: 'z' } } : {}) },
       ],
       environment: {
-        ...(p.env ?? {}),
+        ...p.env,
         CODE_GRAPH_TRACE: `${MOUNT}/trace/${p.name}/{host}-{pid}.jsonl`,
         CODE_GRAPH_MAX_EVENTS: String(o.maxEvents),
         CODE_GRAPH_VALUES: o.values ? '1' : '0',
@@ -483,7 +493,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   // 5. what each wrapped container runs (the image's entrypoint/cmd when the compose file does not say)
   for (const p of plans) {
     if (!p.wrap) continue;
-    const svc = project.services[p.name];
+    const svc = lookup(project.services, p.name) ?? {};
     let cfg: { Entrypoint?: string[] | null; Cmd?: string[] | null } | undefined;
     if (!(svc.entrypoint && svc.command)) {
       const image = p.image?.tag ?? svc.image ?? `${pname}-${p.name}`;
@@ -719,7 +729,7 @@ function headerOf(text: string): Record<string, unknown> | undefined {
 
 /** Python traces record paths relative to their root (a container path, `/` for several): back to the workspace. */
 export function containerPaths(root: string, roots: ServicePlan['roots']): (f: string) => string {
-  const sorted = roots.map((r) => ({ rel: r.rel, target: r.target.replace(/\/+$/, '') })).sort((a, b) => b.target.length - a.target.length);
+  const sorted = roots.map((r) => ({ rel: r.rel, target: r.target.replace(/(?<!\/)\/+$/, '') })).sort((a, b) => b.target.length - a.target.length);
   return (f: string) => {
     const abs = path.posix.join(root || '/', f);
     const r = sorted.find((x) => abs === x.target || abs.startsWith(x.target + '/'));
@@ -731,7 +741,7 @@ export function containerPaths(root: string, roots: ServicePlan['roots']): (f: s
 /** Compiler errors in a container's output, with its paths mapped back to the workspace. */
 function errorsIn(text: string, p: ServicePlan, mirror: string, project: ComposeProject): Diagnostic[] {
   if (!text) return [];
-  const svc = project.services[p.name];
+  const svc = lookup(project.services, p.name) ?? {};
   const toMirror = (t: string) => {
     let out = t;
     for (const m of [...p.roots].sort((a, b) => b.target.length - a.target.length))
@@ -750,17 +760,16 @@ function buildErrors(text: string, plans: ServicePlan[], mirror: string, project
   return plans.filter((p) => p.image).flatMap((p) => errorsIn(lines.join('\n'), p, mirror, project));
 }
 
-async function inspectImage(docker: string, image: string, cwd: string, signal?: AbortSignal): Promise<{ Entrypoint?: string[] | null; Cmd?: string[] | null } | undefined> {
+async function inspectImage(docker: string, image: string, cwd: string, signal?: AbortSignal): Promise<ImageConfig | undefined> {
   const r = await run(docker, ['image', 'inspect', image, '--format', '{{json .Config}}'], { cwd, timeoutMs: 30_000, signal });
   if (r.code !== 0) return undefined;
   try {
-    return JSON.parse(r.stdout);
+    return (JSON.parse(r.stdout) as ImageConfig | null) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
-/** Exit code and state of every container of the project (`docker compose ps -a`). */
 /** A running container, as `docker ps` lists it. */
 export interface RunningContainer {
   name: string;
@@ -909,6 +918,7 @@ function portState(port: number, proto: string, ip?: string): Promise<'free' | '
   });
 }
 
+/** Exit code and state of every container of the project (`docker compose ps -a`). */
 async function serviceStates(docker: string, files: string[], cwd: string): Promise<ServiceRun[]> {
   const r = await run(docker, [...files, 'ps', '-a', '--format', 'json'], { cwd, timeoutMs: 30_000 });
   if (r.code !== 0) return [];
@@ -916,7 +926,7 @@ async function serviceStates(docker: string, files: string[], cwd: string): Prom
   const text = r.stdout.trim();
   try {
     if (text.startsWith('[')) rows.push(...(JSON.parse(text) as typeof rows));
-    else for (const l of text.split('\n')) if (l.trim()) rows.push(JSON.parse(l));
+    else for (const l of text.split('\n')) if (l.trim()) rows.push(JSON.parse(l) as (typeof rows)[number]);
   } catch {
     return [];
   }

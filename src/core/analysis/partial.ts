@@ -13,7 +13,7 @@ export function normalizePath(p: string): string {
   return p
     .replace(/\\/g, '/')
     .replace(/^(\.\/)+/, '')
-    .replace(/\/+$/, '')
+    .replace(/(?<!\/)\/+$/, '')
     .replace(/^\.$/, '');
 }
 

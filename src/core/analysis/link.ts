@@ -372,7 +372,7 @@ class Linker {
     this.entities.set(id, e);
     if (e.parent) {
       let m = this.members.get(e.parent);
-      if (!m) this.members.set(e.parent, (m = new Map()));
+      if (!m) this.members.set(e.parent, (m = new Map<string, Entity[]>()));
       push(m, e.name, e);
     }
     return e;
@@ -662,7 +662,13 @@ class Linker {
     const closure = (file: string): Set<string> => {
       const seen = new Set<string>();
       const todo = [file];
-      while (todo.length) for (const n of includes.get(todo.pop()!) ?? []) if (!seen.has(n)) (seen.add(n), todo.push(n));
+      while (todo.length) {
+        for (const n of includes.get(todo.pop()!) ?? []) {
+          if (seen.has(n)) continue;
+          seen.add(n);
+          todo.push(n);
+        }
+      }
       return seen;
     };
     for (const f of this.cc) {
@@ -1032,7 +1038,7 @@ class Linker {
         if (ms.length === 1) return { to: ms[0], conf: 'guess' };
         return undefined;
       }
-      default:
+      case 'super': // Python's super().f(); C++ names the base (Base::f()), a qualified call
         return undefined;
     }
   }
@@ -1386,7 +1392,8 @@ class Linker {
         if (ms.length === 1) return { to: ms[0], conf: 'guess' };
         return undefined;
       }
-      default:
+      case 'new': // C++ forms: Python writes Widget(…) as a plain call and a.b.f(…) as a member call
+      case 'qualified':
         return undefined;
     }
   }

@@ -264,6 +264,9 @@ const ko: Strings = {
   pauseStack: '호출 스택 ({n})', pauseLocals: '지역 변수', pauseNoLocals: '없음',
 };
 
+/** The strings of each language (test/strings.test.ts checks that they say the same). */
+export const LANGUAGES: Readonly<Record<'en' | 'ko', Strings>> = { en, ko };
+
 let dict: Strings = en;
 
 export function setLang(lang: string | undefined): void {

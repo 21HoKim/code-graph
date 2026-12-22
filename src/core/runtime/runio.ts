@@ -355,10 +355,12 @@ export function overlayIo(g: CodeGraph, tr: RunTrace): CodeGraph {
     if (!sa.peers?.includes(shownAs[client])) (sa.peers ??= []).push(shownAs[client]);
   }
 
+  // the analysis's endpoints stay as they are (the graph is kept for the next run); those made here take their run
   const marked = outside.map((e) => (runs.has(e.id) ? { ...e, run: runs.get(e.id) } : e));
+  for (const e of added) e.run = runs.get(e.id);
   return {
     ...g,
-    outside: [...marked, ...added.map((e) => ({ ...e, run: runs.get(e.id) }))],
+    outside: [...marked, ...added],
     relations: relations.length ? [...g.relations, ...relations] : g.relations,
   };
 }

@@ -198,7 +198,7 @@ export class AnalysisSession {
 
   /** Forget the facts of files not in `live`, and what a server said about them. */
   private keepOnly(live: ReadonlySet<string>): void {
-    for (const k of [...this.cache.keys()]) if (!live.has(k)) this.cache.delete(k);
+    for (const k of this.cache.keys()) if (!live.has(k)) this.cache.delete(k);
     this.answers.keepOnly(live);
   }
 

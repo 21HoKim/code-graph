@@ -101,9 +101,9 @@ export function withScheme(value: string, schemeName: string | undefined): strin
 
 /** `key=value` pairs separated by spaces or `;`: a connection string (`host=db port=5432`, `host=db;port=3306`). */
 function pairs(s: string): Map<string, string> | undefined {
-  if (!/^\s*[A-Za-z_][\w ]*\s*=/.test(s)) return undefined;
+  if (!/^\s*[A-Za-z_][\w ]*(?:[^\S ]\s*)?=/.test(s)) return undefined;
   const out = new Map<string, string>();
-  for (const m of s.matchAll(/([A-Za-z_][\w]*)\s*=\s*('[^']*'|[^\s;]*)/g)) out.set(m[1].toLowerCase(), m[2].replace(/^'|'$/g, ''));
+  for (const m of s.matchAll(/\b([A-Za-z_]\w*)\s*=\s*('[^']*'|[^\s;]*)/g)) out.set(m[1].toLowerCase(), m[2].replace(/^'|'$/g, ''));
   return out.size ? out : undefined;
 }
 
@@ -138,6 +138,6 @@ export function dbFilePath(u: string): string | null | undefined {
   if (!sc?.file) return undefined;
   const rest = u.trim().replace(/^[\w+.-]+:\/\//, '');
   const kv = pairs(rest);
-  const path = kv ? (kv.get('db') ?? kv.get('dbname') ?? kv.get('database') ?? '') : rest.replace(/^\//, '').replace(/[?#].*$/, '');
+  const path = kv ? (kv.get('db') ?? kv.get('dbname') ?? kv.get('database') ?? '') : rest.replace(/^\//, '').replace(/[?#].*/s, '');
   return !path || path === ':memory:' ? null : path;
 }

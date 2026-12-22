@@ -360,7 +360,7 @@ async function impactMain(argv: string[]): Promise<void> {
   }
 }
 
-main().catch((e) => {
-  console.error(e?.stack ?? e);
+main().catch((e: unknown) => {
+  console.error(e); // an Error prints with its stack
   process.exit(1);
 });

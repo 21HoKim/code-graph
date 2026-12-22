@@ -346,7 +346,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
   });
 
   it('askAll: one tokens request per file, one definition per call; nothing said yet is asked again', async () => {
-    const lines: Record<string, string[]> = { 'a.cpp': ['  Router r(cfg_);', '  w.send(x);'] };
+    const lines = new Map([['a.cpp', ['  Router r(cfg_);', '  w.send(x);']]]);
     let defs = 0;
     const oracle: LanguageOracle = {
       tokenTypes: async (_file, at) => at.map((p) => (p.col === 11 ? 'property' : undefined)),
@@ -357,7 +357,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       { ask: 'kind', lang: 'cpp', file: 'a.cpp', line: 1, name: 'cfg_' },
       { ask: 'target', lang: 'cpp', file: 'a.cpp', line: 2, name: 'send' },
     ];
-    const text = (f: string, l: number) => lines[f]?.[l - 1];
+    const text = (f: string, l: number) => lines.get(f)?.[l - 1];
     assert.equal(await askAll(qs, oracle, book, text), 1, 'the kind; the definition not yet (indexing)');
     assert.equal(book.kindAt('a.cpp', 'cfg_'), 'value');
     assert.equal(await askAll(qs, oracle, book, text), 1, 'asked again: the definition now');
@@ -380,6 +380,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       line: 3,
       def: 2,
       want: 'B::send',
+      comment: '// changed\n',
     },
     c: {
       // two programs of one workspace define it; this file declares neither
@@ -389,6 +390,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       def: 1,
       want: 'send',
       in: 'two.c',
+      comment: '// changed\n',
     },
     python: {
       files: { 'a.py': ['class A:', '    def send(self): pass', 'class B:', '    def send(self): pass', 'def go(w):', '    w.send()'] },
@@ -396,6 +398,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       line: 6,
       def: 4,
       want: 'a.B.send',
+      comment: '# changed\n',
     },
   };
   for (const [lang, c] of Object.entries(guessed)) {
@@ -423,7 +426,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       const deffile = 'in' in c && c.in ? c.in : c.file;
       first.session.answers.setTarget(c.file, c.line, q.name, { file: deffile, line: c.def, endLine: c.def });
       first.session.answers.done(q);
-      const saved = JSON.parse(JSON.stringify(first.session.answers.toJSON()));
+      const saved: unknown = JSON.parse(JSON.stringify(first.session.answers.toJSON()));
       const exact = (g: CodeGraph) =>
         g.relations.some((r) => r.kind === 'call' && r.conf === 'exact' && r.sites?.some((s) => s.file === c.file && s.line === c.line));
       assert.ok(exact(first.session.link()));
@@ -432,7 +435,7 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       assert.ok(exact(next.g), 'the first graph of the next session is already the answered one');
       assert.equal(next.session.answers.isDone(q), true, 'and the question is not put again');
       // the file the call goes into changed meanwhile: the answer no longer holds
-      fs.appendFileSync(path.join(dir, deffile), lang === 'python' ? '# changed\n' : '// changed\n');
+      fs.appendFileSync(path.join(dir, deffile), c.comment);
       const restored = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
       restored.answers.restore(saved);
       const after = await restored.analyze(walk(dir).files);

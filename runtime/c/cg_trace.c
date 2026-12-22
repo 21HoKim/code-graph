@@ -68,8 +68,22 @@
 #include <windows.h>
 #endif
 
+/* the probes as the instrumented code declares them: every definition below is checked against its declaration */
+#define CGT_RUNTIME 1
+#include "cg_trace.h"
+
 #ifndef CGT_NFN
 #define CGT_NFN 1
+#endif
+
+/* A trap: the instruction that a failed check runs (__builtin_trap() on ARM, the heap's checks on macOS on Apple
+   silicon, an int3, __debugbreak()) ends the program as a crash. POSIX reports it as SIGTRAP; Windows reports a
+   breakpoint exception, recorded under the same name (cgt_fault_signal), with POSIX's number: Windows has no such
+   signal, and no handler is set for it there. */
+#ifdef SIGTRAP
+#define CGT_SIGTRAP SIGTRAP
+#else
+#define CGT_SIGTRAP 5
 #endif
 
 /* an address, as every system's trace writes it: 0x and lowercase hex, 0x0 for NULL (printf's %p is "(nil)" for
@@ -307,8 +321,9 @@ static int cgt_sched(int tid, uint64_t *run, uint64_t *wait) {
   close(fd);
   if (n <= 0) return 0;
   b[n] = 0;
-  unsigned long long r = 0, w = 0;
-  if (sscanf(b, "%llu %llu", &r, &w) != 2) return 0;
+  char *e1, *e2;
+  unsigned long long r = strtoull(b, &e1, 10), w = strtoull(e1, &e2, 10);
+  if (e1 == b || e2 == e1) return 0; /* not two numbers */
   *run = r;
   *wait = w;
   return 1;
@@ -348,7 +363,7 @@ static void cgt_thread_exit(void *p) {
 }
 
 static void cgt_finish(void);
-static void cgt_finish_impl(int lock);
+static void cgt_finish_impl(int at_exit);
 static void cgt_on_signal(int sig);
 #ifdef _WIN32
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter;
@@ -445,6 +460,17 @@ static void cgt_exe_name(char *out, size_t cap) {
 static cgt_ts *cgt_thread(void);
 
 #ifdef CGT_INTERPOSE
+/* The definition of `name` that comes after this one (the C library's, for the functions this runtime stands in for),
+   as a function to cast to its own type. POSIX makes what dlsym finds callable; ISO C has no cast from an object
+   pointer to a function pointer, so its bits are copied: the one place for that, a pedantic build stays quiet. */
+typedef void (*cgt_fn)(void);
+static cgt_fn cgt_next(const char *name) {
+  void *p = dlsym(RTLD_NEXT, name);
+  cgt_fn f;
+  memcpy((void *)&f, (const void *)&p, sizeof f);
+  return f;
+}
+
 /*
  * pthread_create, defined in the program so that its own calls and those of the libraries it loads
  * (libstdc++'s std::thread) come here first. The thread runs the same function with the same argument;
@@ -462,7 +488,7 @@ static cgt_create_fn cgt_real_create(void) {
   static cgt_create_fn real;
   cgt_create_fn r = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
   if (!r) {
-    r = (cgt_create_fn)dlsym(RTLD_NEXT, "pthread_create");
+    r = (cgt_create_fn)cgt_next("pthread_create");
     __atomic_store_n(&real, r, __ATOMIC_RELEASE);
   }
   return r;
@@ -495,6 +521,7 @@ __attribute__((weak)) int pthread_create(pthread_t *th, const pthread_attr_t *at
    Declared here with glibc's types (thrd_t is an unsigned long; thrd_success is 0, thrd_nomem 3). */
 typedef int (*cgt_thrd_fn)(void *);
 typedef int (*cgt_thrd_create_fn)(unsigned long *, cgt_thrd_fn, void *);
+int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *arg);
 typedef struct {
   cgt_thrd_fn fn;
   void *arg;
@@ -512,7 +539,7 @@ static int cgt_thrd_trampoline(void *p) {
 
 __attribute__((weak)) int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *arg) {
   static cgt_thrd_create_fn real;
-  if (!real) real = (cgt_thrd_create_fn)dlsym(RTLD_NEXT, "thrd_create");
+  if (!real) real = (cgt_thrd_create_fn)cgt_next("thrd_create");
   if (!real) return 3;
   cgt_ts *ts = t_busy ? t_ts : cgt_thread();
   cgt_thrd_start *s = ts && g_on ? (cgt_thrd_start *)malloc(sizeof *s) : 0;
@@ -531,13 +558,17 @@ __attribute__((weak)) int thrd_create(unsigned long *th, cgt_thrd_fn fn, void *a
 #define cgt_create_thread(th, fn) pthread_create((th), 0, (fn), 0)
 #endif
 
-#include "cg_hook.c"
+#include "cg_hook.c" // NOLINT(bugprone-suspicious-include): one translation unit, the hooks share the tracer's own state
 
 static void cgt_init(void) {
   const char *path = getenv("CODE_GRAPH_TRACE");
   if (!path || !*path) return;
   const char *m = getenv("CODE_GRAPH_MAX_EVENTS");
-  if (m && *m) g_max = atoll(m);
+  if (m && *m) {
+    char *end;
+    long long max = strtoll(m, &end, 10);
+    if (!*end && max > 0) g_max = max; /* anything else keeps the default */
+  }
   const char *v = getenv("CODE_GRAPH_VALUES");
   if (v && (*v == '0' || *v == 'f' || *v == 'o')) g_values = 0;
   char file[1024];
@@ -570,7 +601,7 @@ static void cgt_init(void) {
 #ifdef _WIN32
       /* faults come to cgt_on_fault, from every thread */
 #else
-      SIGSEGV, SIGFPE, SIGILL,
+      SIGSEGV, SIGFPE, SIGILL, SIGTRAP,
 #endif
       SIGABRT, SIGTERM, SIGINT,
 #ifdef SIGHUP
@@ -1044,7 +1075,7 @@ void cgt_ret_s(const char *s) {
   }
   char t[CGT_RV];
   size_t o = 5;
-  memcpy(t, "[\"s\",", 5);
+  memcpy(t, "[\"s\",", 5); // NOLINT(bugprone-not-null-terminated-result): t goes out with its length, never as a C string
   o += cgt_str(t + o, sizeof t - o - 32, s, 48);
   o += (size_t)snprintf(t + o, sizeof t - o, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
   cgt_ret_end(ts, a, t, (int)o);
@@ -1319,10 +1350,17 @@ static void cgt_finish(void) {
   cgt_finish_impl(1);
 }
 
-static void cgt_finish_impl(int lock) {
+/*
+ * The trace's last lines, once. `at_exit`: the program's own exit (atexit), which takes the lock and closes the file;
+ * else an ending by a signal or a fault (cgt_end_by), which holds the lock if it could take it. The program may then
+ * have stopped inside the C library's heap, holding the heap's lock (a crash that malloc or free reports, a stop
+ * landing in either): nothing here allocates or frees, and the file is flushed, not closed (fclose frees its buffer),
+ * for the system to close as the process ends.
+ */
+static void cgt_finish_impl(int at_exit) {
   if (!g_on) return;
   g_on = 0;
-  if (lock) pthread_mutex_lock(&g_mu);
+  if (at_exit) pthread_mutex_lock(&g_mu);
   int n = g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS;
   /* calls still running (a server stopped, a thread blocked for good) count up to the end */
   uint64_t now = g_ended ? g_ended : cgt_now();
@@ -1386,10 +1424,11 @@ static void cgt_finish_impl(int lock) {
     /* stopped by hooks: the time it stood still, not in any call's time (cg_hook.c) */
     if (g_held_n) fprintf(g_out, ",\"held\":[%u,%llu]", g_held_n, g_held_ns);
     fputs("}\n", g_out);
-    fclose(g_out);
+    if (at_exit) fclose(g_out);
+    else fflush(g_out);
     g_out = 0;
   }
-  if (lock) pthread_mutex_unlock(&g_mu);
+  if (at_exit) pthread_mutex_unlock(&g_mu);
 }
 
 static const struct {
@@ -1398,8 +1437,10 @@ static const struct {
 } cgt_signals[] = {
     /* the C standard's, on every system */
     {"SIGINT", SIGINT}, {"SIGILL", SIGILL}, {"SIGABRT", SIGABRT}, {"SIGFPE", SIGFPE}, {"SIGSEGV", SIGSEGV}, {"SIGTERM", SIGTERM},
+    /* a trap, on every system (Windows: a breakpoint exception) */
+    {"SIGTRAP", CGT_SIGTRAP},
 #ifdef SIGHUP /* POSIX (not Windows) */
-    {"SIGHUP", SIGHUP},   {"SIGQUIT", SIGQUIT}, {"SIGTRAP", SIGTRAP}, {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1},
+    {"SIGHUP", SIGHUP},   {"SIGQUIT", SIGQUIT}, {"SIGKILL", SIGKILL}, {"SIGUSR1", SIGUSR1},
     {"SIGUSR2", SIGUSR2}, {"SIGPIPE", SIGPIPE}, {"SIGALRM", SIGALRM}, {"SIGSTOP", SIGSTOP},
 #endif
 #ifdef SIGBUS
@@ -1419,7 +1460,11 @@ static const char *cgt_signame(int sig) {
 /* A signal as Compose writes it: `SIGQUIT`, `QUIT` or `3`; 0 when unknown. */
 static int cgt_signum(const char *s) {
   if (!s || !*s) return 0;
-  if (*s >= '0' && *s <= '9') return atoi(s);
+  if (*s >= '0' && *s <= '9') {
+    char *end;
+    long n = strtol(s, &end, 10);
+    return !*end && n < 128 ? (int)n : 0; /* a signal number, which a shell reports as 128 + n */
+  }
   for (size_t i = 0; i < sizeof cgt_signals / sizeof cgt_signals[0]; i++) {
     const char *n = cgt_signals[i].name;
     if (!strcasecmp(s, n) || !strcasecmp(s, n + 3)) return cgt_signals[i].sig;
@@ -1443,6 +1488,7 @@ static const char *cgt_sigtext(int sig) {
 #endif
   case SIGFPE: return "arithmetic error (e.g. integer division by zero)";
   case SIGILL: return "illegal instruction";
+  case CGT_SIGTRAP: return "trap (a check in the code stopped the program)";
   case SIGABRT: return "aborted";
   case SIGTERM: return "stopped (time limit)";
   case SIGINT: return "interrupted";
@@ -1452,8 +1498,10 @@ static const char *cgt_sigtext(int sig) {
 
 /*
  * Crash / stop: record which function every thread was in and, on `me` (the thread the signal or fault landed on, or
- * none), the fault itself; then close the trace. Not async-signal-safe in theory; good enough for a diagnostic run
- * whose process is about to die anyway.
+ * none), the fault itself; then end the trace. This runs in a signal handler, wherever that thread had stopped: it
+ * waits on no lock the program may hold (the trace's own only if free) and touches no heap (cgt_finish_impl). Its
+ * stdio calls, which POSIX does not count as safe there, write the trace file alone: the stream's lock is either free,
+ * this thread's own (taken again) or another thread's in the middle of a write.
  */
 static void cgt_end_by(int sig, cgt_ts *me) {
   if (g_on && g_out) {
@@ -1518,7 +1566,8 @@ static void cgt_on_signal(int sig) {
  * installed before, which also runs signal() handlers) declined it. The process then ends with the exception's code,
  * as it would untraced (src/core/runtime/ending.ts reads it).
  */
-/* the signal a POSIX system would send for a fault; 0 for an exception that is no fault (a C++ throw, a breakpoint) */
+/* the signal a POSIX system would send for a fault; 0 for an exception that is no fault (a C++ throw). A breakpoint
+   reaches this filter only when no debugger is attached (one attached takes it first), and then ends the program. */
 static int cgt_fault_signal(DWORD code) {
   switch (code) {
   case EXCEPTION_ACCESS_VIOLATION:
@@ -1529,6 +1578,7 @@ static int cgt_fault_signal(DWORD code) {
   case EXCEPTION_GUARD_PAGE: return SIGSEGV;
   case EXCEPTION_ILLEGAL_INSTRUCTION:
   case EXCEPTION_PRIV_INSTRUCTION: return SIGILL;
+  case EXCEPTION_BREAKPOINT: return CGT_SIGTRAP;
   case EXCEPTION_INT_DIVIDE_BY_ZERO:
   case EXCEPTION_INT_OVERFLOW:
   case EXCEPTION_FLT_DIVIDE_BY_ZERO:
@@ -1565,5 +1615,5 @@ static void *cgt_stop_loop(void *arg) {
 }
 
 #ifdef CGT_IO
-#include "cg_io.c"
+#include "cg_io.c" // NOLINT(bugprone-suspicious-include): one translation unit, as cg_hook.c
 #endif

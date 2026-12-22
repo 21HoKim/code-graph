@@ -47,7 +47,7 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
   if (o.mergeBase) label = `${asked} (merge base ${sha.slice(0, 7)})`;
 
   const pre = o.prefix ?? '';
-  const files = (await changedFiles(git, sha)).map((f) => ({ ...f, path: pre + f.path, ...(f.from ? { from: pre + f.from } : {}) }));
+  const files = await changedFiles(git, sha, pre);
   // part of the workspace analyzed (core/analysis/partial.ts): the files known by their path alone are not compared
   const inWorkspace = new Set(o.graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path));
   const part = o.graph.partial;
@@ -85,23 +85,26 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
   };
 }
 
-/** `git diff --name-status` against the base commit plus untracked files, paths relative to the workspace folder. */
-async function changedFiles(git: (args: string[]) => Promise<string>, sha: string): Promise<ChangedFile[]> {
+/**
+ * `git diff --name-status` against the base commit plus untracked files, paths relative to the workspace folder with
+ * `pre` in front (what the graph puts before the folder's paths, `ChangesInput.prefix`).
+ */
+async function changedFiles(git: (args: string[]) => Promise<string>, sha: string, pre: string): Promise<ChangedFile[]> {
   const out: ChangedFile[] = [];
   const parts = (await git(['diff', '--name-status', '-z', '-M', '--relative', '--no-ext-diff', sha, '--'])).split('\0');
   for (let i = 0; i < parts.length - 1; ) {
     const st = parts[i++];
     if (!st) continue;
     if (st[0] === 'R' || st[0] === 'C') {
-      const from = parts[i++];
-      const to = parts[i++];
+      const from = pre + parts[i++];
+      const to = pre + parts[i++];
       out.push(st[0] === 'R' ? { path: to, status: 'renamed', from } : { path: to, status: 'added' });
     } else {
-      const p = parts[i++];
+      const p = pre + parts[i++];
       out.push({ path: p, status: st[0] === 'A' ? 'added' : st[0] === 'D' ? 'deleted' : 'modified' });
     }
   }
-  for (const p of (await git(['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) if (p) out.push({ path: p, status: 'added' });
+  for (const p of (await git(['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) if (p) out.push({ path: pre + p, status: 'added' });
   return out;
 }
 
@@ -141,8 +144,7 @@ export function compare(
   // what functions and classes take of a file (definitions and declarations): compared on their own
   const spans = (g: CodeGraph, file: string) =>
     g.entities
-      .filter((x) => x.kind === 'function' || x.kind === 'class')
-      .flatMap((x) => [x.def, x.decl])
+      .flatMap((x) => (x.kind === 'function' || x.kind === 'class' ? [x.def, x.decl] : []))
       .filter((l): l is NonNullable<typeof l> => !!l && l.file === file);
   const out: ChangedEntity[] = [];
   const where = (e: Entity) => e.def ?? e.decl!;
@@ -206,7 +208,7 @@ function members(e: Entity): string {
 }
 
 function squash(s: string): string {
-  return s.replace(/\s+/g, ' ').replace(/\s*([*&,<>()[\]:])\s*/g, '$1').trim();
+  return s.replace(/\s+/g, ' ').replace(/ ?([*&,<>()[\]:]) ?/g, '$1').trim();
 }
 
 /** The code of a definition without comments and layout (Python: without its docstring). */
@@ -222,6 +224,8 @@ function outside(lines: string[] | undefined, spans: { line: number; endLine: nu
   return normalize(lines.filter((_, i) => !skip[i + 1]).join('\n'), lang, 'module');
 }
 
+// \u0000 and \u0001 mark where `normalize` took a string literal out: characters no source text holds
+// oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out
 const LIT = /\u0000(\d+)\u0001/g;
 
 /**
@@ -257,12 +261,16 @@ export function normalize(text: string, lang: Lang, doc: 'def' | 'module' | 'non
     }
   }
   const back = (s: string) => s.replace(LIT, (_, k: string) => lits[Number(k)]);
+  // oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out (LIT)
   if (!py) return back(out.replace(/\s+/g, ' ').replace(/ ?([^\w\s\u0000\u0001]) ?/g, '$1').trim());
   const rows = out
     .split('\n')
-    .map((l) => l.replace(/\s+$/, ''))
+    .map((l) => l.trimEnd())
     .filter((l) => l.trim())
-    .map((l) => l.replace(/^(\s*)(.*)$/, (_, ind: string, rest: string) => ind + rest.replace(/[ \t]+/g, ' ')));
+    .map((l) => {
+      const code = l.trimStart();
+      return l.slice(0, l.length - code.length) + code.replace(/[ \t]+/g, ' ');
+    });
   // the docstring: where the header ends (a line ending in ":" outside brackets), or the module's first statement
   let at = doc === 'module' ? 0 : -1;
   if (doc === 'def') {
@@ -275,6 +283,7 @@ export function normalize(text: string, lang: Lang, doc: 'def' | 'module' | 'non
       }
     }
   }
+  // oxlint-disable-next-line eslint/no-control-regex -- the marks around a literal taken out (LIT)
   if (at >= 0 && at < rows.length && /^\s*[rRuUbBfF]{0,2}\u0000\d+\u0001$/.test(rows[at])) rows.splice(at, 1);
   return back(rows.join('\n'));
 }

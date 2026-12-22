@@ -51,6 +51,8 @@ describe('hook conditions', () => {
     assert.deepEqual(rpn('name contains "a b"'), ['a:name', 's:a%20b', 'has']);
     const p = parseCondition('n > 1 && name has "x"');
     assert.ok('names' in p && p.names.sort().join() === 'n,name');
+    // any name is a variable's, also the names of an object's built-in properties
+    for (const name of ['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty']) assert.deepEqual(rpn(`${name} > 1`), [`a:${name}`, 'n:1', '>'], name);
   });
 
   it('says where a condition cannot be read', () => {

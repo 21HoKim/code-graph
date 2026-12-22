@@ -349,7 +349,7 @@ function parseParams(list: Node | null): Param[] {
         const i = txt.lastIndexOf(name);
         if (i >= 0) txt = txt.slice(0, i) + txt.slice(i + name.length);
       }
-      const type = clip(txt.replace(/\s+([&*])/g, '$1'), 160);
+      const type = clip(txt.replace(/(?<!\s)\s+([&*])/g, '$1'), 160);
       out.push({ name, type: type || undefined });
     } else if (p.type === 'variadic_parameter_declaration' || p.type === 'variadic_parameter') {
       out.push({ name: '...', type: '...' });

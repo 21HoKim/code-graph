@@ -26,8 +26,10 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -41,7 +43,7 @@ jobs:
             if command -v "$t" >/dev/null; then line="$t: $(command -v "$t") — $("$t" --version 2>&1 | head -n 1) (exit ${PIPESTATUS[0]})"; else line="$t: not found"; fi
             list="$list$line%0A"
           done
-          echo "::notice title=Tools on ${{ runner.os }}::$list"
+          echo "::notice title=Tools on $RUNNER_OS::$list"
       - name: Let lldb attach to the test programs (macOS)
         if: runner.os == 'macOS'
         run: |

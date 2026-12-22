@@ -64,7 +64,7 @@ export function options(root: string): Options {
     target: (r.target ?? s.get<string>('run.target', '')).trim(),
     args: r.args ?? s.get<string[]>('run.args', []),
     cwd: r.cwd ?? (s.get<string>('run.cwd', '') || undefined),
-    env: { ...s.get<Record<string, string>>('run.env', {}), ...(r.env ?? {}) },
+    env: { ...s.get<Record<string, string>>('run.env', {}), ...r.env },
     buildFlags: r.buildFlags ?? s.get<string[]>('run.buildFlags', []),
     linkFlags: r.linkFlags ?? s.get<string[]>('run.linkFlags', []),
     useBuildSystem: s.get<boolean>('run.useBuildSystem', true),
@@ -84,11 +84,19 @@ export function options(root: string): Options {
   };
 }
 
+/** Whether the project has its `.codegraph.json`, found without holding up the extension host. */
+export async function hasConfigFile(root: string): Promise<boolean> {
+  return fs.promises.access(path.join(root, CONFIG_FILE)).then(
+    () => true,
+    () => false,
+  );
+}
+
 /** "CodeGraph: Create .codegraph.json": opens it, or writes one with what CodeGraph detected. */
 export async function createConfigCommand(svc: AnalysisService): Promise<void> {
   const root = svc.root;
   const file = path.join(root, CONFIG_FILE);
-  if (!fs.existsSync(file)) {
+  if (!(await hasConfigFile(root))) {
     const content = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'CodeGraph' }, async () => {
       const graph = svc.graph ?? (await svc.analyze());
       const entries = findEntries(graph);
@@ -112,7 +120,7 @@ export async function createConfigCommand(svc: AnalysisService): Promise<void> {
         services,
       });
     });
-    fs.writeFileSync(file, content);
+    await fs.promises.writeFile(file, content);
   }
   await vscode.window.showTextDocument(vscode.Uri.file(file));
 }
