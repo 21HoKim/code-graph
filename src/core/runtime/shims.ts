@@ -42,6 +42,7 @@ const PARTS: Readonly<Record<Family, Part>> = {
       'c/cg_trace.h': 'cg_trace.h',
       'c/cg_trace.c': 'cg_trace.c',
       'c/cg_hook.c': 'cg_hook.c',
+      'c/cg_proc.c': 'cg_proc.c',
       'c/cg_io.c': 'cg_io.c',
       'c/cg_trace_cxx.cpp': 'cg_trace_cxx.cpp',
       'c/cg_io_cxx.cpp': 'cg_io_cxx.cpp',
@@ -73,7 +74,7 @@ export const IO_FUNCTIONS: readonly string[] = [
   'sendmmsg', 'recvmmsg',
   // descriptors: sockets and files alike
   'read', 'write', 'readv', 'writev', 'pread', 'pwrite', 'pread64', 'pwrite64', 'preadv', 'pwritev', 'sendfile', 'sendfile64',
-  'splice', 'copy_file_range', 'close', 'dup', 'dup2', 'dup3',
+  'splice', 'copy_file_range', 'close', 'close_range', 'closefrom', 'dup', 'dup2', 'dup3',
   // files
   'open', 'open64', 'openat', 'openat64', 'creat', 'creat64', 'rename', 'renameat',
   'tmpfile', 'mkstemp', 'mkostemp', 'mkstemps', 'mkostemps',
@@ -105,6 +106,18 @@ export const IO_STREAM_FUNCTIONS: readonly string[] = [
 ];
 
 /**
+ * The functions that make a process, end one or put another program in its place, which the runtime stands in for so that
+ * each process has a whole trace of its own (runtime/c/cg_proc.c — a test checks the two agree). Exported like
+ * IO_FUNCTIONS: a library that ends the program (a daemon's) ends its trace too.
+ */
+export const PROCESS_FUNCTIONS: readonly string[] = [
+  '_exit', '_Exit', 'quick_exit', 'execve', 'execv', 'execvp', 'execvpe', 'execl', 'execlp', 'execle', 'fexecve', 'daemon', 'clone', '_Fork',
+];
+
+/** Every function of the C library the runtime stands in for, by the name the linker knows it by. */
+const STAND_INS: readonly string[] = [...PROCESS_FUNCTIONS, ...IO_FUNCTIONS];
+
+/**
  * The probes the instrumented code calls (runtime/c/cg_trace.h declares the same names; a test checks): defined by
  * the runtime in the program, so a shared library built from the workspace leaves them to be found when it is
  * loaded — on macOS by telling the linker so (`-U`), which refuses undefined symbols in a library by default.
@@ -117,11 +130,12 @@ export const PROBE_FUNCTIONS = [
 
 /**
  * What a traced program exports to the libraries it loads (an ld --dynamic-list): the runtime's functions, the thread
- * starts (their threads start through the runtime's), IO_FUNCTIONS — but not those in `own` — and IO_STREAM_FUNCTIONS.
+ * starts (their threads start through the runtime's), PROCESS_FUNCTIONS and IO_FUNCTIONS — but not those in `own` — and
+ * IO_STREAM_FUNCTIONS.
  */
 export function dynamicList(own: Iterable<string> = []): string {
   const skip = new Set(own);
-  return `{ cgt_*; pthread_create; thrd_create; ${[...IO_FUNCTIONS.filter((f) => !skip.has(f)), ...IO_STREAM_FUNCTIONS].join('; ')}; };\n`;
+  return `{ cgt_*; pthread_create; thrd_create; ${[...STAND_INS.filter((f) => !skip.has(f)), ...IO_STREAM_FUNCTIONS].join('; ')}; };\n`;
 }
 
 /** Whether the linker knows a function by its bare name. */
@@ -131,12 +145,13 @@ const BARE_SYMBOL: Readonly<Record<LangOf<'cc'>, (e: Entity) => boolean>> = {
 };
 
 /**
- * Functions of the workspace that the linker knows by one of IO_FUNCTIONS (an old program's own getline): the
- * program's own definition wins over the runtime's, and must not be exported for the libraries' calls to land in.
+ * Functions of the workspace that the linker knows by the name of one the runtime stands in for (an old program's own
+ * getline, a server's own daemon): the program's own definition wins over the runtime's, and must not be exported for the
+ * libraries' calls to land in.
  */
-export function ownIoFunctions(graph: CodeGraph): string[] {
-  const io = new Set(IO_FUNCTIONS);
-  const own = ofFamily(graph.entities, 'cc').filter((e) => e.kind === 'function' && e.def && io.has(e.name) && !e.flags?.includes('static') && BARE_SYMBOL[e.lang](e));
+export function ownStandIns(graph: CodeGraph): string[] {
+  const names = new Set(STAND_INS);
+  const own = ofFamily(graph.entities, 'cc').filter((e) => e.kind === 'function' && e.def && names.has(e.name) && !e.flags?.includes('static') && BARE_SYMBOL[e.lang](e));
   return [...new Set(own.map((e) => e.name))].sort();
 }
 
@@ -386,7 +401,7 @@ exec "$@"
 /**
  * Writes the CodeGraph folder: runtime sources, the scripts and one trace folder per service.
  * `base` is where it will be seen by the build (/codegraph in containers, the folder itself locally);
- * `own`: the workspace's own functions named like the runtime's (ownIoFunctions), not exported.
+ * `own`: the workspace's own functions named like the runtime's (ownStandIns), not exported.
  */
 export function writeCodegraphDir(dir: string, runtimeDir: string, nfn: number, services: string[], base = MOUNT, own: Iterable<string> = []): void {
   const rt = path.join(dir, 'rt');

@@ -42,14 +42,17 @@ export class ReplayCards {
     const thIndex = new Map<number, { from: number; to: number }>();
     this.procs.forEach((p) => p.threads.forEach((x) => thIndex.set(x.id, x)));
     const s = tr.spans;
+    const inherited = new Set(s.inherited);
     // spans are in start order, so each process's starts are too
     for (let i = 0; i < s.t.length; i++) {
       const pi = procOf.get(s.th[i]);
       if (pi === undefined) continue;
       const p = this.procs[pi];
-      p.starts.push(s.t[i]);
       p.end = Math.max(p.end, s.end[i]);
-      p.spark[Math.min(BUCKETS - 1, Math.floor((s.t[i] / dur) * BUCKETS))]++;
+      if (!inherited.has(i)) {
+        p.starts.push(s.t[i]);
+        p.spark[Math.min(BUCKETS - 1, Math.floor((s.t[i] / dur) * BUCKETS))]++;
+      }
       const th = thIndex.get(s.th[i])!;
       th.from = Math.min(th.from, s.t[i]);
       th.to = Math.max(th.to, s.end[i]);

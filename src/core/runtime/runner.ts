@@ -5,7 +5,6 @@
  * Build errors (compiler, linker) and runtime failures (uncaught exceptions, crashes) come back as diagnostics, so they
  * show up red on the circuit like compile-check errors. Node-only; used by the extension host and the CLI.
  */
-import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ALL_FAMILIES, type Family } from '../../shared/langs';
@@ -17,11 +16,14 @@ import type { BuildTarget } from '../verify/buildinfo';
 import type { CompileCommand } from '../verify/compiledb';
 import type { Toolchain } from '../verify/verify';
 import { LiveTail, type LiveUpdate } from './live';
-import { heldNote, runningTimer, type PauseSession } from './pauses';
+import { mergeTraces } from './merge';
+import { heldNote, type PauseSession } from './pauses';
+import { findProcesses, MAX_TRACES, processNames, readProcesses, traceFiles } from './processes';
+import { runProgram, stopWay, type StopWay } from './program';
 import { ccLauncher } from './runners/cc';
 import type { Launcher } from './runners/launcher';
 import { pythonLauncher } from './runners/python';
-import { parseTrace, traceDiagnostics, type RunTrace } from './trace';
+import { traceDiagnostics, type RunTrace } from './trace';
 
 export interface EntryPoint {
   /** The family it is written in: whose launcher starts it. */
@@ -95,8 +97,6 @@ export interface RunResult {
   command: string;
 }
 
-const OUTPUT_MAX = 64 * 1024;
-
 const LAUNCHERS: Readonly<Record<Family, Launcher>> = { cc: ccLauncher, py: pythonLauncher };
 
 /** The programs of the workspace CodeGraph can start, each once by its label. */
@@ -108,7 +108,9 @@ export function findEntries(g: CodeGraph): EntryPoint[] {
 export async function runAndTrace(o: RunInput): Promise<RunResult> {
   fs.rmSync(o.workDir, { recursive: true, force: true });
   fs.mkdirSync(o.workDir, { recursive: true });
+  // the program's trace, and beside it one of every process it starts (processes.ts)
   const traceFile = path.join(o.workDir, 'trace.jsonl');
+  const traces = () => traceFiles(o.workDir);
   const notes: string[] = [];
   const env: NodeJS.ProcessEnv = { ...process.env, ...o.env, CODE_GRAPH_IO: o.io === false ? '0' : '1' };
   const made = await LAUNCHERS[o.entry.family].prepare(o, { traceFile, env, note: (text) => notes.push(text) });
@@ -118,7 +120,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   if (o.pauses) {
     const control = path.join(o.workDir, 'control');
     o.pauses.setFunctions(fns);
-    o.pauses.begin(control);
+    o.pauses.begin(control, { several: () => traces().length > 1 });
     env.CODE_GRAPH_CONTROL = control;
   }
 
@@ -130,7 +132,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   let tail: LiveTail | undefined;
   if (o.live) {
     env.CODE_GRAPH_LIVE = '1';
-    tail = new LiveTail({ graph: o.graph, sources: () => [{ file: traceFile, fns }], onUpdate: o.live });
+    tail = new LiveTail({ graph: o.graph, sources: () => traces().map((file) => ({ file, fns })), onUpdate: o.live });
     tail.begin();
   }
   const stopBy = o.stopBy ?? stopWay();
@@ -139,7 +141,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     fs.rmSync(stopFile, { force: true });
     env.CODE_GRAPH_STOP_FILE = stopFile;
   }
-  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish, paused: o.pauses && (() => o.pauses!.isPaused()), stopFile });
+  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish, paused: o.pauses && (() => o.pauses!.isPaused()), stopFile, traces });
   tail?.end();
   if (o.pauses) {
     o.pauses.end();
@@ -152,10 +154,8 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   if (r.stopped) notes.push('stopped by you');
 
   o.onStage?.('trace');
-  let text = '';
-  try {
-    text = fs.readFileSync(traceFile, 'utf8');
-  } catch {
+  const files = traces();
+  if (!files.includes(traceFile)) {
     const lib = /error while loading shared libraries: (\S+?):/.exec(output)?.[1];
     if (lib) notes.push(`the program cannot load ${lib}: put the folder that has it on LD_LIBRARY_PATH in run.env (.codegraph.json), or in its link flags (-L…)`);
     return fail(`the program exited (${r.signal ?? r.code}) without writing a trace`);
@@ -170,14 +170,30 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     }
     return abs;
   };
-  const trace = parseTrace(text, o.graph, {
+  const found = findProcesses(files);
+  // the program is the process started here, and what it became if it called exec: the last trace of its number
+  const { header } = found.find((p) => p.file === traceFile)!;
+  const program = found.findLast((p) => p.header?.pid === header?.pid)!;
+  const stops = { timedOut: r.timedOut, stopped: r.stopped || undefined };
+  const processes = readProcesses(found, o.graph, (p) => ({
     fns,
     command,
     started,
     output,
-    exit: { code: r.code, signal: r.signal ?? undefined, timedOut: r.timedOut, stopped: r.stopped || undefined },
+    exit: p === program ? { code: r.code, signal: r.signal ?? undefined, ...stops } : { code: null, ...stops },
+    stoppedAt: r.stoppedAt,
     mapPath,
-  });
+  })).filter((p) => p.file === program.file || p.trace.spans.t.length > 0);
+  const names = processNames(undefined, processes.map((p) => p.header));
+  const trace =
+    processes.length === 1
+      ? processes[0].trace
+      : mergeTraces(
+          processes.map((p, i) => ({ name: names[i], trace: p.trace, started: p.file !== program.file, machine: '' })),
+          o.graph,
+          { command, output, started },
+        );
+  if (files.length >= MAX_TRACES) notes.push(`recorded the first ${MAX_TRACES.toLocaleString('en')} processes; the program started more`);
   const runtimeDiagnostics = traceDiagnostics(trace, o.graph);
   if (trace.truncated) notes.push(`recorded the first ${o.maxEvents.toLocaleString('en')} events in detail; counts cover the whole run`);
   return { ok: true, stage: 'done', trace, buildDiagnostics: [], runtimeDiagnostics, notes, output, command };
@@ -186,84 +202,4 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     notes.push(msg);
     return { ok: false, stage: 'run', buildDiagnostics: [], runtimeDiagnostics: [], notes, output, command: '' };
   }
-}
-
-/**
- * How a stop reaches a traced program. `signal`: SIGTERM, which the runtimes take as a stop, ending the trace as the
- * program ends. `file`: the runtimes end the run the same way when a file appears (CODE_GRAPH_STOP_FILE); on Windows,
- * where a process cannot be sent a signal and a kill ends it before its runtime writes the trace's end.
- */
-export type StopWay = 'signal' | 'file';
-
-export function stopWay(platform: NodeJS.Platform = process.platform): StopWay {
-  return platform === 'win32' ? 'file' : 'signal';
-}
-
-/**
- * Runs a program to its end, the time limit (0 = none) or a stop (`signal` cancels, `finish` ends it as asked): the
- * stop asked (SIGTERM, or `stopFile` created, see `StopWay`), then a kill 2.5 s later. No stdin, output captured (its
- * tail). The time limit counts the time the program runs: not while `paused` says it is stopped (a hook).
- */
-export function runProgram(
-  cmd: string,
-  args: string[],
-  o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; finish?: AbortSignal; paused?: () => boolean; stopFile?: string },
-): Promise<{ code: number | null; signal: string | null; timedOut: boolean; stopped?: boolean; output: string; error?: string }> {
-  return new Promise((resolve) => {
-    let output = '';
-    let timedOut = false;
-    let stopped = false;
-    let child: ChildProcess;
-    try {
-      child = spawn(cmd, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    } catch (e) {
-      resolve({ code: null, signal: null, timedOut, output, error: String(e) });
-      return;
-    }
-    const take = (d: Buffer) => {
-      output += d.toString();
-      if (output.length > OUTPUT_MAX * 2) output = output.slice(-OUTPUT_MAX);
-    };
-    child.stdout?.on('data', take);
-    child.stderr?.on('data', take);
-    let killer: NodeJS.Timeout | undefined;
-    const stop = () => {
-      if (killer) return;
-      let asked = false;
-      if (o.stopFile) {
-        try {
-          fs.writeFileSync(o.stopFile, '');
-          asked = true;
-        } catch {
-          asked = false;
-        }
-      }
-      if (!asked) child.kill('SIGTERM');
-      killer = setTimeout(() => child.kill('SIGKILL'), 2500);
-    };
-    const timer = o.timeoutMs > 0 ? runningTimer(o.timeoutMs, o.paused, () => {
-      timedOut = true;
-      stop();
-    }) : undefined;
-    // Stop (`finish`) and a cancel (`signal`) both end it on the user's word: a stop, not a failure (core/runtime/ending.ts)
-    const finish = () => {
-      stopped = true;
-      stop();
-    };
-    o.signal?.addEventListener('abort', finish);
-    o.finish?.addEventListener('abort', finish);
-    if (o.finish?.aborted) finish();
-    if (o.signal?.aborted) finish();
-    child.on('error', (e) => {
-      timer?.clear();
-      resolve({ code: null, signal: null, timedOut, output, error: String(e) });
-    });
-    child.on('close', (code, sig) => {
-      timer?.clear();
-      if (killer) clearTimeout(killer);
-      o.signal?.removeEventListener('abort', finish);
-      o.finish?.removeEventListener('abort', finish);
-      resolve({ code, signal: sig, timedOut, stopped, output: output.length > OUTPUT_MAX ? '…' + output.slice(-OUTPUT_MAX) : output });
-    });
-  });
 }

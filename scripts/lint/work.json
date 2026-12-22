@@ -103,7 +103,7 @@
     "cli.js": 460.8,
     "extension.js": 1594.3,
     "parseWorker.js": 232.1,
-    "runtime": 337.3,
+    "runtime": 382,
     "wasm/onig.wasm": 466.6,
     "wasm/tree-sitter-c.wasm": 625.9,
     "wasm/tree-sitter-cpp.wasm": 3434.9,

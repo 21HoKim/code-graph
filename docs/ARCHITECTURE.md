@@ -48,8 +48,10 @@
 | **runtime/** | *Run & Trace: build, run, the trace and what it shows* |
 | `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
 | `runtime/runner.ts`, `runtime/runners/` | Run & Trace of a program on this machine: the programs of the workspace, one of them run under its tracer, its trace read; in `runners/` how a family's program is made ready (`cc.ts`: the instrumented build, `python.ts`: the interpreter with the tracer; `launcher.ts`: what a family has to answer) |
+| `runtime/program.ts` | a program run with every process it starts, to its end, the time limit or a stop that reaches all of them (`runProgram`) |
 | `runtime/shims.ts`, `runtime/mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `runtime/trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out) |
+| `runtime/processes.ts` | the traces of a run's processes: which files they are, what each process is called, how they are read together (`readProcesses`) |
 | `runtime/merge.ts` | traces of several processes on one clock (`mergeTraces`), and one process's part of such a trace (`processTrace`) |
 | `runtime/live.ts` | a run followed while it runs: the latest stacks and counts the runtimes append every 200 ms |
 | `runtime/ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
@@ -79,6 +81,7 @@
 - `c/cg_io.c`: the C library's socket and file functions wrapped (Linux), part of `cg_trace.c` or built alone as `libcg_io.so` for Python processes
 - `c/cg_io_cxx.cpp`: libstdc++'s stream calls counted for the function that makes them, part of `cg_trace_cxx.cpp`
 - `c/cg_hook.c`: hooks (read the control file, stop threads, conditions), part of `cg_trace.c`
+- `c/cg_proc.c`: the program's processes (a forked child, the ways a process ends or becomes another program), part of `cg_trace.c`
 - `c/cg_trace_cxx.cpp`: uncaught C++ exceptions
 
 **Webview** (`src/webview/`)
@@ -557,7 +560,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - Each call goes on to the real function (`dlsym(RTLD_NEXT)`) with the same arguments, result and errno; what it did is counted per (function on top of the thread's shadow stack, thread, operation, endpoint) in fixed tables, written once at the end
   - A failed call's address or path is read only where the system says it can be (`cgt_io_reads`): the call may have failed for that
   - Descriptors followed from `socket` / `open` / `accept` to their endpoints, `dup` and `close` included
-  - A workspace C function named like one of them (its own `send`): left out of the list (`ownIoFunctions`), so it stays the program's
+  - A workspace C function named like one of them (its own `send`): left out of the list (`ownStandIns`), so it stays the program's
   - Buffered streams counted where the program hands bytes over: stdio one character at a time and by format (`fputc`, `getc`, `fscanf`, `printf`, `dprintf` …) through `cgt_io_stream_begin` / `_end`, which subtract what the C library flushes or reads ahead on that descriptor later (per-descriptor credit), so `fclose` or `exit` flushing a buffer counts nothing twice
   - C++ streams (`cg_io_cxx.cpp`, included by `cg_trace_cxx.cpp`; libstdc++): the `std::ostream` / `std::istream` members and free operators (`<<`, `>>`, `write`, `put`, `get`, `getline`, `read` …) defined by their mangled names and exported with the same list (`IO_STREAM_FUNCTIONS`); a call measures its stream buffer's pending bytes before and after and counts the difference on the file's descriptor for the calling function; left out with `-static-libstdc++` and static programs (`-DCGT_NO_INTERPOSE`)
   - Event loops: a call that finds a descriptor not ready (`EAGAIN`) leaves its function waiting there; the next successful move in that direction counts for it
@@ -641,7 +644,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - Python
   - Shim: scripts under a source root started under the tracer, the interpreter's options and the program's arguments passed word for word
   - `PYTHONPATH` with `/codegraph/rt/py`, whose `sitecustomize` starts the tracer in every other Python process (full path, gunicorn, multiprocessing children)
-  - Trace file created only once workspace code runs; own file for a forked child
+  - Trace file created only once workspace code runs (a forked child's at once, see Processes)
   - `libcg_io.so` built by `cg-run` with the container's C compiler, when it has one, and preloaded; without one, the tracer's own wrappers
 - Before the build: what would stop `up` (`conflictsWith`)
   - Another project's or a hand-started container holding a `container_name` or a published host port (`docker ps` ports, ranges and IPv6 included: `publishedPorts`)
@@ -652,6 +655,22 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - A service's `stop_signal`: passed to its runtimes as `CODE_GRAPH_STOP_SIGNAL`, read back with `docker inspect` for its exit code
 - Service ended without a traced program: note with what to write in `.codegraph.json` (nothing compiled, no workspace Python ran); log parsed for compiler errors, container paths mapped back to the workspace
 
+**Processes** (`cg_proc.c`, `cg_tracer.py`; `processes.ts`, `program.ts`, `merge.ts`)
+- One trace file per process, beside the first (`trace.jsonl`, `trace.jsonl.1`, …; at most 1,000: `MAX_TRACES`), the same on this machine and in a container
+- A forked child (`pthread_atfork`, `os.register_at_fork`; `clone` and `_Fork` stood in for)
+  - Its file and first line at once: it may sleep before it calls anything, and a viewer or a stop has to know of it. Taken back when it ends, or becomes another program, with nothing to tell
+  - Its time 0: the moment it was made. The calls it goes on in: the first thread record's `in`; spans of their own (`Spans.inherited`), left out of every count
+  - What a traced call costs: from its parent's trace (`ppid`), measured once
+  - Nothing taken from the heap or under a lock before the program runs on in it: another thread may have held either at the fork
+- Ends besides `exit`: `_exit`, `_Exit`, `quick_exit`, `exec…` (where there is such a program), `daemon` stood in for (`PROCESS_FUNCTIONS` in `shims.ts`), a TLS callback on Windows (`ExitProcess`). The trace is ended as by a signal: without the heap
+- The runtime's own descriptor: written without the C library's streams, numbered from 1000 (or just under the limit) so that the program gets the numbers it would get untraced, closed on `exec`, not there for the program to close or replace (`cgt_own_fd`, `cgt_make_way`; Python: `os.close`, `os.closerange`, `os.dup2`)
+- A `vfork` child runs on its parent's memory: what it does to its descriptors is not written down there (`cgt_guest`)
+- `runProgram` (`program.ts`): the program in a process group of its own (`taskkill`'s tree on Windows), its processes marked by a variable of their environment (`CODE_GRAPH_RUN`)
+  - Over when the program has ended, its output is closed and no traced process runs any more (a trace without its last record whose process is there)
+  - A stop goes to the group and to the traced processes that left it (a daemon's session); what still runs 2.5 s later is killed
+- Read together (`readProcesses`): the exit of the run is its first process's, and that of what it became (the same number); a process that ended by itself before the stop was not stopped (`stoppedAt`)
+- Endpoints per machine (`TraceProcess.machine`: the container, `''` here): processes on one share its addresses, loopback included
+
 **Live** (`live.ts`)
 - `CODE_GRAPH_LIVE=1`: a `live` record every 200 ms from the runtimes
   - Each thread's call stack (C: the flusher thread reading the shadow stacks; Python: the tracer's own)
@@ -661,7 +680,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - Functions mapped to entities
   - Every 250 ms: threads, stacks, calls since the previous update
   - Several processes: calls tagged with their process; per process its calls, calls since the previous update, threads, end state
-  - `liveForProc`: one process cut out for a view per container, fed by the host during the run
+  - `liveForProc`: one process cut out for a view of its own, fed by the host during the run
 - Webview: stacks lit, those calls pulsed, busy functions labelled
 - No time limit by default; Stop ends the run (`finish`, unlike `signal`, keeps the trace), replay follows
   - How a stop reaches the program (`stopWay`): `SIGTERM`; on Windows, where a process is ended before it can write anything, `CODE_GRAPH_STOP_FILE`, which both runtimes check every 50 ms on a thread of their own and then end as `SIGTERM` would (trace closed, calibration run); killed if still running 2.5 s later
@@ -713,10 +732,10 @@ end
   - A crash a runtime recorded, a fault (`SIGSEGV`, `SIGABRT` …) or the exception that ended a Python program → **crash**, whoever stopped the run
   - Ended by a stop signal, or by itself or a `SIGKILL` after CodeGraph stopped it → **stopped** (by the user's Stop or cancel) or **timed out**
   - Ended by another signal: a fault (`FAULT_SIGNALS`) no runtime saw, as in a C extension of Python → **crash**; any other (`SIGKILL` when memory runs out, `SIGPIPE`) → **failed**, named
-  - Any other code but 0 → **failed**; 0 → **ok**; not known (a C/C++ process of a container that is not its main one) → **unknown**, shown as no more than ended
+  - Any other code but 0 → **failed**; 0 → **ok**; not known (a process that became another program, a C/C++ child where the C library does not tell `atexit` functions the status) → **unknown**, shown as no more than ended
 - Stop and cancel alike end the run by the user's word (`runner.ts` `finish`); the `x` record of a stop signal is not an exception, nor is the `KeyboardInterrupt` Python makes of `SIGINT`
 - The view's flags (`endflag.ts`), the replay cards, the process list and the host's messages read the same `Ending`; no signal or exit code written anywhere else
-- `processTrace`: one process cut back out for a view per container
+- `processTrace`: one process cut back out for a view of its own
   - Its threads, spans, values, exceptions, call counts from its edges
   - Merged duration kept → one shared time axis
   - Play, pause, seek and speed relayed through the host → joint replay
@@ -733,7 +752,7 @@ end
 - `overlayIo` (`runio.ts`, § 9) at the end of `augmentGraph`: Outside endpoints marked with what the run did there, the run's own endpoints and `net` relations added
 - `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires; endpoints and `net` wires with the bytes they moved (`ioWires`)
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
-- Replay cards (`replaycards.ts`): per container its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
+- Replay cards (`replaycards.ts`): per process its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
 - Swimlane axis (`axis.ts`): drawn last at the lanes' scroll offset, over the lanes, shared by the replay timeline and the live lanes
 - What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Engine.blink`, not started again while it lasts); selection dimming last in `looks.ts`, so it wins over every wire state
 - Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call, and along the `net` wires of what went out and came in (`RuntimeMap.ioIn`: `IoTimes`, built once per run, a binary search per frame; an operation's calls spread over the calls of the function that made them, as the trace has only its first and last time)

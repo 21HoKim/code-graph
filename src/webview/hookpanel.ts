@@ -342,7 +342,7 @@ export function pauseItem(this: App, p: Pause, local: boolean, open: Set<string>
     `<span class="flag${p.why === 'hold' ? '' : ' hk'}">${esc(why)}</span><span class="q">${esc(at)}</span><span class="spacer"></span>` +
     `<button class="btn" data-act="pause-step" data-key="${esc(p.key)}" title="${esc(t('pauseStepHint'))}">⤼ ${esc(t('pauseStep'))}</button>` +
     // a debugger takes the whole process: offered once, on the thread that stopped it
-    (p.why !== 'hold' && p.lang && familyTraits(p.lang).native && local && !p.proc
+    (p.why !== 'hold' && p.lang && familyTraits(p.lang).native && local
       ? `<button class="btn" data-act="pause-debug" data-key="${esc(p.key)}" title="${esc(t('pauseDebugHint'))}">${esc(t('pauseDebug'))}</button>`
       : '') +
     '</div>';

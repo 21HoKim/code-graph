@@ -14,7 +14,13 @@ back to ``sys.setprofile``.
 ``start_auto()`` (called by the sitecustomize next to this file) traces a
 whole process however it was started, with the settings from the environment
 (CODE_GRAPH_TRACE, CODE_GRAPH_PY_ROOTS, …); its trace file is only created
-once code under a root runs. Forked children get a trace of their own.
+once code under a root runs.
+
+A process made by os.fork (multiprocessing's too) writes a trace of its own,
+beside its parent's, from the moment it was made: it is in the calls its
+parent had made, and goes on in them (`Tracer.after_fork`). The trace ends
+where the process does, with os._exit too, or becomes another program
+(os.exec…).
 
 Either way the interpreter ends the program itself: what it was told to say,
 its exit code, its own ``sys.excepthook``, its threads and atexit functions.
@@ -131,6 +137,8 @@ def _hostname():
 
 # the interpreter's own, whatever the program (or this tracer, see _stand_in) puts in their place
 _open = open
+_close = os.close
+_os_open = os.open
 _exit = os._exit
 _sleep = time.sleep
 _start_thread = _thread.start_new_thread
@@ -151,15 +159,46 @@ def _own_thread(fn):
         signal.pthread_sigmask(signal.SIG_SETMASK, was)
 
 
-def _open_new(path):
-    """A new file: path, or path.1, path.2 … when another process already wrote there."""
+def _aside(fd):
+    """Another descriptor for the file of `fd`, out of the program's way: the ones it opens have the numbers they would
+    have without the tracer, and a daemon that closes what it was left with rarely comes that far (runtime/c/cg_trace.c
+    `cgt_fopen` takes the same ones)."""
+    try:
+        import fcntl
+        import resource
+    except ImportError:  # Windows
+        return fd
+    most = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    try:
+        far = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, most - 24 if 64 <= most < 1024 else 1000)
+    except (OSError, ValueError, OverflowError):  # no more to be had
+        return fd
+    _close(fd)
+    return far
+
+
+def _open_new(path, first=0):
+    """A new file, and its name: path, or path.1, path.2 … when another process already wrote there (from number `first`
+    on). None: there are as many as there can be (MAX_TRACES in src/core/runtime/processes.ts)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOINHERIT", 0)
     for i in range(1000):
-        p = path if i == 0 else f"{path}.{i}"
+        n = (first + i) % 1000
+        name = path if n == 0 else f"{path}.{n}"
         try:
-            return _open(p, "x", encoding="utf-8")
+            fd = _os_open(name, flags, 0o666)
         except FileExistsError:
             continue
-    return _open(path, "w", encoding="utf-8")
+        return _open(_aside(fd), "w", encoding="utf-8"), name
+    return None
+
+
+def _program():
+    """What the program is called: the name of its script, or of its package when it was started with -m."""
+    first = (getattr(sys, "argv", None) or [""])[0]
+    name = os.path.basename(first)
+    if name == "__main__.py":
+        name = os.path.basename(os.path.dirname(os.path.abspath(first)))
+    return "python" if name in ("", "-c", "-m") else name
 
 
 # -- what the program talks to outside itself --------------------------------------------------------------------------
@@ -433,6 +472,7 @@ class _Io:
         self.lock = threading.RLock()  # re-entrant: counting may run a finalizer of the program's that writes a file
         self.on = False
         self.native = None  # libcg_io.so, when preloaded and started
+        self.kept = -1  # the descriptor of the tracer's own file, which is not the program's to close (`keep`)
         self.slots = None  # thread → its slot in libcg_io.so: the function running now
         self.ssl = False
         self.skip = ()
@@ -449,13 +489,30 @@ class _Io:
         self.servers = weakref.WeakKeyDictionary()  # an asyncio server's socket → the function that set it up
         self.waiters = weakref.WeakKeyDictionary()  # socket → [fid waiting to write, fid waiting to read] (`wait`)
         self.lost = 0
+
+    def forked(self):
+        """In a process made by os.fork: it counts for itself, from its own time 0. What its parent knew of its files and
+        sockets holds for it too: a connection the parent accepted is a server's in the child that answers it."""
+        self.lock = threading.RLock()
+        self.rows = {}
+        self.lost = 0
+        # the functions have new numbers
+        self.waiters = weakref.WeakKeyDictionary()
+        self.servers = weakref.WeakKeyDictionary()
+        self.acting = threading.local()
         if self.native is not None:
-            self.slots = {}
-            self.tracer.io_slots = self.slots
+            self.slots = self.tracer.io_slots = {}
             try:
-                self.native.cgio_reset()
+                self.native.cgio_reset(_T0)
             except Exception:  # noqa: BLE001 - never break the program
                 pass
+
+    def keep(self, fd):
+        """The tracer's file has descriptor `fd` from now on (-1: none)."""
+        if self.native is not None:
+            self.native.cgio_keep(fd)
+        else:
+            self.kept = fd
 
     def start(self):
         if os.environ.get("CODE_GRAPH_IO", "1") in ("0", "false", "off"):
@@ -735,12 +792,17 @@ class _Io:
         o_close, o_closerange, o_dup, o_dup2 = os.close, os.closerange, os.dup, os.dup2
 
         def close(_, fd):
+            if fd == io.kept >= 0:  # not one the program has opened
+                raise OSError(errno.EBADF, os.strerror(errno.EBADF))
             io.fds.pop(fd, None)
             return o_close(fd)
 
         def closerange(_, lo, hi):
             for fd in [f for f in list(io.fds) if lo <= f < hi]:  # list(): another thread opens and closes files meanwhile
                 io.fds.pop(fd, None)
+            if lo <= io.kept < hi:
+                o_closerange(lo, io.kept)
+                lo = io.kept + 1
             return o_closerange(lo, hi)
 
         def dup(_, fd):
@@ -750,6 +812,8 @@ class _Io:
             return r
 
         def dup2(_, fd, fd2, *a, **k):
+            if fd2 == io.kept >= 0:
+                io.tracer.make_way()
             r = o_dup2(fd, fd2, *a, **k)
             io.fds.pop(fd2, None)
             if fd in io.fds:
@@ -1395,11 +1459,15 @@ class _Io:
             lib.cgio_shift.argtypes = [ctypes.c_longlong]
             lib.cgio_quiet.argtypes = [ctypes.c_int, ctypes.c_int]
             lib.cgio_moved.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_longlong]
+            lib.cgio_reset.argtypes = [ctypes.c_longlong]
+            lib.cgio_keep.argtypes = [ctypes.c_int]
             if not lib.cgio_start(_T0, 1 if self.tracer.values else 0):
                 return False
         except (OSError, AttributeError):
             return False
         self.native = lib
+        lib.cgio_keep(self.kept)
+        self.kept = -1
         self.c_int = ctypes.c_int
         self.string_at = ctypes.string_at
         self.slots = self.tracer.io_slots = {}
@@ -1446,8 +1514,14 @@ class _Io:
         """The "io" record, or None when nothing was seen. Stops counting."""
         self.on = False
         with self.lock:
-            eps = [list(e) for e in self.eps]
             rows = [[f, t, op, ep] + list(r) for (f, t, op, ep), r in list(self.rows.items())]
+            eps = [list(e) for e in self.eps]
+            if self.tracer.forked:  # its parent's, but for those it used itself
+                used = sorted({r[3] for r in rows})
+                eps = [eps[i] for i in used]
+                at = {i: n for n, i in enumerate(used)}
+                for r in rows:
+                    r[3] = at[r[3]]
         ips = self.own_ips()
         lost = self.lost
         if self.native is not None:
@@ -1637,7 +1711,7 @@ class _Control:
         self.known = {}  # fid → (file, first line, name, qualified name)
         self.callers = []  # per hook: the fids its caller key matches
         self.pseq = 0
-        self.ev = None
+        self.told = False  # the viewer has been told of this process (`_ev`)
         self.frz = None  # when the clock stopped (perf counter)
         self.held_ns = 0
         self.held_n = 0
@@ -1804,13 +1878,14 @@ class _Control:
 
     def _ev(self, obj):
         try:
-            if self.ev is None:
-                self.ev = _open(os.path.join(self.dir, "ev-%s.jsonl" % self.tok), "a", encoding="utf-8")
-                self.ev.write(json.dumps({"k": "hello", "tok": self.tok, "pid": os.getpid(), "lang": "python",
-                                          "root": self.tr.root[:-1] or "/", "svc": os.environ.get("CODE_GRAPH_SERVICE", "")},
-                                         separators=(",", ":")) + "\n")
-            self.ev.write(json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n")
-            self.ev.flush()
+            says = [obj]
+            if not self.told:
+                self.told = True
+                says.insert(0, {"k": "hello", "tok": self.tok, "pid": os.getpid(), "lang": "python", "exe": _program(),
+                                "root": self.tr.root[:-1] or "/", "svc": os.environ.get("CODE_GRAPH_SERVICE", "")})
+            # opened each time: a daemon may close every descriptor meanwhile, and its next file have this one's number
+            with _open(os.path.join(self.dir, "ev-%s.jsonl" % self.tok), "a", encoding="utf-8") as f:
+                f.write("".join(json.dumps(x, separators=(",", ":"), ensure_ascii=False) + "\n" for x in says))
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
@@ -1952,13 +2027,21 @@ class Tracer:
         self.profile = None  # the hook of sys.setprofile, before Python 3.12 (each thread sets it for itself)
         folder = os.environ.get("CODE_GRAPH_CONTROL", "")
         self.ctl = _Control(self, folder) if folder else None
-        self.out = None if lazy else self.open()
+        # a process made by os.fork: by which process, in how many calls, whether that one's trace says what a traced
+        # call costs (`take_off`), whether there is nothing to tell of it
+        self.forked = 0
+        self.within = 0
+        self.measured = False
+        self.passing = False
+        self.forks = 0  # the processes it made: the number its next child looks for a file from
         self.reset()
+        self.out = None if lazy else self.open()
         if hasattr(os, "register_at_fork"):
             os.register_at_fork(before=self.before_fork, after_in_parent=self.after_fork_in_parent, after_in_child=self.after_fork)
 
     def reset(self):
         self.buf = []
+        self.room = 1  # what may wait in it: the first record that begins a trace makes its file at once (`flush`)
         self.flushing = False
         self.n = 0
         self.max_events = self.limit  # (`finish` raises it)
@@ -2000,14 +2083,53 @@ class Tracer:
         self.ending = False  # its last records are being taken and written (`finish`)
         self.done = False
         self.cpu_seen = {}  # thread → its CPU clock when a stop signal landed on it
-        head = {"k": "h", "schema": "code-graph-trace/1", "lang": "python", "root": self.root[:-1] or "/", "clock": "ns",
-                "pid": os.getpid(), "ppid": os.getppid(), "python": sys.version.split()[0], "argv": sys.argv[1:], "mono": _T0, "wall": _WALL0}
-        if len(self.roots) > 1:
-            head["roots"] = [r[:-1] for r in self.roots]
-        self.write(head)
+        self.started = _T0, _WALL0  # (hooks move the clock on, `_Control._shift`)
+        self.pid = os.getpid()
+
+    def begun(self):
+        """Whether there is anything to tell of this process: code under a root ran in it. One made by os.fork may be in
+        the middle of such code, and then become another program without running any more of it."""
+        return self.keep or bool(self.n if self.within else self.nfn)
 
     def open(self):
-        return _open_new(self.pattern.replace("{pid}", str(os.getpid())).replace("{host}", _hostname()))
+        """This process's trace: its file, what it says of itself written first (whoever follows the run, or stops it, knows
+        of the process from now on). None: no file is to be had, it goes untraced."""
+        new = _open_new(self.pattern.replace("{pid}", str(os.getpid())).replace("{host}", _hostname()), self.forks)
+        if new is None:
+            self.done = True
+            self.uninstall()
+            return None
+        out, self.file = new
+        self.io.keep(out.fileno())
+        self.room = 4000
+        head = {"k": "h", "schema": "code-graph-trace/1", "lang": "python", "root": self.root[:-1] or "/", "clock": "ns",
+                "pid": self.pid, "ppid": self.forked or os.getppid(), "exe": _program(), "python": sys.version.split()[0],
+                "argv": getattr(sys, "argv", [""])[1:], "mono": self.started[0], "wall": self.started[1]}
+        if len(self.roots) > 1:
+            head["roots"] = [r[:-1] for r in self.roots]
+        out.write(json.dumps(head, separators=(",", ":"), ensure_ascii=False) + "\n")
+        out.flush()
+        return out
+
+    def withdraw(self):
+        """There is nothing to tell of this process: the file it began with goes."""
+        out, self.out = self.out, None
+        if out is not None:
+            self.io.keep(-1)
+            out.close()
+            os.unlink(self.file)
+            self.room = 1
+
+    def make_way(self):
+        """The program puts a file of its own on the descriptor of the trace (os.dup2): the trace takes another."""
+        with self.lock:
+            if self.out is not None and not self.out.closed:
+                import fcntl
+
+                self.out.flush()
+                was, self.out = self.out, _open(fcntl.fcntl(self.out.fileno(), fcntl.F_DUPFD_CLOEXEC, self.out.fileno() + 1), "w", encoding="utf-8")
+                self.io.keep(self.out.fileno())  # (the other one can be closed from now on)
+                was.close()
 
     # -- fork: the child writes a trace of its own --------------------------------
     def before_fork(self):
@@ -2020,22 +2142,78 @@ class Tracer:
             pass
 
     def after_fork_in_parent(self):
+        self.forks += 1
         if self.lock._is_owned():
             self.lock.release()
 
     def after_fork(self):
+        """In the new process, before any of the program runs in it. Should its own trace not come about, it goes untraced:
+        what the tracer holds here is the parent's, and a lock of that one's nobody would ever give back."""
+        if self.done:
+            return
         self.lock = threading.RLock()
-        self.out = None  # the parent's (flushed) file; the child opens its own once it runs workspace code
-        self.lazy = True
+        try:
+            self.begin_child(sys._getframe(1))
+        except Exception:  # noqa: BLE001 - never break the program
+            self.out = None
+            self.done = True
+            self.uninstall()
+
+    def begin_child(self, maker):
+        """The new process has this thread alone, and goes on in the calls the thread was in, which its parent made. They
+        are open from its beginning (its time 0, the moment it was made); its functions get numbers of their own. Its trace
+        has its first line at once: it may sleep for long before it calls anything (see `open`). `maker`: the frame that
+        forked."""
+        global _T0, _WALL0
+        _T0, _WALL0 = _now(), time.time_ns()
+        stack = self.stacks.get(self.threads.get(threading.get_ident())) or []
+        # (from a list: before Python 3.12 the interpreter tells of the calls made here too, and `fid` keeps their code)
+        codes = {f: code for code, f in list(self.code_fid.items()) if f in stack} if stack else {}
+        self.measured = (self.begun() or self.within > 0) and (self.measured or bool(self.prof))
+        self.io.keep(-1)
+        self.out = None  # the parent's (flushed) file
+        self.forked = self.pid
+        self.within = len(stack)
         self.reset()
-        self.io.lock = threading.RLock()
-        self.io.reset()
-        self.start_live()  # threads do not survive a fork
+        self.io.forked()
+        if maker.f_code.co_name == "_execute_child" and maker.f_globals.get("__name__") == "subprocess":
+            self.passing = True  # it runs the program's preexec_fn, and becomes another program
+            return
+        self.out = self.open()
+        if self.out is None:
+            return
         if self.ctl is not None:  # a process of its own, with hooks of its own
             self.halt = False
             self.hooked = {}
             self.ctl = _Control(self, self.ctl.dir)
-            self.start_control()
+        self.inherit([codes[f] for f in stack])
+        self.start_live()  # threads do not survive a fork
+        self.start_control()
+        now, cpu = _now(), _cpu() if _cpu else 0
+        for f in self.frames.get(1, ()):  # making the trace took none of the calls' time
+            f[0], f[7] = now, cpu
+
+    def inherit(self, codes):
+        """The first thread of a process made by os.fork, in the calls of its parent's that it goes on in."""
+        ident = threading.get_ident()
+        cur = threading._active.get(ident)
+        for of_parent in ("_cc_parent", "_cc_by"):  # the thread that started it is not here
+            getattr(cur, "__dict__", {}).pop(of_parent, None)
+        if not codes:
+            return  # known once it runs code under a root (`th`)
+        fids = [self.fid(code) for code in codes]
+        self.nth = self.threads[ident] = 1
+        self.stacks[1] = fids
+        self.frames[1] = [[0, 0, 0, 0, None, 0, 0, 0, 0] for _ in fids]
+        self.names[1] = name = cur.name if cur is not None else "MainThread"
+        native = getattr(threading, "get_native_id", lambda: None)()
+        if _sched(native) is not None:
+            self.sched0[1] = (native, 0, 0)  # the scheduler's account of it began with it
+        if self.io_slots is not None:
+            slot = self.io.bind_thread(1)
+            if slot is not None:
+                slot.value = fids[-1]
+        self.write({"k": "t", "id": 1, "name": name, "t": 0, "in": fids})
 
     # -- live: what runs right now, for a viewer following the run -----------------
     def start_control(self):
@@ -2059,7 +2237,7 @@ class Tracer:
 
     def live_tick(self):
         with self.lock:
-            if self.done:
+            if self.done or not self.begun():
                 return
             alive = {self.threads[i] for i in list(threading._active) if i in self.threads}
             edges = {}
@@ -2083,7 +2261,7 @@ class Tracer:
             with self.lock:
                 pass
         self.buf.append(line)
-        if len(self.buf) >= 4000:
+        if len(self.buf) >= self.room:
             self.flush()
 
     def flush(self):
@@ -2091,15 +2269,18 @@ class Tracer:
             if not self.buf or self.flushing:  # (from inside: a finalizer of the program's that runs while it writes)
                 return
             if self.out is None:
-                if not self.nfn and not self.keep:
-                    # no workspace code ran yet: no file; keep the header, forget the threads seen so far
-                    if len(self.buf) >= 4000:
-                        del self.buf[1:]
+                if self.passing or not self.begun():
+                    # no workspace code ran yet: no file; forget the threads seen so far
+                    if len(self.buf) >= 4000 and not self.within:
+                        del self.buf[:]
                         self.threads = {}
                         self.nth = 0
                         self.stacks = {}
                     return
                 self.out = self.open()
+                if self.out is None:
+                    del self.buf[:]
+                    return
             if not self.out.closed:
                 self.flushing = True
                 try:
@@ -2331,6 +2512,11 @@ class Tracer:
             p[6] += cown - ckids
             if fid >= 0:
                 self.tcpu[t] = self.tcpu.get(t, 0) + cown - ckids
+        if caller is None:  # made by the process this one was forked from (`inherit`), which counts it
+            if outermost:
+                p[1] += own
+                p[3] += inner
+            return own, cown
         p[7] += written
         if outermost:
             p[1] += own
@@ -2456,9 +2642,10 @@ class Tracer:
         return out
 
     def take_off(self):
-        """Takes the hooks off, after measuring what they cost each call (None: not measured)."""
+        """Takes the hooks off, after measuring what they cost each call (None: not measured, or in the process this one
+        was forked from: src/core/runtime/processes.ts)."""
         cal = None
-        if self.prof:
+        if self.prof and not self.measured:
             try:
                 cal = self.calibrate()
             except Exception:  # noqa: BLE001 - the trace ends without its calibration
@@ -2666,6 +2853,10 @@ class Tracer:
         with self.lock:
             if self.done:
                 return
+            if self.within:  # it was in the middle of code under a root when it was made
+                self.keep = True
+            if not self.begun():
+                self.withdraw()
             self.ending = True
             events, self.max_events = self.n, sys.maxsize
             if self.ctl is not None:
@@ -2690,6 +2881,8 @@ class Tracer:
             agg = {"k": "agg", "calls": [[f, n] for f, n in self.calls.items()],
                    "edges": [[a, b, t, n] for (a, b, t), n in self.edges.items()]}
             end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": self.dropped}
+            if exit_code is None:  # the process goes on, as another program
+                del end["exit"]
             if stopped:
                 end["stopped"] = stopped
             elif self.crash:
@@ -2701,6 +2894,7 @@ class Tracer:
                 for rec in (prof, io, agg, end):
                     if rec is not None:
                         self.out.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")
+                self.io.keep(-1)
                 self.out.close()
 
     # -- stops ------------------------------------------------------------------
@@ -2764,6 +2958,36 @@ def _finish_on_hard_exit(tracer):
     _stand_in(os, "_exit", hard_exit)
 
 
+def _finish_on_exec(tracer):
+    """os.execv and os.execve, which all of os.exec… call: the process becomes another program, and the trace of the one
+    it was ends. Not where there is no such program: one looked for along the PATH is asked for in every folder of it."""
+    def found(path):
+        import stat
+
+        mode = os.stat(path).st_mode
+        return stat.S_ISREG(mode) and (bool(mode & 0o111) if isinstance(path, int) else os.access(path, os.X_OK))
+
+    def becomes(name):
+        orig = getattr(os, name)
+
+        def execs(_, path, *a, **k):
+            try:
+                if found(path):
+                    if tracer.begun():
+                        tracer.finish(None)
+                    else:
+                        tracer.withdraw()
+            except Exception:  # noqa: BLE001 - what is wrong with the path, exec says
+                pass
+            return orig(path, *a, **k)
+
+        _stand_in(os, name, execs)
+
+    for name in ("execv", "execve"):
+        if hasattr(os, name):
+            becomes(name)
+
+
 def main():
     argv = sys.argv[1:]
     opts = {"root": os.getcwd(), "out": "trace.jsonl", "max": 200000, "values": 1}
@@ -2805,6 +3029,7 @@ def main():
     tracer.patch_threading()
     tracer.io.start()
     _finish_on_hard_exit(tracer)
+    _finish_on_exec(tracer)
     # last of what the interpreter does at the end: after the program's other threads and its own atexit functions
     atexit.register(lambda: tracer.finish(tracer.exit_code, tracer.stopped))
     tracer.start_live()
@@ -2902,7 +3127,7 @@ def _stop_on_signals(tracer, only_default):
 
 def _stop_on_request(tracer):
     """CODE_GRAPH_STOP_FILE: where the viewer cannot send a stop signal (Windows, where a kill ends a process at once
-    and its trace unfinished), it asks by creating this file. The run ends as SIGTERM would end it (core/runtime/runner.ts
+    and its trace unfinished), it asks by creating this file. The run ends as SIGTERM would end it (core/runtime/program.ts
     runProgram; the C/C++ runtime watches the same file)."""
     path = os.environ.get("CODE_GRAPH_STOP_FILE")
     if not path:
@@ -2920,8 +3145,10 @@ def start_auto():
     """Traces this whole process (however it was started) with the settings from the environment."""
     env = os.environ
     out, roots = env.get("CODE_GRAPH_TRACE"), env.get("CODE_GRAPH_PY_ROOTS")
-    if not out or not roots or env.get("CODE_GRAPH_PY_SHIM_PID") == str(os.getpid()):
-        return None  # not traced, or started by the shim through main() above
+    # by the shim, through main() above: said once, what the process may become later is traced here
+    shimmed = env.pop("CODE_GRAPH_PY_SHIM_PID", None) == str(os.getpid())
+    if not out or not roots or shimmed:
+        return None
     try:
         max_events = int(env.get("CODE_GRAPH_MAX_EVENTS") or 200000)
     except ValueError:
@@ -2931,6 +3158,7 @@ def start_auto():
     tracer.patch_threading()
     tracer.io.start()
     _finish_on_hard_exit(tracer)
+    _finish_on_exec(tracer)
     orig_exit = sys.exit
 
     def exit(_, status=None):

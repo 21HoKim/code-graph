@@ -80,7 +80,7 @@ typedef struct {
 static cgt_waiting g_wait[CGT_MAX_THREADS];
 static int g_nwait, g_wait_over; /* in the table; past it (their pauses count as never let go) */
 static unsigned g_stepgen = 1; /* a resume ends the steps of an older generation */
-static FILE *g_ev;
+static cgt_file g_ev; /* the events file (under g_pmu) */
 static unsigned long long g_held_ns; /* time stopped, taken out of the clock */
 static unsigned g_held_n;
 static uint64_t g_frz_raw;
@@ -144,23 +144,19 @@ static void cgt_stop_update(void) {
 static void cgt_ev_str(const char *s, size_t max) {
   char tmp[2400];
   cgt_str(tmp, sizeof tmp, s ? s : "", max);
-  fputs(tmp, g_ev);
+  cgt_fputs(&g_ev, tmp);
 }
 
 static int cgt_ev_open(void) {
-  if (g_ev) return 1;
+  if (g_ev.open) return 1;
   char p[1000];
   snprintf(p, sizeof p, "%s/ev-%s.jsonl", g_ctl_dir, g_tok);
-  int fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0666);
-  if (fd < 0) return 0;
-  cgt_io_untrack(fd);
-  g_ev = fdopen(fd, "a");
-  if (!g_ev) return 0;
+  if (!cgt_fopen(&g_ev, open(p, O_WRONLY | O_CREAT | O_APPEND | CGT_NOT_PASSED_ON, 0666))) return 0;
   char exe[128], path[1024];
   cgt_exe_name(exe, sizeof exe);
   cgt_exe_path(path, sizeof path);
   const char *svc = getenv("CODE_GRAPH_SERVICE");
-  fprintf(g_ev, "{\"k\":\"hello\",\"tok\":\"%s\",\"pid\":%d,\"lang\":\"%s\",\"exe\":", g_tok, (int)getpid(),
+  cgt_fprintf(&g_ev, "{\"k\":\"hello\",\"tok\":\"%s\",\"pid\":%d,\"lang\":\"%s\",\"exe\":", g_tok, (int)getpid(),
 #ifdef CGT_LANG_CPP
           "cpp"
 #else
@@ -168,11 +164,11 @@ static int cgt_ev_open(void) {
 #endif
   );
   cgt_ev_str(exe, 120);
-  fputs(",\"path\":", g_ev);
+  cgt_fputs(&g_ev, ",\"path\":");
   cgt_ev_str(path, sizeof path);
-  fputs(",\"svc\":", g_ev);
+  cgt_fputs(&g_ev, ",\"svc\":");
   cgt_ev_str(svc, 120);
-  fputs("}\n", g_ev);
+  cgt_fputs(&g_ev, "}\n");
   return 1;
 }
 
@@ -180,20 +176,20 @@ static int cgt_ev_open(void) {
 static void cgt_ev_arg(const cgt_av *a) {
   char tmp[600];
   cgt_str(tmp, sizeof tmp, a->name, 60);
-  fprintf(g_ev, "[%s,", tmp);
+  cgt_fprintf(&g_ev, "[%s,", tmp);
   switch (a->kind) {
-  case 'i': fprintf(g_ev, "\"i\",\"%lld\"]", a->i); break;
-  case 'u': fprintf(g_ev, "\"i\",\"%llu\"]", a->u); break;
-  case 'd': fprintf(g_ev, "\"d\",\"%.6g\"]", a->d); break;
-  case 'b': fprintf(g_ev, "\"b\",\"%s\"]", a->i ? "true" : "false"); break;
+  case 'i': cgt_fprintf(&g_ev, "\"i\",\"%lld\"]", a->i); break;
+  case 'u': cgt_fprintf(&g_ev, "\"i\",\"%llu\"]", a->u); break;
+  case 'd': cgt_fprintf(&g_ev, "\"d\",\"%.6g\"]", a->d); break;
+  case 'b': cgt_fprintf(&g_ev, "\"b\",\"%s\"]", a->i ? "true" : "false"); break;
   case 's':
     cgt_str(tmp, sizeof tmp, a->s, 120);
-    fprintf(g_ev, "\"s\",%s,\"" CGT_PTR "\"]", tmp, CGT_P(a->p));
+    cgt_fprintf(&g_ev, "\"s\",%s,\"" CGT_PTR "\"]", tmp, CGT_P(a->p));
     break;
-  case 'p': fprintf(g_ev, "\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P(a->p), CGT_P(a->p)); break;
-  case 'c': fprintf(g_ev, "\"c\",\"size %llu\",\"" CGT_PTR "\",%llu]", a->size, CGT_P(a->p), a->size); break;
-  case 'n': fputs(a->i ? "\"n\",\"NULL\"]" : "\"n\",\"null\"]", g_ev); break;
-  default: fputs("\"o\",\"{\xe2\x80\xa6}\"]", g_ev); break;
+  case 'p': cgt_fprintf(&g_ev, "\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P(a->p), CGT_P(a->p)); break;
+  case 'c': cgt_fprintf(&g_ev, "\"c\",\"size %llu\",\"" CGT_PTR "\",%llu]", a->size, CGT_P(a->p), a->size); break;
+  case 'n': cgt_fputs(&g_ev, a->i ? "\"n\",\"NULL\"]" : "\"n\",\"null\"]"); break;
+  default: cgt_fputs(&g_ev, "\"o\",\"{\xe2\x80\xa6}\"]"); break;
   }
 }
 
@@ -203,32 +199,32 @@ static const char *const cgt_at_names[] = {"call", "enter", "leave"};
 static void cgt_ev_pause(cgt_ts *ts, unsigned id, int why, const char *hook, unsigned fid, int at, int args) {
   if (!cgt_ev_open()) return;
   int d = ts->depth < CGT_DEPTH ? ts->depth : CGT_DEPTH;
-  fprintf(g_ev, "{\"k\":\"pause\",\"id\":%u,\"t\":%llu,\"th\":%d,\"tid\":%d,\"name\":", id, (unsigned long long)cgt_now(), ts->id, ts->tid);
+  cgt_fprintf(&g_ev, "{\"k\":\"pause\",\"id\":%u,\"t\":%llu,\"th\":%d,\"tid\":%d,\"name\":", id, (unsigned long long)cgt_now(), ts->id, ts->tid);
   cgt_ev_str(ts->name, 60);
-  fprintf(g_ev, ",\"why\":\"%s\",\"at\":\"%s\",\"fid\":%u", cgt_why_names[why], cgt_at_names[at], fid);
+  cgt_fprintf(&g_ev, ",\"why\":\"%s\",\"at\":\"%s\",\"fid\":%u", cgt_why_names[why], cgt_at_names[at], fid);
   if (hook) {
-    fputs(",\"hook\":", g_ev);
+    cgt_fputs(&g_ev, ",\"hook\":");
     cgt_ev_str(hook, 30);
   }
-  fputs(",\"stack\":[", g_ev);
-  for (int j = 0; j < d; j++) fprintf(g_ev, "%s%u", j ? "," : "", ts->stack[j]);
-  fputc(']', g_ev);
+  cgt_fputs(&g_ev, ",\"stack\":[");
+  for (int j = 0; j < d; j++) cgt_fprintf(&g_ev, "%s%u", j ? "," : "", ts->stack[j]);
+  cgt_fputc(&g_ev, ']');
   if (args) {
-    fputs(",\"args\":[", g_ev);
+    cgt_fputs(&g_ev, ",\"args\":[");
     for (int j = 0; j < ts->nav; j++) {
-      if (j) fputc(',', g_ev);
+      if (j) cgt_fputc(&g_ev, ',');
       cgt_ev_arg(&ts->av[j]);
     }
-    fputc(']', g_ev);
+    cgt_fputc(&g_ev, ']');
   }
-  fputs("}\n", g_ev);
-  fflush(g_ev);
+  cgt_fputs(&g_ev, "}\n");
+  cgt_fflush(&g_ev);
 }
 
 static void cgt_ev_go(unsigned id, int step) {
-  if (!g_ev) return;
-  fprintf(g_ev, "{\"k\":\"go\",\"id\":%u,\"t\":%llu%s}\n", id, (unsigned long long)cgt_now(), step ? ",\"step\":true" : "");
-  fflush(g_ev);
+  if (!g_ev.open) return;
+  cgt_fprintf(&g_ev, "{\"k\":\"go\",\"id\":%u,\"t\":%llu%s}\n", id, (unsigned long long)cgt_now(), step ? ",\"step\":true" : "");
+  cgt_fflush(&g_ev);
 }
 
 /* -- conditions ------------------------------------------------------------------------------------------------- */
@@ -503,15 +499,25 @@ static void *cgt_ctl_loop(void *arg) {
 }
 
 #ifndef _WIN32
-/* a forked child is a process of its own, without the parent's control thread: no hooks there (no fork on Windows) */
+/* A forked child is a process of its own, without the parent's control thread and the threads it had stopped: no hooks
+   there until its own trace begins (cgt_ctl_start). (What the parent had read of the control file is left where it is: the
+   heap is not to be touched here.) */
 static void cgt_ctl_child(void) {
-  pthread_mutex_init(&g_pmu, 0);
-  pthread_cond_init(&g_pcv, 0);
+  static const pthread_mutex_t open = PTHREAD_MUTEX_INITIALIZER;
+  static const pthread_cond_t fresh = PTHREAD_COND_INITIALIZER;
+  g_pmu = open;
+  g_pcv = fresh;
   g_ctl = 0;
   g_stop = 0;
   g_ctlv = 0;
-  g_ev = 0;
+  g_ctl_seen = 0;
+  g_ctl_seq = ~0ull;
+  g_hold_ext = 0;
+  g_runs = -1;
+  g_pseq = 0;
   g_npaused = g_nstep = g_nwait = g_wait_over = 0;
+  g_held_n = 0;
+  g_held_ns = 0;
   cgt_unhook_all();
   __atomic_store_n(&g_frz, 0, __ATOMIC_RELEASE);
 }
@@ -519,14 +525,11 @@ static void cgt_ctl_child(void) {
 
 static void cgt_ctl_start(void) {
   const char *dir = getenv("CODE_GRAPH_CONTROL");
-  if (!dir || !*dir || strlen(dir) >= sizeof g_ctl_dir) return;
-  snprintf(g_ctl_dir, sizeof g_ctl_dir, "%s", dir);
+  if (!g_ctl_dir[0] && dir && strlen(dir) < sizeof g_ctl_dir) snprintf(g_ctl_dir, sizeof g_ctl_dir, "%s", dir);
+  if (!g_ctl_dir[0]) return;
   struct timespec wall;
   clock_gettime(CLOCK_REALTIME, &wall);
   snprintf(g_tok, sizeof g_tok, "%d-%llx", (int)getpid(), (unsigned long long)wall.tv_nsec ^ ((unsigned long long)wall.tv_sec << 20));
-#ifndef _WIN32
-  pthread_atfork(0, 0, cgt_ctl_child);
-#endif
   /* the hooks as they are when the program starts: its first calls already stop */
   snprintf(g_ctl_path, sizeof g_ctl_path, "%s/control", g_ctl_dir);
   int busy = t_busy;

@@ -134,7 +134,7 @@ export async function debugPause(key: string): Promise<void> {
   if (!p) return;
   const family = p.lang && familyOf(p.lang);
   const debuggers = family ? DEBUGGERS[family] : [];
-  if (!debuggers.length || !local || p.proc) {
+  if (!debuggers.length || !local) {
     void vscode.window.showInformationMessage(
       debuggers.length
         ? vscode.l10n.t('A debugger attaches to programs on this machine only, not inside containers.')

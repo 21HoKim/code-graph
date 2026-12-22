@@ -1,5 +1,5 @@
 /**
- * The containers (processes) of a run as cards on the right of the circuit, live and in the replay: what each is
+ * The processes of a run (containers, under Compose) as cards on the right of the circuit, live and in the replay: what each is
  * doing, and which of them the circuit and the swimlanes show. A click shows only that container, Ctrl / ⌘ + click
  * adds or removes one, a click on the only one shown shows all again. ⧉ opens a container in a view of its own.
  */
@@ -80,8 +80,8 @@ export class ProcBar {
   /** Cards are made once per container and updated in place, so a click never lands on a replaced element. */
   update(cards: ProcCard[]): void {
     const t = this.host.t;
-    this.head.innerHTML = `<span class="lg-caret">▾</span>${esc(t('containers', { n: cards.length }))}`;
-    this.head.title = t('containersHint');
+    this.head.innerHTML = `<span class="lg-caret">▾</span>${esc(t('processesN', { n: cards.length }))}`;
+    this.head.title = t('processesHint');
     const names = new Set(cards.map((c) => c.name));
     for (const [name, el] of this.cards) {
       if (!names.has(name)) {

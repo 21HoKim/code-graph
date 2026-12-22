@@ -3,7 +3,7 @@
  * runtime/python/cg_tracer.py) — made into what the views and the CLI show:
  *
  *   runEndpoints(tr)   the run's endpoints worth showing (files of the system and the interpreter left out), one per
- *                      role and address (a server: per process and port), with their calls and bytes per function
+ *                      role and address (a server: per machine and port), with their calls and bytes per function
  *   runLinks(tr, eps)  across the processes of one run (a Compose project): a client's connection paired with the
  *                      server that took it, so a wire can go from the function that sent to the one that received
  *   overlayIo(g, tr)   the code's Outside endpoints (core/analysis/outside.ts) marked with what the run saw there, endpoints the
@@ -17,6 +17,7 @@
  * Pure functions, no Node modules: the extension host, the CLI and the viewer use them alike.
  */
 import type { CodeGraph, Endpoint, EndpointRun, NetProto, Relation } from '../analysis/model';
+import { machineOf } from './merge';
 import type { IoEndpoint, IoOp, RunTrace } from './trace';
 
 /** Files of the system and the C library (certificates, locales, name service) and CodeGraph's own: not shown. */
@@ -32,6 +33,11 @@ export function opsText(ops: Partial<Record<string, number>>): string {
   return inOrder(ops as Partial<Record<IoOp, number>>)
     .map(([op, n]) => `${op}${n > 1 ? ' ×' + n : ''}`)
     .join(', ');
+}
+
+/** Names as text; the first few of many. */
+export function someNames(names: readonly string[], max = 6): string {
+  return names.slice(0, max).join(', ') + (names.length > max ? ` +${names.length - max}` : '');
 }
 
 /** Operations that move something from the program out (to the endpoint), and into it. */
@@ -87,7 +93,6 @@ function addrParts(e: IoEndpoint): { ip?: string; port?: string; path?: string }
 export function runEndpoints(tr: RunTrace): RunEndpoint[] {
   const io = tr.io;
   if (!io) return [];
-  const multi = (tr.procs?.length ?? 0) > 1;
   const out: RunEndpoint[] = [];
   const byKey = new Map<string, number>();
   const of = io.eps.map(() => -1);
@@ -95,13 +100,15 @@ export function runEndpoints(tr: RunTrace): RunEndpoint[] {
     if (e.kind === 'file' && SYSTEM_FILE.test(e.addr)) return;
     const a = addrParts(e);
     const proc = e.proc ?? -1;
-    // a client: by the name it looked up (or the address); a server: per process and port; a file: by its path
-    // (a path outside the workspace is the process's own: two containers' /tmp/x are two files)
+    // a client: by the name it looked up (or the address); a server: per machine and port (a program that serves may do
+    // it with several processes on one port); a file: by its path (one outside the workspace is its machine's own: two
+    // containers' /tmp/x are two files)
+    const machine = machineOfProc(tr, proc);
     let key: string;
     if (!e.addr) key = `${e.role}|${e.kind}|?|${proc}`;
     else if (e.role === 'client') key = `client|${e.kind}|${e.kind === 'unix' ? a.path : `${e.host || a.ip}:${a.port}`}`;
-    else if (e.role === 'server') key = `server|${e.kind}|${proc}|${e.kind === 'unix' ? a.path : a.port}`;
-    else key = `file|${multi && e.addr.startsWith('/') ? proc : ''}|${e.addr}`;
+    else if (e.role === 'server') key = `server|${e.kind}|${machine}|${e.kind === 'unix' ? a.path : a.port}`;
+    else key = `file|${e.addr.startsWith('/') ? machine : ''}|${e.addr}`;
     let k = byKey.get(key);
     if (k === undefined) {
       k = out.length;
@@ -151,13 +158,16 @@ export interface RunLink {
   server: number;
 }
 
-/** The service a process belongs to, by its name in a Compose run ("api", "api/server#12", "api-2" → "api"). */
-const serviceOf = (name: string | undefined) => (name ?? '').split('/')[0];
+/** What a process ran on: its container, '' for the machine of the run itself (and in a trace of one process). */
+function machineOfProc(tr: RunTrace, p: number): string {
+  const proc = tr.procs?.[p];
+  return proc ? (proc.machine ?? machineOf(proc.name)).toLowerCase() : '';
+}
 
 /**
  * Clients paired with the servers that took their connections, across the processes of a run (or inside one): same
  * kind and port, and the address the client reached is the server's — one of its machine's own addresses, the
- * address a connection it took came in on, its service's name (Compose's DNS), or loopback in the same container.
+ * address a connection it took came in on, its container's name (Compose's DNS), or loopback on the same machine.
  * Unix sockets: the same path.
  */
 export function runLinks(tr: RunTrace, eps: RunEndpoint[]): RunLink[] {
@@ -184,8 +194,8 @@ function serves(tr: RunTrace, c: RunEndpoint, s: RunEndpoint): boolean {
   const io = tr.io!;
   const cp = c.procs.length ? c.procs : [-1];
   const sp = s.procs.length ? s.procs : [-1];
-  const sameContainer = cp.some((a) => sp.some((b) => a === b || (a >= 0 && b >= 0 && containerOf(tr, a) === containerOf(tr, b))));
-  if (isLoopback(c.ip)) return sameContainer;
+  const machines = new Set(sp.map((p) => machineOfProc(tr, p)));
+  if (isLoopback(c.ip)) return cp.some((p) => machines.has(machineOfProc(tr, p)));
   // the server's own addresses: its machine's, and those connections came in on
   const own = new Set<string>();
   for (const p of sp) for (const ip of (p >= 0 ? tr.procs?.[p]?.ips : io.ips) ?? []) own.add(ip);
@@ -194,15 +204,10 @@ function serves(tr: RunTrace, c: RunEndpoint, s: RunEndpoint): boolean {
     if (ip && ip !== '*') own.add(ip);
   }
   if (c.ip && own.has(c.ip)) return true;
-  // a name the client looked up: the server's service (Compose's DNS), short or qualified
+  // a name the client looked up: the server's container (Compose's DNS), short or qualified
   const host = c.host?.toLowerCase();
-  if (host && sp.some((p) => p >= 0 && [serviceOf(tr.procs?.[p]?.name), containerOf(tr, p)].some((n) => !!n && (host === n || host.startsWith(n + '.')))))
-    return true;
-  return false;
+  return !!host && [...machines].some((n) => !!n && (host === n || host.startsWith(n + '.')));
 }
-
-/** The container a process ran in, by its name ("api/server#12" → "api"; replicas "api-1", "api-2" stay apart). */
-const containerOf = (tr: RunTrace, p: number) => serviceOf(tr.procs?.[p]?.name).toLowerCase();
 
 // ---------------------------------------------------------------------------
 // overlay on the static graph
@@ -564,7 +569,7 @@ export function ioSummary(tr: RunTrace, max = 6): string | undefined {
   const items = sorted.slice(0, max).map((r) => {
     const what = r.role === 'file' ? `file ${r.label}${r.mode ? ` (${r.mode})` : ''}` : `${r.role} ${r.kind} ${r.label}`;
     const moved = [r.bytesOut ? `↑${fmtBytes(r.bytesOut)}` : '', r.bytesIn ? `↓${fmtBytes(r.bytesIn)}` : ''].filter(Boolean).join(' ');
-    const procs = r.procs.length && tr.procs ? ` [${r.procs.map((p) => tr.procs![p]?.name).join(', ')}]` : '';
+    const procs = r.procs.length && tr.procs ? ` [${someNames(r.procs.map((p) => tr.procs![p]?.name))}]` : '';
     return `${what}${procs} ${moved || `×${r.calls}`}${r.errors ? ` (${r.errors} failed)` : ''}`;
   });
   const more = eps.length - items.length;

@@ -77,6 +77,13 @@
 #include <unistd.h>
 #define CGT_IO_API __attribute__((visibility("default")))
 #define CGT_IO_WRAP __attribute__((visibility("default")))
+/* a descriptor of the tracer's (cgio_keep; -1: none), which the program did not open: see cg_proc.c */
+static int g_io_keep = -1;
+static int cgt_own_fd(int fd) { return fd >= 0 && fd == g_io_keep; }
+__attribute__((unused)) static unsigned cgt_own_from(unsigned lo) { return g_io_keep >= 0 && (unsigned)g_io_keep >= lo ? (unsigned)g_io_keep : ~0U; }
+static void cgt_make_way(int fd) { (void)fd; }
+static int g_io_pid;
+static int cgt_guest(void) { return g_io_pid != (int)getpid(); }
 /* as in cg_trace.c, which this library is built without */
 typedef void (*cgt_fn)(void);
 static cgt_fn cgt_next(const char *name) {
@@ -149,6 +156,8 @@ static unsigned g_io_nnames;
 static char g_io_ips[512]; /* the machine's own addresses, as a JSON list's items */
 static volatile int g_io_lk;
 static __thread int t_io_lk;
+static volatile int g_io_stale; /* a forked child: the tables hold its parent's counts (cgt_io_fresh) */
+static void cgt_io_fresh(void);
 static __thread int t_io_resolving;
 
 /* -- where a call comes from, the clock, whether to record ------------------------------------------------------- */
@@ -165,7 +174,10 @@ static uint64_t cgt_io_now(void) {
   uint64_t t = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
   return t > g_io_t0 ? t - g_io_t0 : 0;
 }
-static int cgt_io_on(void) { return g_on; }
+static int cgt_io_on(void) {
+  if (__builtin_expect(g_io_stale, 0)) cgt_io_fresh();
+  return g_on;
+}
 static void cgt_io_where(int *fid, int *th) {
   *fid = t_cur;
   *th = t_th;
@@ -174,14 +186,19 @@ static void cgt_io_where(int *fid, int *th) {
 #else
 #define cgt_io_now cgt_now
 static int g_io_off; /* CODE_GRAPH_IO=0 */
-static int cgt_io_on(void) { return g_on && !g_io_off && !t_busy; }
+/* (a forked child's count from its beginning, its trace begun or not) */
+static int cgt_io_on(void) {
+  if (!(g_on || g_pending) || g_io_off || t_busy) return 0;
+  if (__builtin_expect(g_io_stale, 0)) cgt_io_fresh();
+  return 1;
+}
 /* the function on top of this thread's shadow stack (never starts the tracer on a thread: no cgt_thread here) */
 static void cgt_io_where(int *fid, int *th) {
-  cgt_ts *ts = t_ts;
+  const cgt_ts *ts = t_ts ? t_ts : t_heir;
   *fid = -1;
   *th = 0;
   if (!ts) return;
-  *th = ts->id;
+  *th = t_ts ? ts->id : 1; /* what it will be: cgt_thread */
   int d = ts->depth < CGT_DEPTH ? ts->depth : CGT_DEPTH;
   if (!ts->done && d > 0) *fid = (int)ts->stack[d - 1];
 }
@@ -233,6 +250,11 @@ CGT_REAL(close, int, (int))
 CGT_REAL(dup, int, (int))
 CGT_REAL(dup2, int, (int, int))
 CGT_REAL(dup3, int, (int, int, int))
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 34)
+#define CGT_IO_CLOSE_RANGE 1
+CGT_REAL(close_range, int, (unsigned, unsigned, int))
+CGT_REAL(closefrom, void, (int))
+#endif
 CGT_REAL(getaddrinfo, int, (const char *, const char *, const struct addrinfo *, struct addrinfo **))
 CGT_REAL(gethostbyname, struct hostent *, (const char *))
 CGT_REAL(open, int, (const char *, int, ...))
@@ -526,6 +548,7 @@ static void cgt_io_note(int fd, int kind, int ep) {
 
 /* descriptor fd is new (opened, connected, accepted): what was known of the one with its number before goes */
 static void cgt_io_set(int fd, int kind, int ep) {
+  if (cgt_guest()) return;
   cgt_io_note(fd, kind, ep);
   cgt_io_unbuffer(fd);
 }
@@ -1164,14 +1187,17 @@ CGT_IO_WRAP ssize_t copy_file_range(int in, loff_t *inoff, int out, loff_t *outo
 
 /* a descriptor closed: forgotten first (another thread may get its number back at once) */
 CGT_IO_WRAP int close(int fd) {
-  if (fd >= 0 && fd < CGT_IO_FDS) __atomic_store_n(&g_io_fd[fd], 0, __ATOMIC_RELAXED);
-  cgt_io_unbuffer(fd);
+  if (cgt_own_fd(fd)) {
+    errno = EBADF;
+    return -1;
+  }
+  cgt_io_set(fd, FD_UNSEEN, -1);
   if (t_io_resolving) return (int)syscall(SYS_close, fd);
   return real_close()(fd);
 }
 
 static void cgt_io_dup(int from, int to) {
-  if (to < 0 || to >= CGT_IO_FDS) return;
+  if (to < 0 || to >= CGT_IO_FDS || cgt_guest()) return;
   uint32_t v = from >= 0 && from < CGT_IO_FDS ? __atomic_load_n(&g_io_fd[from], __ATOMIC_RELAXED) : 0;
   __atomic_store_n(&g_io_fd[to], v, __ATOMIC_RELAXED);
   cgt_io_unbuffer(to);
@@ -1184,16 +1210,49 @@ CGT_IO_WRAP int dup(int fd) {
 }
 
 CGT_IO_WRAP int dup2(int fd, int to) {
+  if (fd != to) cgt_make_way(to);
   int r = real_dup2()(fd, to);
   if (r >= 0 && fd != to) cgt_io_dup(fd, r);
   return r;
 }
 
 CGT_IO_WRAP int dup3(int fd, int to, int flags) {
+  if (fd != to) cgt_make_way(to);
   int r = real_dup3()(fd, to, flags);
   if (r >= 0) cgt_io_dup(fd, r);
   return r;
 }
+
+#ifdef CGT_IO_CLOSE_RANGE
+/* the descriptors from lo to hi (~0U: all there are) are closed: forgotten first, as in close() */
+static void cgt_io_forget_range(unsigned lo, unsigned hi) {
+  if (cgt_guest()) return;
+  for (unsigned fd = lo; fd <= hi && fd < CGT_IO_FDS; fd++) {
+    if (cgt_own_fd((int)fd)) continue;
+    if (g_io_fd[fd]) __atomic_store_n(&g_io_fd[fd], 0, __ATOMIC_RELAXED);
+    cgt_io_unbuffer((int)fd);
+  }
+}
+
+/* (around the runtime's own, which are none of the program's: cgt_own_from) */
+CGT_IO_WRAP int close_range(unsigned lo, unsigned hi, int flags) {
+  if (lo <= hi && !(flags & 4)) cgt_io_forget_range(lo, hi); /* CLOSE_RANGE_CLOEXEC: they stay open */
+  for (unsigned own; lo <= hi && (own = cgt_own_from(lo)) <= hi && own != ~0U; lo = own + 1) {
+    if (own > lo && real_close_range()(lo, own - 1, flags) != 0) return -1;
+    if (own == hi) return 0;
+  }
+  return real_close_range()(lo, hi, flags);
+}
+
+CGT_IO_WRAP void closefrom(int lo) {
+  unsigned from = lo > 0 ? (unsigned)lo : 0;
+  cgt_io_forget_range(from, ~0U);
+  for (unsigned own; (own = cgt_own_from(from)) != ~0U; from = own + 1)
+    if (own > from && real_close_range()(from, own - 1, 0) != 0) /* (a kernel without it) */
+      for (unsigned fd = from; fd < own; fd++) real_close()((int)fd);
+  real_closefrom()((int)from);
+}
+#endif
 
 /* the names a program looks up, for the addresses it then connects to */
 CGT_IO_WRAP int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res) {
@@ -1910,6 +1969,26 @@ static void cgt_io_std(void) {
   for (int fd = 0; fd <= 2; fd++) cgt_io_note(fd, FD_OTHER, -1);
 }
 
+/* A forked child: what its parent counted is its parent's, and the lock may be held by a thread it does not have. The
+   counts are emptied when it first counts itself: one that goes on as another program never does. */
+static void cgt_io_child(void) {
+  if (!t_io_lk) __atomic_store_n(&g_io_lk, 0, __ATOMIC_RELEASE);
+  g_io_stale = 1;
+}
+
+/* What the parent knew of the descriptors stays known, they are the same ones: a connection it accepted is one the child
+   serves (which could not be told from the socket), and the names it looked up are what the addresses are called. */
+static void cgt_io_fresh(void) {
+  if (!cgt_io_lock()) return;
+  if (g_io_stale) {
+    for (unsigned i = 0; i < CGT_IO_ROWS; i++)
+      if (g_io_key[i]) g_io_key[i] = g_io_n[i] = g_io_bytes[i] = g_io_err[i] = g_io_first[i] = g_io_last[i] = 0;
+    g_io_lost = 0;
+    __atomic_store_n(&g_io_stale, 0, __ATOMIC_RELEASE);
+  }
+  cgt_io_unlock();
+}
+
 /* -- the record --------------------------------------------------------------------------------------------------- */
 
 /* the machine's own addresses (not loopback, not link-local): how other processes of a Compose project reach it */
@@ -1929,52 +2008,78 @@ static void cgt_io_find_ips(void) {
   freeifaddrs(list);
 }
 
-static void cgt_io_put_str(FILE *out, const char *s) {
-  fputc('"', out);
+#ifdef CGT_IO_STANDALONE
+/* the Python tracer writes the record itself: into memory for it (cgio_dump), with the C library's streams */
+typedef FILE cgt_file;
+#define cgt_fprintf fprintf
+#define cgt_fputs(out, s) fputs((s), (out))
+#define cgt_fputc(out, c) fputc((c), (out))
+#endif
+
+static void cgt_io_put_str(cgt_file *out, const char *s) {
+  cgt_fputc(out, '"');
   for (; *s; s++) {
     unsigned char c = (unsigned char)*s;
-    if (c == '"' || c == '\\') fputc('\\', out);
-    if (c >= 0x20) fputc(c, out);
-    else fprintf(out, "\\u%04x", c);
+    if (c == '"' || c == '\\') cgt_fputc(out, '\\');
+    if (c >= 0x20) cgt_fputc(out, (char)c);
+    else cgt_fprintf(out, "\\u%04x", c);
   }
-  fputc('"', out);
+  cgt_fputc(out, '"');
 }
 
-/* the endpoints and rows as JSON members ("eps":[…],"rows":[…],"ips":[…],"lost":n); 0 when nothing was seen */
-static int cgt_io_write(FILE *out) {
+/* a row's endpoint */
+static unsigned cgt_io_key_ep(uint64_t k) { return (unsigned)(k >> 1) & 0xFFFF; }
+
+/* `begin`, then the endpoints the rows are about and the rows, as JSON members ("eps":[…],"rows":[…],"ips":[…],"lost":n);
+   0, and nothing written, when nothing was seen. (There may be other endpoints: what a forked child has from its parent
+   and did not use.) */
+static int cgt_io_write(cgt_file *out, const char *begin) {
+  static uint16_t number[CGT_IO_EPS]; /* each endpoint's place in "eps", + 1 */
+  if (g_io_stale) return 0; /* the parent's */
   int locked = cgt_io_lock();
-  int neps = __atomic_load_n(&g_io_neps, __ATOMIC_ACQUIRE);
-  if (!neps) {
+  int neps = __atomic_load_n(&g_io_neps, __ATOMIC_ACQUIRE), used = 0;
+  for (int i = 0; i < neps; i++) number[i] = 0;
+  for (unsigned i = 0; i < CGT_IO_ROWS; i++) {
+    uint64_t k = __atomic_load_n(&g_io_key[i], __ATOMIC_RELAXED);
+    if (k && cgt_io_key_ep(k) < (unsigned)neps) number[cgt_io_key_ep(k)] = 1;
+  }
+  for (int i = 0; i < neps; i++)
+    if (number[i]) number[i] = (uint16_t)++used;
+  if (!used && !g_io_lost) {
     if (locked) cgt_io_unlock();
     return 0;
   }
-  fputs("\"eps\":[", out);
+  cgt_fputs(out, begin);
+  cgt_fputs(out, "\"eps\":[");
   for (int i = 0; i < neps; i++) {
+    if (!number[i]) continue;
     const cgt_io_ep *p = &g_io_ep[i];
-    fprintf(out, "%s[\"%s\",\"%s\",", i ? "," : "", cgt_io_kindname(p->kind), cgt_io_rolename[p->role]);
+    cgt_fprintf(out, "%s[\"%s\",\"%s\",", number[i] > 1 ? "," : "", cgt_io_kindname(p->kind), cgt_io_rolename[p->role]);
     cgt_io_put_str(out, p->addr);
-    fputc(',', out);
+    cgt_fputc(out, ',');
     cgt_io_put_str(out, p->host);
-    fputc(',', out);
+    cgt_fputc(out, ',');
     cgt_io_put_str(out, p->local);
-    fputc(',', out);
+    cgt_fputc(out, ',');
     cgt_io_put_str(out, p->peer);
-    fprintf(out, ",\"%s\"]", p->role != ROLE_FILE ? "" : p->mode == 3 ? "rw" : p->mode == 2 ? "w" : "r");
+    cgt_fprintf(out, ",\"%s\"]", p->role != ROLE_FILE ? "" : p->mode == 3 ? "rw" : p->mode == 2 ? "w" : "r");
   }
   if (locked) cgt_io_unlock();
-  fputs("],\"rows\":[", out);
+  cgt_fputs(out, "],\"rows\":[");
   int one = 1;
   for (unsigned i = 0; i < CGT_IO_ROWS; i++) {
     uint64_t k = __atomic_load_n(&g_io_key[i], __ATOMIC_RELAXED);
     if (!k) continue;
     long long fid = (long long)(k >> 37) - 1;
-    unsigned th = (unsigned)(k >> 21) & 0xFFFF, op = (unsigned)(k >> 17) & 0xF, ep = (unsigned)(k >> 1) & 0xFFFF;
+    unsigned th = (unsigned)(k >> 21) & 0xFFFF, op = (unsigned)(k >> 17) & 0xF, ep = cgt_io_key_ep(k);
+    if (ep >= (unsigned)neps || !number[ep]) continue; /* begun meanwhile, by a thread still running */
+    ep = number[ep] - 1u;
     unsigned long long first = g_io_first[i], last = g_io_last[i];
-    fprintf(out, "%s[%lld,%u,\"%s\",%u,%llu,%llu,%llu,%llu,%llu]", one ? "" : ",", fid, th, cgt_io_opname[op], ep, g_io_n[i], g_io_bytes[i],
+    cgt_fprintf(out, "%s[%lld,%u,\"%s\",%u,%llu,%llu,%llu,%llu,%llu]", one ? "" : ",", fid, th, cgt_io_opname[op], ep, g_io_n[i], g_io_bytes[i],
             first ? first - 1 : 0, last ? last - 1 : 0, g_io_err[i]);
     one = 0;
   }
-  fprintf(out, "],\"ips\":[%s],\"lost\":%llu", g_io_ips, g_io_lost);
+  cgt_fprintf(out, "],\"ips\":[%s],\"lost\":%llu", g_io_ips, g_io_lost);
   return 1;
 }
 
@@ -1992,11 +2097,8 @@ static void cgt_io_init(void) {
 /* the tracer's own file: never counted */
 static void cgt_io_untrack(int fd) { cgt_io_set(fd, FD_OTHER, -1); }
 
-static void cgt_io_record(FILE *out) {
-  if (g_io_off || !g_io_neps) return;
-  fputs("{\"k\":\"io\",", out);
-  cgt_io_write(out);
-  fputs("}\n", out);
+static void cgt_io_record(cgt_file *out) {
+  if (!g_io_off && cgt_io_write(out, "{\"k\":\"io\",")) cgt_fputs(out, "}\n");
 }
 
 #else
@@ -2010,21 +2112,8 @@ CGT_IO_API char *cgio_dump(void);
 CGT_IO_API void cgio_free(char *p);
 CGT_IO_API void cgio_quiet(int fd, int dirs);
 CGT_IO_API void cgio_moved(int fd, int in, long long n);
-CGT_IO_API void cgio_reset(void);
-
-static void cgt_io_clear(void) {
-  memset(g_io_ep, 0, sizeof g_io_ep);
-  memset(g_io_slot, 0, sizeof g_io_slot);
-  memset(g_io_key, 0, sizeof g_io_key);
-  memset(g_io_n, 0, sizeof g_io_n);
-  memset(g_io_bytes, 0, sizeof g_io_bytes);
-  memset(g_io_err, 0, sizeof g_io_err);
-  memset(g_io_first, 0, sizeof g_io_first);
-  memset(g_io_last, 0, sizeof g_io_last);
-  g_io_neps = 0;
-  g_io_lost = 0;
-  g_io_nnames = 0;
-}
+CGT_IO_API void cgio_reset(long long t0);
+CGT_IO_API void cgio_keep(int fd);
 
 /* capture sockets from now on, on the tracer's clock (CLOCK_MONOTONIC at its time 0); 0 when the program has the
    whole C/C++ runtime already (it counts for itself) or capture is off */
@@ -2032,6 +2121,7 @@ CGT_IO_API int cgio_start(long long t0, int values) {
   if (dlsym(RTLD_DEFAULT, "cgt_enter")) return 0;
   const char *v = getenv("CODE_GRAPH_IO");
   if (v && (*v == '0' || *v == 'f' || *v == 'o')) return 0;
+  g_io_pid = (int)getpid();
   g_io_t0 = (uint64_t)t0;
   g_values = values;
   cgt_io_find_ips();
@@ -2058,7 +2148,7 @@ CGT_IO_API char *cgio_dump(void) {
   size_t len = 0;
   FILE *m = open_memstream(&buf, &len);
   if (!m) return 0;
-  int any = cgt_io_write(m);
+  int any = cgt_io_write(m, "");
   fclose(m);
   if (!any) {
     free(buf);
@@ -2085,10 +2175,14 @@ CGT_IO_API void cgio_moved(int fd, int in, long long n) {
   errno = e;
 }
 
-/* a forked child starts over (the parent's counts are the parent's) */
-CGT_IO_API void cgio_reset(void) {
-  cgt_io_clear();
-  memset(g_io_fd, 0, sizeof g_io_fd);
+/* the descriptor of the tracer's own file (-1: none any more): not the program's to close */
+CGT_IO_API void cgio_keep(int fd) { g_io_keep = fd; }
+
+/* a forked child counts for itself, from its own time 0 */
+CGT_IO_API void cgio_reset(long long t0) {
+  g_io_pid = (int)getpid();
+  cgt_io_child();
+  g_io_t0 = (uint64_t)t0;
 }
 #endif
 #endif /* __linux__ */

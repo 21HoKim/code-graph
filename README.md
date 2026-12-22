@@ -108,7 +108,7 @@ On the right, a card per container shows whether it runs, its calls per second a
 only that container's code and threads, live or in the replay. Below the circuit, swimlanes of every thread's stack
 scroll along with the run (drag back to look at an earlier moment), and a click on a thread follows only that thread.
 
-**⧉ A view per container** lets you pick containers and opens a circuit for each, side by side. They play together,
+**⧉ A view per process** lets you pick containers and opens a circuit for each, side by side. They play together,
 and each shows only what ran in its own container.
 
 ![The whole run with its container cards, and node-b and node-a in views of their own, replaying together](docs/images/per-container.png)

@@ -32,6 +32,8 @@ export interface FnHeat {
   max: number;
   /** ns of CPU time within `self`; -1: not measured */
   cpu: number;
+  /** ns of `self` and `total` in no call counted here: what `fork`ed processes spent in the calls they were made in */
+  inherited?: { self: number; total: number };
 }
 
 export interface HeatEdge {
@@ -68,6 +70,9 @@ export function buildHeat(tr: RunTrace): HeatModel | undefined {
   const wall = Math.max(1, tr.durationNs);
   const byFn = new Map<number, FnHeat>();
   const row = (fn: number) => byFn.get(fn) ?? byFn.set(fn, { fn, calls: 0, self: 0, total: 0, max: 0, cpu: 0 }).get(fn)!;
+  const inherit = (r: FnHeat, self: number, total: number) => {
+    r.inherited = { self: (r.inherited?.self ?? 0) + self, total: (r.inherited?.total ?? 0) + total };
+  };
   const edges = new Map<string, HeatEdge>();
   const edge = (from: number, to: number) => {
     const k = `${from}|${to}`;
@@ -83,6 +88,7 @@ export function buildHeat(tr: RunTrace): HeatModel | undefined {
       r.total += total;
       r.max = Math.max(r.max, max);
       r.cpu = r.cpu < 0 || cpu < 0 ? -1 : r.cpu + cpu;
+      if (!calls) inherit(r, self, total);
     }
     for (const [from, to, calls, time] of p.edges) {
       const e = edge(from, to);
@@ -91,7 +97,7 @@ export function buildHeat(tr: RunTrace): HeatModel | undefined {
     }
   } else {
     if (!tr.spans.t.length) return undefined;
-    fromSpans(tr, row, edge);
+    fromSpans(tr, row, edge, inherit);
   }
   const fns = [...byFn.values()].filter((r) => r.calls > 0 || r.self > 0).sort((a, b) => b.self - a.self);
   // the run without the tracer: its longest thread with what tracing cost that thread taken out
@@ -117,8 +123,14 @@ export function buildHeat(tr: RunTrace): HeatModel | undefined {
 }
 
 /** Without a profile: the calls recorded in detail, timed by their events (tracing's cost included). */
-function fromSpans(tr: RunTrace, row: (fn: number) => FnHeat, edge: (from: number, to: number) => HeatEdge): void {
+function fromSpans(
+  tr: RunTrace,
+  row: (fn: number) => FnHeat,
+  edge: (from: number, to: number) => HeatEdge,
+  inherit: (r: FnHeat, self: number, total: number) => void,
+): void {
   const s = tr.spans;
+  const inherited = new Set(s.inherited);
   const kids = new Float64Array(s.t.length);
   for (let i = 0; i < s.t.length; i++) {
     const p = s.parent[i];
@@ -130,9 +142,8 @@ function fromSpans(tr: RunTrace, row: (fn: number) => FnHeat, edge: (from: numbe
     const end = s.end[i] >= 0 ? s.end[i] : tr.durationNs;
     const d = Math.max(0, end - s.t[i]);
     const r = row(f);
-    r.calls++;
-    r.self += Math.max(0, d - kids[i]);
-    r.max = Math.max(r.max, d);
+    const self = Math.max(0, d - kids[i]);
+    r.self += self;
     r.cpu = -1;
     let outer = true;
     for (let p = s.parent[i]; p >= 0; p = s.parent[p])
@@ -141,12 +152,24 @@ function fromSpans(tr: RunTrace, row: (fn: number) => FnHeat, edge: (from: numbe
         break;
       }
     if (outer) r.total += d;
+    if (inherited.has(i)) {
+      inherit(r, self, outer ? d : 0);
+      continue;
+    }
+    r.calls++;
+    r.max = Math.max(r.max, d);
     const e = edge(s.parent[i] >= 0 ? s.fn[s.parent[i]] : -1, f);
     e.calls++;
     e.time += d;
   }
   // counts cover the whole run even past the detailed part
   for (const [f, n] of tr.calls) if (f >= 0) row(f).calls = Math.max(row(f).calls, n);
+}
+
+/** How long a call of a function took on average (ns), by its own time or by all of it. */
+export function averageOf(h: FnHeat, m: HeatMetric): number {
+  if (!h.calls) return 0;
+  return (m === 'total' ? h.total - (h.inherited?.total ?? 0) : h.self - (h.inherited?.self ?? 0)) / h.calls;
 }
 
 /** A function's value for a metric (ns). CPU time not measured counts as none. */

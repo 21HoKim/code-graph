@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { peekLines, type Peek } from '../core/source/peek';
 import { codeLines, type CodeLines } from '../core/source/lexical';
 import { returnStatements, statementAt } from '../core/source/snippets';
-import { processTrace } from '../core/runtime/merge';
+import { inContainers, processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { normalizePath } from '../core/analysis/partial';
 import { diffGraph } from '../shared/graphpatch';
@@ -549,7 +549,7 @@ export class CircuitPanel implements vscode.Disposable {
         await this.verify();
         break;
       case 'runTrace':
-        await vscode.commands.executeCommand(m.compose ? 'codeGraph.runCompose' : 'codeGraph.runTrace');
+        await vscode.commands.executeCommand(m.again && inContainers(this.service.lastTrace?.trace) ? 'codeGraph.runCompose' : 'codeGraph.runTrace');
         break;
       case 'loadTrace':
         await vscode.commands.executeCommand('codeGraph.loadTrace');

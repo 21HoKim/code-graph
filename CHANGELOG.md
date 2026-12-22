@@ -88,6 +88,10 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
+- Run & Trace on this machine: every process of the program is traced, C, C++ and Python alike, on one timeline with a card and a view for each, as the containers of a Docker Compose run
+  - One that goes on in the background (a daemon) is followed to its end, or to ■ Stop, and a stop reaches every process of the run (before: only the one started; a child holding its output kept the run waiting)
+  - The view per container is now called **A view per process**; a thread stopped by a hook says which process it is in
+- `code-graph trace`: Ctrl+C stops the program and keeps what it recorded (before: both ended, with nothing written)
 - Circuit view drawn on canvases by a web worker, no longer as elements of the page: a frame costs what changed in it, not what the whole picture holds, so a large view keeps up like a small one. The same look, text sharp at every scale
   - Pan and zoom: what is drawn moves with the hand in the next frame, and is drawn again at its new scale when a zoom pauses (large view, a wheel notch at a time without a GPU: 154 → 41 ms behind the hand)
   - Replay: only the blocks a call touches drawn again (the page's main thread busy 45% → 25% on a small program), a picture in every frame however large the view is
@@ -135,6 +139,14 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Run & Trace of a program that makes processes
+  - C and C++: a child made by `fork` wrote into its parent's trace, a second copy of what the parent had not written yet included, so calls appeared twice and lines ran into each other; now each process has a trace of its own, as in Python
+  - A process that ended by `_exit`, `_Exit` or `quick_exit`, or became another program (`exec`), left a trace without its end: no heat, no totals, calls missing. The same in Python for a child that ends in the middle of its parent's calls
+  - A daemon that closes every descriptor closed the trace too, and what was recorded then went into the next file it opened. The program now also gets the descriptor numbers it gets without tracing
+  - What a child did inside a call its parent had made was shown outside of any call
+  - Under Docker Compose too: how a C/C++ process that is not its container's main one ended was not known, a process that had ended before the stop was shown as stopped, and processes of one container that share a server showed it once each
+  - Files and sockets: a connection still open in a program that starts another (`subprocess`, `posix_spawn`) was forgotten, and what went through it afterwards shown as another connection's
+  - Hooks did not stop a C/C++ child
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
 - A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too
 - Data trail: an object a Python method runs on counted twice per call; the one a C++ method runs on was called `self`, now `this`

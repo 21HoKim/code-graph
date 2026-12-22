@@ -41,6 +41,7 @@ import { findComposeFiles, runComposeTrace } from './core/docker/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
 import { endingOf, type Ending } from './core/runtime/ending';
 import { ioSummary } from './core/runtime/runio';
+import { recordedCalls } from './core/runtime/trace';
 import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/runtime/heat';
 import { computeImpact, impactChain, impactCounts } from './core/analysis/impact';
 import { findEntries, runAndTrace, type RunResult } from './core/runtime/runner';
@@ -219,6 +220,10 @@ async function traceMain(argv: string[]): Promise<void> {
   const workDir = path.join(os.tmpdir(), `code-graph-run-${process.pid}`);
   let r: Omit<RunResult, 'stage'>;
   let label: string;
+  // Ctrl+C stops what runs, as Stop does in the editor, and its trace is kept; a second one ends this too
+  const finish = new AbortController();
+  const stop = () => (finish.signal.aborted ? process.exit(130) : finish.abort());
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, stop);
   if (compose) {
     const composeFiles = findComposeFiles(root, composeArgs.length ? composeArgs.map((f) => path.resolve(f)) : composeFilesOf(config));
     if (!composeFiles.length) {
@@ -242,6 +247,7 @@ async function traceMain(argv: string[]): Promise<void> {
       maxEvents,
       values,
       io,
+      finish: finish.signal,
       log: (l) => console.error(l),
     });
   } else {
@@ -289,6 +295,7 @@ async function traceMain(argv: string[]): Promise<void> {
       maxEvents,
       values,
       io,
+      finish: finish.signal,
       log: (l) => console.error(l),
     });
   }
@@ -299,7 +306,7 @@ async function traceMain(argv: string[]): Promise<void> {
   if (r.trace) {
     const tr = r.trace;
     console.error(
-      `${label}: ${endingText(endingOf(tr.exit))}${tr.procs ? ` · ${tr.procs.length} processes` : ''} · ${tr.threads.length} threads · ${tr.spans.t.length} calls · ` +
+      `${label}: ${endingText(endingOf(tr.exit))}${tr.procs ? ` · ${tr.procs.length} processes` : ''} · ${tr.threads.length} threads · ${recordedCalls(tr.spans)} calls · ` +
         `${tr.objects.length} shared objects · ${(tr.durationNs / 1e6).toFixed(1)} ms traced · ${Date.now() - t0} ms total`,
     );
     // where the time went: the functions taking 1% of the run or more, by self time
