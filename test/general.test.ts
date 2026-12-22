@@ -8,7 +8,8 @@
  * - several definitions on one line, told apart by their column
  * - tables read by names from the code: no name is one of an object's built-in properties
  * - host ports a Compose project needs, held by a container or by a program on this machine
- * - language-server answers: what the analysis guessed, asked and used
+ * - language-server answers: what the analysis guessed, asked and used; waited for a moment so the first picture is
+ *   the one that stays, and kept for the next session while the files have not changed
  * - heat on a busy machine: the tracer's cost stretched as much as the program's calls
  */
 import assert from 'node:assert/strict';
@@ -22,7 +23,7 @@ import { busyHostPorts, conflictsWith, publishedPorts, type ComposeProject } fro
 import { endedByStop, endingOf, exitSignal, isStopSignal, signalName } from '../src/core/runtime/ending';
 import { loadParsers } from '../src/core/analysis/extract';
 import { instrumentSources } from '../src/core/runtime/instrument';
-import { AnswerBook, askAll, columnsOf, decodeTokens, tokenKind, type LanguageOracle, type Question } from '../src/core/analysis/langserver';
+import { AnswerBook, askAll, askInRounds, columnsOf, decodeTokens, tokenKind, type LanguageOracle, type Question } from '../src/core/analysis/langserver';
 import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, stopWay } from '../src/core/runtime/runner';
@@ -414,7 +415,123 @@ describe('language servers: what the analysis guessed, asked and used (C, C++, P
       assert.equal(calls[0].conf, 'exact');
       assert.equal((to.def ?? to.decl)?.file, deffile);
     });
+
+    it(`${lang}: the answer is kept for the next session while the files have not changed`, async () => {
+      const dir = project(c.files);
+      const first = await open(dir);
+      const q = (first.g.questions ?? []).find((x) => x.ask === 'target' && x.file === c.file && x.line === c.line)!;
+      const deffile = 'in' in c && c.in ? c.in : c.file;
+      first.session.answers.setTarget(c.file, c.line, q.name, { file: deffile, line: c.def, endLine: c.def });
+      first.session.answers.done(q);
+      const saved = JSON.parse(JSON.stringify(first.session.answers.toJSON()));
+      const exact = (g: CodeGraph) =>
+        g.relations.some((r) => r.kind === 'call' && r.conf === 'exact' && r.sites?.some((s) => s.file === c.file && s.line === c.line));
+      assert.ok(exact(first.session.link()));
+      // the next session: the same files, the answers taken back before the first link
+      const next = await open(dir, (book) => book.restore(saved));
+      assert.ok(exact(next.g), 'the first graph of the next session is already the answered one');
+      assert.equal(next.session.answers.isDone(q), true, 'and the question is not put again');
+      // the file the call goes into changed meanwhile: the answer no longer holds
+      fs.appendFileSync(path.join(dir, deffile), lang === 'python' ? '# changed\n' : '// changed\n');
+      const restored = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
+      restored.answers.restore(saved);
+      const after = await restored.analyze(walk(dir).files);
+      assert.ok(!exact(after), 'a call into a changed file is guessed again');
+      assert.equal(restored.answers.isDone(q), false, 'and asked again');
+    });
   }
+
+  it('an answer holds while its file has the content it had (a save that changed nothing keeps it)', () => {
+    const book = new AnswerBook();
+    book.read('a.cpp', 'h1');
+    book.read('b.cpp', 'h2');
+    book.setKind('a.cpp', 'cfg_', 'value');
+    book.setTarget('a.cpp', 2, 'send', { file: 'b.cpp', line: 7, endLine: 7 });
+    book.read('a.cpp', 'h1');
+    book.read('b.cpp', 'h2');
+    assert.equal(book.kindAt('a.cpp', 'cfg_'), 'value');
+    assert.ok(book.targetAt('a.cpp', 2, 'send'));
+    book.read('b.cpp', 'h3');
+    assert.equal(book.targetAt('a.cpp', 2, 'send'), undefined, 'the file the call goes into changed');
+    assert.equal(book.kindAt('a.cpp', 'cfg_'), 'value');
+    book.read('a.cpp', '');
+    assert.equal(book.kindAt('a.cpp', 'cfg_'), undefined, 'content not known: nothing holds');
+    book.read('a.cpp', 'h1');
+    book.setKind('a.cpp', 'cfg_', 'value');
+    book.keepOnly(new Set(['b.cpp']));
+    assert.equal(book.kindAt('a.cpp', 'cfg_'), undefined, 'a file no longer analyzed is forgotten');
+  });
+
+  it('kept answers: only those about files with a known content come back; anything else is ignored', () => {
+    const book = new AnswerBook();
+    book.read('a.py', 'h1');
+    book.setKind('a.py', 'x', 'type');
+    book.setTarget('a.py', 3, 'go', { file: 'lib.py', line: 1, endLine: 1 }); // lib.py never read: not kept
+    const back = new AnswerBook();
+    back.restore(JSON.parse(JSON.stringify(book.toJSON())));
+    assert.equal(back.kindAt('a.py', 'x'), 'type');
+    assert.equal(back.targetAt('a.py', 3, 'go'), undefined);
+    for (const junk of [undefined, null, 3, 'x', { v: 2 }, { v: 1, hashes: {}, kinds: 'no', targets: [], asked: [] }, { v: 1, hashes: { 'a.py': 'h' }, kinds: [['a.py', 'x', 'maybe'], [1, 2]], targets: [[]], asked: [[null]] }]) {
+      const b = new AnswerBook();
+      b.restore(junk);
+      assert.equal(b.size, 0, JSON.stringify(junk));
+    }
+  });
+
+  describe('askInRounds: the first answers are waited for a moment, the rest follow', () => {
+    const qs: Question[] = [{ ask: 'target', lang: 'cpp', file: 'a.cpp', line: 1, name: 'send' }];
+    const text = () => '  w.send(x);';
+    const server = (delayMs: number[], answers: boolean[]): LanguageOracle => {
+      let n = 0;
+      return {
+        tokenTypes: async () => undefined,
+        definition: async () => {
+          const i = n++;
+          await new Promise((r) => setTimeout(r, delayMs[i] ?? 0));
+          return answers[i] ? { file: 'b.cpp', line: 7 } : undefined;
+        },
+      };
+    };
+    const rounds = (oracle: LanguageOracle, firstMs: number, refined: string[]) => {
+      let links = 0;
+      return askInRounds(qs, oracle, new AnswerBook(), text, {
+        waitsMs: [0, 30],
+        firstMs,
+        relink: () => `graph ${++links}`,
+        refined: (g) => refined.push(g),
+      });
+    };
+
+    it('answered in time: the caller gets the answered graph, nothing is sent after', async () => {
+      const refined: string[] = [];
+      assert.equal(await rounds(server([5], [true]), 500, refined), 'graph 1');
+      await new Promise((r) => setTimeout(r, 80));
+      assert.deepEqual(refined, []);
+    });
+
+    it('answered late: the caller goes on without it, and it is sent when it comes', async () => {
+      const refined: string[] = [];
+      assert.equal(await rounds(server([120], [true]), 20, refined), undefined);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(refined, ['graph 1']);
+    });
+
+    it('a server still indexing: nothing at first, the answer of a later round is sent', async () => {
+      const refined: string[] = [];
+      assert.equal(await rounds(server([0, 0], [false, true]), 500, refined), undefined, 'the first round over: no waiting longer');
+      await new Promise((r) => setTimeout(r, 120));
+      assert.deepEqual(refined, ['graph 1']);
+    });
+
+    it('a newer analysis stops the rounds', async () => {
+      const refined: string[] = [];
+      const stop = new AbortController();
+      const p = askInRounds(qs, server([50], [true]), new AnswerBook(), text, { signal: stop.signal, waitsMs: [0], firstMs: 500, relink: () => 'g', refined: (g) => refined.push(g) });
+      stop.abort();
+      assert.equal(await p, undefined);
+      assert.deepEqual(refined, []);
+    });
+  });
 });
 
 describe('heat on a busy machine: the tracer cost stretched as much as the calls', () => {

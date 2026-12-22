@@ -28,7 +28,7 @@
 | `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads |
 | `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: syntax newer than the grammars, read as the language reads it |
 | `analysis/link.ts` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess) |
-| `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses |
+| `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses and sessions (while the files are unchanged), `askInRounds` |
 | `analysis/outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
 | `analysis/urls.ts` | addresses as libraries write them: URLs and schemes, `host:port`, connection strings, databases named by a library, file databases |
 | `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
@@ -236,7 +236,7 @@
 - Same-line definitions (`int a() { … } int b() { … }`): `Loc.col` (the definition's column) tells them apart, for the probes of `instrument.ts` too
 
 **Guesses and language servers** (`langserver.ts`, `host/langserver.ts`)
-- The syntax tree first: the graph shown as soon as the files are read, whatever is installed
+- The syntax tree first; the graph shown once the files are read and the first round of answers is in, or `FIRST_ROUND_MS` (2 s) has passed (`askInRounds`), so that the view opens on the picture it keeps rather than redrawing it a moment later
 - What the linker guessed, as `CodeGraph.questions`
   - `kind`: is this name a value or a type (C++ `T x(a)` above)
   - `target`: where does this call go (a **guess**, several definitions, a call it found nothing for while the workspace has the name)
@@ -245,7 +245,8 @@
   - `kind`: semantic tokens (`vscode.provideDocumentSemanticTokens`), the token type at the name (`class`, `struct`, `enum`, `type`, `typeParameter` → type; `variable`, `parameter`, `property`, `enumMember`, `function`, `method`, `macro` → value)
   - `target`: `vscode.executeDefinitionProvider` at the name's column; a place inside the workspace → the innermost function or class defined or declared there, **exact**; outside it (a library) → no workspace target
   - No answer yet (a server still indexing): asked again after 3 s, 10 s, 30 s; each new answer → the workspace linked again (`relink`, the facts cached) and the graph posted again
-- Answers in `AnswerBook`, per file: a file parsed again loses its answers
+- Answers in `AnswerBook`, per file, with the content hash the file had (`FileFacts.hash`): a file read again with other content loses its answers and the calls going into it; one saved unchanged keeps them
+  - Kept for the next session in the workspace state (`toJSON` / `restore`), taken back before the first link: a workspace opened again draws its answered picture at once
 - No server for a language, the CLI, `codeGraph.languageServer.enabled` off: the syntax tree's reading alone, as before
 - Told to the user once: a language server for C/C++ or Python makes the wires exact; clangd without `compile_commands.json` reads files without the build's flags
 - Same for every language: a new language needs no code here, only its server's extension ids in `SERVERS` (to tell the user what to install)
@@ -312,9 +313,12 @@
   - Containers with more than 60 children packed (`rectpacking`)
   - Wires as one-bend elbows between block borders (0.7 s for the same view), around the blocks in the way (`route.ts`)
     - A grid of the blocks answers which blocks a segment passes; the elbow kept when it passes none
-    - Otherwise the first path passing none: the turn moved next to either end, the other orientation, then a detour along a free row (or column) beside both ends, moved on past the blocks in its way; when every one passes some block, the one passing the fewest
+    - Otherwise the first path passing none: the turn moved next to either end, the other orientation, then the shortest detour along a free row (or column) below or above both ends, moved on past the blocks in its way; when every one passes some block, the one passing the fewest
     - Wires passing a block: 81% → 4% of the wires of Redis at file level, 83% → 22% of Django's; about 0.1–0.35 s more for 10,000 wires
     - Those still passing one: drawn again by a grid search over the lines along the blocks' sides (`searchAround`); blocks inside a block the wire goes around left out of the grid, the steps through a block marked once per search
+- **Detours** (`layout.ts` `clearWires`), both wirings: a wire going more than `OVERSHOOT_MAX` (40 px) past the box its two ends span, or longer than 1.25 × the distance between its blocks + 150 px, drawn again the shortest clear way when that is shorter by 40 px or more; the farthest round first, each once per layout
+  - Limit per layout counted in search steps (`REDRAW_LIMIT`), not in time: the same code is the same picture on any machine
+  - The synthetic large sample: how far wires go past their ends down by about 95 % from the file level to the function level, layout up to about 0.4 s longer
 - **Wire tracks** (`tracks.ts`), both wirings, every level and language
   - Every straight stretch of a wire moved across its direction to a track: `WIRE_GAP` (6 px) from the wires beside it and from the blocks it passes, as near as it can stay to where it was drawn
     - The stretches and the block edges beside them ordered across the direction; neighbours kept apart by separation constraints found by a sweep, placed by weighted least squares (Dwyer, Marriott and Stuckey, "Fast Node Overlap Removal", 2005, `satisfy`)

@@ -93,7 +93,8 @@
 - **선택 사항, 필수 아님**: CodeGraph가 코드를 직접 읽고, 추정할 수밖에 없던 곳만 이미 설치된 언어 서버에 물어 전선을 확정
   - C/C++: clangd 또는 Microsoft C/C++, Python: Pylance, Pyright, basedpyright 중 설치된 서버가 VS Code를 통해 응답(별도 설정·설치 없음)
   - 묻는 내용: 이름이 값인지 타입인지(C++의 `T x(a)`), 후보 함수가 여럿일 때 호출이 가는 곳(워크스페이스의 두 프로그램에 같은 이름의 함수, 이름만으로 찾은 호출)
-  - 시점: 회로도는 코드를 읽은 대로 바로 표시, 답은 백그라운드에서 받아 전선을 다시 그림, 서버가 색인 중이면 몇 차례 다시 질문
+  - 시점: 첫 답을 최대 2초 기다려 처음부터 반영한 회로도 표시, 서버가 색인 중이면 백그라운드에서 몇 차례 다시 묻고 답이 오면 전선을 다시 그림
+  - 보관: 답을 워크스페이스에 저장해 다음에 열 때부터 사용, 그사이 바뀐 파일만 다시 질문
   - 언어 서버가 없을 때: 지금과 같은 회로도, 추정은 점선, 설치할 서버를 한 번 안내
   - `compile_commands.json` 없는 clangd: 한 번 안내(CMake: `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, make: `bear -- make`), clangd가 답하지 못한 곳은 CodeGraph 자체 판단 유지
   - 끄기: `codeGraph.languageServer.enabled`, 명령줄은 언어 서버를 쓰지 않음
