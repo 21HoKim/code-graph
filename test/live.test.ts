@@ -129,6 +129,23 @@ describe('live view', () => {
     assert.equal(a.calls, 7);
   });
 
+  it('calls a thread without a name after the function it runs, whatever its id looks like', () => {
+    const file = path.join(tmp('names'), 'run.jsonl');
+    const ids = ['cc:net::pump(int,std::string)', 'cc:work@lib.v2/main.c#1', 'py:app/pump.py:Runner._pump'];
+    const names = ['pump', 'work', '_pump'];
+    const g = {
+      root: '',
+      files: [],
+      relations: [],
+      entities: ids.map((id, i) => ({ id, kind: 'function', name: names[i], qname: names[i], def: { file: 'x', line: i + 1, endLine: i + 1 } })),
+    } as unknown as CodeGraph;
+    const th = ids.map((_, i) => [i + 2, `thread-${i + 2}`, [i]]);
+    fs.writeFileSync(file, `{"k":"h","schema":"code-graph-trace/1","lang":"cpp","pid":7}\n${JSON.stringify({ k: 'live', t: 5, th, calls: [], edges: [] })}\n`);
+    const updates: LiveUpdate[] = [];
+    new LiveTail({ graph: g, sources: () => [{ file, fns: ids.map((id, i) => ({ id, name: names[i] })) }], onUpdate: (u) => updates.push(u) }).tick();
+    assert.deepEqual(updates[0].threads.map((x) => x.name), names);
+  });
+
   it('follows a C program while it runs, and Stop ends it with its trace kept', { skip: !tc.cc }, async () => {
     const dir = tmp('c');
     fs.writeFileSync(

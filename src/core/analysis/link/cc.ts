@@ -53,11 +53,12 @@ export class CcRules implements FamilyRules {
   }
 
   declare(): void {
-    // namespaces first, so out-of-line qualifiers (`void helper::flush()`) can be told apart from classes
+    // includes first: what `void Router::start()` stands for can take a `using namespace` of a header
+    this.dependencies();
+    // then namespaces, so out-of-line qualifiers (`void helper::flush()`) can be told apart from classes
     for (const f of this.files) for (const r of f.entities) this.nsEntity(this.nsPrefixParts(r), f);
     this.classes();
     this.functions();
-    this.dependencies();
     this.typedefs();
   }
 
