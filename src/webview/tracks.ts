@@ -1,7 +1,7 @@
 /**
  * Wire tracks: every wire of the circuit style can be followed on its own. Wires that run side by side are kept
- * WIRE_GAP apart, and every wire is kept WIRE_GAP from the blocks it passes, at every level, in every language, with
- * the full wiring (ELK's routes) and the compact one (route.ts) alike.
+ * WIRE_GAP apart, and every wire is kept WIRE_GAP from the blocks it passes, at every level, in every language and
+ * at every size of the view.
  *
  * Two steps, run on orthogonal routes (layout.ts `runLayout`):
  *

@@ -1,11 +1,11 @@
 /**
  * ELK layout. Two styles share one renderer:
  *   circuit – layered left→right, orthogonal "PCB trace" wires
- *   network – layered top→down, polyline wires drawn as smooth curves
- * Both use INCLUDE_CHILDREN so wires are routed across nesting levels.
+ *   network – layered top→down, the same wires pulled taut, bent wide at their corners
+ * ELK places the blocks; every wire is drawn here (route.ts), in one pattern whatever the size of the view.
  */
 import type { PinGeometry } from './pins';
-import { Obstacles, routeAround, searchAround, type SearchWork, type WireEnd } from './route';
+import { drawWire, Obstacles, searchAround, taut, wireEnds, type SearchWork, type WireEnd } from './route';
 import { makeRoom, spaceWires, type Hooks, type Wire } from './tracks';
 import type { PEdge, PNode, Projection } from './projection';
 
@@ -29,18 +29,16 @@ export interface LayoutResult {
   width: number;
   height: number;
   ms: number;
-  fallback?: boolean;
-  /** Large view: containers laid out independently, wires drawn as elbows. */
-  fast?: boolean;
 }
 
 /**
- * Full hierarchical routing is the prettiest for small views but sprawls (≈2% of the area covered by blocks)
- * and gets slow quickly; the compact layout is 3-5x denser and much faster on mid-size views
- * (measured on cJSON, requests and Redis).
+ * How ELK places the blocks: `whole` in one go, every wire counted, the best order; `compact` one container at a time,
+ * 3-5x denser and much faster. A larger view (`auto`) is compact: in one go it sprawls (blocks cover about 2% of the
+ * picture) and takes tens of seconds at a thousand blocks. How the wires are drawn does not depend on it.
  */
-export const FULL_ROUTING_MAX_WIRES = 140;
-export const FULL_ROUTING_MAX_BLOCKS = 160;
+export type Placement = 'auto' | 'whole' | 'compact';
+const WHOLE_MAX_WIRES = 140;
+const WHOLE_MAX_BLOCKS = 160;
 const PACK_ABOVE_CHILDREN = 60;
 /** Times room is made for the wires (tracks.ts), each after the wires the last one moved were drawn again. */
 const ROOM_PASSES = 4;
@@ -75,7 +73,6 @@ interface ElkEdge {
   id: string;
   sources: string[];
   targets: string[];
-  sections?: { startPoint: Pt; endPoint: Pt; bendPoints?: Pt[] }[];
 }
 
 export type Measure = (text: string, font: string) => number;
@@ -259,7 +256,7 @@ export function buildElkGraph(
       host.edges!.push({ id: e.id, sources: [a], targets: [b] });
     }
   } else {
-    // fallback: only sibling edges guide placement; wires are drawn straight
+    // one container at a time: a wire counts between the two blocks beside each other that hold its ends
     const parentOf = (id: string) => p.nodes.get(id)?.parent ?? null;
     const lift = (id: string, lca: string | null) => {
       let cur = id;
@@ -311,8 +308,8 @@ function fromOutside(p: Projection, e: PEdge): boolean {
   return !!p.nodes.get(e.src)?.t.outside && !p.nodes.get(e.dst)?.t.outside;
 }
 
-/** Cheap per-container settings for big views: pack crowded containers, light layering elsewhere. */
-function tuneFast(n: ElkNode): void {
+/** Cheap per-container settings for the compact placement: pack crowded containers, light layering elsewhere. */
+function tuneCompact(n: ElkNode): void {
   const kids = n.children?.length ?? 0;
   if (kids) {
     n.layoutOptions ??= {};
@@ -326,69 +323,33 @@ function tuneFast(n: ElkNode): void {
       n.layoutOptions['elk.layered.nodePlacement.strategy'] = 'BRANDES_KOEPF';
     }
   }
-  for (const c of n.children ?? []) tuneFast(c);
+  for (const c of n.children ?? []) tuneCompact(c);
 }
 
-/** One-bend "circuit" wire between two boxes, used when ELK did not route. */
-function elbow(a: Box, b: Box, dir: FlowDir): Pt[] {
-  const ca = center(a);
-  const cb = center(b);
-  const horizontal = dir === 'RIGHT' ? Math.abs(cb.x - ca.x) >= Math.abs(cb.y - ca.y) * 0.6 : Math.abs(cb.x - ca.x) > Math.abs(cb.y - ca.y) * 1.6;
-  if (horizontal) {
-    const s = { x: cb.x >= ca.x ? a.x + a.w : a.x, y: ca.y };
-    const e = { x: cb.x >= ca.x ? b.x : b.x + b.w, y: cb.y };
-    const mx = (s.x + e.x) / 2;
-    return Math.abs(s.y - e.y) < 1 ? [s, e] : [s, { x: mx, y: s.y }, { x: mx, y: e.y }, e];
-  }
-  const s = { x: ca.x, y: cb.y >= ca.y ? a.y + a.h : a.y };
-  const e = { x: cb.x, y: cb.y >= ca.y ? b.y : b.y + b.h };
-  const my = (s.y + e.y) / 2;
-  return Math.abs(s.x - e.x) < 1 ? [s, e] : [s, { x: s.x, y: my }, { x: e.x, y: my }, e];
+/** The two ends of a wire (route.ts); `back`: they are those of the wire the other way round, to be turned. */
+interface Ends {
+  from: WireEnd;
+  to: WireEnd;
+  back: boolean;
 }
 
 /**
- * A wire drawn without ELK from or to a block with pins: out of the right edge at its call's row (`out`), into the
- * left edge at the title (`into`), turning once halfway (or around, when the callee stands to the left).
+ * Where a wire leaves its block and comes into the other. One coming into the program from outside itself is drawn as
+ * one going out to it, then turned (`fromOutside`): straight across, not round the circuit.
  */
-function pinElbow(a: Box, b: Box, out: number | undefined, into: number | undefined): Pt[] {
-  const s = out !== undefined ? { x: a.x + a.w, y: a.y + out } : { x: a.x + a.w, y: a.y + a.h / 2 };
-  const e = into !== undefined ? { x: b.x, y: b.y + into } : { x: b.x, y: b.y + b.h / 2 };
-  if (e.x - s.x >= 24) {
-    const mx = (s.x + e.x) / 2;
-    return Math.abs(s.y - e.y) < 1 ? [s, e] : [s, { x: mx, y: s.y }, { x: mx, y: e.y }, e];
-  }
-  const right = s.x + 16;
-  const left = e.x - 16;
-  const mid = e.y > s.y ? Math.max(a.y + a.h, b.y) + 10 : Math.min(a.y, b.y + b.h) - 10;
-  return [s, { x: right, y: s.y }, { x: right, y: mid }, { x: left, y: mid }, { x: left, y: e.y }, e];
+function endsOf(p: Projection, e: PEdge, boxes: ReadonlyMap<string, Box>, dir: FlowDir, pins?: ReadonlyMap<string, PinGeometry>): Ends {
+  const a = boxes.get(e.src)!;
+  const b = boxes.get(e.dst)!;
+  const into = pins?.get(e.dst)?.entryY;
+  if (into === undefined && fromOutside(p, e)) return { ...wireEnds(b, a, dir), back: true };
+  return { ...wireEnds(a, b, dir, pins?.get(e.src)?.ports.get(e.id), into), back: false };
 }
 
-function collect(n: ElkNode, boxes: Map<string, Box>, routes: Map<string, Pt[]>): void {
+function collect(n: ElkNode, boxes: Map<string, Box>): void {
   for (const c of n.children ?? []) {
     boxes.set(c.id, { x: c.x ?? 0, y: c.y ?? 0, w: c.width ?? 0, h: c.height ?? 0 });
-    collect(c, boxes, routes);
+    collect(c, boxes);
   }
-  for (const e of n.edges ?? []) {
-    const s = e.sections?.[0];
-    if (!s) continue;
-    routes.set(e.id, [s.startPoint, ...(s.bendPoints ?? []), s.endPoint]);
-  }
-}
-
-function center(b: Box): Pt {
-  return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
-}
-
-/** Point where the segment from the box centre towards `to` leaves the box. */
-function borderPoint(b: Box, to: Pt): Pt {
-  const c = center(b);
-  const dx = to.x - c.x;
-  const dy = to.y - c.y;
-  if (!dx && !dy) return c;
-  const sx = dx ? b.w / 2 / Math.abs(dx) : Infinity;
-  const sy = dy ? b.h / 2 / Math.abs(dy) : Infinity;
-  const s = Math.min(sx, sy);
-  return { x: c.x + dx * s, y: c.y + dy * s };
 }
 
 /**
@@ -431,7 +392,7 @@ export async function runLayout(
   dir: FlowDir,
   measure: Measure,
   counts: (n: PNode) => string,
-  routing: 'auto' | 'full' | 'fast' = 'auto',
+  placement: Placement = 'auto',
   pins?: ReadonlyMap<string, PinGeometry>,
   aside?: ReadonlySet<string>,
 ): Promise<LayoutResult> {
@@ -443,34 +404,32 @@ export async function runLayout(
   // the wires that place the blocks (those only a run found do not, see runOnly)
   let placing = 0;
   for (const e of p.edges) if (!runOnly(e)) placing++;
-  const fast = routing === 'fast' || (routing === 'auto' && (placing > FULL_ROUTING_MAX_WIRES || p.leaves > FULL_ROUTING_MAX_BLOCKS));
-  let fallback = false;
+  const compact = placement === 'compact' || (placement === 'auto' && (placing > WHOLE_MAX_WIRES || p.leaves > WHOLE_MAX_BLOCKS));
   let out: ElkNode;
   const separate = () => {
     const g = buildElkGraph(circuit, style, dir, measure, counts, 'SEPARATE_CHILDREN', pins);
-    tuneFast(g);
+    tuneCompact(g);
     return layoutOnce(elk, g);
   };
-  if (fast) out = await separate();
+  if (compact) out = await separate();
   else {
     try {
       out = await layoutOnce(elk, buildElkGraph(circuit, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
     } catch (err) {
-      console.warn('[CodeGraph] hierarchical layout failed, falling back', err);
-      fallback = true;
+      console.warn('[CodeGraph] placing the blocks in one go failed, one container at a time instead', err);
       out = await separate();
     }
   }
   const boxes = new Map<string, Box>();
   const routes = new Map<string, Pt[]>();
-  collect(out, boxes, routes);
+  collect(out, boxes);
   let width = out.width ?? 0;
   let height = out.height ?? 0;
   const apartIds = new Set<string>();
   for (const r of apart) {
     const one = await layoutOnce(elk, buildElkGraph({ ...p, roots: [r], edges: [] }, style, dir, measure, counts, 'INCLUDE_CHILDREN', pins));
     const placed = new Map<string, Box>();
-    collect(one, placed, new Map());
+    collect(one, placed);
     // beside the circuit, at the end the signal flows to; the next one after it
     const dx = dir === 'RIGHT' ? width + APART_GAP : 0;
     const dy = dir === 'RIGHT' ? 0 : height + APART_GAP;
@@ -486,38 +445,41 @@ export async function runLayout(
       width = Math.max(width, one.width ?? 0);
     }
   }
-  if (fast || fallback) routes.clear();
-  else for (const e of p.edges) if (fromOutside(p, e)) routes.get(e.id)?.reverse();
   let obstacles: Obstacles | undefined;
   const blocking = () => (obstacles ??= wireObstacles(p, boxes));
   const holding = new Map<string, Set<string>>();
   const skipOf = (e: PEdge) => {
     let s = holding.get(e.id);
-    if (!s) holding.set(e.id, (s = holdingEnds(p, e)));
+    if (!s) holding.set(e.id, (s = holdingEnds(p, e, dir)));
     return s;
   };
-  /** Every wire (of those `only` lets in) without a route yet: around the blocks in the way (route.ts), or a chord. */
+  const ends = (e: PEdge) => endsOf(p, e, boxes, dir, pins);
+  const pattern = (e: PEdge): Pt[] => {
+    const { from, to, back } = ends(e);
+    const pts = drawWire(from, to, blocking(), skipOf(e));
+    return back ? pts.reverse() : pts;
+  };
+  /** Every wire (of those `only` lets in) without a route yet: in the one pattern (route.ts). */
   const drawMissing = (only: (e: PEdge) => boolean = () => true) => {
     for (const e of p.edges) {
-      if (routes.has(e.id) || !only(e)) continue;
-      const a = boxes.get(e.src);
-      const b = boxes.get(e.dst);
-      if (!a || !b) continue;
-      const out = pins?.get(e.src)?.ports.get(e.id);
-      const into = pins?.get(e.dst)?.entryY;
-      if (out !== undefined || into !== undefined) routes.set(e.id, pinElbow(a, b, out, into));
-      else if (style === 'circuit') routes.set(e.id, routeAround(a, b, elbow(a, b, dir), blocking(), skipOf(e)));
-      else routes.set(e.id, [borderPoint(a, center(b)), borderPoint(b, center(a))]);
+      if (routes.has(e.id) || !only(e) || !boxes.has(e.src) || !boxes.has(e.dst)) continue;
+      routes.set(e.id, pattern(e));
     }
   };
   const placingWire = (e: PEdge) => !runOnly(e);
   const redrawn: Redrawn = { shortened: new Set(), work: { steps: 0 } };
-  if (style !== 'circuit') drawMissing();
-  else {
+  if (style === 'network') {
+    drawMissing();
+    clearWires(p, boxes, routes, ends, pattern, blocking, skipOf, () => true, redrawn);
+    for (const e of p.edges) {
+      const pts = routes.get(e.id);
+      if (pts) routes.set(e.id, taut(pts, blocking(), skipOf(e)));
+    }
+  } else {
     // room for every wire, and a track of its own (tracks.ts). The wires that place the blocks come first, on their
     // own: only they make room, so a run moves no block; those only a run found are drawn once the blocks stand.
     drawMissing(placingWire);
-    clearWires(p, boxes, routes, dir, blocking, skipOf, placingWire, pins, redrawn);
+    clearWires(p, boxes, routes, ends, pattern, blocking, skipOf, placingWire, redrawn);
     const containers = new Set<string>();
     for (const id of boxes.keys()) if (p.nodes.get(id)?.container) containers.add(id);
     const scene = { boxes, containers, title: HEADER_H, apart: apartIds };
@@ -541,19 +503,21 @@ export async function runLayout(
       width += grown.w;
       height += grown.h;
       obstacles = undefined;
-      if (!clearWires(p, boxes, routes, dir, blocking, skipOf, placingWire, pins, redrawn)) break;
+      if (!clearWires(p, boxes, routes, ends, pattern, blocking, skipOf, placingWire, redrawn)) break;
     }
     drawMissing();
-    clearWires(p, boxes, routes, dir, blocking, skipOf, (e) => !placingWire(e), pins, redrawn);
+    clearWires(p, boxes, routes, ends, pattern, blocking, skipOf, (e) => !placingWire(e), redrawn);
     spaceWires(scene, routes, wires, hooks);
   }
-  return { boxes, routes, width, height, ms: performance.now() - t0, fallback, fast };
+  return { boxes, routes, width, height, ms: performance.now() - t0 };
 }
+
+/** The title bar of an open container, among the obstacles. */
+const titleOf = (id: string) => `${id}\u0001title`;
 
 /**
  * What wires go around (route.ts): every block of the picture, open containers included, and the title bar of every
- * open container. A wire goes into no block but those holding its ends (`holdingEnds`), and into those only below
- * their title bar.
+ * open container. A wire goes into no block but those holding its ends (`holdingEnds`).
  */
 export function wireObstacles(p: Projection, boxes: ReadonlyMap<string, Box>): Obstacles {
   const out: [string, Box][] = [];
@@ -561,15 +525,23 @@ export function wireObstacles(p: Projection, boxes: ReadonlyMap<string, Box>): O
     const n = p.nodes.get(id);
     if (!n) continue;
     out.push([id, b]);
-    if (n.container) out.push([`${id}\u0001title`, { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) }]);
+    if (n.container) out.push([titleOf(id), { x: b.x, y: b.y, w: b.w, h: Math.min(b.h, HEADER_H) }]);
   }
   return new Obstacles(out);
 }
 
-/** The blocks a wire may pass into: its two ends and every container holding either of them. */
-export function holdingEnds(p: Projection, e: PEdge): Set<string> {
+/**
+ * The blocks a wire may pass into: every container holding either of its ends. Not the ends themselves: a wire goes
+ * from side to side of them, never across them. In a picture flowing down, a wire comes in from above and passes
+ * under the title bars of those containers too (they cover it); flowing right, it keeps clear of them.
+ */
+export function holdingEnds(p: Projection, e: PEdge, dir: FlowDir): Set<string> {
   const out = new Set<string>();
-  for (const end of [e.src, e.dst]) for (let id: string | null = end; id && !out.has(id); id = p.nodes.get(id)?.parent ?? null) out.add(id);
+  for (const end of [e.src, e.dst])
+    for (let id = p.nodes.get(end)?.parent ?? null; id && !out.has(id); id = p.nodes.get(id)?.parent ?? null) {
+      out.add(id);
+      if (dir === 'DOWN') out.add(titleOf(id));
+    }
   return out;
 }
 
@@ -626,9 +598,9 @@ const SHAPES_STEPS = 2000;
 /**
  * Wires drawn again, the shortest way between their two blocks that passes no block (route.ts `searchAround`):
  *
- *   - a wire through a block other than those holding its ends (`holdingEnds`): the simple shapes of the compact
- *     wiring (route.ts `routeAround`) keep the one passing the fewest blocks when every shape passes some, and a wire
- *     only a run found is drawn after the blocks stand, whatever is in its way;
+ *   - a wire through a block other than those holding its ends (`holdingEnds`): the shapes of
+ *     the pattern (route.ts `drawWire`) keep the one passing the fewest blocks when every shape passes some, and a
+ *     block that moved to make room may stand in the way of a wire drawn before;
  *   - a detour (`isDetour`): a wire sent around the whole picture (a layered layout puts callers before callees; a
  *     call the other way, a class calling a helper in a folder placed before it, a callback, leaves its block on the
  *     far side and comes round every container in between), or one going far past its two ends, down a column of
@@ -642,11 +614,11 @@ function clearWires(
   p: Projection,
   boxes: ReadonlyMap<string, Box>,
   routes: Map<string, Pt[]>,
-  dir: FlowDir,
+  ends: (e: PEdge) => Ends,
+  pattern: (e: PEdge) => Pt[],
   blocking: () => Obstacles,
   skipOf: (e: PEdge) => ReadonlySet<string>,
   only: (e: PEdge) => boolean,
-  pins: ReadonlyMap<string, PinGeometry> | undefined,
   done: Redrawn,
 ): number {
   let all: Box | undefined;
@@ -682,18 +654,15 @@ function clearWires(
     const a = boxes.get(e.src)!;
     const b = boxes.get(e.dst)!;
     const skip = skipOf(e);
-    // a block with pins: the wire leaves from its call's row, on the right, and comes in at the title, on the left
-    const out = pins?.get(e.src)?.ports.get(e.id);
-    const into = pins?.get(e.dst)?.entryY;
-    const from: WireEnd | undefined = out !== undefined ? { p: { x: a.x + a.w, y: a.y + out }, side: 1 } : undefined;
-    const to: WireEnd | undefined = into !== undefined ? { p: { x: b.x, y: b.y + into }, side: -1 } : pins?.has(e.dst) ? { p: { x: b.x, y: b.y + b.h / 2 }, side: -1 } : undefined;
-    let alt: Pt[] | undefined = from || to ? undefined : routeAround(a, b, elbow(a, b, dir), blocking(), skip);
-    // a detour, or the simple shapes pass a block or keep clear only by going round: the shortest clear way, if shorter
-    if (!crossing || !alt || blocking().crossings(alt, skip, 0) || isDetour(alt, a, b)) {
-      const found = searchAround(a, b, blocking(), skip, extent(), from, to, done.work);
-      if (found && (!alt || blocking().crossings(alt, skip, 0) || pathLength(found) < pathLength(alt))) alt = found;
+    let alt = pattern(e);
+    // the shapes pass a block or go far round: the shortest clear way, if shorter
+    const blocked = blocking().crossings(alt, skip, 0) > 0;
+    if (blocked || isDetour(alt, a, b)) {
+      const { from, to, back } = ends(e);
+      const found = searchAround(from, to, blocking(), skip, extent(), done.work);
+      if (found && (blocked || pathLength(found) < pathLength(alt))) alt = back ? found.reverse() : found;
     }
-    if (alt && (crossing || pathLength(routes.get(e.id)!) > pathLength(alt) + DETOUR_GAIN)) routes.set(e.id, alt);
+    if (crossing || pathLength(routes.get(e.id)!) > pathLength(alt) + DETOUR_GAIN) routes.set(e.id, alt);
   };
   let changed = 0;
   for (const [list, crossing] of [
@@ -714,43 +683,39 @@ function clearWires(
 // Path geometry shared by SVG wires and flow particles
 // ---------------------------------------------------------------------------
 
-/** Orthogonal polyline with rounded corners. */
+/** The bend at corner `i` of a path, `r` wide where its two stretches leave room: where it starts, the corner, its end. */
+function bend(pts: readonly Pt[], i: number, r: number): [Pt, Pt, Pt] {
+  const corner = pts[i];
+  const [before, after] = [pts[i - 1], pts[i + 1]];
+  const l1 = Math.hypot(corner.x - before.x, corner.y - before.y);
+  const l2 = Math.hypot(after.x - corner.x, after.y - corner.y);
+  const rr = Math.min(r, l1 / 2, l2 / 2);
+  if (rr < 0.5) return [corner, corner, corner];
+  const towards = (p: Pt, length: number): Pt => ({ x: corner.x + ((p.x - corner.x) / length) * rr, y: corner.y + ((p.y - corner.y) / length) * rr });
+  return [towards(before, l1), corner, towards(after, l2)];
+}
+
+/** A path through the points with rounded corners. */
 export function roundedPath(pts: Pt[], r = 7): string {
   if (pts.length < 2) return '';
   let d = `M${f(pts[0].x)},${f(pts[0].y)}`;
   for (let i = 1; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const l1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-    const l2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    const rr = Math.min(r, l1 / 2, l2 / 2);
-    if (rr < 0.5) {
-      d += `L${f(p1.x)},${f(p1.y)}`;
-      continue;
-    }
-    const a = { x: p1.x + ((p0.x - p1.x) / l1) * rr, y: p1.y + ((p0.y - p1.y) / l1) * rr };
-    const b = { x: p1.x + ((p2.x - p1.x) / l2) * rr, y: p1.y + ((p2.y - p1.y) / l2) * rr };
-    d += `L${f(a.x)},${f(a.y)}Q${f(p1.x)},${f(p1.y)} ${f(b.x)},${f(b.y)}`;
+    const [a, corner, b] = bend(pts, i, r);
+    d += a === corner ? `L${f(corner.x)},${f(corner.y)}` : `L${f(a.x)},${f(a.y)}Q${f(corner.x)},${f(corner.y)} ${f(b.x)},${f(b.y)}`;
   }
   const last = pts[pts.length - 1];
   return d + `L${f(last.x)},${f(last.y)}`;
 }
 
-/** Catmull-Rom spline through the points (network style). */
+/** How wide a wire of the network style bends at its corners. */
+const BEND = 32;
+
+/**
+ * A wire of the network style: straight from corner to corner of its route, in a wide bend at each. It stays inside
+ * its corners: it never swings out over the picture.
+ */
 export function smoothPath(pts: Pt[]): string {
-  if (pts.length < 3) return roundedPath(pts);
-  let d = `M${f(pts[0].x)},${f(pts[0].y)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const c1 = { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 };
-    const c2 = { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 };
-    d += `C${f(c1.x)},${f(c1.y)} ${f(c2.x)},${f(c2.y)} ${f(p2.x)},${f(p2.y)}`;
-  }
-  return d;
+  return roundedPath(pts, BEND);
 }
 
 /** A part of a path this long is drawn on its own, a shorter one with its neighbours (see `splitPath`). */
@@ -773,7 +738,7 @@ export function splitPath(d: string): { d: string; at: number }[] {
     part = '';
     partLength = 0;
   };
-  for (const [, op, args] of d.matchAll(/([MLQC])([^MLQC]*)/g)) {
+  for (const [, op, args] of d.matchAll(/([MLQ])([^MLQ]*)/g)) {
     const n = args.split(/[ ,]/).map(Number);
     const points: Pt[] = [];
     for (let i = 0; i + 1 < n.length; i += 2) points.push({ x: n[i], y: n[i + 1] });
@@ -822,26 +787,19 @@ export function arrowPath(pts: Pt[], wide: boolean): string {
   return `M${f(bx - uy * half)},${f(by + ux * half)}L${f(tip.x)},${f(tip.y)}L${f(bx + uy * half)},${f(by - ux * half)}Z`;
 }
 
-/** Points along the drawn curve, for particles. */
+/** Points along the drawn wire, for particles (`smooth`: its bends too, wide enough in the network style to be seen). */
 export function samplePath(pts: Pt[], smooth: boolean): Pt[] {
   if (!smooth || pts.length < 3) return pts;
   const out: Pt[] = [pts[0]];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const c1 = { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 };
-    const c2 = { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 };
-    for (let s = 1; s <= 8; s++) {
-      const t = s / 8;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [a, corner, b] = bend(pts, i, BEND);
+    for (let s = 0; s <= 6; s++) {
+      const t = s / 6;
       const u = 1 - t;
-      out.push({
-        x: u * u * u * p1.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p2.x,
-        y: u * u * u * p1.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p2.y,
-      });
+      out.push({ x: u * u * a.x + 2 * u * t * corner.x + t * t * b.x, y: u * u * a.y + 2 * u * t * corner.y + t * t * b.y });
     }
   }
+  out.push(pts[pts.length - 1]);
   return out;
 }
 

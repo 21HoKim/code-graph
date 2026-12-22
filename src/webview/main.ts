@@ -11,7 +11,7 @@ import { applyGraphPatch } from '../shared/graphpatch';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { setLang, t } from './i18n';
-import { runLayout, samplePath, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure } from './layout';
+import { runLayout, samplePath, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure, type Placement } from './layout';
 import {
   ALL_KINDS,
   LEVELS,
@@ -692,8 +692,7 @@ export class App {
       s.collapse = [...o.collapse];
       this.save();
     }
-    // nothing on screen yet: drawn as it is (fast layout), said so; what was folded is said over how it is drawn
-    const said = tooBig || folded.length > 0;
+    // nothing on screen yet: drawn as it is, said so
     if (tooBig) this.showNotice(t('tooMany', { n: n(proj.nodes.size), w: n(proj.edges.length) }), 8000);
     else if (folded.length) this.showNotice(t('foldedToFit', { n: folded.length, b: n(VIEW_LIMIT.blocks), w: n(VIEW_LIMIT.wires) }), 7000);
     const busyTimer = setTimeout(() => {
@@ -704,12 +703,12 @@ export class App {
     const dir = this.direction();
     const pinned = this.pinsOf(proj);
     try {
-      const routing = (window as unknown as { CODE_GRAPH_ROUTING?: 'auto' | 'full' | 'fast' }).CODE_GRAPH_ROUTING ?? 'auto';
+      const placement = (window as unknown as { CODE_GRAPH_PLACEMENT?: Placement }).CODE_GRAPH_PLACEMENT ?? 'auto';
       const geo = new Map([...pinned].map(([id, pb]) => [id, pb.geo]));
       // top-level blocks only the run found: beside the circuit, which stays where the code alone puts it
       const codeIds = this.codeIds;
       const aside = codeIds ? new Set(proj.roots.filter((r) => !codeIds.has(r))) : undefined;
-      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, routing, geo, aside);
+      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, placement, geo, aside);
     } catch (err) {
       clearTimeout(busyTimer);
       this.busy.hidden = true;
@@ -744,10 +743,6 @@ export class App {
     this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
     this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k);
     this.reselect();
-    // the notice about folding (above) stays: it says more than how the picture is drawn; with no wires (folders not
-    // analyzed yet) there is no wiring to simplify, nothing to say
-    if (!said && layout.fast && proj.leaves > 300 && proj.edges.length) this.showNotice(t('fastLayout', { n: proj.leaves, w: proj.edges.length }), 7000);
-    else if (!said && layout.fallback) this.showNotice(t('fallback'), 5000);
     this.updateStatus();
     this.updateToolbarState();
   }
@@ -898,7 +893,7 @@ export class App {
     this.status.innerHTML =
       `<span>${esc(files)}</span><span>${esc(t('statFns', { n: st.functions }))}</span>` +
       `<span>${esc(t('statLinks', { n: this.proj?.edges.length ?? 0 }))}</span><span>${esc(t('statResolved', { p: pct }))}</span>` +
-      `<span>${esc(t('statLayout', { ms: Math.round(this.layout?.ms ?? 0) }))}${this.layout?.fast ? ' · ' + esc(t('compact')) : ''}</span><span class="hint">${esc(t('hint'))}</span>`;
+      `<span>${esc(t('statLayout', { ms: Math.round(this.layout?.ms ?? 0) }))}</span><span class="hint">${esc(t('hint'))}</span>`;
   }
 
   showNotice(msg: string, ms: number): void {

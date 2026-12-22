@@ -1,12 +1,13 @@
 /**
- * Wires drawn without ELK's routing (the compact wiring of large views, a wire ELK left without a route): orthogonal
- * paths that go around the blocks between their two ends.
+ * How a wire of the circuit is drawn: one pattern for every wire, whatever the level, the language and the size of the
+ * view. ELK places the blocks; no wire is taken from it.
  *
- * A wire turns once halfway (`elbow` in layout.ts) when nothing stands in its way. When blocks do, other simple shapes
- * are tried, the cheapest first, and the first that passes no block is taken: the bend moved next to either end, the
- * other orientation, then a detour through the free row (or column) beside the ends. When every shape passes some
- * block, the one passing the fewest is kept. A grid of the blocks answers "which blocks does this segment cross", so a
- * view of thousands of wires is routed in tens of milliseconds.
+ * A wire leaves its block on the side the signal flows to and comes into the other on the side it flows from (out of
+ * the right, into the left; out of the bottom, into the top on a tall screen), and turns next to a block, never
+ * somewhere between: the wires of one block share a trunk beside it, and each goes on along the row of the block it
+ * calls (`shapes`). When blocks stand in the way: the turn next to the other block, then a row free of blocks past
+ * them, then the shortest clear way there is (`search`). A grid of the blocks answers "which blocks does this segment
+ * cross", so a view of thousands of wires is routed in tens of milliseconds.
  */
 import type { Box, Pt } from './layout';
 
@@ -164,7 +165,7 @@ export class Obstacles {
   }
 }
 
-/** Whether the axis-parallel segment p–r passes through the inside of `b` (touching its edges is not). */
+/** Whether the segment p–r passes through the inside of `b` (touching its edges is not). */
 function through(p: Pt, r: Pt, b: Box): boolean {
   const e = 0.5;
   const lx = b.x + e;
@@ -173,66 +174,57 @@ function through(p: Pt, r: Pt, b: Box): boolean {
   const hy = b.y + b.h - e;
   if (p.y === r.y) return p.y > ly && p.y < hy && Math.max(p.x, r.x) > lx && Math.min(p.x, r.x) < hx;
   if (p.x === r.x) return p.x > lx && p.x < hx && Math.max(p.y, r.y) > ly && Math.min(p.y, r.y) < hy;
-  // not axis-parallel (not made here): its bounding box
-  return Math.max(p.x, r.x) > lx && Math.min(p.x, r.x) < hx && Math.max(p.y, r.y) > ly && Math.min(p.y, r.y) < hy;
+  // slanted (`taut`): the part of it between the block's sides, then between its top and bottom, if any is left
+  let t0 = 0;
+  let t1 = 1;
+  for (const [from, step, lo, hi] of [
+    [p.x, r.x - p.x, lx, hx],
+    [p.y, r.y - p.y, ly, hy],
+  ]) {
+    t0 = Math.max(t0, Math.min((lo - from) / step, (hi - from) / step));
+    t1 = Math.min(t1, Math.max((lo - from) / step, (hi - from) / step));
+  }
+  return t0 < t1;
 }
 
-/** The coordinates with x and y swapped: one routine routes both orientations. */
-const flipBox = (b: Box): Box => ({ x: b.y, y: b.x, w: b.h, h: b.w });
-const flipPts = (pts: Pt[]): Pt[] => pts.map((p) => ({ x: p.y, y: p.x }));
+/** The coordinates with x and y swapped: one routine draws the shapes of both directions. */
+const flip = (p: Pt): Pt => ({ x: p.y, y: p.x });
 
-/** The blocks a segment passes through, in the coordinates the paths are made in. */
-type Hits = (p: Pt, r: Pt) => Box[];
-
-/** How many times a detour moves its row past the blocks in its way before giving up. */
+/** How many times a way round moves its row past the blocks in its way before giving up. */
 const PUSHES = 6;
 
-/** Where a wire leaves `a` through its left or right side and enters `b` through the side facing it. */
-function ends(a: Box, b: Box): { s: Pt; e: Pt; dir: 1 | -1 } {
-  const fwd = b.x + b.w / 2 >= a.x + a.w / 2;
-  return { s: { x: fwd ? a.x + a.w : a.x, y: a.y + a.h / 2 }, e: { x: fwd ? b.x : b.x + b.w, y: b.y + b.h / 2 }, dir: fwd ? 1 : -1 };
-}
-
-/** Simple paths sideways: straight across when the ends are level, one turn halfway, the turn next to either end. */
-function simple(a: Box, b: Box): Pt[][] {
-  const { s, e, dir } = ends(a, b);
-  const out: Pt[][] = [];
-  const room = (e.x - s.x) * dir;
-  if (Math.abs(s.y - e.y) < 1 && room > 0) out.push([s, { x: e.x, y: s.y }]);
-  const z = (mx: number): Pt[] => [s, { x: mx, y: s.y }, { x: mx, y: e.y }, e];
-  out.push(z((s.x + e.x) / 2));
-  if (room > 4 * GAP) out.push(z(s.x + dir * GAP), z(e.x - dir * GAP));
-  return out;
+/** Where a wire meets a block: the point on its side, and which way it goes from there, one step out of the block. */
+export interface WireEnd {
+  p: Pt;
+  dx: -1 | 0 | 1;
+  dy: -1 | 0 | 1;
 }
 
 /**
- * Detours sideways: out of the side, along a free row below or above both ends, into the other's side; the row moved
- * on past the blocks in its way, a few times at most.
+ * The two ends of the wire from `a` to `b` in a picture flowing `dir`. A block with pins (`out`: the row of its call,
+ * `into`: the row of its title, from its top) has them on its left and right whichever way the picture flows.
  */
-function around(a: Box, b: Box, hits: Hits): Pt[][] {
-  const { s, e, dir } = ends(a, b);
-  const x1 = s.x + dir * GAP;
-  const x2 = e.x - dir * GAP;
-  const out: Pt[][] = [];
-  for (const down of [true, false]) {
-    let ym = down ? Math.max(a.y + a.h, b.y + b.h) + GAP : Math.min(a.y, b.y) - GAP;
-    for (let k = 0; k < PUSHES; k++) {
-      const hit = hits({ x: x1, y: ym }, { x: x2, y: ym });
-      if (!hit.length) {
-        out.push([s, { x: x1, y: s.y }, { x: x1, y: ym }, { x: x2, y: ym }, { x: x2, y: e.y }, e]);
-        break;
-      }
-      ym = down ? Math.max(...hit.map((h) => h.y + h.h)) + GAP : Math.min(...hit.map((h) => h.y)) - GAP;
-    }
-  }
-  return out;
+export function wireEnds(a: Box, b: Box, dir: 'RIGHT' | 'DOWN', out?: number, into?: number): { from: WireEnd; to: WireEnd } {
+  const right = dir === 'RIGHT';
+  return {
+    from:
+      right || out !== undefined
+        ? { p: { x: a.x + a.w, y: a.y + (out ?? a.h / 2) }, dx: 1, dy: 0 }
+        : { p: { x: a.x + a.w / 2, y: a.y + a.h }, dx: 0, dy: 1 },
+    to:
+      right || into !== undefined
+        ? { p: { x: b.x, y: b.y + (into ?? b.h / 2) }, dx: -1, dy: 0 }
+        : { p: { x: b.x + b.w / 2, y: b.y }, dx: 0, dy: -1 },
+  };
 }
+
+const stepOut = (e: WireEnd): Pt => ({ x: e.p.x + e.dx * GAP, y: e.p.y + e.dy * GAP });
 
 /** Turns, then length: what a path costs among those passing as many blocks. */
 function cost(pts: readonly Pt[]): number {
   let len = 0;
   for (let k = 1; k < pts.length; k++) len += Math.abs(pts[k].x - pts[k - 1].x) + Math.abs(pts[k].y - pts[k - 1].y);
-  return (pts.length - 2) * 60 + len;
+  return (pts.length - 2) * TURN_COST + len;
 }
 
 /** Points that repeat, or carry on in the same direction, dropped. */
@@ -249,67 +241,104 @@ function tidy(pts: Pt[]): Pt[] {
 }
 
 /**
- * The wire from `a` to `b`: `first` (the plain elbow) when it passes no block, else the first path that passes none
- * (simple shapes of both orientations, the elbow's first, then detours), else the one passing the fewest. `skip`: the
- * blocks the wire ends at.
+ * The shapes a wire may take, from `s` rightwards to `e`, the first choice first: straight when level; the turn next
+ * to the block it leaves (its trunk), then next to the block it comes into. To a block that is not ahead: back along
+ * the middle of the room between the two.
  */
-export function routeAround(a: Box, b: Box, first: Pt[], obstacles: Obstacles, skip: ReadonlySet<string>): Pt[] {
-  let fewest = obstacles.crossings(first, skip);
-  if (fewest === 0) return first;
-  let best = first;
-  let bestCost = cost(first);
-  /** The first of `paths` passing no block, or undefined (keeping the best so far). */
-  const pick = (paths: Pt[][]): Pt[] | undefined => {
-    for (const raw of paths) {
-      const c = tidy(raw);
-      const n = obstacles.crossings(c, skip, fewest);
-      if (n === 0) return c;
-      if (n > fewest) continue;
-      const k = cost(c);
-      if (n < fewest || k < bestCost) {
-        best = c;
-        fewest = n;
-        bestCost = k;
-      }
-    }
-    return undefined;
-  };
-  // the same shapes turned a quarter: wires leaving through the top or bottom
-  const fa = flipBox(a);
-  const fb = flipBox(b);
-  const flippedHits: Hits = (p, r) => obstacles.hits({ x: p.y, y: p.x }, { x: r.y, y: r.x }, skip).map(flipBox);
-  const sideFirst = first.length < 2 || first[0].y === first[1].y;
-  const across = { simple: () => simple(a, b), around: () => around(a, b, (p, r) => obstacles.hits(p, r, skip)) };
-  const upDown = { simple: () => simple(fa, fb).map(flipPts), around: () => around(fa, fb, flippedHits).map(flipPts) };
-  const [one, two] = sideFirst ? [across, upDown] : [upDown, across];
-  const shapes = pick(one.simple()) ?? pick(two.simple());
-  if (shapes) return shapes;
-  // a detour: the shortest of those passing no block (below or above, either way out), not the first found — the
-  // first may go round a whole column of blocks when the way past their other end is short
-  let detour: Pt[] | undefined;
-  for (const raw of [...one.around(), ...two.around()]) {
-    const c = tidy(raw);
-    if (detour && cost(c) >= cost(detour)) continue;
-    if (obstacles.crossings(c, skip, 0) === 0) detour = c;
-    else if (!detour) pick([c]);
+function shapes(s: Pt, e: Pt): Pt[][] {
+  const s1 = s.x + GAP;
+  const e1 = e.x - GAP;
+  if (e1 >= s1) {
+    if (Math.abs(s.y - e.y) < 0.5) return [[s, { x: e.x, y: s.y }]];
+    const turn = (x: number): Pt[] => [s, { x, y: s.y }, { x, y: e.y }, e];
+    return [turn(s1), turn(e1)];
   }
-  return detour ?? best;
+  return [along(s, e, (s.y + e.y) / 2)];
+}
+
+/** Out of the one, along the row at `y`, into the other. */
+function along(s: Pt, e: Pt, y: number): Pt[] {
+  return [s, { x: s.x + GAP, y: s.y }, { x: s.x + GAP, y }, { x: e.x - GAP, y }, { x: e.x - GAP, y: e.y }, e];
+}
+
+/** Ways round: along a row free of blocks below or above both ends, moved on past the blocks in its way. */
+function around(s: Pt, e: Pt, hits: (p: Pt, r: Pt) => Box[]): Pt[][] {
+  const out: Pt[][] = [];
+  for (const down of [true, false]) {
+    let y = down ? Math.max(s.y, e.y) : Math.min(s.y, e.y);
+    for (let k = 0; k < PUSHES; k++) {
+      const hit = hits({ x: s.x + GAP, y }, { x: e.x - GAP, y });
+      if (!hit.length) {
+        out.push(along(s, e, y));
+        break;
+      }
+      y = down ? Math.max(...hit.map((h) => h.y + h.h)) + GAP : Math.min(...hit.map((h) => h.y)) - GAP;
+    }
+  }
+  return out;
+}
+
+/**
+ * The wire between two ends in the one pattern (see the top of this file): the first shape that passes no block, else
+ * the shortest way round, else the path passing the fewest blocks. `skip`: the blocks it may pass into.
+ */
+export function drawWire(from: WireEnd, to: WireEnd, obstacles: Obstacles, skip: ReadonlySet<string>): Pt[] {
+  // one end sideways and the other not (a block with pins on a tall screen): one corner, where the two ways meet
+  if ((from.dx === 0) !== (to.dx === 0)) {
+    const s = stepOut(from);
+    const e = stepOut(to);
+    return tidy([from.p, s, from.dx ? { x: s.x, y: e.y } : { x: e.x, y: s.y }, e, to.p]);
+  }
+  const down = from.dx === 0;
+  const s = down ? flip(from.p) : from.p;
+  const e = down ? flip(to.p) : to.p;
+  const real = (pts: Pt[]) => tidy(down ? pts.map(flip) : pts);
+  let best: Pt[] | undefined;
+  let fewest = Infinity;
+  const tried = (pts: Pt[]) => {
+    const n = obstacles.crossings(pts, skip, fewest);
+    if (n < fewest) [best, fewest] = [pts, n];
+    return n === 0;
+  };
+  for (const shape of shapes(s, e)) {
+    const pts = real(shape);
+    if (tried(pts)) return pts;
+  }
+  // the shortest of the ways round, not the first found: that one may go round a whole column of blocks
+  let round: Pt[] | undefined;
+  const hits = down
+    ? (p: Pt, r: Pt) => obstacles.hits(flip(p), flip(r), skip).map((b): Box => ({ x: b.y, y: b.x, w: b.h, h: b.w }))
+    : (p: Pt, r: Pt) => obstacles.hits(p, r, skip);
+  for (const way of around(s, e, hits)) {
+    const pts = real(way);
+    if (tried(pts) || obstacles.crossings(pts, skip, 0) === 0) if (!round || cost(pts) < cost(round)) round = pts;
+  }
+  return round ?? best!;
 }
 
 /** What a turn costs in a searched path, in length: a wire with fewer turns is easier to follow. */
 const TURN_COST = 60;
+/**
+ * A wire pulled taut (the network style, drawn as a curve through its points): the corners it can do without left out,
+ * each stretch straight to the farthest corner it reaches without passing a block.
+ */
+export function taut(pts: readonly Pt[], obstacles: Obstacles, skip: ReadonlySet<string>): Pt[] {
+  const out = [pts[0]];
+  for (let k = 0; k < pts.length - 1; ) {
+    let next = pts.length - 1;
+    while (next > k + 1 && obstacles.crossings([pts[k], pts[next]], skip, 0) > 0) next--;
+    out.push(pts[next]);
+    k = next;
+  }
+  return out;
+}
+
 /** Room around the two ends searched first; the whole picture next. */
 const SEARCH_MARGIN = 300;
 /** What visiting a grid point costs, counted in points laid out. */
 const VISIT_STEPS = 10;
 /** Lines of the search grid at most (per axis): past it the search is not tried (a huge picture). */
 const SEARCH_LINES = 600;
-
-/** Where a wire meets a block: the point on its side, and which way the side faces (1 right, -1 left). */
-export interface WireEnd {
-  p: Pt;
-  side: 1 | -1;
-}
 
 /**
  * What searches cost, as steps: grid points laid out and points visited. The same for the same picture on any
@@ -320,36 +349,19 @@ export interface SearchWork {
 }
 
 /**
- * The shortest wire from `a` to `b` with the fewest turns that passes no block, found on a grid of the lines along the
- * blocks' sides (a GAP away from them): out of the side of `a` facing `b`, into the side of `b` facing `a` — or at the
- * given ends (`from`, `to`: the rows of a block with pins). Searched near the two ends first, then over the whole
- * picture; undefined when no such wire exists. Slower than `routeAround` (whose simple shapes come first), so it is
- * kept for the wires those shapes cannot draw without crossing a block. `work` adds up what the searches cost.
+ * The shortest wire between two ends with the fewest turns that passes no block, found on a grid of the lines along
+ * the blocks' sides (a GAP away from them). Searched near the two ends first, then over the whole picture (`extent`);
+ * undefined when no such wire exists. Slower than `drawWire`, whose shapes come first, so it is kept for the wires
+ * those cannot draw without crossing a block or going far. `work` adds up what the searches cost.
  */
-export function searchAround(
-  a: Box,
-  b: Box,
-  obstacles: Obstacles,
-  skip: ReadonlySet<string>,
-  extent: Box,
-  from?: WireEnd,
-  to?: WireEnd,
-  work?: SearchWork,
-): Pt[] | undefined {
-  const { s: s0, e: e0, dir } = ends(a, b);
-  const s = from?.p ?? s0;
-  const e = to?.p ?? e0;
-  const s1 = { x: s.x + (from?.side ?? dir) * GAP, y: s.y };
-  const e1 = { x: e.x + (to?.side ?? -dir) * GAP, y: e.y };
-  const x0 = Math.min(a.x, b.x);
-  const y0 = Math.min(a.y, b.y);
-  const x1 = Math.max(a.x + a.w, b.x + b.w);
-  const y1 = Math.max(a.y + a.h, b.y + b.h);
-  const near: Box = { x: x0 - SEARCH_MARGIN, y: y0 - SEARCH_MARGIN, w: x1 - x0 + 2 * SEARCH_MARGIN, h: y1 - y0 + 2 * SEARCH_MARGIN };
+export function searchAround(from: WireEnd, to: WireEnd, obstacles: Obstacles, skip: ReadonlySet<string>, extent: Box, work?: SearchWork): Pt[] | undefined {
+  const x0 = Math.min(from.p.x, to.p.x) - SEARCH_MARGIN;
+  const y0 = Math.min(from.p.y, to.p.y) - SEARCH_MARGIN;
+  const near: Box = { x: x0, y: y0, w: Math.max(from.p.x, to.p.x) + SEARCH_MARGIN - x0, h: Math.max(from.p.y, to.p.y) + SEARCH_MARGIN - y0 };
   const all: Box = { x: extent.x - 4 * GAP, y: extent.y - 4 * GAP, w: extent.w + 8 * GAP, h: extent.h + 8 * GAP };
   for (const area of [near, all]) {
-    const path = search(s1, e1, area, obstacles, skip, work);
-    if (path) return tidy([s, ...path, e]);
+    const path = search(from, to, area, obstacles, skip, work);
+    if (path) return tidy([from.p, ...path, to.p]);
   }
   return undefined;
 }
@@ -377,7 +389,9 @@ function firstPast(list: readonly number[], v: number, orAt = false): number {
   return lo;
 }
 
-function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: ReadonlySet<string>, work?: SearchWork): Pt[] | undefined {
+function search(fromEnd: WireEnd, toEnd: WireEnd, area: Box, obstacles: Obstacles, skip: ReadonlySet<string>, work?: SearchWork): Pt[] | undefined {
+  const from = stepOut(fromEnd);
+  const to = stepOut(toEnd);
   const blocks = outermost(obstacles.near(area.x, area.y, area.x + area.w, area.y + area.h, skip));
   const xs = new Set([from.x, to.x, area.x, area.x + area.w]);
   const ys = new Set([from.y, to.y, area.y, area.y + area.h]);
@@ -418,15 +432,25 @@ function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: Readonl
     const d1 = Math.min(ny - 2, firstPast(Y, hy, true) - 1);
     for (let j = d0; j <= d1; j++) for (let i = c0; i <= c1; i++) downShut[j * nx + i] = 1;
   }
+  // no step back from where the wire turns to the block it leaves or comes into: it would run along the block's side
+  for (const [end, at] of [
+    [fromEnd, start],
+    [toEnd, goal],
+  ] as const) {
+    if (end.dx) acrossShut[end.dx > 0 ? Math.max(0, at - 1) : at] = 1;
+    else downShut[end.dy > 0 ? Math.max(0, at - nx) : at] = 1;
+  }
   // a state is a grid point and the way the wire runs through it (0 across, 1 up / down)
   const n = nx * ny;
   const cost = new Float64Array(2 * n).fill(Infinity);
   const prev = new Int32Array(2 * n).fill(-1);
   const heap = new Heap();
   const h = (i: number) => Math.abs(X[i % nx] - to.x) + Math.abs(Y[Math.floor(i / nx)] - to.y);
-  // the wire leaves its block sideways
-  cost[2 * start] = 0;
-  heap.push(2 * start, h(start));
+  // the wire leaves its block, and comes into the other, square to the side
+  const first = 2 * start + (fromEnd.dx ? 0 : 1);
+  const lastWay = toEnd.dx ? 0 : 1;
+  cost[first] = 0;
+  heap.push(first, h(start));
   let end = -1;
   const step = (st: number, c: number, way: number, j: number, w: number, len: number) => {
     const next = 2 * j + w;
@@ -442,7 +466,7 @@ function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: Readonl
     const st = heap.pop();
     const i = st >> 1;
     const way = st & 1;
-    if (i === goal && way === 0) {
+    if (i === goal && way === lastWay) {
       end = st;
       break;
     }

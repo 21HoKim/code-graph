@@ -926,7 +926,7 @@ describe('outside: on the circuit', () => {
     const dir = path.join(ROOT, 'examples', 'python', 'features', 'outside');
     const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
     const p = project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
-    const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', (s) => s.length * 7, () => '', 'full');
+    const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', (s) => s.length * 7, () => '', 'whole');
     const out = l.boxes.get(OUTSIDE)!;
     for (const [id, b] of l.boxes) if (!p.nodes.get(id)?.t.outside) assert.ok(b.x + b.w <= out.x, `${id} left of the Outside`);
     const net = p.edges.filter((e) => e.kind === 'net');
