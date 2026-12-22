@@ -92,6 +92,7 @@
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
 | `procbar.ts` | container cards (live and replay), shown containers |
 | `render.ts` | SVG zones, blocks, wires, labels and live glows; during a pan or zoom the drawn picture moved as a whole, drawn again when it pauses |
+| `names.ts` | names that can still be read zoomed out: a block's name filling its block, the containers' names at one size on screen |
 | `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
 | `transition.ts` | open / close / level change without a jump: blocks sliding and resizing from their old boxes (FLIP) |
 | `flow.ts` | canvas layer: moving charges, replay pulses; hands the canvas to a web worker (`flow-worker.ts`, an OffscreenCanvas) so the page's thread does no drawing for them, else draws on the page |
@@ -339,7 +340,12 @@
     - No animation under `prefers-reduced-motion`
   - Invisible wide twin per wire for hovering
   - Wires pass under blocks: the wire layers clipped (even-odd) to the picture with a hole per block and per container title (`coverBoxes`), so a block made see-through by a run or a selection does not show the wires behind it; the outer rectangle is bounded by the picture (one millions of units wide loses the holes in Chromium)
-  - Zoomed-out views: secondary text dropped (level of detail)
+  - Zoomed out (`names.ts`): everything drawn as it is while it can be read; under 75% the containers' names at one size on screen, each at the top left of its container, beside the names and blocks in its way; under 45% a block's name alone, as large as its block holds, on one line or two (its badges stay)
+  - Drawing again at a new scale kept cheap (every pause of a zoom does it, and moves wait for it): with 1,500 wires in view and no GPU, about 0.1 s
+    - An arrowhead is an element beside its wire (`wireSvg`), not a marker: a see-through path with a marker is drawn into a layer the size of the wire first
+    - A dashed wire is drawn in parts, each long straight stretch on its own (`splitPath`): the dashes of a longer path are worked out whole for every tile it touches
+    - Held to it by `test/ui/view.spec.ts` (how wires are drawn, how long a redraw holds the view back) and `test/ui/perf.mjs` (a wheel zoom against the base branch, and a limit of its own)
+  - A pan moves the picture by whole pixels of the screen, so text stays sharp on a display scaled to 125% or 150%
 - **Pins** (`pins.ts`): a function block opened like a blueprint node, at the user's request (`UIState.pins`)
   - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
   - `bindArgs`: arguments bound to the callee's parameters by position, Python keywords by name; nothing after an unpacked argument

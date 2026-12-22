@@ -9,13 +9,16 @@ import type { PEdge, PNode, Projection } from './projection';
 import { threadColor, type RuntimeOverlay } from './traceview';
 import { applyFit, play, type Fit } from './transition';
 import { Obstacles } from './route';
+import { FAR_SCALE, fillName, LINE, NAMES_SCALE, placeNames, type ZoneTitle } from './names';
 import {
   clipLabel,
   HEADER_H,
   placeLabel,
   labelOf,
   roundedPath,
+  arrowPath,
   smoothPath,
+  splitPath,
   tagWidth,
   truncate,
   type Box,
@@ -68,6 +71,12 @@ export interface PinValues {
   color: string;
 }
 
+function svgElement(name: 'g' | 'rect' | 'text', attributes: Record<string, string | number>): SVGElement {
+  const el = document.createElementNS(NS, name);
+  for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, typeof v === 'number' ? v.toFixed(1) : v);
+  return el;
+}
+
 /** Thinnest and thickest wire (px at 1:1). */
 export const WIRE_MIN = 1.2;
 export const WIRE_MAX = 2.6;
@@ -84,6 +93,27 @@ export function wireWidth(v: number, top: number): number {
 
 export function edgePath(pts: Pt[], style: LayoutStyle): string {
   return style === 'network' ? smoothPath(pts) : roundedPath(pts);
+}
+
+/** Wires drawn with dashes (style.css `stroke-dasharray`; view.spec.ts checks that the two agree). */
+const DASHED: ReadonlySet<PEdge['kind']> = new Set(['spawn', 'include', 'import', 'net']);
+
+/**
+ * A wire and its arrowhead, in the form that costs least to draw again at a new scale:
+ *
+ *   - the arrowhead is an element of its own, not a marker: a see-through path with a marker is drawn into a layer the
+ *     size of the wire's bounds, then blended — with a thousand wires, seconds for every step of a zoom;
+ *   - a dashed wire is drawn in short parts and straight stretches: the browser works out every dash of a path for each
+ *     tile it touches, but only the visible ones of a straight line.
+ */
+function wireSvg(e: PEdge, pts: Pt[], d: string, width: number, state: string, observed: boolean): string {
+  const cls = `k-${e.kind} c-${e.conf}${state}`;
+  const id = `data-id="${e.id}"`;
+  const dashed = observed || e.conf === 'guess' || DASHED.has(e.kind);
+  const line = (part: string, at: number) =>
+    `<path class="e ${cls}" ${id} d="${part}" style="stroke-width:${width.toFixed(2)}${at ? `;stroke-dashoffset:${at.toFixed(1)}` : ''}"/>`;
+  const lines = dashed ? splitPath(d).map((p) => line(p.d, p.at)).join('') : line(d, 0);
+  return `${lines}<path class="ah mk mk-${e.kind} ${cls}" ${id} d="${arrowPath(pts, e.kind === 'inherit')}"/>`;
 }
 
 /**
@@ -113,6 +143,15 @@ export function coverClip(boxes: readonly Box[], width: number, height: number):
   return d;
 }
 
+/**
+ * A move of the drawn picture in whole pixels of the screen: moved by a part of one (a display scaled to 125% or 150%,
+ * a touchpad), every letter is smeared over two pixels, and stays so, since a pan never draws again.
+ */
+function wholePixels(v: number): number {
+  const dpr = window.devicePixelRatio || 1;
+  return Math.round(v * dpr) / dpr;
+}
+
 /** How long a pan or zoom pauses before the circuit is drawn again at its new place (ms). */
 const SETTLE_MS = 140;
 
@@ -125,6 +164,7 @@ export class Renderer {
   private gBreaks: SVGGElement;
   private gHits: SVGGElement;
   private gNodes: SVGGElement;
+  private gNames: SVGGElement;
   private gLabels: SVGGElement;
   private gLive: SVGGElement;
   private gMarks: SVGGElement;
@@ -136,7 +176,11 @@ export class Renderer {
   private pending?: { boxes: Map<string, Box>; parent: (id: string) => string | null | undefined; world: Fit; maxMove: number };
   /** Blocks lit by `setActive`, with what they were lit with (`color|top`). */
   private activeIds = new Map<string, string>();
-  private current?: { proj: Projection; layout: LayoutResult; style: LayoutStyle };
+  private current?: { proj: Projection; layout: LayoutResult; style: LayoutStyle; measure: Measure };
+  /** The open containers' titles, outer ones first (`drawNames`). */
+  private titles: ZoneTitle[] = [];
+  /** The blocks of the picture, which those names keep off. */
+  private blocks = new Obstacles([]);
 
   constructor(stage: HTMLElement) {
     this.svg = document.createElementNS(NS, 'svg') as SVGSVGElement;
@@ -146,18 +190,10 @@ export class Renderer {
         <pattern id="cc-grid" width="24" height="24" patternUnits="userSpaceOnUse">
           <circle cx="1" cy="1" r="1" class="grid-dot"/>
         </pattern>
-        ${['call', 'spawn', 'instantiate', 'include', 'import', 'net']
-          .map(
-            (k) => `<marker id="cc-a-${k}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
-            <path d="M0,1.2 L9,5 L0,8.8 z" class="mk mk-${k}"/></marker>`,
-          )
-          .join('')}
-        <marker id="cc-a-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
-          <path d="M1,1 L11,6 L1,11 z" class="mk mk-inherit"/></marker>
         <clipPath id="cc-cover" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" d="${coverClip([], 0, 0)}"/></clipPath>
       </defs>
       <g class="world">
-        <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="labels"></g><g class="marks"></g><g class="live"></g>
+        <g class="grid"></g><g class="zones"></g><g class="edges" clip-path="url(#cc-cover)"></g><g class="breaks" clip-path="url(#cc-cover)"></g><g class="hits"></g><g class="ghosts"></g><g class="nodes"></g><g class="names"></g><g class="labels"></g><g class="marks"></g><g class="live"></g>
       </g>`;
     // moved as a whole during a pan or zoom: an HTML box, whose transform the compositor changes on its own (an SVG
     // root's is laid out into layers again on every change, slower the more there is drawn)
@@ -172,6 +208,7 @@ export class Renderer {
     this.gBreaks = this.svg.querySelector('.breaks')!;
     this.gHits = this.svg.querySelector('.hits')!;
     this.gNodes = this.svg.querySelector('.nodes')!;
+    this.gNames = this.svg.querySelector('.names')!;
     this.gLabels = this.svg.querySelector('.labels')!;
     this.gLive = this.svg.querySelector('.live')!;
     this.gMarks = this.svg.querySelector('.marks')!;
@@ -209,7 +246,7 @@ export class Renderer {
     }
     const d = this.drawn;
     const r = k / d.k;
-    this.pan.style.transform = r === 1 ? `translate(${x - d.x}px, ${y - d.y}px)` : `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
+    this.pan.style.transform = r === 1 ? `translate(${wholePixels(x - d.x)}px, ${wholePixels(y - d.y)}px)` : `translate(${x - d.x * r}px, ${y - d.y * r}px) scale(${r})`;
     // a zoom (or a pan right after one, before it was drawn at its scale): drawn again once it pauses
     if (r === 1 && !this.settleTimer) return;
     clearTimeout(this.settleTimer);
@@ -228,8 +265,29 @@ export class Renderer {
     this.drawn = { x, y, k };
     this.pan.style.transform = '';
     this.world.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
-    this.svg.classList.toggle('far', k < 0.5);
+    this.svg.classList.toggle('far', k < FAR_SCALE);
     this.svg.classList.toggle('veryfar', k < 0.24);
+    this.drawNames();
+  }
+
+  /** Zoomed out: the containers' names at one size on screen, over their headers (see names.ts). */
+  private drawNames(): void {
+    for (const el of this.gZones.querySelectorAll('.named')) el.classList.remove('named');
+    const cur = this.current;
+    const k = this.drawn.k;
+    const placed = cur && k < NAMES_SCALE ? placeNames(this.titles, k, cur.measure, (x0, y0, x1, y1) => this.blocks.within(x0, y0, x1, y1)) : [];
+    this.gNames.replaceChildren(
+      ...placed.map(({ id, text, box, size }) => {
+        for (const el of this.els.get(id) ?? []) if (el.classList.contains('z')) el.classList.add('named');
+        const plate = svgElement('rect', { x: box.x, y: box.y, width: box.w, height: box.h, rx: size * 0.3 });
+        const label = svgElement('text', { x: box.x + box.w / 2, y: box.y + box.h / 2 + size * 0.35, 'text-anchor': 'middle' });
+        label.style.fontSize = `${size.toFixed(2)}px`;
+        label.textContent = text;
+        const g = svgElement('g', { class: `nm k-${cur!.proj.nodes.get(id)!.t.kind}`, 'data-id': id });
+        g.append(plate, label);
+        return g;
+      }),
+    );
   }
 
   draw(
@@ -251,7 +309,8 @@ export class Renderer {
     this.svg.classList.toggle('heat', !!heat);
     const oldEls = tr ? new Map(this.els) : undefined;
     for (const g of this.gGhosts.querySelectorAll('.ghost')) g.remove();
-    this.current = { proj, layout, style };
+    this.current = { proj, layout, style, measure };
+    this.titles = [];
     this.activeIds = new Map();
     this.gLive.innerHTML = '';
     this.labelsShown = false;
@@ -293,9 +352,7 @@ export class Renderer {
       if (runtime) extra += rw ? (rw.observed ? ' ran observed' : ' ran') : ' cold';
       const hw = heat?.wires.get(e.id);
       if (hw?.level) extra += ` hw hw-${hw.level}`;
-      edges.push(
-        `<path class="e k-${e.kind} c-${e.conf}${st ? ' ' + st : ''}${extra ? ' ' + extra : ''}" data-id="${e.id}" d="${d}" style="stroke-width:${w.toFixed(2)}" marker-end="url(#cc-a-${e.kind})"/>`,
-      );
+      edges.push(wireSvg(e, pts, d, w, `${st ? ' ' + st : ''}${extra ? ' ' + extra : ''}`, !!rw?.observed));
       hits.push(`<path class="eh" data-id="${e.id}" data-edge="1" d="${d}"/>`);
       if (st === 'cut') {
         // the wire is severed just before it reaches the broken block
@@ -322,6 +379,8 @@ export class Renderer {
       if (list) list.push(el);
       else this.els.set(id, [el]);
     }
+    this.blocks = new Obstacles([...layout.boxes].filter(([id]) => proj.nodes.get(id)?.container === false));
+    this.drawNames();
     this.transitionMs = tr
       ? play(
           { boxes: tr.boxes, parent: tr.parent, elements: oldEls!, world: tr.world },
@@ -330,7 +389,7 @@ export class Renderer {
             parent: (id) => proj.nodes.get(id)?.parent,
             elements: this.els,
             ghosts: this.gGhosts,
-            late: [this.gEdges, this.gBreaks, this.gLabels],
+            late: [this.gEdges, this.gBreaks, this.gNames, this.gLabels],
             maxMove: tr.maxMove,
           },
         )
@@ -358,6 +417,7 @@ export class Renderer {
       badge += `<text class="zc" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">Δ ${zs.changed}</text>`;
     else if (hz?.level && room(7 * (2 + pctText(hz.share).length) + 8) >= 6)
       badge += `<text class="zht" x="${b.x + b.w - 34 - internalW}" y="${b.y + 18.5}" text-anchor="end">♨ ${pctText(hz.share)}</text>`;
+    this.titles.push({ id: n.id, name: t.label, box: b, before: 12 + tw, after: 30 + internalW + errW });
     return (
       `<g class="${cls}" data-id="${esc(n.id)}">` +
       `<rect class="zb" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10"/>` +
@@ -455,6 +515,14 @@ export class Renderer {
     if (n.internal) badge(`↻${n.internal}`, 'bd-int', 'internal');
     // a function's pins: open (⊟ folds them), or offered when the pointer is on the block (⊞)
     if (t.kind === 'function' && t.entity && !t.children.length) badge(pb ? '⊟' : '⊞', pb ? 'bd-pins' : 'bd-pins bd-hover', 'pins');
+    // zoomed far out: the name alone, filling the block
+    const name = fillName(truncate(lab.title, 34), w - 13, h - 6, measure);
+    const farName =
+      `<text class="t1 tf" text-anchor="middle" style="font-size:${name.size.toFixed(1)}px">` +
+      name.lines
+        .map((l, i) => `<tspan x="${((w + 3.5) / 2).toFixed(1)}" y="${(h / 2 + name.size * (0.35 + (i - (name.lines.length - 1) / 2) * LINE)).toFixed(1)}">${esc(l)}</tspan>`)
+        .join('') +
+      `</text>`;
     if (pb) {
       return (
         `<g class="${cls} pinned" data-id="${esc(n.id)}" transform="translate(${b.x},${b.y})">` +
@@ -465,6 +533,7 @@ export class Renderer {
         `<text class="tt" x="${10 + tw / 2}" y="${y1 - 0.4}" text-anchor="middle">${esc(t.tag)}</text>` +
         `<text class="t1" x="${16 + tw}" y="${y1}">${esc(truncate(lab.title, 34))}</text>` +
         pinContent(pb, w) +
+        farName +
         badges +
         strip +
         heatBar +
@@ -481,6 +550,7 @@ export class Renderer {
       `<text class="tt" x="${10 + tw / 2}" y="${y1 - 0.4}" text-anchor="middle">${esc(t.tag)}</text>` +
       `<text class="t1" x="${16 + tw}" y="${y1}">${esc(truncate(lab.title, 34))}</text>` +
       (lab.sub ? `<text class="t2" x="10" y="${h - 9}">${esc(lab.sub)}</text>` : '') +
+      farName +
       badges +
       strip +
       heatBar +

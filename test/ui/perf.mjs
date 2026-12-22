@@ -6,7 +6,7 @@
 //   node test/ui/perf.mjs <before.html> <after.html> <report-dir> [--allow] [--runs N]
 //
 // Writes report-dir/summary.md and results.json, and exits 1 when a scenario got slower than the base by more than
-// the tolerance — unless --allow (CI passes it when the pull request has the `perf-change` label).
+// the tolerance (unless --allow, which CI passes when the pull request has the `perf-change` label) or passed its limit.
 //
 // What is measured, on a HiDPI screen (devicePixelRatio 2, where a full-size canvas costs four times as much):
 //   busy  share of the wall-clock time the page's main thread was busy (Chrome's TaskDuration), while the view is
@@ -14,8 +14,11 @@
 //   ms     time from an action until the new picture stands still (a level picked, a block opened and closed),
 //          transitions included
 //   layout of that, the time the view took to lay the pictures out (the status bar's "layout … ms", summed)
-//   lag    how late the picture follows the pointer while a large, zoomed-in view is dragged: from each pointer
-//          event to the frame after it (90th percentile)
+//   lag    how late the picture follows the hand while a large view is dragged, or zoomed a wheel notch at a time (the
+//          picture is drawn again between two notches): from each event to the frame after it (90th percentile)
+//
+// A scenario with `most` also has a limit of its own, whatever the base does and whatever the label: far above what it
+// takes (runners differ), far below what made people wait.
 import { chromium } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -74,13 +77,22 @@ async function zoom(page) {
   await page.waitForTimeout(300);
 }
 
-/** A pan of a large view, zoomed in: { lag } in ms (see the head of the file). */
-async function drag(page) {
-  await page.evaluate(() => {
+/** Notes how late the picture follows each `event`; the returned function gives the 90th percentile (ms). */
+async function watchLag(page, event) {
+  await page.evaluate((name) => {
     const w = /** @type {any} */ (window);
     w.__lag = [];
-    addEventListener('pointermove', (e) => requestAnimationFrame(() => requestAnimationFrame(() => w.__lag.push(performance.now() - e.timeStamp))), { capture: true });
-  });
+    addEventListener(name, (e) => requestAnimationFrame(() => requestAnimationFrame(() => w.__lag.push(performance.now() - e.timeStamp))), { capture: true, passive: true });
+  }, event);
+  return async () => {
+    const lag = await page.evaluate(() => /** @type {any} */ (window).__lag.sort((a, b) => a - b));
+    return lag[Math.floor(lag.length * 0.9)];
+  };
+}
+
+/** A pan of a large view, zoomed in: { lag } in ms (see the head of the file). */
+async function drag(page) {
+  const lag = await watchLag(page, 'pointermove');
   await page.mouse.move(800, 450);
   await page.mouse.down();
   for (let i = 0; i < 80; i++) {
@@ -88,8 +100,21 @@ async function drag(page) {
     await page.waitForTimeout(i % 10 === 9 ? 200 : 8); // a hand pausing now and then
   }
   await page.mouse.up();
-  const lag = await page.evaluate(() => /** @type {any} */ (window).__lag.sort((a, b) => a - b));
-  return lag[Math.floor(lag.length * 0.9)];
+  return lag();
+}
+
+/** A large view zoomed in and out again with a mouse wheel, a notch at a time: { lag } in ms. */
+async function notches(page) {
+  const lag = await watchLag(page, 'wheel');
+  const cdp = await page.context().newCDPSession(page);
+  for (let i = 0; i < 24; i++) {
+    // not waited for: a hand turns the wheel on whether or not the picture has followed
+    cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 800, y: 500, deltaX: 0, deltaY: i < 12 ? -100 : 100 }).catch(() => {});
+    await page.waitForTimeout(220); // longer than a zoom waits before it draws again
+  }
+  await page.waitForFunction(() => /** @type {any} */ (window).__lag.length > 0);
+  await page.waitForTimeout(400);
+  return lag();
 }
 
 /**
@@ -146,6 +171,15 @@ export const SCENARIOS = [
       await settle(p, 400);
     },
     lag: drag,
+  },
+  {
+    name: 'large view, zoomed a wheel notch at a time',
+    setup: async (p) => {
+      await pickSample(p, SAMPLE.large);
+      await level(p, 'file');
+    },
+    lag: notches,
+    most: 800,
   },
   {
     name: 'every level, first time',
@@ -230,7 +264,7 @@ async function main() {
       const a = val('after');
       const limit = b === undefined ? undefined : b * RATIO[unit] + SLACK[unit];
       // a scenario the base cannot run (older page) is reported, not compared
-      const status = a === undefined ? 'broken' : b === undefined ? 'new' : a > limit ? 'slower' : 'ok';
+      const status = a === undefined ? 'broken' : a > (s.most ?? Infinity) ? 'over' : b === undefined ? 'new' : a > limit ? 'slower' : 'ok';
       const name = unit === 'layout' ? `${s.name} (layout)` : s.name;
       results.push({ name, unit, before: b, after: a, limit, status, errors: [...got.before, ...got.after].map((m) => m.error).filter(Boolean) });
       console.log(`${status.padEnd(7)} ${name}: ${fmt(b, unit)} → ${fmt(a, unit)}`);
@@ -239,6 +273,7 @@ async function main() {
   await browser.close();
   fs.mkdirSync(report, { recursive: true });
   fs.writeFileSync(path.join(report, 'results.json'), JSON.stringify(results, null, 2));
+  const over = results.filter((r) => r.status === 'over');
   const bad = results.filter((r) => r.status === 'slower' || r.status === 'broken');
   const lines = [
     '## Circuit view speed, compared with the base branch',
@@ -247,13 +282,14 @@ async function main() {
     '',
     '| Scenario | Base | This branch | |',
     '|---|---:|---:|---|',
-    ...results.map((r) => `| ${r.name} | ${fmt(r.before, r.unit)} | ${fmt(r.after, r.unit)} | ${{ ok: '✓', new: 'new', slower: '✗ slower', broken: '✗ failed' }[r.status]} |`),
+    ...results.map((r) => `| ${r.name} | ${fmt(r.before, r.unit)} | ${fmt(r.after, r.unit)} | ${{ ok: '✓', new: 'new', slower: '✗ slower', broken: '✗ failed', over: '✗ over its limit' }[r.status]} |`),
     '',
-    bad.length ? (allow ? `${bad.length} slower or failing, allowed by the \`perf-change\` label.` : `${bad.length} slower or failing. If it is intended, add the \`perf-change\` label.`) : 'Nothing got slower.',
+    bad.length ? (allow ? `${bad.length} slower or failing, allowed by the \`perf-change\` label.` : `${bad.length} slower or failing. If it is intended, add the \`perf-change\` label.`) : over.length ? 'Nothing else got slower.' : 'Nothing got slower.',
   ];
+  for (const r of over) lines.push('', `${r.name}: over its limit of ${SCENARIOS.find((s) => s.name === r.name)?.most} ms, which no label lifts.`);
   for (const r of results) if (r.errors.length) lines.push('', `${r.name}: ${r.errors[0]}`);
   fs.writeFileSync(path.join(report, 'summary.md'), lines.join('\n') + '\n');
-  process.exit(bad.length && !allow ? 1 : 0);
+  process.exit(over.length || (bad.length && !allow) ? 1 : 0);
 }
 
 function fmt(v, unit) {

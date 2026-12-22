@@ -1,11 +1,11 @@
 name: Speed
 
 # Every pull request into main: how quick the circuit view is, compared with the base branch (test/ui/perf.mjs).
-# The same scenarios (idle, hover, pan, zoom, a replay, picking levels, opening blocks) run on a page built from the
+# The same scenarios (idle, hover, pan, zoom, a large view dragged and zoomed, a replay, picking levels, opening blocks) run on a page built from the
 # base and on one built from the pull request — same data, same browser, same machine, taking turns — and the work
 # on the page's main thread and the time until the picture stands still are compared. Slower than the base by more
 # than the tolerance fails the check. When it is intended, add the `perf-change` label: the check runs again and
-# passes with the numbers listed.
+# passes with the numbers listed. Zooming a large view with the wheel has a limit no label lifts.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]

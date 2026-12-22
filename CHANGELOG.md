@@ -82,6 +82,9 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
+- Circuit view zoomed out: what can be read stays, and names stay readable. Below 50% signatures, tags and badges used to disappear, and below 24% every block's name
+  - Signatures, tags, badges and pins drawn down to 45%; below that each block's name alone, as large as its block holds (on two lines when that is larger), its badges kept
+  - Names of folders, files, namespaces and classes at one size on screen at any scale, beside each other where containers are nested; a click on one is a click on its container
 - The CodeGraph sidebar redone: **Open Circuit View** on top, a **Show one folder** box (type a path or walk the folder list below it, which shows the folders inside the one typed with their file counts; ↑ ↓, Tab, Enter; a folder dialog) and **Verify** / **Run & Trace** (and **Run with Docker Compose**) with one line each. Buttons other places already have left it: Show Current File (editor title bar, status bar, explorer), Create .codegraph.json and Load Trace File… (the sidebar's **⋯** menu)
 - Charges on the wires are drawn in a web worker on an OffscreenCanvas: with charges flowing, the page's thread does no drawing for them (idle 0%, hovering and panning as light as without them) and they keep flowing at the display's frame rate during a pan or zoom. Where no worker can draw, they are drawn on the page as before
 - Charges on the wires flow only while a run is followed live or replayed (`codeGraph.flow.mode` `run`, the new default; the Flow button and `all` keep them on for the code alone). The code alone stays still and the view does no work while nothing changes: before, the charges alone kept a quarter to half of the main thread busy, and hovering cost up to three times as much
@@ -114,6 +117,8 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
+- Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen
 - Outside, confirmed by a run: bytes went uncounted, or to the wrong function, whenever a program wrapped its files and sockets in its own objects. They now count for the function that hands them over, however it is wrapped (every language)
   - C: stdio one character at a time and by format (`fputc`, `getc`, `fscanf`, `printf`, `dprintf` …), vectored and batched calls (`preadv`, `sendmmsg`, `splice`, `copy_file_range`), temporary files (`tmpfile`, `mkstemp`, `O_TMPFILE`); a buffer flushed later by `fclose` or `exit` no longer counts for whoever closes it
   - C++: libstdc++ streams (`<<`, `>>`, `write`, `getline` … on `std::ofstream`, `std::ifstream`, `std::fstream`, `std::cout`) count for the function writing to the stream, not the one whose `close` or destructor flushes it; a file or connection opened in a constructor's member initializer list belongs to that constructor
