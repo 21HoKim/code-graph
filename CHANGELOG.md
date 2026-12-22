@@ -147,6 +147,7 @@
   - Under Docker Compose too: how a C/C++ process that is not its container's main one ended was not known, a process that had ended before the stop was shown as stopped, and processes of one container that share a server showed it once each
   - Files and sockets: a connection still open in a program that starts another (`subprocess`, `posix_spawn`) was forgotten, and what went through it afterwards shown as another connection's
   - Hooks did not stop a C/C++ child
+- C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
 - A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too
 - Data trail: an object a Python method runs on counted twice per call; the one a C++ method runs on was called `self`, now `this`
