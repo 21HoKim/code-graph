@@ -196,6 +196,14 @@ Needs Node.js and npm.
 
 ```bash
 git clone https://github.com/21HoKim/code-graph && cd code-graph
+./scripts/dev.mjs      # dependencies, build, package, install in VS Code
+```
+
+On Windows: `node scripts/dev.mjs`. Run it again after a pull or a change, then reload the VS Code window. `./scripts/dev.mjs try` opens an example with your build without installing it, `./scripts/dev.mjs check` runs the type check, the lint and the tests, and `--help` lists the rest.
+
+The same by hand:
+
+```bash
 npm ci                 # dependencies
 npm run build          # dist/: extension, parse worker, webview, WASM grammars, runtime tracers
 npm test               # unit tests, examples, golden snapshots
@@ -209,7 +217,7 @@ code --install-extension code-graph-vscode-*.vsix
 
 CodeGraph is open source (MIT), and contributions are welcome: bug reports, examples, fixes and new features.
 
-- Work on a branch of your fork and open a pull request into `main`; run `npm run typecheck && npm test` before you push.
+- Work on a branch of your fork and open a pull request into `main`; run `./scripts/dev.mjs check` before you push.
 - A feature or fix for one of C, C++ and Python goes to the others it applies to, or the pull request says why not.
 - User-visible changes get a line in both changelogs ([CHANGELOG.md](CHANGELOG.md), [CHANGELOG.ko.md](CHANGELOG.ko.md)); examples and tests use generic names only.
 

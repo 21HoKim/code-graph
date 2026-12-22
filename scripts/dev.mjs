@@ -1,0 +1,124 @@
+#!/usr/bin/env node
+/**
+ * The npm commands of everyday work on the repository, bundled: ./scripts/dev.mjs [step ...] [options]
+ *
+ *   install   build this checkout, package it and install it in the editor (what runs when no step is given)
+ *   check     type check, lint and tests, every one reported also after one fails
+ *   try       build, then open a folder in an editor window that runs this checkout, nothing installed
+ *
+ * Steps run in the order given and stop at the first that fails: `./scripts/dev.mjs check install`. Every step first
+ * installs the npm packages when package-lock.json changed since they were installed. On Windows:
+ * `node scripts/dev.mjs`. A new step is a function in `STEPS`.
+ */
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/** One name for every version, so that an older package is never the one installed. */
+const VSIX = 'out/code-graph.vsix';
+const NOT_FOUND = 127;
+
+const USAGE = `Usage: ./scripts/dev.mjs [step ...] [options]     (Windows: node scripts/dev.mjs)
+
+Steps, run in the order given (install when none is):
+  install            build, package and install the extension in the editor
+  check              type check, lint and tests
+  try                build and open a folder with this checkout, nothing installed
+
+Options:
+  --editor <command> the editor's command (default: code), for example codium or cursor
+  --folder <path>    the folder \`try\` opens (default: examples/cpp/router)
+  -h, --help         this text`;
+
+/**
+ * Runs a command in a folder of the repository and returns its exit status. On Windows npm and the editors are `.cmd`
+ * files, which only a shell starts, so the arguments are quoted for it.
+ */
+function run(cmd, args, dir = '.') {
+  console.log(`\n$ ${dir === '.' ? '' : `(${dir}) `}${[cmd, ...args].join(' ')}`);
+  const opts = { cwd: path.join(ROOT, dir), stdio: 'inherit' };
+  const r =
+    process.platform === 'win32'
+      ? spawnSync([cmd, ...args].map((a) => `"${a}"`).join(' '), { ...opts, shell: true })
+      : spawnSync(cmd, args, opts);
+  if (r.error?.code === 'ENOENT') {
+    console.error(`\`${cmd}\` is not on the PATH.`);
+    return NOT_FOUND;
+  }
+  if (r.error) throw r.error;
+  return r.status ?? 1;
+}
+
+/** Installs a folder's npm packages, unless they are those of its package-lock.json (npm notes what it installed last). */
+function packages(dir = '.') {
+  const time = (file) => fs.statSync(path.join(ROOT, dir, file), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  if (time('node_modules/.package-lock.json') >= time('package-lock.json')) return true;
+  return run('npm', ['ci'], dir) === 0;
+}
+
+/** Runs the editor's command; says what to do when there is none. */
+function editor(args) {
+  const status = run(options.editor, args);
+  if (status === NOT_FOUND) {
+    console.error("Name your editor's command with --editor, or in VS Code run");
+    console.error("\"Shell Command: Install 'code' command in PATH\" from the command palette (WSL: open a folder there from VS Code once).");
+  }
+  return status === 0;
+}
+
+/** Each step returns whether it succeeded. */
+const STEPS = {
+  install() {
+    if (!packages()) return false;
+    fs.mkdirSync(path.join(ROOT, path.dirname(VSIX)), { recursive: true });
+    // `vsce package` makes the production build itself (`vscode:prepublish`)
+    if (run('npm', ['run', 'package', '--', '--out', VSIX]) !== 0) return false;
+    if (!editor(['--install-extension', VSIX, '--force'])) {
+      console.error(`The package is built: ${VSIX}`);
+      return false;
+    }
+    console.log('\nInstalled. Reload the editor window to use it (Developer: Reload Window).');
+    return true;
+  },
+
+  check() {
+    // the lint reads the types of the browser tests' packages
+    if (!packages() || !packages('test/ui')) return false;
+    const results = ['typecheck', 'lint', 'test'].map((script) => ({ script, ok: run('npm', ['run', script]) === 0 }));
+    console.log('\n── check');
+    for (const r of results) console.log(`${r.ok ? '✓' : '✗'} ${r.script}`);
+    return results.every((r) => r.ok);
+  },
+
+  try() {
+    if (!packages() || run('npm', ['run', 'build']) !== 0) return false;
+    return editor([`--extensionDevelopmentPath=${ROOT}`, options.folder]);
+  },
+};
+
+function readArgs() {
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        editor: { type: 'string', default: 'code' },
+        folder: { type: 'string', default: path.join(ROOT, 'examples', 'cpp', 'router') },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+    });
+    const unknown = positionals.find((s) => !Object.hasOwn(STEPS, s));
+    if (unknown !== undefined) throw new Error(`Unknown step: ${unknown}`);
+    // a path is meant from where the command was typed
+    return { options: { ...values, folder: path.resolve(values.folder) }, steps: positionals.length ? positionals : ['install'] };
+  } catch (e) {
+    console.error(`${e.message}\n\n${USAGE}`);
+    process.exit(2);
+  }
+}
+
+const { options, steps } = readArgs();
+if (options.help) console.log(USAGE);
+else process.exitCode = steps.every((s) => STEPS[s]()) ? 0 : 1;
