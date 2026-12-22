@@ -86,6 +86,8 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - Fewer: a failure too, until the count comes down — `npm run lint -- --lower-baseline` (it only lowers)
   - A new rule that finds old code: `npm run lint -- --baseline-rule <rule>`, once, in the pull request that turns it on
 - A new rule of the repository: a file in `scripts/lint/rules/`, its line in `scripts/lint/plugin.mjs` and in `.oxlintrc.json`, its cases in `test/lint/<rule>.ts` (a line to report ending in `// reported`, checked by `test/lint-rules.test.ts`)
+- Languages: no decision by a language's name (`codegraph/lang-branch`) or by a file's ending (`codegraph/file-ending`) — the row in `src/shared/langs.ts` asked instead, or a table the compiler makes complete (`Record<Lang, …>`, `Record<Family, …>`); both rules read the names and endings from that file
+  - A file named after a language or family (`python.ts`, `net-cpp.ts`): may name it and its files
 - `npx oxlint --fix`: Oxlint's safe fixes, the diff read before committing (a fix can drop a comment)
 - In the editor: the Oxc extension reads the same `.oxlintrc.json`, if you want it
 

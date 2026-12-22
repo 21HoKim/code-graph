@@ -32,6 +32,8 @@ export interface Edit {
 /** A file whose parse failed, as an entry sees it. */
 export interface Failed {
   text: string;
+  /** The file's language. */
+  lang: Lang;
   /** How many places failed: ERROR and MISSING nodes, outermost only. */
   count: number;
   /** The ERROR nodes, outermost only. */
@@ -95,7 +97,7 @@ function defaultsIn(f: Failed, open: number, close: number): Edit[] {
     if (value.trim() && f.parses(`_(${value})\n`)) out.push({ start: eq, end: at, to: blank(t.slice(eq, at)) });
     eq = -1;
   };
-  for (const p of pieces(t, 'python', open + 1)) {
+  for (const p of pieces(t, f.lang, open + 1)) {
     if (p.from >= close) break;
     for (let i = p.from; p.kind === 'code' && i < Math.min(p.to, close); i++) {
       const c = t[i];
@@ -132,7 +134,7 @@ const modules: NewerSyntax = {
       const brace = /^\s*\{/.exec(f.text.slice(start + 6, start + 6 + 200));
       if (!brace) continue;
       const open = start + 6 + brace[0].length - 1;
-      const close = closing(f.text, open, 'cpp', '{', '}');
+      const close = closing(f.text, open, f.lang, '{', '}');
       if (close < 0) continue;
       out.push({ start: open, end: open + 1, to: ' ' }, { start: close, end: close + 1, to: ' ' });
     }
@@ -204,7 +206,7 @@ export function parseNewer(parser: Parser, lang: Lang, text: string): Tree | nul
   let src = text;
   let seen: Failed | undefined;
   for (const syntax of NEWER_SYNTAX[lang]) {
-    const f = (seen ??= failed(parser, src, failedNodes(tree.rootNode)));
+    const f = (seen ??= failed(parser, lang, src, failedNodes(tree.rootNode)));
     if (!f.count) break;
     const edits = syntax.edits(f);
     if (!edits.length) continue;
@@ -216,13 +218,13 @@ export function parseNewer(parser: Parser, lang: Lang, text: string): Tree | nul
       tree.delete();
       tree = again;
       src = next;
-      seen = failed(parser, src, left);
+      seen = failed(parser, lang, src, left);
     } else again.delete();
   }
   return tree;
 }
 
-function failed(parser: Parser, text: string, nodes: Node[]): Failed {
+function failed(parser: Parser, lang: Lang, text: string, nodes: Node[]): Failed {
   const rows = new Set<number>();
   for (const n of nodes) for (let r = Math.max(0, n.startPosition.row - 1); r <= n.endPosition.row; r++) rows.add(r);
   const lineStarts = [0];
@@ -230,6 +232,7 @@ function failed(parser: Parser, text: string, nodes: Node[]): Failed {
   return {
     count: nodes.length,
     text,
+    lang,
     errors: nodes.filter((n) => n.isError),
     rows: [...rows].sort((a, b) => a - b),
     lineStarts,

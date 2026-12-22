@@ -1,9 +1,11 @@
 /**
  * This repository's lint rules (scripts/lint/rules/, run by `npm run lint`) and the lint baseline.
  *
- * Each rule has its cases in test/lint/, in files named after it (`name-table.ts`, `name-table.mjs`): a line the
- * rule must report ends in `// reported`, and every other line is one it must leave alone. Oxlint runs on them with
- * these rules alone turned on, the way .oxlintrc.json loads them.
+ * Each rule has its cases in test/lint/, in files named after it (`name-table.ts`, `name-table.mjs`; with a word
+ * between, where the rule goes by the file's name: `lang-branch.python.ts`): a line the rule must report ends in
+ * `// reported`, and every other line is one it must leave alone. Oxlint runs on them with these rules alone turned
+ * on, the way .oxlintrc.json loads them. A line that a rule reports in the tests as well, where .oxlintrc.json gives
+ * it options of their own, ends in `// reported in the tests too`.
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -16,7 +18,9 @@ import { compare, lowered, withRule, type BaselineJson, type Finding } from '../
 const ROOT = path.resolve(__dirname, '..');
 const LINT = path.join(ROOT, 'scripts', 'lint');
 const CASES = path.join(ROOT, 'test', 'lint');
-const MARK = /\/\/ reported$/;
+const MARK = /\/\/ reported(?: in the tests too)?$/;
+const MARK_IN_TESTS = /\/\/ reported in the tests too$/;
+const ruleOf = (file: string): string => file.slice(0, file.indexOf('.'));
 
 const rules = fs
   .readdirSync(path.join(LINT, 'rules'))
@@ -34,12 +38,18 @@ interface OxlintJson {
   diagnostics: { code: string; filename: string; message: string; labels?: { span: { line: number } }[] }[];
 }
 
-/** What Oxlint reports on the cases with this repository's rules alone. */
-function lintCases(): Report[] {
+/** The lines of a case file that end in `mark`. */
+const markedLines = (file: string, mark: RegExp): number[] =>
+  fs
+    .readFileSync(path.join(CASES, file), 'utf8')
+    .split(/\r?\n/)
+    .flatMap((l, i) => (mark.test(l) ? [i + 1] : []));
+
+/** What Oxlint reports on the cases with this repository's rules alone, each as `on` sets it. */
+function lintCases(on: Record<string, unknown>): Report[] {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-lint-'));
   try {
     const config = path.join(dir, '.oxlintrc.json');
-    const on = Object.fromEntries(rules.map((r) => [`codegraph/${r}`, 'error']));
     fs.writeFileSync(config, JSON.stringify({ plugins: [], categories: { correctness: 'off' }, jsPlugins: [path.join(LINT, 'plugin.mjs')], rules: on }));
     const oxlint = path.join(ROOT, 'node_modules', 'oxlint', 'bin', 'oxlint');
     const r = spawnSync(process.execPath, [oxlint, '--config', config, '--format', 'json', CASES], { cwd: ROOT, encoding: 'utf8' });
@@ -54,21 +64,18 @@ function lintCases(): Report[] {
 describe("the repository's lint rules", () => {
   let reports: Report[] = [];
   before(() => {
-    reports = lintCases();
+    reports = lintCases(Object.fromEntries(rules.map((r) => [`codegraph/${r}`, 'error'])));
   });
 
   for (const rule of rules) {
     it(`${rule}: reports the lines marked, and only those`, () => {
-      const files = fs.readdirSync(CASES).filter((f) => f.slice(0, f.lastIndexOf('.')) === rule);
+      const files = fs.readdirSync(CASES).filter((f) => ruleOf(f) === rule);
       assert.ok(files.length, `the cases of ${rule}: test/lint/${rule}.ts (or .mjs)`);
+      assert.ok(files.some((f) => markedLines(f, MARK).length), `${rule}: at least one line to report`);
       for (const f of files) {
-        const marked = fs
-          .readFileSync(path.join(CASES, f), 'utf8')
-          .split(/\r?\n/)
-          .flatMap((l, i) => (MARK.test(l) ? [i + 1] : []));
-        assert.ok(marked.length, `${f}: at least one line to report`);
+        const marked = markedLines(f, MARK);
         const found = reports.filter((r) => r.file === f);
-        assert.deepEqual(new Set(found.map((r) => r.code)), new Set([`codegraph(${rule})`]), `${f}: reported by ${rule} alone`);
+        assert.deepEqual(new Set(found.map((r) => r.code)), new Set(marked.length ? [`codegraph(${rule})`] : []), `${f}: reported by ${rule} alone`);
         assert.deepEqual(
           found.map((r) => r.line).sort((a, b) => a - b),
           marked,
@@ -78,6 +85,13 @@ describe("the repository's lint rules", () => {
     });
   }
 
+  it('lang-branch in the tests: reports what decides by a name, not the names a test tries', () => {
+    const found = lintCases({ 'codegraph/lang-branch': ['error', { only: 'branches' }] });
+    for (const f of fs.readdirSync(CASES).filter((x) => ruleOf(x) === 'lang-branch')) {
+      assert.deepEqual(found.filter((r) => r.file === f).map((r) => r.line).sort((a, b) => a - b), markedLines(f, MARK_IN_TESTS), f);
+    }
+  });
+
   it('every rule is in the plugin and turned on, and every case file has its rule', () => {
     const plugin = fs.readFileSync(path.join(LINT, 'plugin.mjs'), 'utf8');
     const config = fs.readFileSync(path.join(ROOT, '.oxlintrc.json'), 'utf8');
@@ -85,7 +99,7 @@ describe("the repository's lint rules", () => {
       assert.ok(plugin.includes(`'./rules/${rule}.mjs'`) && plugin.includes(`'${rule}':`), `${rule} in scripts/lint/plugin.mjs`);
       assert.ok(config.includes(`"codegraph/${rule}": "error"`), `${rule} turned on in .oxlintrc.json`);
     }
-    for (const f of fs.readdirSync(CASES)) assert.ok(rules.includes(f.slice(0, f.lastIndexOf('.'))), `test/lint/${f}: named after a rule`);
+    for (const f of fs.readdirSync(CASES)) assert.ok(rules.includes(ruleOf(f)), `test/lint/${f}: named after a rule`);
   });
 });
 

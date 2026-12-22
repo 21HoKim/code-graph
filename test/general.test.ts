@@ -18,7 +18,7 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { AnalysisSession, sourceFiles, walk } from '../src/core/analysis/analyze';
 import { busyHostPorts, conflictsWith, publishedPorts, type ComposeProject } from '../src/core/docker/compose';
 import { endedByStop, endingOf, exitSignal, FAULT_SIGNALS, isStopSignal, signalName, STOP_SIGNALS, type Ending } from '../src/core/runtime/ending';
 import { loadParsers } from '../src/core/analysis/extract';
@@ -29,12 +29,12 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, stopWay } from '../src/core/runtime/runner';
 import { mergeTraces } from '../src/core/runtime/merge';
 import { busyStretch, parseTrace, type RunTrace } from '../src/core/runtime/trace';
-import { detectToolchain } from '../src/core/verify/verify';
+import { ALL_LANGS, type Lang, type LangOf } from '../src/shared/langs';
 import { lookup, table } from '../src/shared/table';
+import { noToolchain, tc } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
-const tc = detectToolchain();
 
 function project(files: Record<string, string[]>): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-general-'));
@@ -107,19 +107,21 @@ describe('C++ `T x(a)`: an object built from any value, a declaration when every
 });
 
 describe('several definitions on one line, told apart by their column (C, C++)', () => {
+  /** A program whose first line defines as many functions as it says. */
+  const programs: Record<LangOf<'cc'>, { defines: number; src: string[] }> = {
+    c: { defines: 2, src: ['static int one(int x) { return x; } static int two(int x) { return x * 2; }', 'int main(void) { return one(1) + two(2) - 5; }'] },
+    cpp: { defines: 3, src: ['int f(int x) { return x; } int f(double x) { return 2; } int g() { return 3; }', 'int main() { return f(1) + f(2.0) + g() - 6; }'] },
+  };
   for (const lang of ['c', 'cpp'] as const) {
     it(lang, async () => {
-      const file = lang === 'c' ? 'main.c' : 'main.cpp';
-      const src =
-        lang === 'c'
-          ? ['static int one(int x) { return x; } static int two(int x) { return x * 2; }', 'int main(void) { return one(1) + two(2) - 5; }']
-          : ['int f(int x) { return x; } int f(double x) { return 2; } int g() { return 3; }', 'int main() { return f(1) + f(2.0) + g() - 6; }'];
+      const { defines, src } = programs[lang];
+      const file = `main.${lang}`;
       const dir = project({ [file]: src });
       const { g } = await open(dir);
       const parsers = await loadParsers(WASM);
       const r = await instrumentSources({ graph: g, files: [{ abs: path.join(dir, file), rel: file, lang }], outDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cg-inst-')), parsers });
       const line1 = r.fns.filter((f) => f.line === 1);
-      assert.equal(line1.length, lang === 'c' ? 2 : 3);
+      assert.equal(line1.length, defines);
       assert.equal(new Set(line1.map((f) => f.id)).size, line1.length, `each definition its own function: ${line1.map((f) => f.id).join(', ')}`);
       assert.ok(line1.every((f) => f.id), 'every probe mapped to an entity');
     });
@@ -249,7 +251,7 @@ describe('how a run ended: one rule in every language and every way of running',
   // the runtimes: a program that is sent a stop signal ends as stopped, the same in C, C++ and Python; a service's own
   // stop signal (CODE_GRAPH_STOP_SIGNAL, from Compose's stop_signal) too. One that ends otherwise is told so, whether a
   // runtime saw it (an error no one caught) or not (a fault in code that calls none, a kill)
-  const programs = {
+  const programs: Record<Lang, { file: string; error: string; src: string[] }> = {
     c: {
       file: 'main.c',
       error: 'SIGABRT',
@@ -299,9 +301,9 @@ describe('how a run ended: one rule in every language and every way of running',
       ],
     },
   };
-  for (const [lang, p] of Object.entries(programs)) {
-    const can = lang === 'python' ? !!tc.python : lang === 'c' ? !!tc.cc : !!tc.cxx;
-    it(`${lang}: a stop signal, a service's own, a fault, a kill, an error no one caught`, { skip: !can || process.platform !== 'linux' }, async () => {
+  for (const lang of ALL_LANGS) {
+    const p = programs[lang];
+    it(`${lang}: a stop signal, a service's own, a fault, a kill, an error no one caught`, { skip: noToolchain(lang) || process.platform !== 'linux' }, async () => {
       const dir = project({ [p.file]: p.src });
       const { g, session } = await open(dir);
       const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-stop-')); // built once
@@ -309,7 +311,7 @@ describe('how a run ended: one rule in every language and every way of running',
         const r = await runAndTrace({
           root: dir,
           graph: g,
-          files: walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel, lang: lang as 'c' | 'cpp' | 'python' })),
+          files: sourceFiles(walk(dir).files, g),
           entry: findEntries(g)[0],
           args: [how],
           toolchain: tc,
@@ -342,7 +344,7 @@ describe('how a run ended: one rule in every language and every way of running',
 
 describe('a stop asked by file, as on Windows: the run ends as stopped, its trace whole (every language)', () => {
   // where a program cannot be sent SIGTERM (Windows), the runtimes end it when a file appears (runner.ts StopWay)
-  const programs = {
+  const programs: Record<Lang, { file: string; src: string[] }> = {
     c: { file: 'main.c', src: ['static volatile long n;', 'static void work(void) { for (int i = 0; i < 100000; i++) n += i; }', 'int main(void) { for (;;) work(); }'] },
     cpp: { file: 'main.cpp', src: ['static volatile long n;', 'static void work() { for (int i = 0; i < 100000; i++) n = n + i; }', 'int main() { for (;;) work(); }'] },
     python: { file: 'main.py', src: ['import time', 'def work():', '    time.sleep(0.01)', 'if __name__ == "__main__":', '    while True:', '        work()'] },
@@ -352,9 +354,9 @@ describe('a stop asked by file, as on Windows: the run ends as stopped, its trac
     assert.equal(stopWay('linux'), 'signal');
     assert.equal(stopWay('darwin'), 'signal');
   });
-  for (const [lang, p] of Object.entries(programs)) {
-    const can = lang === 'python' ? !!tc.python : lang === 'c' ? !!tc.cc : !!tc.cxx;
-    it(lang, { skip: !can && `no ${lang} toolchain` }, async () => {
+  for (const lang of ALL_LANGS) {
+    const p = programs[lang];
+    it(lang, { skip: noToolchain(lang) }, async () => {
       const dir = project({ [p.file]: p.src });
       const { g, session } = await open(dir);
       // stopped once it is busy: the first update of the live view that counts calls (a slow start or build is no stop)
@@ -362,7 +364,7 @@ describe('a stop asked by file, as on Windows: the run ends as stopped, its trac
       const r = await runAndTrace({
         root: dir,
         graph: g,
-        files: walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel, lang: lang as 'c' | 'cpp' | 'python' })),
+        files: sourceFiles(walk(dir).files, g),
         entry: findEntries(g)[0],
         args: [],
         toolchain: tc,

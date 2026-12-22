@@ -66,6 +66,7 @@
     // this repository's own rules (scripts/lint/rules/)
     "codegraph/name-table": "error",
     "codegraph/lang-branch": "error",
+    "codegraph/file-ending": "error",
     "codegraph/raw-html": "error",
     "codegraph/redraw-cost": "error",
     "codegraph/regex-time": "error"
@@ -101,6 +102,16 @@
       // the extension host thread is shared by every extension: no file or process work that blocks it
       "files": ["src/host/**", "src/extension.ts"],
       "rules": { "node/no-sync": "error" }
+    },
+    {
+      // the table of languages itself: their names and endings are written here, and here alone
+      "files": ["src/shared/langs.ts"],
+      "rules": { "codegraph/lang-branch": "off", "codegraph/file-ending": "off" }
+    },
+    {
+      // the tests try one language or another, and name its files
+      "files": ["test/**"],
+      "rules": { "codegraph/lang-branch": ["error", { "only": "branches" }], "codegraph/file-ending": "off" }
     },
     {
       // programs that print on purpose

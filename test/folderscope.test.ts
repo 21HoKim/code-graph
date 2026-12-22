@@ -75,7 +75,7 @@ describe('folder view: the graph of one folder', () => {
     const g = folderGraph(cpp, 'src/crc')!;
     onlyFolder(cpp, g, 'src/crc');
     assert.deepEqual(g.files.map((f) => f.path).sort(), ['src/crc/crc32.c', 'src/crc/crc32.h']);
-    assert.ok(g.entities.every((e) => e.lang === 'c'));
+    assert.deepEqual(new Set(g.entities.map((e) => e.lang)), new Set(['c']));
     drawsOnlyFolder(g, 'src/crc');
   });
 

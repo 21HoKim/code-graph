@@ -20,20 +20,22 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { AnalysisSession, sourceFiles, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { instrumentSources } from '../src/core/runtime/instrument';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
+import { COMPILED_AS } from '../src/core/verify/compiler';
 import { detectToolchain } from '../src/core/verify/verify';
+import { LANGS, type LangOf } from '../src/shared/langs';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const SAMPLES = path.join(ROOT, 'test', 'hygiene');
 const HEADER = path.join(ROOT, 'runtime', 'c', 'cg_trace.h');
 
-type Lang = 'c' | 'cpp';
+type Lang = LangOf<'cc'>;
 type Family = 'gcc' | 'clang';
 
 /** What strict builds turn on: GCC's warnings by name, Clang's all at once. */
@@ -113,7 +115,7 @@ function compile(cmd: string, args: string[], input?: string): Promise<Built> {
 
 /** The flags of `wanted` this compiler knows (an older GCC lacks some), and the standards it builds. */
 async function supported(cmd: string, lang: Lang, wanted: string[]): Promise<{ flags: string[]; stds: string[] }> {
-  const x = lang === 'c' ? 'c' : 'c++';
+  const { x } = COMPILED_AS[lang];
   const probe = await compile(cmd, ['-fsyntax-only', '-x', x, ...wanted, '-'], 'int cgt_probe_;\n');
   const unknown = new Set([...probe.stderr.matchAll(/(?:unrecognized|unknown)[^'‘"]*['‘"](-W[^'’"]+)['’"]/g)].map((m) => m[1]));
   const stds: string[] = [];
@@ -151,9 +153,8 @@ const analysis = () =>
 async function instrument(): Promise<string> {
   const { graph, files } = await analysis();
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-'));
-  const native = files.filter((f) => /\.(c|cpp)$/.test(f.rel));
   const r = await instrumentSources({
-    files: native.map((f) => ({ abs: f.abs, rel: f.rel, lang: f.rel.endsWith('.c') ? ('c' as const) : ('cpp' as const) })),
+    files: sourceFiles(files, graph),
     outDir: out,
     graph,
     parsers: await loadParsers(WASM),
@@ -170,9 +171,9 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
   });
   for (const c of found) {
     for (const lang of ['c', 'cpp'] as const) {
-      it(`${c.family}, ${lang === 'c' ? 'C' : 'C++'}: the tracer adds no warning`, { skip: c.not }, async () => {
+      it(`${c.family}, ${LANGS[lang].name}: the tracer adds no warning`, { skip: c.not }, async () => {
         const dir = await instrumented();
-        const file = lang === 'c' ? 'user.c' : 'user.cpp';
+        const file = `user.${lang}`;
         const { flags, stds } = await supported(c.cmd[lang], lang, STRICT[c.family][lang]);
         assert.ok(stds.length >= 3, `${c.cmd[lang]} builds ${stds.join(', ')}`);
         const obj = path.join(dir, `${c.family}-${lang}.o`);
@@ -273,7 +274,7 @@ describe('Run & Trace keeps a Python program clean (-W error -X dev)', { skip: !
       assert.equal(plain.status, 0, `user.py as written:\n${plain.stderr}`);
       assert.equal(plain.stderr, '', 'user.py runs clean by itself');
       const { graph, files } = await analysis();
-      const entry = findEntries(graph).find((e) => e.family === 'py' && e.file === 'user.py');
+      const entry = findEntries(graph).find((e) => e.file === 'user.py');
       assert.ok(entry, 'user.py is a program');
       const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-py-'));
       try {

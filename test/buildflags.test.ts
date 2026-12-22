@@ -16,8 +16,9 @@ import {
 import { includeDirsFromCompileCommands } from '../src/core/analysis/analyze';
 import { cmakeBuildDirs, parseMakeDryRun, readBuildTargets, shellCommands } from '../src/core/verify/buildinfo';
 import { loadCompileCommands, type CompileCommand } from '../src/core/verify/compiledb';
-import { parseCompilerOutput } from '../src/core/verify/compiler';
+import { COMPILED_AS, parseCompilerOutput } from '../src/core/verify/compiler';
 import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
+import { roleOf, type LangOf } from '../src/shared/langs';
 
 const tc = detectToolchain();
 const has = (cmd: string) => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status === 0;
@@ -79,10 +80,10 @@ function onlyPackagesOf(sys: string | undefined) {
   };
 }
 
-async function check(dir: string, lang: 'c' | 'cpp', sys: string, more: { compileCommands?: CompileCommand[] } = {}) {
+async function check(dir: string, lang: LangOf<'cc'>, sys: string, more: { compileCommands?: CompileCommand[] } = {}) {
   const files = fs
     .readdirSync(dir)
-    .filter((f) => /\.(c|cpp)$/.test(f))
+    .filter((f) => roleOf(f) === 'source')
     .map((f) => ({ abs: path.join(dir, f), rel: f, lang }));
   // <sys>/include stands for /usr/include: a folder the compiler searches by itself
   return verifyWorkspace({ root: dir, files, includePaths: [], toolchain: tc, extraFlags: ['-isystem', path.join(sys, 'include')], ...more });
@@ -157,8 +158,11 @@ describe('build flags: the include chain', () => {
   });
 });
 
+/** The compiler's command in a build script. */
+const MAKES: Record<LangOf<'cc'>, string> = { c: 'cc', cpp: 'c++' };
+
 for (const lang of ['c', 'cpp'] as const) {
-  const compiler = lang === 'cpp' ? tc.cxx : tc.cc;
+  const compiler = tc[COMPILED_AS[lang].compiler];
   describe(`build flags: a library header's own include (${lang})`, { skip: !compiler && 'no compiler' }, () => {
     let restore: (() => void) | undefined;
     after(() => restore?.());
@@ -186,7 +190,7 @@ for (const lang of ['c', 'cpp'] as const) {
     it('taken from the build files before any guess', { skip: !PKG && 'no pkg-config' }, async () => {
       const sys = system();
       restore = onlyPackagesOf(sys);
-      const dir = workspace({ [`app.${lang}`]: UNITS[lang], 'build.sh': `${lang === 'c' ? 'cc' : 'c++'} app.${lang} $(pkg-config --cflags dbclient) -o app\n` });
+      const dir = workspace({ [`app.${lang}`]: UNITS[lang], 'build.sh': `${MAKES[lang]} app.${lang} $(pkg-config --cflags dbclient) -o app\n` });
       const v = await check(dir, lang, sys);
       restore();
       assert.deepEqual(v.diagnostics, []);
