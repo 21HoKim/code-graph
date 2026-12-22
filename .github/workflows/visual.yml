@@ -1,6 +1,6 @@
 name: Visual
 
-# Required for every pull request into main, with CI's `test` and `ui`: how the circuit view looks, compared with
+# Required for every pull request into main, with CI's `test`, `lint` and `ui` and with `perf`: how the circuit view looks, compared with
 # the base branch (test/ui/visual.mjs). The same scenarios are shot on a page built from the base and on one built
 # from the pull request — same data, same browser, same machine — and compared pixel by pixel.
 # A difference fails the check. When it is intended, look at the pictures (artifact `visual-report`, summary of the

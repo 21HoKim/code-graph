@@ -98,17 +98,19 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 ## Pull requests
 
 - From outside: a branch of your fork, the pull request into `main`; `npm run typecheck && npm test && npm run lint` before you push
-- `main`: changes only through pull requests, merged only with the three required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
+- `main`: changes only through pull requests, merged only with the required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
 - Required checks
   - `test` (`ci.yml`): type check, `npm test` — unit tests, the examples, golden snapshots, Docker Compose — and packaging
+  - `lint` (`ci.yml`): `npm run lint` (see Lint)
   - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/*.spec.ts`)
     - `behavior.spec.ts`: levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
     - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample, with the full and the compact wiring (no wire round the picture, wires side by side 6 px apart or more, never on one line); work the view skips (a picture seen before not laid out again, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block
   - `visual` (`visual.yml`): screenshots of the view on the base branch and on the pull request, same data and browser, compared pixel by pixel
   - `perf` (`perf.yml`): the view's speed on the base branch and on the pull request, same data, browser and machine, taking turns (`test/ui/perf.mjs`): the main thread's busy share while idle, hovered, panned, zoomed and replaying, and the time to pick levels and open blocks; slower than the base past the tolerance fails
-- Also run, not required: `lint` (`ci.yml`), `npm run lint` (see Lint); `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
+- Also run, not required: `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
 - Branch up to date with `main` before merging (strict checks): **Update branch** on the pull request, then the checks again
 - Merge method: a merge commit or a rebase to keep each commit, squash for a single change
+- Another required check: in `.github/rulesets/main.json` and in `checks` of `.github/scripts/changelog-pr.sh`, which reports the checks on a release's changelog pull request (`test/workflows.test.ts` compares the two), then the ruleset applied again (below)
 - Repository settings behind it, once by an admin, after `ci.yml`, `visual.yml` and `perf.yml` are on `main` (a required check has to exist before it can be required)
 
 ```bash
@@ -116,6 +118,13 @@ gh api -X PUT repos/21HoKim/code-graph/actions/permissions/workflow -F can_appro
 gh label create ui-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how the circuit view looks"
 gh label create perf-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how quick the circuit view is"
 gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.json                          # the protection of main
+```
+
+- After a change to `main.json` is on `main`, an admin applies it to the ruleset that is there (a second `POST` would add another one)
+
+```bash
+id=$(gh api repos/21HoKim/code-graph/rulesets --jq '.[] | select(.name | startswith("main:")).id')
+gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/main.json
 ```
 
 

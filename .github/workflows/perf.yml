@@ -9,7 +9,7 @@ name: Speed
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  workflow_dispatch:
+  workflow_dispatch: # also started by publish.yml for the changelog pull request (compared with main)
 
 concurrency:
   group: perf-${{ github.event.pull_request.number || github.ref }}
