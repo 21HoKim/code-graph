@@ -4,6 +4,7 @@
  * place on the screen (demo.mjs `clickOn`), and where it matters the pixels are looked at.
  */
 import { expect, type Page } from '@playwright/test';
+import { PNG } from 'pngjs';
 import type { Badge, BlockLook, WireLook, ZoneLook } from '../../src/webview/scene/picture';
 
 export interface Box {
@@ -150,6 +151,9 @@ export async function pixels(page: Page, box?: Box): Promise<Pixels> {
   }, box);
   return { width, height, data: Buffer.from(data, 'base64') };
 }
+
+/** A part of the page as the screen shows it. */
+export const onScreen = async (page: Page, clip: { x: number; y: number; width: number; height: number }): Promise<Pixels> => PNG.sync.read(await page.screenshot({ clip }));
 
 /** How far two pictures of one size are apart: the mean and the largest difference of a colour value (0–255). */
 export function apart(a: { data: ArrayLike<number> }, b: { data: ArrayLike<number> }): { mean: number; most: number } {

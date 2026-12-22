@@ -13,8 +13,8 @@
  *   - zoomed out, the same picture only smaller: nothing left out, nothing enlarged
  */
 import { expect, test, type Page } from '@playwright/test';
-import { apart, blockOf, circuit, pixels, type Pixels } from './circuit';
-import { clickOn, onScreen, openDemo, relayout, SAMPLE, settle } from './demo.mjs';
+import { apart, blockOf, circuit, onScreen, pixels, type Pixels } from './circuit';
+import { clickOn, openDemo, relayout, SAMPLE, settle } from './demo.mjs';
 import type { CodeGraph } from '../../src/core/analysis/model';
 import { parseTrace } from '../../src/core/runtime/trace';
 import type { Scene } from '../../src/webview/scene/scene';

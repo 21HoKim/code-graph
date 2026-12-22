@@ -1,8 +1,8 @@
 // Shared by the browser tests (*.spec.ts), the screenshot comparison (visual.mjs) and the speed check (perf.mjs): open the demo page
 // (out/demo.html, built by `npm run demo` at the repository root), pick a sample, wait until the view is still.
+// No imports from packages: build-page.mjs, which uses the samples listed here, runs before they are installed.
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PNG } from 'pngjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const DEMO = process.env.CODE_GRAPH_DEMO ? path.resolve(process.env.CODE_GRAPH_DEMO) : path.join(ROOT, 'out', 'demo.html');
@@ -113,16 +113,6 @@ export async function steady(page) {
   });
   await page.mouse.move(1, 1);
   await settle(page);
-}
-
-/**
- * A part of the page as the screen shows it: RGBA bytes.
- * @param {import('@playwright/test').Page} page
- * @param {{ x: number, y: number, width: number, height: number }} clip
- * @returns {Promise<{ width: number, height: number, data: Uint8Array }>}
- */
-export async function onScreen(page, clip) {
-  return PNG.sync.read(await page.screenshot({ clip }));
 }
 
 /**
