@@ -213,7 +213,8 @@ function calibration(fid: number, cStyle: boolean): string {
     "/* CodeGraph Run & Trace: the tracer's calibration, compiled as the program is (not part of your sources) */",
     `static cgt_ll ${attrs} cgt_cal_plain_(cgt_ll x) { __asm__ __volatile__("" ::: "memory"); return x; }`,
     `static cgt_ll ${attrs} cgt_cal_probed_(cgt_ll x) {${entryProbe(fid, [x], cStyle, false)} __asm__ __volatile__("" ::: "memory"); ${ret} }`,
-    'static void __attribute__((constructor, used)) cgt_cal_mine_(void) { cgt_cal_set(cgt_cal_plain_, cgt_cal_probed_); }',
+    // the constructor between the header's guards: no warning for it (runtime/c/cg_trace.h CGT_OWN_CTOR_BEGIN_)
+    'CGT_OWN_CTOR_BEGIN_ static void __attribute__((constructor, used)) cgt_cal_mine_(void) { cgt_cal_set(cgt_cal_plain_, cgt_cal_probed_); } CGT_OWN_CTOR_END_',
   ].join(' ');
 }
 

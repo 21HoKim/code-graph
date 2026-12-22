@@ -5,9 +5,10 @@
  * gets `-include cg_trace.h` and a probe in each function (src/core/runtime/instrument.ts). A program that builds
  * without warnings must still build without them, also with the strictest warnings and -Werror. test/hygiene/user.c
  * and user.cpp use every kind of argument and return value the probes summarise. Each is compiled as written and as
- * Run & Trace compiles it, in every C and C++ standard, by every compiler family found here (GCC and Clang; MinGW is
- * GCC, Apple's compiler is Clang), and the traced build must not add a single warning. The runtime's own sources
- * (runtime/c) build without a warning under strict warnings and -Werror, in every build Run & Trace makes of them.
+ * Run & Trace compiles it, in every C and C++ standard, by every compiler family found here that Run & Trace builds
+ * with (GCC and Clang; MinGW is GCC, Apple's compiler is Clang), and the traced build must not add a single warning.
+ * The runtime's own sources (runtime/c) build without a warning under strict warnings and -Werror, in every build
+ * Run & Trace makes of them.
  *
  * Python: the program runs under the tracer (runtime/python/cg_tracer.py). test/hygiene/user.py runs clean under
  * `-W error -X dev` (every warning an error, the checks of development mode on); traced the same way, by every Python
@@ -60,6 +61,8 @@ interface Compiler {
   family: Family;
   /** Command per language. */
   cmd: Record<Lang, string>;
+  /** Why Run & Trace does not build with it here (left out, listed as skipped). */
+  not?: string;
 }
 
 const versionOf = (cmd: string): string | undefined => {
@@ -67,7 +70,11 @@ const versionOf = (cmd: string): string | undefined => {
   return r.status === 0 ? r.stdout : undefined;
 };
 
-/** One compiler of each family: the GCC and Clang drivers found, `cc`/`c++` when that is the only one. */
+/**
+ * One compiler of each family: the GCC and Clang drivers found, `cc`/`c++` when that is the only one. On Windows Run &
+ * Trace builds with MinGW-w64 (docs/GUIDE.md "Platforms"): a compiler that targets MSVC, as LLVM's own Clang does
+ * there, has neither pthreads nor a C++ library for the runtime, so it is listed and left out.
+ */
 function compilers(): Compiler[] {
   const out: Compiler[] = [];
   for (const [c, cxx] of [
@@ -78,7 +85,9 @@ function compilers(): Compiler[] {
     const v = versionOf(c);
     if (!v || !versionOf(cxx)) continue;
     const family: Family = /clang/i.test(v) ? 'clang' : 'gcc';
-    if (!out.some((x) => x.family === family)) out.push({ family, cmd: { c, cpp: cxx } });
+    if (out.some((x) => x.family === family)) continue;
+    const target = spawnSync(c, ['-dumpmachine'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+    out.push({ family, cmd: { c, cpp: cxx }, not: target.endsWith('-msvc') ? `${c} targets ${target} (MSVC), which Run & Trace does not build with` : undefined });
   }
   return out;
 }
@@ -159,31 +168,34 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
   });
   for (const c of found) {
     for (const lang of ['c', 'cpp'] as const) {
-      it(`${c.family}, ${lang === 'c' ? 'C' : 'C++'}: the tracer adds no warning`, async () => {
+      it(`${c.family}, ${lang === 'c' ? 'C' : 'C++'}: the tracer adds no warning`, { skip: c.not }, async () => {
         const dir = await instrumented();
         const file = lang === 'c' ? 'user.c' : 'user.cpp';
         const { flags, stds } = await supported(c.cmd[lang], lang, STRICT[c.family][lang]);
         assert.ok(stds.length >= 3, `${c.cmd[lang]} builds ${stds.join(', ')}`);
         const obj = path.join(dir, `${c.family}-${lang}.o`);
-        const runs = stds.map(async (std, i) => {
-          // the newest standard is built optimised too: some warnings need the optimiser's view of the code
-          const mode = i === stds.length - 1 ? ['-O2', '-c', '-o', `${obj}.${i}`] : ['-fsyntax-only'];
-          const args = [`-std=${std}`, ...flags, ...mode];
-          const [plain, withTracer] = await Promise.all([
-            compile(c.cmd[lang], [...args, path.join(SAMPLES, file)]),
-            compile(c.cmd[lang], [...args, '-include', HEADER, path.join(dir, file)]),
-          ]);
+        // every build ends before the first check fails: none is left writing into the folder `after` removes
+        const builds = await Promise.all(
+          stds.map(async (std, i) => {
+            // the newest standard is built optimised too: some warnings need the optimiser's view of the code
+            const mode = i === stds.length - 1 ? ['-O2', '-c', '-o', `${obj}.${i}`] : ['-fsyntax-only'];
+            const args = [`-std=${std}`, ...flags, ...mode];
+            const [plain, withTracer] = await Promise.all([
+              compile(c.cmd[lang], [...args, path.join(SAMPLES, file)]),
+              compile(c.cmd[lang], [...args, '-include', HEADER, path.join(dir, file)]),
+            ]);
+            return { std, plain, withTracer };
+          }),
+        );
+        const added: string[] = [];
+        for (const { std, plain, withTracer } of builds) {
           assert.equal(plain.status, 0, `${file} as written, -std=${std}:\n${plain.stderr}`);
           assert.equal(withTracer.status, 0, `${file} traced, -std=${std}:\n${withTracer.stderr}`);
           const before = new Set(warnings(plain.stderr));
-          return { std, added: warnings(withTracer.stderr).filter((w) => !before.has(w)) };
-        });
-        const added = (await Promise.all(runs)).filter((r) => r.added.length);
-        assert.deepEqual(
-          added.map((r) => `-std=${r.std}:\n  ${r.added.join('\n  ')}`),
-          [],
-          `warnings only the traced build has (with -Werror, its build fails): ${c.cmd[lang]} ${flags.join(' ')}`,
-        );
+          const more = warnings(withTracer.stderr).filter((w) => !before.has(w));
+          if (more.length) added.push(`-std=${std}:\n  ${more.join('\n  ')}`);
+        }
+        assert.deepEqual(added, [], `warnings only the traced build has (with -Werror, its build fails): ${c.cmd[lang]} ${flags.join(' ')}`);
       });
     }
   }
@@ -194,6 +206,14 @@ const GATE: Record<Lang, string[]> = {
   c: ['-std=c99', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wstrict-prototypes', '-Wmissing-prototypes', '-Wformat=2'],
   cpp: ['-std=c++11', '-Wall', '-Wextra', '-Wpedantic', '-Wshadow', '-Wcast-qual', '-Wmissing-declarations', '-Wformat=2'],
 };
+
+/**
+ * What one family's gate leaves out, and why. Clang, C: glibc 2.43 and later define strchr and its kind as C23 macros
+ * built on `_Generic`, also in the runtime's C99 build (its _GNU_SOURCE asks for every feature), and Clang reports
+ * that C11 keyword where the macro is used, in the runtime's own lines. GCC builds the same C99 and still reports any
+ * C11 the runtime's code would use.
+ */
+const GATE_OFF: Record<Family, Partial<Record<Lang, string[]>>> = { gcc: {}, clang: { c: ['-Wno-c11-extensions'] } };
 
 /** Every build Run & Trace makes of the runtime (src/core/runtime/runner.ts), with the options that build adds. */
 const RUNTIME_BUILDS: { name: string; lang: Lang; file: string; flags: string[]; only?: NodeJS.Platform }[] = [
@@ -207,10 +227,11 @@ const RUNTIME_BUILDS: { name: string; lang: Lang; file: string; flags: string[];
 
 describe('the tracer runtime builds clean under strict warnings, in every build Run & Trace makes', { skip: !found.length && 'no C/C++ compiler' }, () => {
   for (const c of found) {
-    it(`${c.family}: no warning with -Werror`, async () => {
+    it(`${c.family}: no warning with -Werror`, { skip: c.not }, async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-runtime-'));
       try {
-        const flags = { c: (await supported(c.cmd.c, 'c', GATE.c)).flags, cpp: (await supported(c.cmd.cpp, 'cpp', GATE.cpp)).flags };
+        const gate = async (lang: Lang) => [...(await supported(c.cmd[lang], lang, GATE[lang])).flags, ...(GATE_OFF[c.family][lang] ?? [])];
+        const flags = { c: await gate('c'), cpp: await gate('cpp') };
         const builds = RUNTIME_BUILDS.filter((b) => !b.only || b.only === process.platform);
         const failed = await Promise.all(
           builds.map(async (b, i) => {

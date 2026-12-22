@@ -236,7 +236,7 @@ describe('C/C++ instrumentation', () => {
     // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
     assert.equal(lines.length, 12, 'line numbers are preserved');
     assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u\);/);
-    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(cgt_ll x\) \{ ::cgt::scope cgt_s_\(4u\); ::cgt::arg\("x", x, 0\);.*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \}$/);
+    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(cgt_ll x\) \{ ::cgt::scope cgt_s_\(4u\); ::cgt::arg\("x", x, 0\);.*CGT_OWN_CTOR_BEGIN_ static void .*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \} CGT_OWN_CTOR_END_$/);
     assert.equal(lines[11], '');
     assert.match(lines[1], /cgt_s_\(\d+u\)/, 'static member: no this');
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);

@@ -78,6 +78,17 @@ CGT_IMPORT void cgt_note_exception(const char *what);
 /* the calibration compiled with the program (src/core/runtime/instrument.ts `calibration`) */
 CGT_IMPORT void cgt_cal_set(cgt_ll (*plain)(cgt_ll), cgt_ll (*probed)(cgt_ll));
 
+/* Around the function that hands the calibration over before main runs (a constructor function): Clang 21 and later
+ * report one under -Wglobal-constructors, which a program kept free of static initializers may build with -Werror.
+ * The tracer's own constructor stays out of that warning; GCC, which has no such warning, sees nothing here. */
+#if defined(__clang__)
+#define CGT_OWN_CTOR_BEGIN_ _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wglobal-constructors\"")
+#define CGT_OWN_CTOR_END_ _Pragma("clang diagnostic pop")
+#else
+#define CGT_OWN_CTOR_BEGIN_
+#define CGT_OWN_CTOR_END_
+#endif
+
 #if defined(__ELF__) && !defined(CGT_RUNTIME)
 /* A library loaded by a process without the runtime (a C extension in Python, a plugin of an untraced program)
  * finds no probes: its weak references are null, and its calls go on untraced instead of jumping to address 0.
@@ -159,6 +170,17 @@ template <class T> inline void arg(const char *, const T &, int) {}
 #else
 #include <type_traits>
 
+/* an argument the result refers to: what Clang's lifetime checks ask to be marked (-Wlifetime-safety-suggestions, in
+   -Weverything from Clang 23). Not on `addr_of`: the same checks cannot follow its cast, and say so */
+#if defined(__clang__)
+#if __has_attribute(lifetimebound)
+#define CGT_BOUND_ __attribute__((lifetimebound))
+#endif
+#endif
+#ifndef CGT_BOUND_
+#define CGT_BOUND_
+#endif
+
 namespace cgt {
 
 /* a constructor's call, entered by the probe in its first member initializer (instrument.ts `initializerProbe`) */
@@ -205,11 +227,11 @@ struct as_ret {
    -Wcast-qual, -Wuseless-cast): any object pointer becomes a const volatile void * by itself, a function pointer
    does not (`ptr` and `cls` leave those out). Calls inside this namespace are qualified, so that
    argument-dependent lookup never picks a function of the user's with the same name. */
-inline const void *addr(const volatile void *p) { return const_cast<const void *>(p); }
+inline const void *addr(const volatile void *p CGT_BOUND_) { return const_cast<const void *>(p); }
 /* an object's address, also of a class with its own unary & */
 template <class T> inline const void *addr_of(const T &v) { return ::cgt::addr(&reinterpret_cast<const volatile char &>(v)); }
 /* `e` as CGT_RETURN bound it, a reference staying one (std::forward, without <utility>) */
-template <class T> inline T &&fwd(typename std::remove_reference<T>::type &v) { return static_cast<T &&>(v); }
+template <class T> inline T &&fwd(typename std::remove_reference<T>::type &v CGT_BOUND_) { return static_cast<T &&>(v); }
 
 /* class types, best match first: string-like, smart pointer, container, any object */
 template <class S, class T>
@@ -274,6 +296,7 @@ template <class T, decltype(sizeof(0)) N> inline void ret(const T (&v)[N], int) 
 }
 
 } /* namespace cgt */
+#undef CGT_BOUND_
 
 /* `return e;` in a traced function, written CGT_RETURN(0, (e)): the value recorded, then returned as before (a
    reference stays one) */
