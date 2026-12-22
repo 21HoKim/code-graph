@@ -3,14 +3,17 @@
  * commands: whichever server is installed for the language answers (clangd, Microsoft C/C++, Pylance, Pyright …), so
  * none is required and none is named in the code that asks.
  *
- * After each analysis the graph is shown as the syntax read it; the questions are then put to the servers in the
- * background and the workspace is linked again with the answers. A server still indexing has nothing to say yet: the
- * questions are put again a few times, further apart each time. Without a server for a language, the user is told
- * once how to get more exact wires; with clangd but no compile_commands.json, once that clangd needs one.
+ * After each analysis the questions are put to the servers and the workspace is linked again with the answers. The
+ * first round is waited for, a short while (FIRST_ROUND_MS), so that the view opens on its final picture rather than
+ * redrawing it a moment later; a server still indexing has nothing to say yet, so the questions are put again in the
+ * background a few times, further apart each time, and the graph is sent again when they are answered. The answers
+ * are kept for the next session (`RefineHost.keepAnswers`), for files that have not changed since: once a server has
+ * answered, the view opens on the final picture at once. Without a server for a language, the user is told once how
+ * to get more exact wires; with clangd but no compile_commands.json, once that clangd needs one.
  */
 import * as fs from 'fs';
 import * as vscode from 'vscode';
-import { askAll, decodeTokens, typeAt, type LanguageOracle, type Position, type Question } from '../core/analysis/langserver';
+import { askInRounds, decodeTokens, typeAt, type LanguageOracle, type Position } from '../core/analysis/langserver';
 import type { CodeGraph, Lang } from '../core/analysis/model';
 import { loadCompileCommands } from '../core/verify/verify';
 
@@ -24,6 +27,8 @@ const NOTICE_KEY = 'codeGraph.languageServer.noticeShown';
 const COMPILE_DB_KEY = 'codeGraph.languageServer.compileDbNotice';
 /** Rounds of asking after an analysis, and the wait before each: a server may still be indexing. */
 const ROUNDS_MS = [0, 3000, 10000, 30000];
+/** How long an analysis waits for the first round's answers before the graph is shown without them. */
+export const FIRST_ROUND_MS = 2000;
 
 /** How the extension reaches the workspace and the analysis (implemented by AnalysisService). */
 export interface RefineHost {
@@ -33,6 +38,8 @@ export interface RefineHost {
   /** Link again with the answers so far; undefined when an analysis is running (it will use them). */
   relink(): CodeGraph | undefined;
   readonly answers: import('../core/analysis/langserver').AnswerBook;
+  /** New answers came: keep them for the next session. */
+  keepAnswers(): void;
   readonly log: vscode.OutputChannel;
 }
 
@@ -52,32 +59,31 @@ export class LanguageServers implements vscode.Disposable {
     this.refined.dispose();
   }
 
-  /** After an analysis: put its questions to the servers in the background (a newer analysis cancels this one). */
-  refine(g: CodeGraph): void {
+  /**
+   * After an analysis: put its questions to the servers (a newer analysis cancels this one). Resolves once the first
+   * round is over or `waitMs` has passed (core/analysis/langserver.ts `askInRounds`): with the graph linked again
+   * with that round's answers when there were some in time, for the caller to show, else undefined. Answers that come
+   * later are sent (`onDidRefine`).
+   */
+  refine(g: CodeGraph, waitMs = 0): Promise<CodeGraph | undefined> {
     this.cancel?.abort();
-    if (!vscode.workspace.getConfiguration('codeGraph').get<boolean>('languageServer.enabled', true)) return;
+    if (!vscode.workspace.getConfiguration('codeGraph').get<boolean>('languageServer.enabled', true)) return Promise.resolve(undefined);
     this.notices(g);
     const questions = (g.questions ?? []).filter((q) => this.installed(q.lang));
-    if (!questions.length) return;
+    if (!questions.length) return Promise.resolve(undefined);
     const cancel = (this.cancel = new AbortController());
-    void this.rounds(questions, cancel.signal).catch((e) => this.host.log.appendLine(`language server: ${String(e)}`));
-  }
-
-  private async rounds(questions: Question[], signal: AbortSignal): Promise<void> {
     const oracle = new VsCodeOracle(this.host);
-    for (const wait of ROUNDS_MS) {
-      if (wait) await new Promise((r) => setTimeout(r, wait));
-      if (signal.aborted) return;
-      const open = questions.filter((q) => !this.host.answers.isDone(q));
-      if (!open.length) return;
-      const added = await askAll(open, oracle, this.host.answers, (file, line) => oracle.lineText(file, line), { signal });
-      if (signal.aborted) return;
-      this.host.log.appendLine(`language server: ${added} of ${open.length} guesses answered`);
-      if (added) {
-        const g = this.host.relink();
-        if (g) this.refined.fire(g);
-      }
-    }
+    return askInRounds(questions, oracle, this.host.answers, (file, line) => oracle.lineText(file, line), {
+      signal: cancel.signal,
+      waitsMs: ROUNDS_MS,
+      firstMs: waitMs,
+      relink: () => {
+        this.host.keepAnswers();
+        return this.host.relink();
+      },
+      refined: (linked) => this.refined.fire(linked),
+      log: (line) => this.host.log.appendLine(`language server: ${line}`),
+    });
   }
 
   private installed(lang: Lang): boolean {

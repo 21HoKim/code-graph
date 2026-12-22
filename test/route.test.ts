@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
-import { runLayout, type Box, type Measure, type Pt } from '../src/webview/layout';
+import { holdingEnds, OVERSHOOT_MAX, overshoot, runLayout, wireObstacles, type Box, type Measure, type Pt } from '../src/webview/layout';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
 import { Obstacles, routeAround, searchAround } from '../src/webview/route';
 
@@ -84,6 +84,19 @@ describe('wires around blocks: the path taken', () => {
     assert.equal(ob.crossings(r, new Set(['a', 'b'])), 0, JSON.stringify(r));
   });
 
+  it('a wall reaching far down and only a little up: round its near end, not its far one', () => {
+    const a = box(0, 100);
+    const b = box(400, 100);
+    for (const up of [true, false]) {
+      // its top just above the wires' row, its bottom far below (or the other way round)
+      const wall = up ? box(180, 60, 40, 900) : box(180, -800, 40, 900);
+      const ob = new Obstacles([['a', a], ['b', b], ['w', wall]]);
+      const r = routeAround(a, b, elbow(a, b), ob, new Set(['a', 'b']));
+      assert.equal(ob.crossings(r, new Set(['a', 'b'])), 0, JSON.stringify(r));
+      assert.ok(overshoot(r) < 60, `${up ? 'over' : 'under'} the wall: ${JSON.stringify(r)}`);
+    }
+  });
+
   it('boxed in on every side: the path passing the fewest blocks', () => {
     const a = box(100, 100);
     const b = box(400, 100);
@@ -121,6 +134,38 @@ describe('wires around blocks: a compact layout (every language)', () => {
     });
   }
 });
+
+describe('wires around blocks: no wire goes far round when a shorter clear way exists (every language)', () => {
+  for (const example of ['c/features', 'cpp/features', 'python/features']) {
+    it(`${example}: class and function levels, the full and the compact wiring`, async () => {
+      const dir = path.join(ROOT, 'examples', example);
+      const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
+      for (const level of ['class', 'function'] as const)
+        for (const routing of ['full', 'fast'] as const) {
+          const p = project(buildTree(g, 'files'), g, { level, expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
+          const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', routing);
+          const ob = wireObstacles(p, l.boxes);
+          const extent = { x: -100, y: -100, w: l.width + 200, h: l.height + 200 };
+          for (const e of p.edges) {
+            const pts = l.routes.get(e.id);
+            const a = l.boxes.get(e.src);
+            const b = l.boxes.get(e.dst);
+            if (!pts || !a || !b || overshoot(pts) <= OVERSHOOT_MAX) continue;
+            const best = searchAround(a, b, ob, holdingEnds(p, e), extent);
+            // a wire on its own track keeps a few wire gaps from the shortest line (tracks.ts)
+            if (best) assert.ok(length(pts) <= length(best) + 80, `${level}, ${routing}: ${e.id} is ${Math.round(length(pts))} long, a clear way ${Math.round(length(best))}`);
+          }
+        }
+    });
+  }
+});
+
+/** Length of an orthogonal path. */
+function length(pts: readonly Pt[]): number {
+  let n = 0;
+  for (let k = 1; k < pts.length; k++) n += Math.abs(pts[k].x - pts[k - 1].x) + Math.abs(pts[k].y - pts[k - 1].y);
+  return n;
+}
 
 describe('wires around blocks: the shortest way when no simple shape passes', () => {
   it('goes through the gap in a wall of blocks, out of and into the facing sides', () => {

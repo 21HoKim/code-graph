@@ -15,11 +15,13 @@ import { detectToolchain, loadCompileCommands, verifyWorkspace, type Toolchain }
 import type { RunTrace } from '../core/runtime/trace';
 import type { VerifyInfo } from '../shared/protocol';
 import { AnswerBook } from '../core/analysis/langserver';
-import { LanguageServers, type RefineHost } from './langserver';
+import { FIRST_ROUND_MS, LanguageServers, type RefineHost } from './langserver';
 
 const SOURCE_GLOB = '**/*.{c,h,cc,cpp,cxx,c++,hpp,hh,hxx,h++,ipp,inl,py,pyi}';
 /** Workspace state: the folders analyzed while the workspace has more source files than `codeGraph.maxFiles`. */
 const PATHS_KEY = 'codeGraph.analyzedPaths';
+/** What language servers said, kept for the next session: `{ root, answers }` (AnswerBook.toJSON). */
+const ANSWERS_KEY = 'codeGraph.languageServer.answers';
 
 export interface AnalysisEvents {
   onProgress(done: number, total: number): void;
@@ -31,6 +33,8 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
   private absOf = new Map<string, string>();
   private relOf = new Map<string, string>();
   private running?: Promise<CodeGraph>;
+  /** `running`, then the first round of the language servers' answers (`analyze`). */
+  private shown?: Promise<CodeGraph>;
   private rerun = false;
   /** Every source file found in the workspace, and those analyzed (all of them unless it has more than the limit). */
   private listed: FileRef[] = [];
@@ -67,6 +71,17 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
   /** What language servers said about the guesses of the current session. */
   get answers(): AnswerBook {
     return this.session?.answers ?? this.noAnswers;
+  }
+
+  /** Resolves when the analysis under way, with the servers' first answers, is over (at once when none is). */
+  async settled(): Promise<void> {
+    await (this.shown ?? this.running)?.catch(() => undefined);
+  }
+
+  /** New answers from a language server: kept for the next session, for the files that will not have changed. */
+  keepAnswers(): void {
+    const s = this.session;
+    if (s) void this.ctx.workspaceState.update(ANSWERS_KEY, { root: s.root, answers: s.answers.toJSON() });
   }
 
   /** The workspace linked again (with the language servers' answers so far); undefined while an analysis runs. */
@@ -344,11 +359,15 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
     return refs.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   }
 
-  /** Analyze (or re-analyze) the workspace. Concurrent calls coalesce. */
+  /**
+   * Analyze (or re-analyze) the workspace. Concurrent calls coalesce. The graph comes with the language servers'
+   * first answers when they come in time (FIRST_ROUND_MS), so that it is shown once as it will stay; answers that
+   * come later are sent as a refined graph (LanguageServers.onDidRefine).
+   */
   analyze(events?: AnalysisEvents): Promise<CodeGraph> {
     if (this.running) {
       this.rerun = true;
-      return this.running;
+      return this.shown ?? this.running;
     }
     this.running = (async () => {
       try {
@@ -363,12 +382,12 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
         this.running = undefined;
       }
     })();
-    // shown as the syntax reads it; refined in the background where a language server can tell
-    void this.running.then(
-      (g) => this.servers.refine(g),
-      () => undefined,
-    );
-    return this.running;
+    // refined where a language server can tell: what it says at once is in the graph shown, the rest follows
+    const shown = (this.shown = this.running.then(async (g) => (await this.servers.refine(g, FIRST_ROUND_MS)) ?? g));
+    void shown.finally(() => {
+      if (this.shown === shown) this.shown = undefined;
+    }).catch(() => undefined);
+    return shown;
   }
 
   /** Every source file of the workspace, `codeGraph.exclude` left out (found, not analyzed). */
@@ -410,6 +429,9 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
     if (!this.session || this.session.root !== root) {
       const extra = cfg.get<string[]>('cpp.includePaths', []);
       this.session = new AnalysisSession(root, this.pool);
+      // what the servers said in an earlier session, about files that have not changed since (AnswerBook.read)
+      const kept = this.ctx.workspaceState.get<{ root?: string; answers?: unknown }>(ANSWERS_KEY);
+      if (kept?.root === root && cfg.get<boolean>('languageServer.enabled', true)) this.session.answers.restore(kept.answers);
       if (extra.length) this.session.includePaths = [...new Set([...this.session.includePaths, ...extra])];
     }
     const progress = (d: number, t: number) => events?.onProgress(d, t);
