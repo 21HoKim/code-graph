@@ -37,7 +37,7 @@ import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from '../runtime/instrument';
 import { mirrorWorkspace } from '../runtime/mirror';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
-import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
+import { MOUNT, ownStandIns, writeCodegraphDir } from '../runtime/shims';
 import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces } from '../runtime/merge';
 import { run } from '../exec';
@@ -448,7 +448,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,
   );
-  writeCodegraphDir(cgDir, o.runtimeDir, inst.fns.length, plans.map((p) => p.name), MOUNT, ownIoFunctions(o.graph));
+  writeCodegraphDir(cgDir, o.runtimeDir, inst.fns.length, plans.map((p) => p.name), MOUNT, ownStandIns(o.graph));
 
   // 4. images built from the workspace: rebuilt from the copy, shims in their Dockerfile
   const dockerfiles = new Map<string, string>();

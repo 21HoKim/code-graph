@@ -16,7 +16,7 @@ import { cCompiler, COMPILED_AS, diagFlags, parseCompilerOutput, parseLinkerErro
 import { instrumentSources } from '../instrument';
 import { mirrorWorkspace } from '../mirror';
 import type { RunInput } from '../runner';
-import { dynamicList, ownIoFunctions, writeCodegraphDir } from '../shims';
+import { dynamicList, ownStandIns, writeCodegraphDir } from '../shims';
 import type { TraceFn } from '../trace';
 import type { Launcher } from './launcher';
 
@@ -78,7 +78,7 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
   mirrorWorkspace(o.root, mirror, [o.workDir]);
   const inst = await instrumentSources({ files: o.files, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
   o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files`);
-  writeCodegraphDir(cg, o.runtimeDir, inst.fns.length, ['local'], cg, ownIoFunctions(o.graph));
+  writeCodegraphDir(cg, o.runtimeDir, inst.fns.length, ['local'], cg, ownStandIns(o.graph));
   o.log?.(`build: ${b.command}   (in a traced copy of the workspace, compilers wrapped)`);
   o.onStage?.('build', b.command);
   const env: NodeJS.ProcessEnv = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(cg, 'shims'), CODE_GRAPH_SERVICE: 'local' };
@@ -326,7 +326,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
   const rtFlags = process.platform === 'win32' ? [] : ['-pthread'];
   if (process.platform === 'linux' && !isStatic) {
     const list = path.join(objDir, 'cgt.dynlist');
-    fs.writeFileSync(list, dynamicList(ownIoFunctions(o.graph)));
+    fs.writeFileSync(list, dynamicList(ownStandIns(o.graph)));
     rtFlags.push('-ldl', `-Wl,--dynamic-list=${list}`);
   }
   const ioNote = ioCaptureNote(process.platform, isStatic, o.io);
