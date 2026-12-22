@@ -1,0 +1,36 @@
+{
+  "$comment": "How much the view draws for what it shows, counted (test/work.ts): `npm run lint` fails when a count grows, and when it falls until `npm run lint -- --lower-work` has lowered it. A count is raised by hand alone, the reason in the pull request (scripts/lint/work.mjs).",
+  "60 blocks, 128 wires": {
+    "things drawn in a minute with nothing to do": 0,
+    "things drawn in a step of a pan": 0,
+    "things drawn when the pointer goes on or off a block": 8,
+    "things drawn in a frame of a replay": 282.2,
+    "thousand pixels copied in a frame of a replay": 41.1,
+    "things drawn when a block is selected": 1087,
+    "things drawn in a frame of a slide to another picture": 63.5,
+    "screens drawn for one screen panned across": 1.3,
+    "times drawn anew in 20 steps of a zoom": 8
+  },
+  "720 blocks, 1445 wires": {
+    "things drawn in a minute with nothing to do": 0,
+    "things drawn in a step of a pan": 0,
+    "things drawn when the pointer goes on or off a block": 8,
+    "things drawn in a frame of a replay": 291.9,
+    "thousand pixels copied in a frame of a replay": 3.2,
+    "things drawn when a block is selected": 12396,
+    "things drawn in a frame of a slide to another picture": 721.4,
+    "screens drawn for one screen panned across": 1.3,
+    "times drawn anew in 20 steps of a zoom": 8
+  },
+  "2880 blocks, 5730 wires": {
+    "things drawn in a minute with nothing to do": 0,
+    "things drawn in a step of a pan": 0,
+    "things drawn when the pointer goes on or off a block": 8,
+    "things drawn in a frame of a replay": 290.5,
+    "thousand pixels copied in a frame of a replay": 1.3,
+    "things drawn when a block is selected": 49145,
+    "things drawn in a frame of a slide to another picture": 1191.6,
+    "screens drawn for one screen panned across": 1.3,
+    "times drawn anew in 20 steps of a zoom": 4
+  }
+}

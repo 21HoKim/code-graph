@@ -88,6 +88,12 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
+- Circuit view drawn on canvases by a web worker, no longer as elements of the page: a frame costs what changed in it, not what the whole picture holds, so a large view keeps up like a small one. The same look, text sharp at every scale
+  - Pan and zoom: what is drawn moves with the hand in the next frame, and is drawn again at its new scale when a zoom pauses (large view, a wheel notch at a time without a GPU: 154 → 41 ms behind the hand)
+  - Replay: only the blocks a call touches drawn again (the page's main thread busy 45% → 25% on a small program), a picture in every frame however large the view is
+  - A block clicked: marked at once, the rest dimmed after it, the page free meanwhile
+  - Opening and closing blocks, another level: the same slide, drawn from the two pictures instead of from every block
+  - Where no worker can draw: the page draws the same picture, a few milliseconds at a time
 - Circuit view: one wire pattern for every wire, however many there are. Views of more than 140 wires or 160 blocks, the class and function levels of most projects, used to switch to a simplified wiring, with wires leaving and entering on any side; now every wire leaves on the right and comes in on the left (bottom and top on a tall screen), turns next to a block, and shares a trunk with the other wires of its block
   - No wire across the block it starts or ends at
   - Network layout: the same, instead of straight lines across the blocks in a large view; bends that no longer swing out past the picture

@@ -95,10 +95,10 @@
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
 | `procbar.ts` | container cards (live and replay), shown containers |
-| `render.ts` | SVG zones, blocks, wires, labels and live glows; during a pan or zoom the drawn picture moved as a whole, drawn again when it pauses |
+| `scene/` | the circuit, drawn on canvases by a web worker (its files below) |
+| `offpage.ts` | canvases handed to a painter in a web worker, or drawn on by the same painter on the page where none can start; the worker's side of it |
 | `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
-| `transition.ts` | open / close / level change without a jump: blocks sliding and resizing from their old boxes (FLIP) |
-| `flow.ts` | canvas layer: moving charges, replay pulses; hands the canvas to a web worker (`flow-worker.ts`, an OffscreenCanvas) so the page's thread does no drawing for them, else draws on the page |
+| `flow.ts` | canvas layer: moving charges, replay pulses, drawn by a web worker of their own (`flow-worker.ts`) |
 | `flow-engine.ts` | what draws the charges, in the worker or on the page (sprites, culling, particle budget, frame rate) |
 | `viewport.ts` | pan, zoom, pinch, tap |
 | `wheel.ts` | wheel and trackpad rules shared by the circuit and the timeline (Shift + wheel, Ctrl + wheel, sideways scrolls) |
@@ -115,6 +115,23 @@
 | `common.ts` | helpers the view's files share: the webview API, `h()`, wire colours from the theme, edge kind icons |
 | `i18n.ts` | the view's strings in English and Korean (`ko` typed by `en`, so a missing key fails the type check), `t()` |
 | `css.d.ts` | type declaration that lets `main.ts` import `style.css` (bundled by esbuild) |
+
+The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
+
+| file | role |
+| --- | --- |
+| `picture.ts`, `wire.ts` | the picture as plain data, made on the page from the projection, the layout and the overlays: places in typed arrays, texts cut to fit, looks as numbers into tables |
+| `labels.ts` | where the labels on lit wires and the marks of hooks go |
+| `pick.ts` | what is under the pointer, asked of the picture |
+| `scene.ts` | the page's side, the view's handle on the drawing: tells the engine what to show, moves the canvases with a pan or zoom |
+| `messages.ts`, `worker.ts` | what the page tells the engine, and the worker it runs in |
+| `engine.ts` | what each frame draws: the sheet, and over it only the places that changed (calls, call stacks, values, the pointer) |
+| `sheets.ts` | the picture drawn in memory, a few milliseconds at a time: the screen with some room around it, and a small map of all of it |
+| `fronts.ts` | the canvases on the page: two that take turns, and the map under them |
+| `paint.ts` | a part of the picture on a canvas, from the grid of dots up: `zones.ts`, `wires.ts`, `blocks.ts`, `pinned.ts` (the inside of a block with pins), `marks.ts`, `values.ts` draw one kind of thing each |
+| `theme.ts`, `color.ts`, `looks.ts` | the colours and fonts of `style.css` read for the canvases, mixed as CSS mixes them; how each kind of block and wire is painted in every state |
+| `prepared.ts`, `surface.ts` | what all drawings of a picture share, worked out once; canvases and their contexts |
+| `motion.ts`, `slide.ts` | opening, closing, another level: where everything goes, and each moment of it drawn |
 
 **Command line** (`src/cli.ts`)
 - The core without VS Code, for scripts, CI and the tests: `<dir>` (static graph, `--verify`, `--only`), `trace` (build, run, trace; `--compose`), `impact` (change impact against a git version)
@@ -344,29 +361,29 @@
   - Placement in one go failed: the compact placement
 - ELK in a web worker created from a blob (no workers from resource URLs in VS Code webviews)
 - The same picture asked again (a save that changes nothing on screen, the same level redrawn): ELK's last result for the same input reused, read again from text so that nothing done with one result reaches the next (`layoutOnce`)
-- SVG
-  - Generated as strings, swapped in at once
-  - Rearrangement of the same picture (block opened or closed, another level, focus): clicked block kept in place on screen, swap animated by `transition.ts`
-    - Staying blocks and containers: moved and resized from their old boxes
-    - New ones: grown out of their ancestor's old box, faded in
-    - Vanishing ones: folded into their ancestor's new box
-    - Wires: faded in at the end
+- Drawing (`scene/`): canvases drawn on in a web worker, not elements of the page
+  - Why: with an element for every line of every block, whatever changed on the screen cost what the whole picture holds (77,000 elements for 2,900 blocks): style, layers, hit testing and painting go over all of them, in a browser with a graphics card too. A frame now costs what changed in it
+  - The page makes the picture as data (`pictureOf`) and says what is selected, lit or under the pointer; the engine draws. No element per block: a click asks the picture what is there (`pick.ts`)
+  - A pan or zoom draws nothing: the page moves and scales the canvas that is there, in the next frame, whatever the engine is doing
+    - The canvas has 128 px of room around the screen; before that runs out, or when a zoom pauses, a new sheet is drawn on the other *front* and shown in the frame that puts it in its place
+    - The *map*, the whole picture in 1.5 megapixels, lies under the front, for where a quick pan or zoom goes past it
+  - A sheet is drawn once for a scale, in slices of a few milliseconds with frames in between: the screen first, the room around it once nothing moves; what it shares with the sheet before is copied
+  - A run: the places of the blocks that changed drawn again from the sheet, a few of them in a frame, however many blocks there are
+  - Wires pass under blocks: they go to a canvas of their own first, what lies under a block or a title bar is cut out of it, so a see-through block shows no wire behind it
+  - A new picture (a block opened or closed, another level, focus): the clicked block kept in place on screen, then a slide (`motion.ts`)
+    - Staying blocks and containers moved and resized from their old boxes, new ones grown out of their ancestor's old box, vanishing ones folded into their ancestor's new one, the wires faded in at the end
     - No animation under `prefers-reduced-motion`
-  - Invisible wide twin per wire for hovering
-  - Wires pass under blocks: the wire layers clipped (even-odd) to the picture with a hole per block and per container title (`coverBoxes`), so a block made see-through by a run or a selection does not show the wires behind it; the outer rectangle is bounded by the picture (one millions of units wide loses the holes in Chromium)
   - Zoomed out: the same picture, only smaller, like a sheet of paper seen from farther away; no level of detail, nothing hidden or enlarged at any scale
-  - Drawing again at a new scale kept cheap (every pause of a zoom does it, and moves wait for it): with 1,500 wires in view and no GPU, about 0.1 s
-    - An arrowhead is an element beside its wire (`wireSvg`), not a marker: a see-through path with a marker is drawn into a layer the size of the wire first
-    - A dashed wire is drawn in parts, each long straight stretch on its own (`splitPath`): the dashes of a longer path are worked out whole for every tile it touches
-    - Held to it by `test/ui/view.spec.ts` (how wires are drawn, how long a redraw holds the view back), `test/ui/perf.mjs` (a wheel zoom against the base branch, and a limit of its own) and the lint rule `codegraph/redraw-cost` (no markers, filters or masks in the view's SVG)
-  - A pan moves the picture by whole pixels of the screen, so text stays sharp on a display scaled to 125% or 150%
+  - Whole pixels of the screen: a pan moves the picture by them, a sheet lies on them, so text stays sharp on a display scaled to 125% or 150%
+  - The look: colours and fonts stay in `style.css` (`--cc-…`, which follow the editor's theme), how a state is painted in `looks.ts`
+  - Held to it: how much is drawn for a pan, a frame of a replay, a selection, … counted in `npm run lint` (`test/work.ts`, `scripts/lint/work.json`) and `test/engine.test.ts`; the times in a browser by `test/ui/view.spec.ts` and `test/ui/perf.mjs`; the lint rule `codegraph/redraw-cost` (no shadows, filters or masks on many things) and no use of the page in what a worker runs (`.oxlintrc.json`)
 - **Pins** (`pins.ts`): a function block opened like a blueprint node, at the user's request (`UIState.pins`)
   - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
   - `bindArgs`: arguments bound to the callee's parameters by position, Python keywords by name; nothing after an unpacked argument
   - `pinGeometry`: the block's size and where each pin sits, given to the layout
   - Layout: ELK ports with fixed positions (`elk.portConstraints: FIXED_POS`) — calls come in at the title, each wire leaves from the row of its first call; the wires drawn from the same points in either placement
   - Replay: the arguments of the function's last call begun at that moment, the value returned once it has (`TraceModel.lastCallOf`)
-- Flow layer: one `<canvas>` above the SVG (pointer-events: none)
+- Flow layer: one `<canvas>` above the circuit's (pointer-events: none)
   - Each wire sampled into a polyline with cumulative lengths
   - Particles: pre-rendered radial-gradient sprites, `drawImage` in additive mode
   - Global particle budget scaling the spacing, off-screen wires culled, loop stopped while the document is hidden
@@ -698,7 +715,7 @@ end
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
 - Replay cards (`replaycards.ts`): per container its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
 - Swimlane axis (`axis.ts`): drawn last at the lanes' scroll offset, over the lanes, shared by the replay timeline and the live lanes
-- What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Renderer.blink`, a CSS animation, not restarted while running); selection dimming last in `style.css`, so it wins over every wire state
+- What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Engine.blink`, not started again while it lasts); selection dimming last in `looks.ts`, so it wins over every wire state
 - Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call, and along the `net` wires of what went out and came in (`RuntimeMap.ioIn`: `IoTimes`, built once per run, a binary search per frame; an operation's calls spread over the calls of the function that made them, as the trace has only its first and last time)
 
 ## 8. Heat (time per function)

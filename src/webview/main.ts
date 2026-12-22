@@ -1,6 +1,6 @@
 /**
  * CodeGraph webview app.
- * State → project() → ELK (worker) → SVG blocks/wires + canvas flow.
+ * State → project() → ELK (worker) → the circuit (scene/) and its charges (flow.ts), each on a canvas.
  */
 import './style.css';
 import { attachDiagnostics, computeHealth, type Health } from '../core/verify/health';
@@ -12,7 +12,7 @@ import { familyOf, languageOf } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { langs, setLang, t } from './i18n';
-import { runLayout, samplePath, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure, type Placement } from './layout';
+import { runLayout, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure, type Placement } from './layout';
 import {
   ALL_KINDS,
   LEVELS,
@@ -30,7 +30,6 @@ import {
   pathOfNode,
   pickLevel,
   type GroupMode,
-  type PEdge,
   type PNode,
   type Projection,
   type TNode,
@@ -38,7 +37,10 @@ import {
   type ViewTree,
 } from './projection';
 import { buildHeatOverlay, buildImpactOverlay, buildOverlay, type HeatOverlay, type Overlay } from './overlay';
-import { Renderer, coverBoxes, esc, type PinnedBlock } from './render';
+import { esc } from './html';
+import { coversOf, type PinnedBlock } from './scene/picture';
+import { Scene, type Hit } from './scene/scene';
+import { lineOf } from './scene/wire';
 import { blockPins, pinGeometry, type PinLookup } from './pins';
 import { Timeline } from './timeline';
 import { LiveLanes } from './livelanes';
@@ -154,9 +156,9 @@ export class App {
   gen = 0;
   elk: Promise<ElkLike>;
   measure: Measure;
-  renderer: Renderer;
+  scene: Scene;
   flow: FlowLayer;
-  vp: Viewport;
+  vp: Viewport<Hit>;
   fileCounts = new Map<string, number>();
   /** Blocks of the code alone (no run), when a run added some of its own (rebuildTree). */
   codeIds?: Set<string>;
@@ -208,7 +210,8 @@ export class App {
   liveThreads = '';
   liveEnds?: { proj: Projection; map: Map<string, string> };
   replay = { t: 0, playing: false, speed: 1, raf: 0, wall: 0 };
-  live: { node: string; text: string; color: string; born: number; up?: boolean }[] = [];
+  /** Live: the blocks whose new calls were just counted on them, and when (ms). */
+  counted = new Map<string, number>();
   follow: string | null = null;
   /** The views Back brings back (history.ts). */
   history = new ViewHistory();
@@ -259,7 +262,8 @@ export class App {
   // DOM
   root = document.getElementById('app') ?? document.body.appendChild(h('div', { id: 'app' }));
   toolbar = h('div', { class: 'toolbar ui' });
-  stage = h('div', { class: 'stage' });
+  /** The circuit is a drawing: assistive technology is told what it shows (`updateStatus`), the panels are read. */
+  stage = h('div', { class: 'stage', role: 'group' });
   details = h('aside', { class: 'details ui', hidden: '' });
   status = h('div', { class: 'status ui' });
   tooltip = h('div', { class: 'tooltip', hidden: '' });
@@ -286,22 +290,24 @@ export class App {
     const main = h('div', { class: 'main' });
     main.append(this.stage, this.details);
     this.root.append(this.toolbar, main, this.status);
-    this.renderer = new Renderer(this.stage);
+    this.scene = new Scene(this.stage);
     this.stage.append(this.canvas, this.legend, this.busy, this.notice, this.pauseBar, this.tooltip, this.empty);
     this.empty.innerHTML = `<div>${esc(t('analyzing'))}</div><div class="bar"><i></i></div>`;
     this.flow = new FlowLayer(this.canvas, readPalette());
 
     this.vp = new Viewport(this.stage, {
       onChange: () => {
-        this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k, true);
+        this.scene.setCamera(this.vp.x, this.vp.y, this.vp.k);
         this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k, true);
       },
-      onTap: (target, ev) => this.onTap(target, ev),
-      onDoubleTap: (target, ev) => {
-        if (!ev.ctrlKey && !ev.metaKey) this.onDoubleTap(target);
+      pick: (x, y) => this.scene.pick(x, y),
+      onTap: (hit, ev) => this.onTap(hit, ev),
+      onDoubleTap: (hit, ev) => {
+        if (!ev.ctrlKey && !ev.metaKey) this.onDoubleTap(hit);
       },
     });
     new ResizeObserver(() => {
+      this.scene.resize();
       this.flow.resize();
       // phone rotated / panel reshaped: re-flow the circuit along the long side
       if (this.graph && this.direction() !== this.dir) {
@@ -311,7 +317,10 @@ export class App {
     }).observe(this.stage);
     new MutationObserver(() => this.flow.setPalette(readPalette())).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     this.stage.addEventListener('pointermove', (e) => this.onHover(e));
-    this.stage.addEventListener('pointerleave', () => (this.tooltip.hidden = true));
+    this.stage.addEventListener('pointerleave', () => {
+      this.scene.hover(null);
+      this.tooltip.hidden = true;
+    });
     window.addEventListener('keydown', (e) => this.onKey(e));
     // the mouse's back button, as in a browser
     window.addEventListener('mouseup', (e) => {
@@ -704,6 +713,7 @@ export class App {
     let layout: LayoutResult;
     const dir = this.direction();
     const pinned = this.pinsOf(proj);
+    if (animate) this.scene.expect();
     try {
       const placement = (window as unknown as { CODE_GRAPH_PLACEMENT?: Placement }).CODE_GRAPH_PLACEMENT ?? 'auto';
       const geo = new Map([...pinned].map(([id, pb]) => [id, pb.geo]));
@@ -738,11 +748,11 @@ export class App {
     if (before) {
       const s1 = before.k / this.vp.k;
       const r = this.stage.getBoundingClientRect();
-      this.renderer.transitionFrom({ sx: s1, sy: s1, tx: (before.x - this.vp.x) / this.vp.k, ty: (before.y - this.vp.y) / this.vp.k }, (0.8 * Math.hypot(r.width, r.height)) / this.vp.k);
+      this.scene.slideFrom({ sx: s1, sy: s1, tx: (before.x - this.vp.x) / this.vp.k, ty: (before.y - this.vp.y) / this.vp.k }, (0.8 * Math.hypot(r.width, r.height)) / this.vp.k);
     }
     this.paint();
-    if (this.renderer.transitionMs) this.flow.fadeIn(this.renderer.transitionMs);
-    this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
+    if (this.scene.slideMs) this.flow.fadeIn(this.scene.slideMs);
+    this.scene.setCamera(this.vp.x, this.vp.y, this.vp.k);
     this.flow.setTransform(this.vp.x, this.vp.y, this.vp.k);
     this.reselect();
     this.updateStatus();
@@ -834,38 +844,31 @@ export class App {
     const rt = this.rtmap?.overlay;
     const rm = this.rtmap;
     this.heatOverlay = s.heat && this.heat && rm ? buildHeatOverlay(proj, this.heat, this.heatMetric(), rm.fnNode, (a, b) => rm.edgeOf(a, b)) : undefined;
-    this.renderer.draw(proj, layout, s.style, this.dir, this.measure, this.counts, this.overlay, (e) => this.wireClass(e), rt, this.heatOverlay, this.pinned);
+    const pic = this.scene.draw({ proj, layout, style: s.style, dir: this.dir, measure: this.measure, counts: this.counts, overlay: this.overlay, runtime: rt, heat: this.heatOverlay, pinned: this.pinned });
+    const { wires } = pic;
+    const edges = new Map(proj.edges.map((e) => [e.id, e]));
     this.flow.setPaths(
-      proj.edges
-        .map((e) => {
-          const pts = layout.routes.get(e.id);
-          if (!pts || pts.length < 2) return undefined;
-          const structural = e.kind === 'include' || e.kind === 'import' || e.kind === 'inherit';
-          let st: 'ok' | 'cut' | 'dead' = this.overlay?.wires.get(e.id) ?? 'ok';
-          // with a trace, current only flows where the program actually went
-          const ran = rt?.wires.get(e.id);
-          if (rt && !ran && st === 'ok') st = 'dead';
-          return makePath(e.id, e.kind, samplePath(pts, s.style === 'network'), ran ? ran.n : e.count, e.returns, structural || e.conf === 'guess', st);
-        })
-        .filter((p): p is NonNullable<typeof p> => !!p),
+      wires.ids.map((id, i) => {
+        const e = edges.get(id)!;
+        const structural = e.kind === 'include' || e.kind === 'import' || e.kind === 'inherit';
+        let st: 'ok' | 'cut' | 'dead' = this.overlay?.wires.get(id) ?? 'ok';
+        // with a trace, current only flows where the program actually went
+        const ran = rt?.wires.get(id);
+        if (rt && !ran && st === 'ok') st = 'dead';
+        return makePath(id, e.kind, lineOf(wires, i, s.style), ran ? ran.n : e.count, e.returns, structural || e.conf === 'guess', st);
+      }),
     );
-    this.flow.setCovers(coverBoxes(proj, layout));
+    this.flow.setCovers(coversOf(pic));
     // a soloed thread or chosen containers stay lit on the new picture
     if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
     else if (this.trace) this.applyReplay();
     this.paintHooks();
   }
 
-  /** Extra classes for a wire (hooks for runtime-observed wires). */
-  wireClass(_e: PEdge): string {
-    return '';
-  }
-
   /** Re-render without a new layout (diagnostics changed). */
   redraw(): void {
     if (!this.proj || !this.layout) return;
     this.paint();
-    this.renderer.setTransform(this.vp.x, this.vp.y, this.vp.k);
     this.reselect();
   }
 
@@ -896,10 +899,11 @@ export class App {
     const pct = st.callSites ? Math.round((100 * st.resolvedCalls) / st.callSites) : 100;
     const part = g.partial;
     const files = part ? t('statPartial', { a: part.analyzed.toLocaleString(), n: part.total.toLocaleString() }) : t('statFiles', { n: st.files });
+    const shown = [files, t('statFns', { n: st.functions }), t('statLinks', { n: this.proj?.edges.length ?? 0 })];
+    this.stage.setAttribute('aria-label', `CodeGraph: ${shown.join(', ')}`);
     this.status.innerHTML =
-      `<span>${esc(files)}</span><span>${esc(t('statFns', { n: st.functions }))}</span>` +
-      `<span>${esc(t('statLinks', { n: this.proj?.edges.length ?? 0 }))}</span><span>${esc(t('statResolved', { p: pct }))}</span>` +
-      `<span>${esc(t('statLayout', { ms: Math.round(this.layout?.ms ?? 0) }))}</span><span class="hint">${esc(t('hint'))}</span>`;
+      shown.map((s) => `<span>${esc(s)}</span>`).join('') +
+      `<span>${esc(t('statResolved', { p: pct }))}</span><span>${esc(t('statLayout', { ms: Math.round(this.layout?.ms ?? 0) }))}</span><span class="hint">${esc(t('hint'))}</span>`;
   }
 
   showNotice(msg: string, ms: number): void {
@@ -957,7 +961,7 @@ export class App {
         ? hits
             .map(
               (n, i) =>
-                `<div class="r${i === active ? ' active' : ''}" data-i="${i}"><span class="pill k-${n.kind}" style="--k:var(--cc-${n.kind})">${esc(n.tag)}</span>` +
+                `<div class="r${i === active ? ' active' : ''}" data-i="${i}"><span class="pill" style="--k:var(--cc-${n.kind})">${esc(n.tag)}</span>` +
                 `<span>${esc(n.label)}</span><span class="q">${esc(n.entity?.qname ?? n.file?.path ?? '')}</span></div>`,
             )
             .join('')
@@ -1384,7 +1388,7 @@ export class App {
     if (!target) return;
     let vis: string | undefined = target;
     while (vis && !this.proj.nodes.has(vis)) vis = this.tree.nodes.get(vis)?.parent ?? undefined;
-    this.renderer.pulseNode(vis ?? null);
+    this.scene.pulse(vis ?? null);
   }
 
   searchNodes(q: string): TNode[] {

@@ -21,5 +21,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "*.mjs"]
+  "include": ["*.ts", "*.mjs", "../../src/webview/worker.d.ts"]
 }

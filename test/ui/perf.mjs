@@ -14,15 +14,16 @@
 //   ms     time from an action until the new picture stands still (a level picked, a block opened and closed),
 //          transitions included
 //   layout of that, the time the view took to lay the pictures out (the status bar's "layout … ms", summed)
-//   lag    how late the picture follows the hand while a large view is dragged, or zoomed a wheel notch at a time (the
-//          picture is drawn again between two notches): from each event to the frame after it (90th percentile)
+//   lag    how late the picture follows the hand while a large view is dragged, zoomed a wheel notch at a time (the
+//          picture is drawn again between two notches) or its blocks are clicked: from each event to the frame after the
+//          one that shows it (90th percentile)
 //
 // A scenario with `most` also has a limit of its own, whatever the base does and whatever the label: far above what it
 // takes (runners differ), far below what made people wait.
 import { chromium } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { openDemo, pickSample, relayout, SAMPLE, settle } from './demo.mjs';
+import { openDemo, pickSample, relayout, SAMPLE, settle, spotOf } from './demo.mjs';
 
 /** A scenario got slower when its value passed before × RATIO + SLACK (per unit; repeated runs on one machine differ by a few percent). */
 const RATIO = { busy: 1.25, ms: 1.15, layout: 1.2, lag: 1.3 };
@@ -77,13 +78,26 @@ async function zoom(page) {
   await page.waitForTimeout(300);
 }
 
-/** Notes how late the picture follows each `event`; the returned function gives the 90th percentile (ms). */
-async function watchLag(page, event) {
-  await page.evaluate((name) => {
-    const w = /** @type {any} */ (window);
-    w.__lag = [];
-    addEventListener(name, (e) => requestAnimationFrame(() => requestAnimationFrame(() => w.__lag.push(performance.now() - e.timeStamp))), { capture: true, passive: true });
-  }, event);
+/**
+ * Notes how late the picture follows each `event`: up to the frame after the one that shows it. The page moves the
+ * picture itself; `drawn`: what the event changes has to be drawn first, off the page (scene.ts `shown`). The returned
+ * function gives the 90th percentile (ms).
+ */
+async function watchLag(page, event, { drawn = false } = {}) {
+  await page.evaluate(
+    ([name, wait]) => {
+      const w = /** @type {any} */ (window);
+      w.__lag = [];
+      const frame = () => new Promise(requestAnimationFrame);
+      const note = async (e) => {
+        await frame();
+        const at = wait ? (await w.codeGraph.scene.shown()) - performance.timeOrigin : await frame();
+        w.__lag.push(at - e.timeStamp);
+      };
+      addEventListener(name, (e) => void note(e), { passive: true });
+    },
+    [event, drawn],
+  );
   return async () => {
     const lag = await page.evaluate(() => /** @type {any} */ (window).__lag.sort((a, b) => a - b));
     return lag[Math.floor(lag.length * 0.9)];
@@ -114,6 +128,24 @@ async function notches(page) {
   }
   await page.waitForFunction(() => /** @type {any} */ (window).__lag.length > 0);
   await page.waitForTimeout(400);
+  return lag();
+}
+
+/** Blocks of a large view selected one after another, which dims the rest: { lag } in ms. */
+async function selections(page) {
+  // a base branch that draws the circuit as SVG cannot say when the browser has painted it
+  if (!(await page.evaluate(() => !!(/** @type {any} */ (window).codeGraph.scene)))) return undefined;
+  const ids = await page.evaluate(() => {
+    const { proj, layout } = /** @type {any} */ (window).codeGraph;
+    const list = [...layout.boxes.keys()].filter((id) => !proj.nodes.get(id)?.container);
+    return Array.from({ length: 12 }, (_, i) => list[Math.floor(((i + 0.5) * list.length) / 12)]);
+  });
+  const lag = await watchLag(page, 'pointerup', { drawn: true });
+  for (const id of ids) {
+    const at = await spotOf(page, { id });
+    if (at) await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(400);
+  }
   return lag();
 }
 
@@ -179,7 +211,16 @@ export const SCENARIOS = [
       await level(p, 'file');
     },
     lag: notches,
-    most: 800,
+    most: 400,
+  },
+  {
+    name: 'large view, a block selected',
+    setup: async (p) => {
+      await pickSample(p, SAMPLE.large);
+      await level(p, 'file');
+    },
+    lag: selections,
+    most: 1000,
   },
   {
     name: 'every level, first time',

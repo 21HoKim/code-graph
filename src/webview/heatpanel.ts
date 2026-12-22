@@ -6,7 +6,8 @@
 import { endingOf } from '../core/runtime/ending';
 import { endingFlag, exceptionHtml } from './endflag';
 import { t } from './i18n';
-import { esc, pctText } from './render';
+import { esc } from './html';
+import { pctText } from './scene/picture';
 import { fmtNs, threadColor } from './traceview';
 import type { RunTrace } from '../core/runtime/trace';
 import { HEAT_LEVELS, calleesOf, callersOf, heatValue, hotPaths, ranking, waitOf, type FnHeat, type HeatMetric } from '../core/runtime/heat';
