@@ -84,11 +84,11 @@ describe('Compose: plan', () => {
   it('traces the services whose containers see workspace sources, mounted or copied in', () => {
     const { plans, skipped } = planServices(project, PAIR, { sources: sourcesOf(PAIR) });
     assert.deepEqual(
-      plans.map((p) => [p.name, p.mounts.map((m) => `${m.rel || '.'}→${m.target}`), !!p.image, p.native, p.python]),
+      plans.map((p) => [p.name, p.mounts.map((m) => `${m.rel || '.'}→${m.target}`), !!p.image, p.families]),
       [
-        ['node-b', ['.→/app'], false, true, false],
-        ['node-a', ['.→/app'], false, true, false],
-        ['baked', [], true, true, false],
+        ['node-b', ['.→/app'], false, ['cc']],
+        ['node-a', ['.→/app'], false, ['cc']],
+        ['baked', [], true, ['cc']],
       ],
     );
     assert.deepEqual(skipped, []);
@@ -325,8 +325,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     const mirror = path.join(dir, 'src');
     const cg = path.join(dir, 'codegraph');
     mirrorWorkspace(PAIR, mirror);
-    const native = files.filter((f): f is { abs: string; rel: string; lang: 'c' | 'cpp' } => f.lang !== 'python');
-    const inst = await instrumentSources({ files: native, outDir: mirror, graph: g, parsers: await loadParsers(WASM) });
+    const inst = await instrumentSources({ files, outDir: mirror, graph: g, parsers: await loadParsers(WASM) });
     writeCodegraphDir(cg, path.join(ROOT, 'runtime'), inst.fns.length, ['node-a', 'node-b'], cg);
     const env = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims'), CODE_GRAPH_SERVICE: 'node-a' };
     // the service command, as the container would run it (make calls plain `g++`)

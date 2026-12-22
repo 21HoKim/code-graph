@@ -64,7 +64,7 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
         proc: pi,
       });
     }
-    procs.push({ name: p.name, pid: p.trace.pid, exit: p.trace.exit, threads: ids, ...(p.trace.io?.ips ? { ips: p.trace.io.ips } : {}) });
+    procs.push({ name: p.name, lang: p.trace.lang, pid: p.trace.pid, exit: p.trace.exit, threads: ids, ...(p.trace.io?.ips ? { ips: p.trace.io.ips } : {}) });
   });
   const TH = (p: number, th: number) => thMap[p].get(th) ?? th;
   const ident = (p: number, id: string | null | undefined) => (id && id !== '0x0' && id !== '(nil)' && parts.length > 1 ? `${parts[p].name}/${id}` : id);
@@ -109,7 +109,7 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
   const failed = endings.find((e) => e.ending.kind === 'failed');
   const trace: RunTrace = {
     schema: 1,
-    lang: parts.some((p) => p.trace.lang === 'cpp') ? 'cpp' : (parts[0]?.trace.lang ?? 'cpp'),
+    lang: parts[0]?.trace.lang,
     command: o.command,
     started: o.started ?? parts[0]?.trace.started ?? new Date().toISOString(),
     durationNs: Math.max(0, ...parts.map((p, pi) => p.trace.durationNs + offset[pi])),
@@ -216,6 +216,7 @@ export function processTrace(tr: RunTrace, name: string, g: CodeGraph): RunTrace
   for (const [, callee, , n] of edges) calls.set(callee, (calls.get(callee) ?? 0) + n);
   const out: RunTrace = {
     ...tr,
+    lang: proc.lang,
     command: name,
     exit: proc.exit,
     pid: proc.pid,

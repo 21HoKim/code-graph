@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { roleOf, type LangOf } from '../../../shared/langs';
+import { LANGS, roleOf, type LangOf } from '../../../shared/langs';
 import { commandDefines, configurationGuard, type ConfigurationGuard } from '../../analysis/preproc';
 import { run } from '../../exec';
 import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles, type BuildFile } from '../buildflags';
@@ -57,7 +57,7 @@ class UnitCheck {
     this.commands = new Map((c.compileCommands ?? []).map((x) => [path.normalize(x.file), x]));
     const without = (Object.keys(COMPILED_AS) as LangOf<'cc'>[]).filter((l) => !c.toolchain[COMPILED_AS[l].compiler] && units.some((f) => f.lang === l));
     if (without.length && !this.commands.size) {
-      c.note(`no ${without.map((l) => COMPILED_AS[l].name).join(' or ')} compiler found (set codeGraph.verify.cc / cxx)`);
+      c.note(`no ${without.map((l) => LANGS[l].name).join(' or ')} compiler found (set codeGraph.verify.cc / cxx)`);
     }
     const files = readBuildFiles(c.root);
     this.hints = buildFileMacros(c.root, undefined, files);

@@ -1,3 +1,5 @@
+import { languageNames } from '../shared/langs';
+
 const en = {
   changes: 'Changes', changesHint: 'What changed since a git version, and everything it reaches', changesAgainst: 'against {base}',
   whatIfLabel: 'if {name} were removed', whatIfRemoved: 'If removed…', whatIfHint: 'Everything using this block today, as if it were gone (nothing changes on disk)',
@@ -10,7 +12,7 @@ const en = {
   chgBody: 'rewritten', chgSignature: 'new signature', chgAdded: 'new', chgRemoved: 'removed', usedBy: 'used by {names}',
   entriesReached: 'Entry points reached', reachesN: 'reaches {n} blocks', compareWith: 'Compare with…', hideChanges: 'Hide',
   back: 'Back', backHint: 'Back to the view before (Alt+← or Backspace)',
-  noChanges: 'No change to C, C++ or Python code against {base}', changesError: 'Change impact: {msg}', wayBack: 'Way back to the change',
+  noChanges: 'No change to {langs} code against {base}', changesError: 'Change impact: {msg}', wayBack: 'Way back to the change',
   lgChanged: 'changed', lgCut: 'cut: no longer fits', lgRisk: 'at risk', lgBehavior: 'may behave differently',
   heat: 'Heat', heatHint: "Where the run's time went: blocks glow by their share of it", heatTitle: 'Where the time went',
   heatShow: 'Show on the circuit', heatHide: 'Hide', heatOfRun: '{metric}, share of the run',
@@ -41,7 +43,7 @@ const en = {
   runCalls: 'calls', runSent: 'sent', runReceived: 'received', runWritten: 'written', runRead: 'read', runFailed: '{n} failed',
   runProcs: 'processes', runPeers: 'Other end of its connections', lgRunSeen: 'used in the run', lgRunOnly: 'only the run found it',
   guesses: 'Show guessed links', analyzing: 'Analyzing workspace…', layingOut: 'Laying out {n} blocks…',
-  empty: 'No C, C++ or Python files found in this workspace.',
+  empty: 'No {langs} files found in this workspace.',
   incoming: 'Incoming', outgoing: 'Outgoing', contains: 'Contains', openSource: 'Open source', focus: 'Focus',
   expand: 'Expand', collapse: 'Collapse', clearFocus: 'Clear focus', focusOn: 'Focus: {name}',
   params: 'Parameters', returns: 'Returns', sites: 'Call sites', confidence: 'Confidence',
@@ -81,7 +83,7 @@ const en = {
   fns: '{n} fn', methods: '{n} methods', filesN: '{n} files', lines: '{n} lines',
   hint: 'Click a block to trace its wires · double-click to open/close · Ctrl+click: source · drag to pan · wheel to zoom',
   noResults: 'No matches', decl: 'declaration only', fragmentNote: 'Part of a class implemented in this file',
-  verify: 'Verify', verifyHint: 'Compile-check the workspace (gcc/clang -fsyntax-only, Python compile)',
+  verify: 'Verify', verifyHint: "Compile-check the workspace: each file by its own language's compiler or interpreter",
   verifying: 'Verifying', building: 'Building', running: 'Running',
   problemsHint: 'errors · affected blocks · unpowered blocks — click for the list',
   noErrors: 'No errors', showProblems: 'Show problems overlay', problems: 'Problems',
@@ -125,7 +127,7 @@ const en = {
   pauseOutside: 'outside the workspace', pauseWhyHook: 'hook', pauseWhyHookIf: 'hook: {when}', pauseWhyStep: 'step', pauseWhyHold: 'held',
   pauseAtCall: 'arguments in', pauseAtEnter: 'entering', pauseAtLeave: 'returning',
   pauseStep: 'To next call', pauseStepHint: 'This thread goes on to its next call and stops there; the others stay stopped',
-  pauseDebug: 'Attach debugger', pauseDebugHint: 'Attach CodeLLDB or the C/C++ debugger to this process (continue or detach there before resuming here)',
+  pauseDebug: 'Attach debugger', pauseDebugHint: 'Attach a debugger to this process (continue or detach there before resuming here)',
   pauseStack: 'Call stack ({n})', pauseLocals: 'Local variables', pauseNoLocals: 'none',
 };
 export type Strings = typeof en;
@@ -142,7 +144,7 @@ const ko: Strings = {
   chgBody: '내용 변경', chgSignature: '시그니처 변경', chgAdded: '새 코드', chgRemoved: '삭제', usedBy: '사용처: {names}',
   entriesReached: '영향받는 진입점', reachesN: '영향 블록 {n}개', compareWith: '비교 기준…', hideChanges: '끄기',
   back: '되돌리기', backHint: '이전 화면으로 돌아갑니다 (Alt+← 또는 Backspace).',
-  noChanges: '{base} 기준으로 바뀐 C·C++·Python 코드 없음', changesError: '변경 영향: {msg}', wayBack: '변경까지의 경로',
+  noChanges: '{base} 기준으로 바뀐 {langs} 코드 없음', changesError: '변경 영향: {msg}', wayBack: '변경까지의 경로',
   lgChanged: '바뀐 코드', lgCut: '끊김: 호환 깨짐', lgRisk: '위험', lgBehavior: '동작 변경 가능',
   heat: '발열', heatHint: '실행 시간이 쓰인 곳을 표시합니다. 블록은 차지한 비율만큼 달아오릅니다', heatTitle: '시간이 쓰인 곳',
   heatShow: '회로에 표시', heatHide: '숨기기', heatOfRun: '{metric}, 실행 시간 대비',
@@ -173,7 +175,7 @@ const ko: Strings = {
   runCalls: '호출', runSent: '보냄', runReceived: '받음', runWritten: '씀', runRead: '읽음', runFailed: '실패 {n}',
   runProcs: '프로세스', runPeers: '연결 대상', lgRunSeen: '실행에서 쓰임', lgRunOnly: '실행에서만 보임',
   guesses: '추정 연결 표시', analyzing: '워크스페이스 분석 중…', layingOut: '블록 {n}개 배치 중…',
-  empty: '이 워크스페이스에서 C, C++, Python 파일을 찾지 못했습니다.',
+  empty: '이 워크스페이스에서 {langs} 파일을 찾지 못했습니다.',
   incoming: '들어오는 선', outgoing: '나가는 선', contains: '포함', openSource: '소스 열기', focus: '집중 보기',
   expand: '펼치기', collapse: '접기', clearFocus: '집중 해제', focusOn: '집중: {name}',
   params: '매개변수', returns: '반환', sites: '호출 위치', confidence: '신뢰도',
@@ -212,7 +214,7 @@ const ko: Strings = {
   fns: '함수 {n}', methods: '메서드 {n}', filesN: '파일 {n}', lines: '{n}줄',
   hint: '블록 클릭: 전선 추적 · 더블클릭: 펼치기/접기 · Ctrl+클릭: 소스 · 드래그: 이동 · 휠: 확대/축소',
   noResults: '결과 없음', decl: '선언만 있음', fragmentNote: '이 파일에서 구현된 클래스의 일부',
-  verify: '검증', verifyHint: '워크스페이스 컴파일 검사 (gcc/clang -fsyntax-only, Python compile)',
+  verify: '검증', verifyHint: '워크스페이스 컴파일 검사: 파일마다 해당 언어의 컴파일러 또는 인터프리터로 확인',
   verifying: '검증 중', building: '빌드 중', running: '실행 중',
   problemsHint: '오류 · 영향받는 블록 · 전류가 끊긴 블록 — 클릭하면 목록',
   noErrors: '오류 없음', showProblems: '문제 표시(빨강/주황/회색)', problems: '문제',
@@ -256,7 +258,7 @@ const ko: Strings = {
   pauseOutside: '워크스페이스 밖', pauseWhyHook: '훅', pauseWhyHookIf: '훅: {when}', pauseWhyStep: '한 단계', pauseWhyHold: '대기',
   pauseAtCall: '인자 전달 후', pauseAtEnter: '진입 직전', pauseAtLeave: '반환 직전',
   pauseStep: '다음 호출까지', pauseStepHint: '이 스레드만 다음 호출까지 진행한 뒤 다시 멈춥니다. 다른 스레드는 멈춘 상태로 남습니다.',
-  pauseDebug: '디버거 연결', pauseDebugHint: '이 프로세스에 CodeLLDB 또는 C/C++ 디버거를 연결합니다. 여기서 계속하기 전에 디버거에서 continue 또는 detach 하시기 바랍니다.',
+  pauseDebug: '디버거 연결', pauseDebugHint: '이 프로세스에 디버거를 연결합니다. 여기서 계속하기 전에 디버거에서 continue 또는 detach 하시기 바랍니다.',
   pauseStack: '호출 스택 ({n})', pauseLocals: '지역 변수', pauseNoLocals: '없음',
 };
 
@@ -268,6 +270,9 @@ let dict: Strings = en;
 export function setLang(lang: string | undefined): void {
   dict = lang?.toLowerCase().startsWith('ko') ? ko : en;
 }
+
+/** The languages CodeGraph reads, for the texts that name them (`{langs}`). */
+export const langs = (): string => languageNames(dict === ko ? 'ko' : 'en');
 
 export function t(key: keyof Strings, vars?: Record<string, string | number>): string {
   let s = dict[key] ?? en[key] ?? key;

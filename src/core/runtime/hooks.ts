@@ -19,7 +19,8 @@
  * Pure: used by the extension host, the CLI and the webview.
  */
 import type { CodeGraph, Entity } from '../analysis/model';
-import type { ArgVal, TraceFn } from './trace';
+import { numbersFunctions, type ArgVal, type TraceFn } from './trace';
+import { sameFamily } from '../../shared/langs';
 import { lookup, table } from '../../shared/table';
 
 export interface Hook {
@@ -356,17 +357,19 @@ export function evalCondition(rpn: readonly string[], args: readonly ArgVal[]): 
 // the control file
 // ---------------------------------------------------------------------------
 
-/** Where a Python function is, as its runtime tells: file (as the workspace names it), def line, name, `Class.name`. */
-export interface PyKey {
+/** Where a function is, as a runtime that names its functions tells: file (as the workspace names it), def line, name, `Class.name`. */
+export interface FnPlace {
   file: string;
   line: number;
   name: string;
   qual: string;
 }
 
-export type ControlHook =
-  | { id: string; lang: 'c'; callee: number; caller: number; rpn: string[] }
-  | { id: string; lang: 'py'; callee: PyKey; caller?: PyKey; rpn: string[] };
+/** A hook as a runtime finds its function (`FamilyTraits.functions`): by the instrumenter's number, or by where it is. */
+export type ControlHook = { id: string; rpn: string[] } & (
+  | { by: 'number'; callee: number; caller: number }
+  | { by: 'place'; callee: FnPlace; caller?: FnPlace }
+);
 
 export interface ControlState {
   seq: number;
@@ -379,16 +382,16 @@ export interface ControlState {
   hooks: ControlHook[];
 }
 
-const pyWords = (k: PyKey | undefined): string => (k ? `${pct(k.file)} ${k.line} ${pct(k.name)} ${pct(k.qual) || '-'}` : '- 0 - -');
+const placeWords = (k: FnPlace | undefined): string => (k ? `${pct(k.file)} ${k.line} ${pct(k.name)} ${pct(k.qual) || '-'}` : '- 0 - -');
 
-/** The control file's text (runtime/c/cg_hook.c documents the format). */
+/** The control file's text (runtime/c/cg_hook.c documents the format; a hook's `c`: by number, `py`: by place). */
 export function controlText(s: ControlState): string {
   const lines = [`cgc 1 ${s.seq}`, `hold ${s.hold ? 1 : 0}`, `run ${s.runs}`];
   for (const g of s.go) lines.push(`go ${g.tok} ${g.id} ${g.step ? 1 : 0}`);
   for (const h of s.hooks) {
     const cond = h.rpn.length ? ' ' + h.rpn.join(' ') : '';
-    if (h.lang === 'c') lines.push(`hook ${h.id} c ${h.callee} ${h.caller}${cond}`);
-    else lines.push(`hook ${h.id} py ${pyWords(h.callee)} ${pyWords(h.caller)}${cond}`);
+    if (h.by === 'number') lines.push(`hook ${h.id} c ${h.callee} ${h.caller}${cond}`);
+    else lines.push(`hook ${h.id} py ${placeWords(h.callee)} ${placeWords(h.caller)}${cond}`);
   }
   return lines.join('\n') + '\nend\n';
 }
@@ -399,9 +402,9 @@ export function qualTail(e: Entity): string {
 }
 
 /**
- * The hooks as the runtimes of one run find them: C/C++ by the instrumenter's function ids (`fns`), Python by where
- * the function is. `unplaced`: hooks no runtime of this run can stop at (the function is not part of the build, or
- * its condition does not parse).
+ * The hooks as the runtimes of one run find them: by the instrumenter's numbers (`fns`), or by where the function is.
+ * `unplaced`: hooks no runtime of this run can stop at (the function is not part of the build, or its condition does
+ * not parse).
  */
 export function placeHooks(hooks: readonly Hook[], g: CodeGraph, fns: readonly TraceFn[] | undefined): { hooks: ControlHook[]; unplaced: string[] } {
   const byId = new Map(g.entities.map((e) => [e.id, e]));
@@ -409,7 +412,7 @@ export function placeHooks(hooks: readonly Hook[], g: CodeGraph, fns: readonly T
   fns?.forEach((f, i) => f.id && (fids.get(f.id) ?? fids.set(f.id, []).get(f.id)!).push(i));
   const out: ControlHook[] = [];
   const unplaced: string[] = [];
-  const pyKey = (e: Entity | undefined): PyKey | undefined => {
+  const placeOf = (e: Entity | undefined): FnPlace | undefined => {
     const loc = e?.def ?? e?.decl;
     return e && loc ? { file: loc.file, line: loc.line, name: e.name, qual: qualTail(e) } : undefined;
   };
@@ -426,14 +429,15 @@ export function placeHooks(hooks: readonly Hook[], g: CodeGraph, fns: readonly T
       unplaced.push(h.id);
       continue;
     }
-    if (e.lang === 'python') {
-      const callee = pyKey(e)!;
-      const caller = from ? pyKey(from) : undefined;
-      if (!callee || (from && (!caller || from.lang !== 'python'))) {
+    if (!numbersFunctions(e.lang)) {
+      const callee = placeOf(e);
+      const caller = placeOf(from);
+      // (a caller of another family runs in another program)
+      if (!callee || (from && (!caller || !sameFamily(from.lang, e.lang)))) {
         unplaced.push(h.id);
         continue;
       }
-      out.push({ id: h.id, lang: 'py', callee, caller, rpn: cond.rpn });
+      out.push({ id: h.id, by: 'place', callee, caller, rpn: cond.rpn });
       continue;
     }
     const callees = fids.get(e.id) ?? [];
@@ -442,7 +446,7 @@ export function placeHooks(hooks: readonly Hook[], g: CodeGraph, fns: readonly T
       unplaced.push(h.id);
       continue;
     }
-    for (const callee of callees) for (const caller of callers) out.push({ id: h.id, lang: 'c', callee, caller, rpn: cond.rpn });
+    for (const callee of callees) for (const caller of callers) out.push({ id: h.id, by: 'number', callee, caller, rpn: cond.rpn });
   }
   return { hooks: out, unplaced };
 }

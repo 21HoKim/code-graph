@@ -11,7 +11,7 @@ import { applyGraphPatch } from '../shared/graphpatch';
 import { familyOf, languageOf, LANGS } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
-import { setLang, t } from './i18n';
+import { langs, setLang, t } from './i18n';
 import { runLayout, samplePath, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure, type Placement } from './layout';
 import {
   ALL_KINDS,
@@ -474,7 +474,7 @@ export class App {
     }
     if (g.compile && !this.diagSets.has('compile')) this.diagSets.set('compile', { diags: g.compile.diagnostics, info: g.compile.info });
     this.empty.hidden = g.files.length > 0;
-    if (!g.files.length) this.empty.innerHTML = `<div>${esc(t('empty'))}</div>`;
+    if (!g.files.length) this.empty.innerHTML = `<div>${esc(t('empty', { langs: langs() }))}</div>`;
     if (first && !(api.getState() as UIState | undefined)) {
       this.state.style = settings.layout;
       this.state.flow = settings.flow;
@@ -787,7 +787,7 @@ export class App {
     // the same comparison again after a save: the panel only follows if it is open
     const fresh = !was || was.base !== cs?.base || was.label !== cs?.label || !!was.whatIf !== !!cs?.whatIf;
     if (error) this.showNotice(t('changesError', { msg: error }), 7000);
-    else if (cs && !cs.changes.length && fresh) this.showNotice(t('noChanges', { base: cs.label }), 5000);
+    else if (cs && !cs.changes.length && fresh) this.showNotice(t('noChanges', { base: cs.label, langs: langs() }), 5000);
     if (cs && (open || (fresh && cs.changes.length))) this.showChanges();
     else if (!cs && open) this.select(null);
   }

@@ -14,17 +14,36 @@
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { askInRounds, decodeTokens, typeAt, type LanguageOracle, type Position } from '../core/analysis/langserver';
-import type { CodeGraph, Lang } from '../core/analysis/model';
+import type { CodeGraph } from '../core/analysis/model';
 import { loadCompileCommands } from '../core/verify/compiledb';
+import { familyOf, type Family } from '../shared/langs';
 
-/** Extensions that bring a language server for each language: only to tell the user, never to choose one. */
-const SERVERS: Record<'cpp' | 'python', { ids: string[]; suggest: string }> = {
-  cpp: { ids: ['llvm-vs-code-extensions.vscode-clangd', 'ms-vscode.cpptools'], suggest: 'clangd' },
-  python: { ids: ['ms-python.vscode-pylance', 'detachhead.basedpyright', 'ms-pyright.pyright', 'ms-python.python'], suggest: 'Pylance' },
-};
+/** What brings a language server for a family's languages: only to tell the user, never to choose one. */
+interface Servers {
+  /** The extensions. */
+  ids: readonly string[];
+  /** The one named to a user who has none. */
+  suggest: string;
+  /** What one of them lacks in this workspace to answer exactly: said once, remembered under `key`. */
+  lacks?: { id: string; key: string; missing: (root: string) => boolean; text: () => string };
+}
+
 const CLANGD = 'llvm-vs-code-extensions.vscode-clangd';
+const SERVERS: Readonly<Record<Family, Servers>> = {
+  cc: {
+    ids: [CLANGD, 'ms-vscode.cpptools'],
+    suggest: 'clangd',
+    lacks: {
+      id: CLANGD,
+      key: 'codeGraph.languageServer.compileDbNotice',
+      missing: (root) => !loadCompileCommands(root),
+      text: () =>
+        vscode.l10n.t('clangd reads C and C++ exactly with a compile_commands.json (CMake: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON; make: bear -- make). Without one, CodeGraph keeps its own reading where clangd has none.'),
+    },
+  },
+  py: { ids: ['ms-python.vscode-pylance', 'detachhead.basedpyright', 'ms-pyright.pyright', 'ms-python.python'], suggest: 'Pylance' },
+};
 const NOTICE_KEY = 'codeGraph.languageServer.noticeShown';
-const COMPILE_DB_KEY = 'codeGraph.languageServer.compileDbNotice';
 /** Rounds of asking after an analysis, and the wait before each: a server may still be indexing. */
 const ROUNDS_MS = [0, 3000, 10000, 30000];
 /** How long an analysis waits for the first round's answers before the graph is shown without them. */
@@ -69,7 +88,7 @@ export class LanguageServers implements vscode.Disposable {
     this.cancel?.abort();
     if (!vscode.workspace.getConfiguration('codeGraph').get<boolean>('languageServer.enabled', true)) return Promise.resolve(undefined);
     this.notices(g);
-    const questions = (g.questions ?? []).filter((q) => this.installed(q.lang));
+    const questions = (g.questions ?? []).filter((q) => this.installed(familyOf(q.lang)));
     if (!questions.length) return Promise.resolve(undefined);
     const cancel = (this.cancel = new AbortController());
     const oracle = new VsCodeOracle(this.host);
@@ -86,25 +105,25 @@ export class LanguageServers implements vscode.Disposable {
     });
   }
 
-  private installed(lang: Lang): boolean {
-    return SERVERS[lang === 'python' ? 'python' : 'cpp'].ids.some((id) => !!vscode.extensions.getExtension(id));
+  private installed(family: Family): boolean {
+    return SERVERS[family].ids.some((id) => !!vscode.extensions.getExtension(id));
   }
 
-  /** Once: how to get more exact wires without a server; clangd without a compilation database. */
+  /** Once: how to get more exact wires without a server, and what an installed one lacks. */
   private notices(g: CodeGraph): void {
-    const langs = new Set(g.files.map((f) => (f.lang === 'python' ? 'python' : 'cpp')));
-    const missing = [...langs].filter((l) => !this.installed(l as Lang)).map((l) => SERVERS[l as 'cpp' | 'python'].suggest);
+    const families = [...new Set(g.files.map((f) => familyOf(f.lang)))];
+    const missing = families.filter((f) => !this.installed(f)).map((f) => SERVERS[f].suggest);
     if (missing.length && (g.questions?.length ?? 0) > 0 && !this.ctx.globalState.get<boolean>(NOTICE_KEY)) {
       void this.ctx.globalState.update(NOTICE_KEY, true);
       void vscode.window.showInformationMessage(
         vscode.l10n.t('CodeGraph guessed some wires that a language server can tell exactly. Install {0} for more exact wires (optional).', missing.join(', ')),
       );
     }
-    if (langs.has('cpp') && vscode.extensions.getExtension(CLANGD) && !loadCompileCommands(this.host.root) && !this.ctx.workspaceState.get<boolean>(COMPILE_DB_KEY)) {
-      void this.ctx.workspaceState.update(COMPILE_DB_KEY, true);
-      void vscode.window.showInformationMessage(
-        vscode.l10n.t('clangd reads C and C++ exactly with a compile_commands.json (CMake: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON; make: bear -- make). Without one, CodeGraph keeps its own reading where clangd has none.'),
-      );
+    for (const f of families) {
+      const { lacks } = SERVERS[f];
+      if (!lacks || !vscode.extensions.getExtension(lacks.id) || !lacks.missing(this.host.root) || this.ctx.workspaceState.get<boolean>(lacks.key)) continue;
+      void this.ctx.workspaceState.update(lacks.key, true);
+      void vscode.window.showInformationMessage(lacks.text());
     }
   }
 }

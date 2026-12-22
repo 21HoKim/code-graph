@@ -14,12 +14,13 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { planServices, type ComposeProject } from '../src/core/docker/compose';
 import { placeHooks, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession } from '../src/core/runtime/pauses';
-import { showVal, type TraceFn } from '../src/core/runtime/trace';
-import { EDITOR_LANGUAGES, fileKind, LANGS, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
+import { mergeTraces, processTrace } from '../src/core/runtime/merge';
+import { parseTrace, savedRun, traceDiagnostics, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
+import { EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
 import { folderGraph } from '../src/webview/folderscope';
 import { ALL_KINDS, buildTree, project as projectView } from '../src/webview/projection';
 import { blockPins } from '../src/webview/pins';
-import { argsText, retText, valText } from '../src/webview/traceview';
+import { argsText, retText, TraceModel, valText } from '../src/webview/traceview';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -216,16 +217,151 @@ describe('the view writes each language its own way', () => {
 
   it('text values: quoted by Python itself, in quotes from the view in C and C++', () => {
     for (const lang of ['c', 'cpp'] as const) {
-      assert.equal(showVal('s', 'abc', lang), '"abc"', lang);
-      assert.equal(showVal('s', '"abc"', lang), '"abc"', `${lang}: not twice`);
       assert.equal(valText('s', 'abc', lang), '"abc"', lang);
+      assert.equal(valText('s', '"abc" he said', lang), '""abc" he said"', `${lang}: a text that starts with a quote is a text all the same`);
       assert.equal(argsText([['name', 's', 'abc'], ['n', 'i', '3']], lang), 'name="abc", n=3', lang);
       assert.equal(retText(['s', 'abc'], lang), '"abc"', lang);
+      // a parameter may be called so there: only Python passes the object a method runs on as one
+      assert.equal(argsText([['self', 'o', 'node'], ['n', 'i', '3']], lang), 'self=node, n=3', lang);
     }
-    assert.equal(showVal('s', "'abc'", 'python'), "'abc'");
-    assert.equal(showVal('s', 'b', 'python'), 'b', 'as the tracer wrote it');
-    assert.equal(valText('s', 'b', 'python'), 'b');
+    assert.equal(valText('s', "'abc'", 'python'), "'abc'");
+    assert.equal(valText('s', 'b', 'python'), 'b', 'as the tracer wrote it');
     assert.equal(argsText([['self', 'o', '<A>'], ['name', 's', "'abc'"]], 'python'), "name='abc'");
+    assert.equal(valText('s', 'abc', undefined), 'abc', 'not known: as it is');
+  });
+});
+
+describe('a run of programs in two languages', () => {
+  const entities = [
+    { id: 'cc:net::Node', kind: 'class', sub: 'class', name: 'Node', qname: 'net::Node', lang: 'cpp', def: { file: 'node.cpp', line: 1, endLine: 9 } },
+    { id: 'cc:net::Node::take', kind: 'function', sub: 'method', name: 'take', qname: 'net::Node::take', lang: 'cpp', parent: 'cc:net::Node', def: { file: 'node.cpp', line: 3, endLine: 5 } },
+    { id: 'cc:net::Node::send', kind: 'function', sub: 'method', name: 'send', qname: 'net::Node::send', lang: 'cpp', parent: 'cc:net::Node', def: { file: 'node.cpp', line: 6, endLine: 8 } },
+    { id: 'py:peer.Peer', kind: 'class', sub: 'class', name: 'Peer', qname: 'peer.Peer', lang: 'python', def: { file: 'peer.py', line: 1, endLine: 9 } },
+    { id: 'py:peer.Peer.take', kind: 'function', sub: 'method', name: 'take', qname: 'peer.Peer.take', lang: 'python', parent: 'py:peer.Peer', def: { file: 'peer.py', line: 2, endLine: 4 } },
+    { id: 'py:peer.Peer.send', kind: 'function', sub: 'method', name: 'send', qname: 'peer.Peer.send', lang: 'python', parent: 'py:peer.Peer', def: { file: 'peer.py', line: 5, endLine: 7 } },
+  ] as Entity[];
+  const g = { files: [], relations: [], entities } as unknown as CodeGraph;
+  const at = (id: string) => entities.find((e) => e.id === id)!.def!;
+
+  /** The same program in each language, as its runtime writes it: `take` is given a text and gives it to `send`, which ends the program. */
+  const programs: Record<'cpp' | 'python', { lines: string[]; fns?: TraceFn[] }> = {
+    cpp: {
+      fns: ['cc:net::Node::take', 'cc:net::Node::send'].map((id) => ({ id, name: id.slice(3), file: 'node.cpp', line: at(id).line })),
+      lines: [
+        '{"k":"h","schema":"code-graph-trace/1","lang":"cpp","clock":"ns","pid":7,"mono":100}',
+        `["c",10,1,0,"0x10",[["text","s","it's"],["self","o","const net::Node&","0x20"]]]`,
+        `["c",20,1,1,"0x10",[["text","s","it's"]]]`,
+        '["x",30,1,1,"SIGSEGV","invalid memory access",7]',
+        '{"k":"stack","th":1,"fids":[0,1]}',
+      ],
+    },
+    python: {
+      lines: [
+        '{"k":"h","schema":"code-graph-trace/1","lang":"python","clock":"ns","pid":7,"mono":200}',
+        '{"k":"f","id":4,"file":"peer.py","line":2,"name":"take","q":"Peer.take"}',
+        '{"k":"f","id":9,"file":"peer.py","line":5,"name":"send","q":"Peer.send"}',
+        `["c",10,1,4,[["self","o","<Peer>","0x10"],["text","s","\\"it's\\""]]]`,
+        `["c",20,1,9,[["self","o","<Peer>","0x10"],["text","s","\\"it's\\""]]]`,
+        '["x",30,1,9,"ValueError","no peer",6]',
+        '["x",40,1,4,"ValueError","no peer",3]',
+        '{"k":"exc","t":50,"th":1,"type":"ValueError","msg":"no peer","frames":[[4,3],[9,6]],"uncaught":true}',
+      ],
+    },
+  };
+  const run = (lang: 'cpp' | 'python') => parseTrace(programs[lang].lines.join('\n'), g, { fns: programs[lang].fns });
+  // whichever comes first: neither program's language is the run's
+  const both = (order: readonly ('cpp' | 'python')[]) =>
+    mergeTraces(
+      order.map((lang) => ({ name: lang, trace: { ...run(lang), clock: undefined } })),
+      g,
+      { command: 'compose' },
+    );
+
+  /** What the view says of the calls of `lang`'s program. */
+  const shown = (tr: RunTrace, lang: Lang) => {
+    const m = new TraceModel(tr);
+    const spans = tr.spans.t.map((_, i) => i).filter((i) => m.langOf(i) === lang);
+    return {
+      calls: spans.map((i) => `${tr.fns[tr.spans.fn[i]].name}(${argsText(tr.args[i], m.langOf(i))})`),
+      objects: tr.objects.map((o) => `${o.label} ×${o.n}: ${m.sightings(o.id).map((s) => `${s.role} ${s.name}`).join(', ')}`),
+      failures: tr.exceptions.filter((x) => x.uncaught && m.langOf(x.span ?? -1) === lang).map((x) => `${x.type} ${x.frames?.map(([f]) => tr.fns[f].name).join(' → ')}`),
+      problems: traceDiagnostics(tr, g).filter((d) => languageOf(d.file) === lang).map((d) => `${d.file}:${d.line} ${d.message.replace(/ \(thread.*/, '')}`),
+    };
+  };
+
+  const expected = {
+    cpp: {
+      calls: [`net::Node::take(text="it's", self=const net::Node&)`, `net::Node::send(text="it's")`],
+      objects: 'Node ×2: self this, self this',
+      failures: ['SIGSEGV net::Node::take → net::Node::send'],
+      problems: ['node.cpp:7 SIGSEGV: invalid memory access'],
+    },
+    python: {
+      calls: [`Peer.take(text="it's")`, `Peer.send(text="it's")`],
+      objects: '<Peer> ×2: self self, self self',
+      failures: ['ValueError Peer.take → Peer.send'],
+      problems: ['peer.py:6 ValueError: no peer'],
+    },
+  };
+
+  it('one program alone', () => {
+    for (const lang of ['cpp', 'python'] as const) assert.deepEqual(shown(run(lang), lang), { ...expected[lang], objects: [expected[lang].objects] }, lang);
+  });
+
+  it('both together, whichever started first, and each of them cut out again', () => {
+    for (const order of [['cpp', 'python'], ['python', 'cpp']] as const) {
+      const tr = both(order);
+      for (const lang of order) {
+        const objects = order.map((l) => expected[l].objects);
+        const got = shown(tr, lang);
+        assert.deepEqual({ ...got, objects: [...got.objects].sort() }, { ...expected[lang], objects: objects.sort() }, `${lang} of ${order.join(' + ')}`);
+        const alone = processTrace(tr, lang, g)!;
+        assert.equal(alone.lang, lang);
+        assert.deepEqual(shown(alone, lang), { ...expected[lang], objects: [expected[lang].objects] }, `${lang} cut out of ${order.join(' + ')}`);
+      }
+    }
+  });
+
+  it('a run that an earlier version saved: each program gets its language from its functions, a fault ends its program', () => {
+    const { procs, ...rest } = both(['python', 'cpp']);
+    const old = {
+      ...rest,
+      exceptions: rest.exceptions.map(({ uncaught, ...x }) => (x.type === 'SIGSEGV' ? x : { ...x, uncaught })),
+      procs: procs!.map(({ lang: _lang, ...p }) => p),
+    } as RunTrace;
+    const tr = savedRun(JSON.parse(JSON.stringify(old)) as RunTrace);
+    assert.deepEqual(tr.procs?.map((p) => p.lang), ['python', 'cpp']);
+    for (const lang of ['cpp', 'python'] as const) assert.deepEqual(shown(tr, lang), shown(both(['python', 'cpp']), lang), lang);
+  });
+
+  it('a program in a language not known here: its calls and what it wrote, nothing said of its rules', () => {
+    const lines = programs.python.lines.map((l) => l.replace('"lang":"python"', '"lang":"brainfuck"'));
+    const tr = parseTrace(lines.join('\n'), g);
+    assert.equal(tr.lang, undefined);
+    assert.deepEqual(tr.fns.map((f) => f.name), ['Peer.take', 'Peer.send']);
+    assert.equal(argsText(tr.args[0], new TraceModel(tr).langOf(0)), `self=<Peer>, text="it's"`);
+  });
+});
+
+describe('what the linker knows a function by', () => {
+  it('C++ says `extern "C"` where it is the bare name: not of a method, not of a function inside `extern "C++"`', async () => {
+    const g = await analyze({
+      'a.h': ['#ifdef __cplusplus', 'extern "C" {', '#endif', 'int first(void);', '#ifdef __cplusplus', '}', '#endif'],
+      'a.cpp': [
+        '#include "a.h"',
+        'int first() { return 1; }',
+        'extern "C" int second(void) { return 2; }',
+        'extern "C" {',
+        'struct Box { int size() { return 3; } };',
+        'namespace n { int third() { return 3; } }',
+        'static int inner() { return 4; }',
+        'extern "C++" { int fourth() { return 4; } }',
+        '}',
+        'int fifth() { return inner(); }',
+      ],
+    });
+    const linkage = Object.fromEntries(g.entities.filter((e) => e.kind === 'function').map((e) => [e.qname, !!e.flags?.includes('extern "C"')]));
+    assert.deepEqual(linkage, { first: true, second: true, 'Box::size': false, 'n::third': true, inner: false, fourth: false, fifth: false });
   });
 });
 
@@ -270,7 +406,7 @@ describe('Compose: what a service can run', () => {
       { abs: '', rel: 'cpp/a.cpp', lang: 'cpp' as const },
       { abs: '', rel: 'py/a.py', lang: 'python' as const },
     ];
-    const says = (o: { sources?: typeof sources }) => Object.fromEntries(planServices(composed, root, o).plans.map((p) => [p.name, [p.native && 'C/C++', p.python && 'Python'].filter(Boolean).join(' + ')]));
+    const says = (o: { sources?: typeof sources }) => Object.fromEntries(planServices(composed, root, o).plans.map((p) => [p.name, p.families.map((f) => FAMILIES[f].name).join(' + ')]));
     assert.deepEqual(says({ sources }), { c: 'C/C++', cpp: 'C/C++', py: 'Python', mixed: 'C/C++ + Python', all: 'C/C++ + Python' });
     // not known what is in the workspace: anything
     assert.deepEqual(new Set(Object.values(says({}))), new Set(['C/C++ + Python']));

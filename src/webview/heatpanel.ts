@@ -257,7 +257,7 @@ export function showTraceSummary(this: App): void {
   };
   html += roots.map((r) => row(r.id, 0)).join('') + '</ul>';
   // failures
-  const fails = tr.exceptions.filter((x) => x.uncaught || tr.lang !== 'python');
+  const fails = tr.exceptions.filter((x) => x.uncaught);
   if (fails.length) {
     html += `<h3 class="bad">✕ ${esc(t('exceptions'))}</h3><ul class="lst">`;
     for (const x of fails.slice(0, 12)) {

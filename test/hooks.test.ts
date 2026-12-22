@@ -108,8 +108,8 @@ describe('hook conditions', () => {
       runs: 2,
       go: [{ tok: '12-ab', id: 4, step: true }],
       hooks: [
-        { id: 'h1', lang: 'c', callee: 5, caller: -1, rpn: ['a:n', 'n:3', '>'] },
-        { id: 'h2', lang: 'py', callee: { file: 'src/a b.py', line: 10, name: 'work', qual: 'Runner.work' }, rpn: [] },
+        { id: 'h1', by: 'number', callee: 5, caller: -1, rpn: ['a:n', 'n:3', '>'] },
+        { id: 'h2', by: 'place', callee: { file: 'src/a b.py', line: 10, name: 'work', qual: 'Runner.work' }, rpn: [] },
       ],
     });
     assert.equal(
@@ -594,13 +594,13 @@ describe('hooks: the control file, placing and the time limit', () => {
     );
     assert.deepEqual(unplaced, ['b', 'c']);
     assert.equal(hooks.length, 1);
-    assert.deepEqual(hooks[0], { id: 'a', lang: 'py', callee: { file: 'prog.py', line: 11, name: 'work', qual: 'prog.work' }, caller: undefined, rpn: ['a:n', 'n:1', '>'] });
+    assert.deepEqual(hooks[0], { id: 'a', by: 'place', callee: { file: 'prog.py', line: 11, name: 'work', qual: 'prog.work' }, caller: undefined, rpn: ['a:n', 'n:1', '>'] });
     const c = placeHooks([{ id: 'x', fn: 'cc:work', from: 'cc:main' }], { ...g, entities: [{ id: 'cc:work', kind: 'function', name: 'work', qname: 'work', lang: 'c', def: { file: 'a.c', line: 1 } }, { id: 'cc:main', kind: 'function', name: 'main', qname: 'main', lang: 'c', def: { file: 'a.c', line: 5 } }] } as CodeGraph, [
       { id: 'cc:main', name: 'main' },
       { id: 'cc:work', name: 'work' },
       { id: 'cc:work', name: 'work' },
     ]);
-    assert.deepEqual(c.hooks.map((h) => (h.lang === 'c' ? [h.callee, h.caller] : [])), [[1, 0], [2, 0]]);
+    assert.deepEqual(c.hooks.map((h) => (h.by === 'number' ? [h.callee, h.caller] : [])), [[1, 0], [2, 0]]);
     assert.equal(newHookId([{ id: 'h1', fn: '' }, { id: 'h3', fn: '' }]), 'h2');
   });
 

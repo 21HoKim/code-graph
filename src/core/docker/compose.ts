@@ -42,6 +42,7 @@ import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces } from '../runtime/merge';
 import { run } from '../exec';
 import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
+import { ALL_FAMILIES, FAMILIES, languageNames, ofFamily, type Family } from '../../shared/langs';
 import { lookup, table } from '../../shared/table';
 
 export { mirrorWorkspace };
@@ -101,9 +102,8 @@ export interface ServicePlan {
   env?: Record<string, string>;
   /** Container paths that hold workspace files: Python roots, and error paths mapped back. */
   roots: { rel: string; target: string }[];
-  /** Which kinds of workspace sources the container sees. */
-  native: boolean;
-  python: boolean;
+  /** The families whose workspace sources the container sees (every one, when it is not known). */
+  families: Family[];
   /** Entry point wrapped by cg-run (false when nothing says what the container runs). */
   wrap: boolean;
   /** [entrypoint…, command…] it runs, for wrapped services. */
@@ -139,7 +139,7 @@ const inside = (root: string, p: string): string | undefined => {
 };
 
 /**
- * Which services can be traced, and how. With `sources` (the workspace's C, C++ and Python files) a
+ * Which services can be traced, and how. With `sources` (the workspace's source files) a
  * service is only traced when its container sees some of them; the others (databases, proxies…)
  * run as they are, unless `.codegraph.json` names them.
  */
@@ -204,7 +204,7 @@ export function planServices(
     }
     const seen = o.sources?.filter((f) => mounted(f.rel) || (image && copiedBy(image.copies, f.rel)));
     if (seen && !seen.length) {
-      if (asked) skipped.push({ name, why: 'its container has none of the workspace’s C, C++ or Python sources — set compose.sourcePath for it in .codegraph.json' });
+      if (asked) skipped.push({ name, why: `its container has none of the workspace’s ${languageNames()} sources — set compose.sourcePath for it in .codegraph.json` });
       continue; // a database, a proxy…: runs as it is
     }
     const system = /^\/(usr|bin|sbin|lib|lib64|etc|var|proc|sys|dev)(\/|$)/;
@@ -221,8 +221,7 @@ export function planServices(
       prebuild,
       env,
       roots,
-      native: seen ? seen.some((f) => f.lang !== 'python') : true,
-      python: seen ? seen.some((f) => f.lang === 'python') : true,
+      families: ALL_FAMILIES.filter((family) => !seen || ofFamily(seen, family).length),
       wrap: true,
       ...(s.stop_signal ? { stopSignal: s.stop_signal } : {}),
     });
@@ -443,9 +442,8 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   fs.mkdirSync(workDir, { recursive: true });
   o.onStage?.('build', 'copying the workspace');
   const copied = mirrorWorkspace(o.root, mirror, [o.workDir, workDir]);
-  const native = o.files.filter((f): f is { abs: string; rel: string; lang: 'c' | 'cpp' } => f.lang !== 'python');
   o.onStage?.('build', 'instrumenting');
-  const inst = await instrumentSources({ files: native, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
+  const inst = await instrumentSources({ files: o.files, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
   log(`traced copy: ${copied.files} files (${(copied.bytes / 1048576).toFixed(1)} MB), probes in ${inst.fns.length} functions of ${inst.instrumented} files`);
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,
@@ -656,7 +654,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     for (const f of traceFiles.get(p.name)!) {
       const text = fs.readFileSync(path.join(dir, f), 'utf8');
       const header = headerOf(text);
-      const mapFile = header?.lang === 'python' && typeof header.root === 'string' ? containerPaths(header.root, p.roots) : undefined;
+      const mapFile = typeof header?.root === 'string' ? containerPaths(header.root, p.roots) : undefined;
       // files the program used: workspace paths where the container sees the workspace
       const mapPath = containerPaths('/', p.roots);
       const tr = parseTrace(text, o.graph, { fns: inst.fns, command: p.name, started, exit: { code: null, timedOut, stopped: stoppedByYou || undefined }, mapFile, mapPath });
@@ -675,7 +673,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
           const exit = { ...l.trace.exit, code: c.exit, ...(c.stopSignal ? { stopSignal: signalName(c.stopSignal) ?? c.stopSignal } : {}) };
           l.trace.exit = { ...exit, code: (timedOut || stoppedByYou) && endedByStop(exit) ? null : c.exit };
         }
-        parts.push({ name: list.length > 1 ? `${label}/${l.trace.exe ?? (l.trace.lang === 'python' ? 'python' : 'pid')}#${l.trace.pid ?? '?'}` : label, trace: l.trace });
+        parts.push({ name: list.length > 1 ? `${label}/${l.trace.exe ?? l.trace.lang ?? 'pid'}#${l.trace.pid ?? '?'}` : label, trace: l.trace });
       }
     }
   }
@@ -692,13 +690,14 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     buildDiagnostics.push(...diags);
     const errs = diags.filter((d) => d.severity === 'error').length;
     const compiled = fs.existsSync(path.join(cgDir, 'trace', p.name, '.compiled'));
+    const built = p.families.some((f) => FAMILIES[f].built);
     let why = '';
     if (errs) why = ` — ${errs} build error(s)`;
-    else if (p.native && !compiled && !p.image?.builds) {
+    else if (built && !compiled && !p.image?.builds) {
       why = ' — it compiled nothing in its container (does it run a program built elsewhere, or call the compiler by full path? set compose.build for it in .codegraph.json)';
       needsConfig = true;
-    } else if (p.python && !p.native) {
-      why = ` — no workspace Python code ran in it (looked under ${[...new Set(p.roots.map((r) => r.target))].join(', ')}; is its code somewhere else? set compose.sourcePath for it in .codegraph.json)`;
+    } else if (!built) {
+      why = ` — no workspace ${p.families.map((f) => FAMILIES[f].name).join(' or ')} code ran in it (looked under ${[...new Set(p.roots.map((r) => r.target))].join(', ')}; is its code somewhere else? set compose.sourcePath for it in .codegraph.json)`;
       needsConfig = true;
     }
     notes.push(`${p.name}: ${st ? (st.state === 'exited' ? `exited ${st.exit ?? '?'}` : st.state) : 'did not start'} without running a traced program${why}`);

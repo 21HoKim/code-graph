@@ -8,7 +8,8 @@
 import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import type { CodeGraph } from '../analysis/model';
-import { EntityLocator, textOf, type TraceFn } from './trace';
+import { langNamed } from '../../shared/langs';
+import { EntityLocator, numbersFunctions, textOf, type TraceFn } from './trace';
 
 export interface LiveThread {
   /** Numbered across all processes, in the order they showed up. */
@@ -65,9 +66,9 @@ export interface LiveSource {
   file: string;
   /** Process label (e.g. the container's service). Several files with one label get `/pid` after it. */
   proc?: string;
-  /** C/C++: the instrumenter's function table. */
+  /** The instrumenter's function table, for programs whose functions are its numbers. */
   fns?: TraceFn[];
-  /** Python: maps the tracer's file paths (relative to the root in its header) to workspace paths. */
+  /** Maps the files its records name (relative to the root in its header) to workspace paths. */
   mapFile?: (header: Record<string, unknown>) => ((file: string) => string) | undefined;
 }
 
@@ -83,9 +84,11 @@ interface FileState {
   rest: string;
   decoder: StringDecoder;
   header?: Record<string, unknown>;
+  /** Its functions are the instrumenter's numbers (by the header's language). */
+  numbered?: boolean;
   map?: (file: string) => string;
-  /** Python: function id → entity. */
-  py: Map<number, string>;
+  /** The functions its own records name: number → entity. */
+  told: Map<number, string>;
   live?: LiveRecord;
   /** The process ended (its trace has its end record): its last moment is shown once, then it leaves. */
   ended?: 'now' | 'shown';
@@ -93,7 +96,7 @@ interface FileState {
   prevEdges: Map<string, number>;
 }
 
-/** A C/C++ file needs only its latest live record: further back than this, the detailed events are skipped. */
+/** A file that names no functions needs only its latest live record: further back than this, the detailed events are skipped. */
 const TAIL = 1 << 20;
 const MAX_READ = 64 << 20;
 
@@ -131,7 +134,7 @@ export class LiveTail {
   tick(): void {
     try {
       for (const src of this.o.sources()) {
-        if (!this.files.has(src.file)) this.files.set(src.file, { src, offset: 0, rest: '', decoder: new StringDecoder('utf8'), py: new Map(), prevCalls: new Map(), prevEdges: new Map() });
+        if (!this.files.has(src.file)) this.files.set(src.file, { src, offset: 0, rest: '', decoder: new StringDecoder('utf8'), told: new Map(), prevCalls: new Map(), prevEdges: new Map() });
       }
       for (const st of this.files.values()) this.read(st);
       this.o.onUpdate(this.update());
@@ -152,7 +155,7 @@ export class LiveTail {
       if (size <= st.offset) return;
       let from = st.offset;
       let partial = false;
-      if (st.header && st.header.lang !== 'python' && size - from > TAIL) {
+      if (st.numbered && size - from > TAIL) {
         from = size - TAIL;
         st.rest = '';
         st.decoder = new StringDecoder('utf8');
@@ -176,6 +179,7 @@ export class LiveTail {
     if (!st.header && /^\{"k": ?"h"/.test(l)) {
       try {
         st.header = JSON.parse(l) as Record<string, unknown>;
+        st.numbered = numbersFunctions(langNamed(st.header.lang));
         st.map = st.src.mapFile?.(st.header);
       } catch {
         /* not a header after all */
@@ -187,7 +191,7 @@ export class LiveTail {
         const r = JSON.parse(l) as Record<string, unknown>;
         const written = textOf(r.file);
         const file = written && st.map ? st.map(written) : written;
-        st.py.set(Number(r.id), this.locator.locate(file, Number(r.line ?? 0), textOf(r.name, '?'), typeof r.q === 'string' ? r.q : undefined));
+        st.told.set(Number(r.id), this.locator.locate(file, Number(r.line ?? 0), textOf(r.name, '?'), typeof r.q === 'string' ? r.q : undefined));
       } catch {
         /* half a line */
       }
@@ -220,8 +224,7 @@ export class LiveTail {
     for (const st of this.files.values()) {
       const live = st.live;
       if (!live) continue;
-      const native = st.header?.lang !== 'python';
-      const ent = (f: number) => (native ? (st.src.fns?.[f]?.id ?? '') : (st.py.get(f) ?? ''));
+      const ent = (f: number) => (st.numbered ? st.src.fns?.[f]?.id : st.told.get(f)) ?? '';
       const proc =
         st.src.proc !== undefined && (perProc.get(st.src.proc) ?? 0) > 1 ? `${st.src.proc}/${textOf(st.header?.pid, '?')}` : st.src.proc;
       const gone = st.ended === 'shown';

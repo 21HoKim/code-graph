@@ -125,6 +125,11 @@
 
 ### Fixed
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
+- A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too
+- Data trail: an object a Python method runs on counted twice per call; the one a C++ method runs on was called `self`, now `this`
+- Replay: C and C++ text that starts with a quote was shown without the quotes around it
+- Run & Trace of C++: a function of the program's own, declared `extern "C"` under the name of a file or socket function (`getline`, `dup2`), could be called by the libraries the program loads, only when traced; now left to the program, as in C. A function's details say `extern "C"`
+- Problems panel: what was checked names only the languages that have files, instead of "0 Python files" in a C++ project
 - Compile check: a Python interpreter that ends before it has read which files to check (a broken install, a stand-in that only prints a hint) raised an error of its own (`write EPIPE`) in a workspace with many Python files; now the check's notes say what the interpreter said, and C and C++ are checked as usual
 - Files ending in `.c++`, `.h++`, `.ipp` and `.inl` were analyzed but not watched: a change made outside the editor showed only after the next analysis. **Show in Circuit View** was missing for them and for `.pyi` in the explorer's menu
 - Details panel and Change impact, C++ and C: a digit separator (`1'000`) was taken for the start of a character, and a quote inside a raw string (`R"(…)"`) for its end. The code shown for a call then ran on into the statements below it, a changed comment counted as a change, and a change behind a raw string could go unseen

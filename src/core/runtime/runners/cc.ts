@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { ofFamily, roleOf, type LangOf } from '../../../shared/langs';
+import { LANGS, ofFamily, roleOf, type LangOf } from '../../../shared/langs';
 import type { CodeGraph, Diagnostic, Entity } from '../../analysis/model';
 import { run } from '../../exec';
 import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type LibraryGuess } from '../../verify/buildinfo';
@@ -76,8 +76,7 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
   const mirror = path.join(o.workDir, 'src');
   const cg = path.join(o.workDir, 'codegraph');
   mirrorWorkspace(o.root, mirror, [o.workDir]);
-  const native = ofFamily(o.files, 'cc');
-  const inst = await instrumentSources({ files: native, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
+  const inst = await instrumentSources({ files: o.files, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
   o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files`);
   writeCodegraphDir(cg, o.runtimeDir, inst.fns.length, ['local'], cg, ownIoFunctions(o.graph));
   o.log?.(`build: ${b.command}   (in a traced copy of the workspace, compilers wrapped)`);
@@ -133,7 +132,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
 
   const native = ofFamily(o.files, 'cc');
   const parsers = await o.parsers();
-  const inst = await instrumentSources({ files: native, outDir: srcDir, graph: o.graph, parsers });
+  const inst = await instrumentSources({ files: o.files, outDir: srcDir, graph: o.graph, parsers });
   o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files${inst.skipped.length ? ` (${inst.skipped.length} skipped)` : ''}`);
 
   const byRel = new Map(native.map((f) => [f.rel, f]));
@@ -203,7 +202,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
       ];
     }
     if (!cmd) {
-      notes.push(`no ${as.name} compiler found (set codeGraph.verify.${as.compiler})`);
+      notes.push(`no ${LANGS[f.lang].name} compiler found (set codeGraph.verify.${as.compiler})`);
       return false;
     }
     if (instrumented) args.push('-include', hdr);

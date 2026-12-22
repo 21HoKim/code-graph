@@ -104,7 +104,7 @@ export interface Entity {
   fields?: Param[];
   /** Classes: other names of the same type (C typedef names). */
   aliases?: string[];
-  /** static, virtual, override, async, template, threadEntry, abstract, property ... */
+  /** static, virtual, override, async, template, extern "C", threadEntry, abstract, property ... */
   flags?: string[];
 }
 

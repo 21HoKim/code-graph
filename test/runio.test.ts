@@ -324,10 +324,14 @@ describe('what traced programs export', () => {
       entities: [
         { id: 'cc:getline', kind: 'function', name: 'getline', qname: 'getline', lang: 'c', def: { file: 'kr.c', line: 3, endLine: 6 } },
         { id: 'cc:send', kind: 'function', name: 'send', qname: 'send', lang: 'c', def: { file: 'kr.c', line: 9, endLine: 12 }, flags: ['static'] },
+        // C++: its own symbol (_ZN3net4sendEv), unless it says `extern "C"`
         { id: 'cc:net::send', kind: 'function', name: 'send', qname: 'net::send', lang: 'cpp', parent: 'cc:net', def: { file: 'n.cpp', line: 1, endLine: 2 } },
+        { id: 'cc:dup2', kind: 'function', name: 'dup2', qname: 'dup2', lang: 'cpp', def: { file: 'n.cpp', line: 5, endLine: 6 }, flags: ['extern "C"'] },
+        { id: 'cc:close', kind: 'function', name: 'close', qname: 'close', lang: 'cpp', decl: { file: 'n.cpp', line: 3, endLine: 3 }, flags: ['extern "C"', 'decl'] },
+        { id: 'py:m.open', kind: 'function', name: 'open', qname: 'm.open', lang: 'python', def: { file: 'm.py', line: 1, endLine: 2 } },
       ],
     };
-    assert.deepEqual(ownIoFunctions(g), ['getline']);
+    assert.deepEqual(ownIoFunctions(g), ['dup2', 'getline']);
     const list = dynamicList(ownIoFunctions(g));
     assert.ok(!/\bgetline;/.test(list) && /\bgetdelim;/.test(list) && /\bsend;/.test(list) && list.startsWith('{ cgt_*; pthread_create; thrd_create;'));
   });

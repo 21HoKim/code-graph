@@ -119,7 +119,7 @@ export class Timeline {
   private buildHead(): void {
     const t = this.host.t;
     const tr = this.m.tr;
-    const exc = tr.exceptions.filter((x) => x.uncaught || tr.lang !== 'python').length;
+    const exc = tr.exceptions.filter((x) => x.uncaught).length;
     const ex = tr.exit;
     const status = endingFlag(endingOf(ex), t, true);
     this.head.innerHTML =
@@ -143,7 +143,7 @@ export class Timeline {
     const excBtn = this.head.querySelector<HTMLElement>('[data-a=exc]');
     if (excBtn) {
       excBtn.onclick = () => {
-        const x = tr.exceptions.find((e) => e.uncaught || tr.lang !== 'python') ?? tr.exceptions[0];
+        const x = tr.exceptions.find((e) => e.uncaught);
         if (x) this.host.seek(x.t);
       };
     }

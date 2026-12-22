@@ -49,6 +49,8 @@ export interface Writing {
 }
 
 export interface LangTraits {
+  /** The language as its people write it. */
+  readonly name: string;
   readonly family: Family;
   /**
    * The endings of its files (lower case, without the dot) by what such a file is. The view calls all files of one
@@ -116,6 +118,7 @@ const pyVariable = (name: string | undefined, type: string | undefined): string 
 
 const TABLE = {
   c: {
+    name: 'C',
     family: 'cc',
     files: { source: ['c'], header: ['h'] },
     editor: ['c'],
@@ -129,6 +132,7 @@ const TABLE = {
     acrossFiles: false,
   },
   cpp: {
+    name: 'C++',
     family: 'cc',
     files: { source: ['cpp', 'cc', 'cxx', 'c++'], header: ['hpp', 'hh', 'hxx', 'h++', 'ipp', 'inl', 'h'] },
     tells: /\b(class|namespace|template\s*<|public:|private:|protected:|virtual|constexpr|nullptr|typename)\b|::/,
@@ -144,6 +148,7 @@ const TABLE = {
     acrossFiles: true,
   },
   python: {
+    name: 'Python',
     family: 'py',
     files: { source: ['py'], stub: ['pyi'] },
     editor: ['python'],
@@ -181,12 +186,22 @@ export function langNamed(name: unknown): Lang | undefined {
 
 export const familyOf = (lang: Lang): Family => LANGS[lang].family;
 
+/** What holds for all languages of a language's family. */
+export const familyTraits = (lang: Lang): FamilyTraits => FAMILIES[LANGS[lang].family];
+
 /** Whether code of `a` can call code of `b` by its name. */
 export const sameFamily = (a: Lang, b: Lang): boolean => LANGS[a].family === LANGS[b].family;
 
 /** The items of one family's languages, each known to be of one of them. */
 export function ofFamily<T extends { lang: Lang }, F extends Family>(items: readonly T[], family: F): (T & { lang: LangOf<F> })[] {
   return items.filter((x): x is T & { lang: LangOf<F> } => LANGS[x.lang].family === family);
+}
+
+/** The languages in a sentence of the interface's language: `C, C++ or Python`, `C, C++ 또는 Python`. */
+export function languageNames(locale = 'en'): string {
+  // (British English writes no comma before the `or`, as the other texts)
+  const list = new Intl.ListFormat(locale.toLowerCase().startsWith('ko') ? 'ko' : 'en-GB', { type: 'disjunction' });
+  return list.format(ALL_LANGS.map((l) => LANGS[l].name));
 }
 
 // ---------------------------------------------------------------------------

@@ -13,10 +13,10 @@ import { loadParsers } from '../core/analysis/extract';
 import type { LiveProc } from '../core/runtime/live';
 import type { Diagnostic } from '../core/analysis/model';
 import { findEntries, runAndTrace, type EntryPoint } from '../core/runtime/runner';
-import { parseTrace, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
+import { parseTrace, savedRun, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
 import { mergeTraces } from '../core/runtime/merge';
 import { loadCompileCommands } from '../core/verify/compiledb';
-import { FAMILIES } from '../shared/langs';
+import { ALL_FAMILIES, FAMILIES, type Family } from '../shared/langs';
 import { endPauses, startPauses } from './hooks';
 import { CircuitPanel } from './panel';
 import { hasConfigFile, options, type Options } from './project';
@@ -71,6 +71,12 @@ async function offerConfig(root: string, message: string, also?: { label: string
   else if (pick === out) lastRunOutput().show(true);
   else if (also && pick === also.label) await vscode.commands.executeCommand(also.command);
 }
+
+/** What CodeGraph can start of each family (core/runtime/runners/), for a workspace that has none. */
+const ENTRY: Readonly<Record<Family, () => string>> = {
+  cc: () => vscode.l10n.t('a C or C++ main()'),
+  py: () => vscode.l10n.t('a Python file with if __name__ == "__main__"'),
+};
 
 async function pickEntry(ctx: vscode.ExtensionContext, svc: AnalysisService, entries: EntryPoint[], want: string): Promise<EntryPoint | undefined> {
   if (want) {
@@ -268,7 +274,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   const graph = svc.graph ?? (await svc.analyze());
   const entries = findEntries(graph);
   if (!entries.length) {
-    void vscode.window.showInformationMessage(vscode.l10n.t('No entry point found: a C/C++ main() or a Python file with if __name__ == "__main__".'));
+    void vscode.window.showInformationMessage(vscode.l10n.t('No entry point found: {0}', ALL_FAMILIES.map((f) => ENTRY[f]()).join(', ')));
     return;
   }
   const o = options(svc.root);
@@ -469,7 +475,7 @@ export async function loadTraceCommand(ctx: vscode.ExtensionContext, svc: Analys
       const first = text.trimStart();
       const trace =
         first.startsWith('{"schema":1') || (first.startsWith('{') && !first.includes('\n') && first.includes('"spans"'))
-          ? (JSON.parse(text) as RunTrace)
+          ? savedRun(JSON.parse(text) as RunTrace)
           : parseTrace(text, graph, { command: path.basename(uri.fsPath) });
       parts.push({ name, trace });
     } catch (e) {

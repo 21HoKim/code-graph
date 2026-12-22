@@ -8,7 +8,7 @@ import { processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { normalizePath } from '../core/analysis/partial';
 import { diffGraph } from '../shared/graphpatch';
-import { languageOf, type Lang } from '../shared/langs';
+import { languageNames, languageOf, type Lang } from '../shared/langs';
 import type { CodeGraph } from '../core/analysis/model';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
@@ -456,7 +456,7 @@ export class CircuitPanel implements vscode.Disposable {
       this.post({ type: 'error', message });
       if (explorer) void vscode.window.showWarningMessage(message);
     };
-    if (!files) return refuse(vscode.l10n.t('CodeGraph: no C, C++ or Python source files in {0}', rel || '.'));
+    if (!files) return refuse(vscode.l10n.t('CodeGraph: no {0} source files in {1}', languageNames(vscode.env.language), rel || '.'));
     if (files > max) {
       this.post({ type: 'revealPath', path: rel });
       return refuse(vscode.l10n.t('CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.', rel || '.', files, max));

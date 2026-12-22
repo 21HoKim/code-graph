@@ -19,9 +19,47 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { CodeGraph } from '../analysis/model';
+import { ALL_FAMILIES, ofFamily, type Family, type LangOf } from '../../shared/langs';
+import type { CodeGraph, Entity } from '../analysis/model';
 
 export const MOUNT = '/codegraph';
+
+/** What the folder brings for the programs of one family. */
+interface Part {
+  /** Its runtime: files of runtime/, and their places in rt/. */
+  readonly files: Readonly<Record<string, string>>;
+  /** The commands bin/cg-<family> stands in for, as the patterns of an sh `case`. */
+  readonly commands: readonly string[];
+  /** That shim. `tag` names what it builds and keeps in the container (see ccShim). */
+  readonly shim: (base: string, nfn: number, tag: string) => string;
+  /** What the entrypoint does for them, before it wraps any command: lines of sh, `$CG` being the folder. */
+  readonly enter: (ioTag: string) => string;
+}
+
+const PARTS: Readonly<Record<Family, Part>> = {
+  cc: {
+    files: {
+      'c/cg_trace.h': 'cg_trace.h',
+      'c/cg_trace.c': 'cg_trace.c',
+      'c/cg_hook.c': 'cg_hook.c',
+      'c/cg_io.c': 'cg_io.c',
+      'c/cg_trace_cxx.cpp': 'cg_trace_cxx.cpp',
+      'c/cg_io_cxx.cpp': 'cg_io_cxx.cpp',
+    },
+    commands: [
+      'cc', 'c++', 'gcc', 'g++', 'clang', 'clang++', 'gcc-[0-9]*', 'g++-[0-9]*', 'clang-[0-9]*', 'clang++-[0-9]*',
+      '*-*-gcc', '*-*-g++', '*-*-gcc-[0-9]*', '*-*-g++-[0-9]*', '*-*-clang', '*-*-clang++', '*-*-c++', '*-*-cc',
+    ],
+    shim: (base, nfn, tag) => ccShim(nfn, base, tag),
+    enter: enterCc,
+  },
+  py: {
+    files: { 'python/cg_tracer.py': 'cg_tracer.py', 'python/sitecustomize.py': 'py/sitecustomize.py' },
+    commands: ['python', 'python3', 'python3.[0-9]', 'python3.[0-9][0-9]'],
+    shim: (base) => pyShim(base),
+    enter: enterPython,
+  },
+};
 
 /**
  * The C library functions the runtime stands in for on Linux, to see what a program talks to outside itself
@@ -86,13 +124,19 @@ export function dynamicList(own: Iterable<string> = []): string {
   return `{ cgt_*; pthread_create; thrd_create; ${[...IO_FUNCTIONS.filter((f) => !skip.has(f)), ...IO_STREAM_FUNCTIONS].join('; ')}; };\n`;
 }
 
+/** Whether the linker knows a function by its bare name. */
+const BARE_SYMBOL: Readonly<Record<LangOf<'cc'>, (e: Entity) => boolean>> = {
+  c: () => true,
+  cpp: (e) => !!e.flags?.includes('extern "C"'),
+};
+
 /**
- * C functions of the workspace named like one of IO_FUNCTIONS (an old program's own getline): the program's own
- * definition wins over the runtime's, and must not be exported for the libraries' calls to land in.
+ * Functions of the workspace that the linker knows by one of IO_FUNCTIONS (an old program's own getline): the
+ * program's own definition wins over the runtime's, and must not be exported for the libraries' calls to land in.
  */
 export function ownIoFunctions(graph: CodeGraph): string[] {
   const io = new Set(IO_FUNCTIONS);
-  const own = graph.entities.filter((e) => e.kind === 'function' && e.lang === 'c' && e.def && !e.parent && io.has(e.name) && !e.flags?.includes('static'));
+  const own = ofFamily(graph.entities, 'cc').filter((e) => e.kind === 'function' && e.def && io.has(e.name) && !e.flags?.includes('static') && BARE_SYMBOL[e.lang](e));
   return [...new Set(own.map((e) => e.name))].sort();
 }
 
@@ -118,8 +162,9 @@ find_real() {
   IFS=$_ifs; return 1
 }`;
 
-/** Compiler shim (cg-cc), run under the name of the compiler it stands in for. */
 /**
+ * Compiler shim (cg-cc), run under the name of the compiler it stands in for.
+ *
  * `tag` names the runtime build cached in the container (/tmp/codegraph-rt-<tag>): it changes with the
  * runtime's source and the number of functions, so a container kept from an earlier run (or another
  * CodeGraph version) does not link a stale runtime.
@@ -254,7 +299,7 @@ exec "$real" "$@"
 `;
 }
 
-/** Finds the compilers and interpreters on PATH (and in CODE_GRAPH_REAL_PATH) and links the shims under their names. */
+/** Finds the commands of every family on PATH (and in CODE_GRAPH_REAL_PATH) and links the shims under their names. */
 export function setupScript(base = MOUNT): string {
   return `#!/bin/sh
 # CodeGraph Run & Trace — usage: cg-setup DIR. Links a shim named like every C/C++ compiler and Python
@@ -272,9 +317,7 @@ for d in $PATH \${CODE_GRAPH_REAL_PATH:-}; do
     n=\${f##*/}
     case "$n" in
       *-ar|*-ar-[0-9]*|*-nm|*-nm-[0-9]*|*-ranlib|*-ranlib-[0-9]*|*-config|*-dump|*-cov|*-cov-[0-9]*|*-tool|*-gdb|*-lto-dump*) continue ;;
-      cc|c++|gcc|g++|clang|clang++|gcc-[0-9]*|g++-[0-9]*|clang-[0-9]*|clang++-[0-9]*) kind=cc ;;
-      *-*-gcc|*-*-g++|*-*-gcc-[0-9]*|*-*-g++-[0-9]*|*-*-clang|*-*-clang++|*-*-c++|*-*-cc) kind=cc ;;
-      python|python3|python3.[0-9]|python3.[0-9][0-9]) kind=py ;;
+${ALL_FAMILIES.map((f) => `      ${PARTS[f].commands.join('|')}) kind=${f} ;;`).join('\n')}
       *) continue ;;
     esac
     if [ ! -x "$f" ] || [ -d "$f" ]; then continue; fi
@@ -288,16 +331,22 @@ exit 0
 `;
 }
 
-/**
- * Entrypoint wrapper: compilers wrapped, optional pre-build, then the service's own command. `ioTag` names the
- * libcg_io.so build cached in the container, like the runtime's tag (see ccShim).
- */
-export function runScript(base = MOUNT, ioTag = 'io'): string {
-  return `#!/bin/sh
-# CodeGraph Run & Trace — runs the service's own command with its compilers (and Python) wrapped
-CG=${shWord(base)}
-# what the build creates in the traced copy stays removable from the host (containers often run as root)
-umask 0000
+function enterCc(): string {
+  return `
+# CC / CXX given as a full path to a compiler (no arguments after it): wrap that compiler by name, and remember where
+# the real one is
+compiler_path() { case "$1" in /*) [ -x "$1" ] && [ "\${1#* }" = "$1" ] ;; *) return 1 ;; esac; }
+if compiler_path "\${CC:-}"; then
+  CODE_GRAPH_REAL_PATH="\${CODE_GRAPH_REAL_PATH:+$CODE_GRAPH_REAL_PATH:}\${CC%/*}"; CC=\${CC##*/}; export CC
+fi
+if compiler_path "\${CXX:-}"; then
+  CODE_GRAPH_REAL_PATH="\${CODE_GRAPH_REAL_PATH:+$CODE_GRAPH_REAL_PATH:}\${CXX%/*}"; CXX=\${CXX##*/}; export CXX
+fi
+export CODE_GRAPH_REAL_PATH`;
+}
+
+function enterPython(ioTag: string): string {
+  return `
 # Python: libcg_io.so (rt/cg_io.c built alone, with the image's own compiler) preloaded, so the tracer sees the
 # sockets of C extensions too (database drivers, gRPC); without a compiler it sees Python's own sockets
 if [ -n "\${CODE_GRAPH_TRACE:-}" ] && [ -n "\${CODE_GRAPH_PY_ROOTS:-}" ] && [ "\${CODE_GRAPH_IO:-1}" != 0 ] && [ "$(uname -s 2>/dev/null)" = Linux ]; then
@@ -308,25 +357,27 @@ if [ -n "\${CODE_GRAPH_TRACE:-}" ] && [ -n "\${CODE_GRAPH_PY_ROOTS:-}" ] && [ "\
   fi
   if [ -f "$io" ]; then LD_PRELOAD="$io\${LD_PRELOAD:+:$LD_PRELOAD}"; export LD_PRELOAD; fi
 fi
-home=\${CODE_GRAPH_SHIM_HOME:-/tmp/codegraph-bin}
-CODE_GRAPH_SHIM_DIRS="$home:$CG/bin"; export CODE_GRAPH_SHIM_DIRS
-PATH=\${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
-# CC / CXX given as a full path to a compiler (no arguments after it): wrap that compiler by name, and remember where
-# the real one is
-compiler_path() { case "$1" in /*) [ -x "$1" ] && [ "\${1#* }" = "$1" ] ;; *) return 1 ;; esac; }
-if compiler_path "\${CC:-}"; then
-  CODE_GRAPH_REAL_PATH="\${CODE_GRAPH_REAL_PATH:+$CODE_GRAPH_REAL_PATH:}\${CC%/*}"; CC=\${CC##*/}; export CC
-fi
-if compiler_path "\${CXX:-}"; then
-  CODE_GRAPH_REAL_PATH="\${CODE_GRAPH_REAL_PATH:+$CODE_GRAPH_REAL_PATH:}\${CXX%/*}"; CXX=\${CXX##*/}; export CXX
-fi
-export CODE_GRAPH_REAL_PATH
-sh "$CG/bin/cg-setup" "$home"
-PATH="$home:$CG/bin:$PATH"; export PATH
 # every Python process traces itself (however it is started); the image's PYTHONPATH stays after it
 if [ -n "\${CODE_GRAPH_TRACE:-}" ] && [ -n "\${CODE_GRAPH_PY_ROOTS:-}" ]; then
   PYTHONPATH="$CG/rt/py\${PYTHONPATH:+:$PYTHONPATH}"; export PYTHONPATH
-fi
+fi`;
+}
+
+/**
+ * Entrypoint wrapper: what each family needs, its commands wrapped, optional pre-build, then the service's own command.
+ * `ioTag` names the libcg_io.so build cached in the container, like the runtime's tag (see ccShim).
+ */
+export function runScript(base = MOUNT, ioTag = 'io'): string {
+  return `#!/bin/sh
+# CodeGraph Run & Trace — runs the service's own command with its compilers and interpreters wrapped
+CG=${shWord(base)}
+# what the build creates in the traced copy stays removable from the host (containers often run as root)
+umask 0000
+PATH=\${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}${ALL_FAMILIES.map((f) => PARTS[f].enter(ioTag)).join('')}
+home=\${CODE_GRAPH_SHIM_HOME:-/tmp/codegraph-bin}
+CODE_GRAPH_SHIM_DIRS="$home:$CG/bin"; export CODE_GRAPH_SHIM_DIRS
+sh "$CG/bin/cg-setup" "$home"
+PATH="$home:$CG/bin:$PATH"; export PATH
 if [ -n "\${CODE_GRAPH_PREBUILD:-}" ]; then sh -c "$CODE_GRAPH_PREBUILD" || exit $?; fi
 exec "$@"
 `;
@@ -342,21 +393,22 @@ export function writeCodegraphDir(dir: string, runtimeDir: string, nfn: number, 
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(rt, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
-  const native = ['cg_trace.h', 'cg_trace.c', 'cg_hook.c', 'cg_io.c', 'cg_trace_cxx.cpp', 'cg_io_cxx.cpp'];
-  for (const f of native) fs.copyFileSync(path.join(runtimeDir, 'c', f), path.join(rt, f));
-  fs.copyFileSync(path.join(runtimeDir, 'python', 'cg_tracer.py'), path.join(rt, 'cg_tracer.py'));
-  fs.mkdirSync(path.join(rt, 'py'), { recursive: true });
-  fs.copyFileSync(path.join(runtimeDir, 'python', 'sitecustomize.py'), path.join(rt, 'py', 'sitecustomize.py'));
+  const digest = (files: readonly string[]): string => {
+    const hash = crypto.createHash('sha1');
+    for (const f of files) hash.update(fs.readFileSync(path.join(rt, f)));
+    return hash.digest('hex').slice(0, 10);
+  };
+  const scripts: [string, string][] = [];
+  for (const f of ALL_FAMILIES) {
+    const { files, shim } = PARTS[f];
+    for (const [from, to] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(rt, to)), { recursive: true });
+      fs.copyFileSync(path.join(runtimeDir, from), path.join(rt, to));
+    }
+    scripts.push([`cg-${f}`, shim(base, nfn, `${Math.max(1, nfn)}-${digest(Object.values(files))}`)]);
+  }
   fs.writeFileSync(path.join(rt, 'cgt.dynlist'), dynamicList(own));
-  const hash = crypto.createHash('sha1');
-  for (const f of native) hash.update(fs.readFileSync(path.join(rt, f)));
-  const ioHash = crypto.createHash('sha1').update(fs.readFileSync(path.join(rt, 'cg_io.c'))).digest('hex').slice(0, 10);
-  const scripts: [string, string][] = [
-    ['cg-cc', ccShim(nfn, base, `${Math.max(1, nfn)}-${hash.digest('hex').slice(0, 10)}`)],
-    ['cg-py', pyShim(base)],
-    ['cg-setup', setupScript(base)],
-    ['cg-run', runScript(base, `io-${ioHash}`)],
-  ];
+  scripts.push(['cg-setup', setupScript(base)], ['cg-run', runScript(base, `io-${digest(['cg_io.c'])}`)]);
   for (const [name, text] of scripts) {
     const p = path.join(bin, name);
     fs.writeFileSync(p, text, { mode: 0o755 });

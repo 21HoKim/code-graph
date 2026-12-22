@@ -11,8 +11,6 @@ import type { Toolchain } from './verify';
 
 /** What differs between the languages where CodeGraph calls a compiler with a command of its own. */
 export interface CompiledAs {
-  /** The language as its people write it. */
-  name: string;
   /** Which compiler of the toolchain, and the setting naming it (`codeGraph.verify.cc`). */
   compiler: 'cc' | 'cxx';
   /** What `-x` calls it. */
@@ -22,8 +20,8 @@ export interface CompiledAs {
 }
 
 export const COMPILED_AS: Readonly<Record<LangOf<'cc'>, CompiledAs>> = {
-  c: { name: 'C', compiler: 'cc', x: 'c', std: '-std=gnu11' },
-  cpp: { name: 'C++', compiler: 'cxx', x: 'c++', std: '-std=c++17' },
+  c: { compiler: 'cc', x: 'c', std: '-std=gnu11' },
+  cpp: { compiler: 'cxx', x: 'c++', std: '-std=c++17' },
 };
 
 /** A compiler for the runtimes' C sources: the C compiler, or the C++ one told that they are C. */

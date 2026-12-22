@@ -5,7 +5,8 @@
  */
 import type { CodeGraph, Relation } from '../core/analysis/model';
 import { ioMoves, ioWires, overlayIo } from '../core/runtime/runio';
-import type { ArgVal, RunTrace, Val } from '../core/runtime/trace';
+import { langOfThread, receiverArg, type ArgVal, type RunTrace, type Val } from '../core/runtime/trace';
+import { familyTraits, LANGS, type Lang } from '../shared/langs';
 import { IoTimes } from './iotimes';
 import type { Projection } from './projection';
 
@@ -19,6 +20,7 @@ export function threadColor(th: number): string {
 export interface Sighting {
   span: number;
   role: 'arg' | 'ret' | 'self';
+  /** The parameter it was passed as, or what the language calls the object a method runs on. */
   name?: string;
 }
 
@@ -35,8 +37,10 @@ export class TraceModel {
   readonly stats: FnStat[];
   private objIndex?: Map<string, Sighting[]>;
   private io?: { graph: CodeGraph; times: IoTimes };
+  private threadLang: (th: number) => Lang | undefined;
 
   constructor(readonly tr: RunTrace) {
+    this.threadLang = langOfThread(tr);
     const s = tr.spans;
     this.byEnd = s.t.map((_, i) => i).sort((a, b) => s.end[a] - s.end[b]);
     for (let i = 0; i < s.t.length; i++) (this.byThread.get(s.th[i]) ?? this.byThread.set(s.th[i], []).get(s.th[i])!).push(i);
@@ -60,6 +64,17 @@ export class TraceModel {
     for (const [, f, th] of tr.edges) if (f >= 0) thr[f].add(th);
     stats.forEach((st, f) => (st.threads = [...thr[f]].sort((a, b) => a - b)));
     this.stats = stats;
+  }
+
+  /** The language of the program a call ran in: what its values are shown by. */
+  langOf(span: number): Lang | undefined {
+    return this.threadLang(this.tr.spans.th[span]);
+  }
+
+  /** What the object a call runs on is called there. */
+  selfName(span: number): string {
+    const lang = this.langOf(span);
+    return (lang && LANGS[lang].receiver?.name) ?? 'self';
   }
 
   get duration(): number {
@@ -119,12 +134,15 @@ export class TraceModel {
         if (!oid) return;
         (m.get(oid) ?? m.set(oid, []).get(oid)!).push(s);
       };
-      for (const [k, list] of Object.entries(this.tr.args)) for (const a of list) if (a[1] === 'o' || a[1] === 'c') add(a[3], { span: Number(k), role: a[0] === 'self' ? 'self' : 'arg', name: a[0] });
+      for (const [k, list] of Object.entries(this.tr.args)) {
+        const span = Number(k);
+        const self = receiverArg(this.langOf(span));
+        for (const a of list) if (a[1] === 'o' || a[1] === 'c') add(a[3], { span, role: a[0] === self ? 'self' : 'arg', name: a[0] });
+      }
       for (const [k, v] of Object.entries(this.tr.rets)) if (v[0] === 'o' || v[0] === 'c') add(v[2], { span: Number(k), role: 'ret' });
       for (const [k, v] of Object.entries(this.tr.selfs)) {
         const span = Number(k);
-        if (this.tr.lang === 'python') continue; // python self is already an arg
-        add(v, { span, role: 'self', name: 'this' });
+        if (receiverArg(this.langOf(span)) === undefined) add(v, { span, role: 'self', name: this.selfName(span) });
       }
       for (const list of m.values()) list.sort((a, b) => this.tr.spans.t[a.span] - this.tr.spans.t[b.span]);
       this.objIndex = m;
@@ -329,24 +347,27 @@ export class RuntimeMap {
   }
 }
 
-/** "name=value" list for a call, compact. */
-export function argsText(args: ArgVal[] | undefined, lang: RunTrace['lang'], max = 2): string {
-  if (!args?.length) return '';
-  const shown = args
-    .filter((a) => a[0] !== 'self')
-    .slice(0, max)
-    .map((a) => `${a[0]}=${valText(a[1], a[2], lang)}`);
-  const rest = args.filter((a) => a[0] !== 'self').length - shown.length;
-  return shown.join(', ') + (rest > 0 ? ', …' : '');
+/** A call's arguments without the object it runs on, in a language that passes it as one. */
+export function argsBesideSelf(args: readonly ArgVal[] | undefined, lang: Lang | undefined): readonly ArgVal[] {
+  const self = receiverArg(lang);
+  return self === undefined ? (args ?? []) : (args ?? []).filter((a) => a[0] !== self);
 }
 
-export function valText(kind: string, repr: string, lang: RunTrace['lang'], max = 24): string {
-  let s = kind === 's' && lang !== 'python' && !/^["']/.test(repr) ? `"${repr}"` : repr;
+/** "name=value" list for a call, compact. */
+export function argsText(args: readonly ArgVal[] | undefined, lang: Lang | undefined, max = 2): string {
+  const list = argsBesideSelf(args, lang);
+  const shown = list.slice(0, max).map((a) => `${a[0]}=${valText(a[1], a[2], lang)}`);
+  return shown.join(', ') + (list.length > shown.length ? ', …' : '');
+}
+
+/** A value as the language it comes from writes it, compact. */
+export function valText(kind: string, repr: string, lang: Lang | undefined, max = 24): string {
+  let s = kind === 's' && lang && familyTraits(lang).text === 'bare' ? `"${repr}"` : repr;
   if (kind === 'o' && s.startsWith('0x')) s = '@' + s.slice(-6);
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
-export function retText(v: Val | undefined, lang: RunTrace['lang']): string {
+export function retText(v: Val | undefined, lang: Lang | undefined): string {
   return v && v[0] !== 'n' ? valText(v[0], v[1], lang) : '';
 }
 
