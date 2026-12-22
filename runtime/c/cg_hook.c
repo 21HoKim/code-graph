@@ -110,8 +110,19 @@ static void cgt_waits(int *held, int *origins, int *steps) {
   }
 }
 
-/* under g_pmu: stopped while a thread waits and none is stepping; the clock stands still, then goes on from there */
+/* the clock goes on from where it stood still */
+static void cgt_clock_go(void) {
+  if (!__atomic_load_n(&g_frz, __ATOMIC_RELAXED)) return;
+  uint64_t d = cgt_raw_now() - g_frz_raw;
+  __atomic_store_n(&g_t0, __atomic_load_n(&g_t0, __ATOMIC_RELAXED) + d, __ATOMIC_RELAXED);
+  __atomic_store_n(&g_frz, 0, __ATOMIC_RELEASE);
+  g_held_ns += d;
+  g_held_n++;
+}
+
+/* under g_pmu: stopped while a thread waits and none is stepping (once the trace ends, no more: cgt_end_begin) */
 static void cgt_freeze_update(void) {
+  if (g_end) return;
   int held, origins, steps;
   cgt_waits(&held, &origins, &steps);
   int want = held > 0 && g_nstep + steps == 0;
@@ -119,18 +130,14 @@ static void cgt_freeze_update(void) {
     g_frz_raw = cgt_raw_now();
     g_frz_at = g_frz_raw - __atomic_load_n(&g_t0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_frz, 1, __ATOMIC_RELEASE);
-  } else if (!want && __atomic_load_n(&g_frz, __ATOMIC_RELAXED)) {
-    uint64_t d = cgt_raw_now() - g_frz_raw;
-    __atomic_store_n(&g_t0, __atomic_load_n(&g_t0, __ATOMIC_RELAXED) + d, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_frz, 0, __ATOMIC_RELEASE);
-    g_held_ns += d;
-    g_held_n++;
-  }
+  } else if (!want)
+    cgt_clock_go();
 }
 
 /* under g_pmu: the process is stopped while a hook or a step holds one of its threads, a thread steps (or is let go to
    step), or the viewer says so; the threads holding for it go once it is not */
 static void cgt_stop_update(void) {
+  if (g_end) return;
   int held, origins, steps;
   cgt_waits(&held, &origins, &steps);
   int was = g_stop;
@@ -532,8 +539,7 @@ static void cgt_ctl_start(void) {
   t_busy = 1;
   cgt_ctl_read(g_ctl_path, &g_ctl_seen);
   t_busy = busy;
-  pthread_t th;
-  if (cgt_create_thread(&th, cgt_ctl_loop) == 0) pthread_detach(th); /* not through the trampoline */
+  cgt_own_thread(cgt_ctl_loop);
 }
 
 /* -- stopping ---------------------------------------------------------------------------------------------------- */
@@ -548,11 +554,11 @@ static int cgt_released(unsigned id) {
 
 static int cgt_stepping(const cgt_ts *ts) { return ts->step && ts->step == g_stepgen; }
 
-/* The thread stops here until the viewer lets this pause go (a hold: until the process is no longer stopped). */
+/* The thread stops here until the viewer lets this pause go (a hold: until the process is no longer stopped), or for good
+   once the process is asked to end. */
 static void cgt_pause(cgt_ts *ts, int why, const char *hook, unsigned fid, int at) {
-  int busy = t_busy;
   t_busy = 1;
-  ts->busy = 1;
+  cgt_in(ts);
   /* what it wrote so far goes out first (the call line is complete: its arguments are in) */
   cgt_close(ts);
   cgt_flush(ts);
@@ -575,22 +581,31 @@ static void cgt_pause(cgt_ts *ts, int why, const char *hook, unsigned fid, int a
   if (!g_ptracer) g_ptracer = prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0) == 0 ? 1 : -1;
 #endif
   int step = 0;
+  ts->busy = 2; /* nothing of it is half done: a thread that ends the trace need not wait for this one */
   for (;;) {
-    int r = cgt_released(id);
+    if (g_due && !g_end) { /* a stop landed on a stopped thread: this one ends the trace */
+      pthread_mutex_unlock(&g_pmu);
+      t_busy = 0;
+      cgt_take_due();
+      t_busy = 1;
+      pthread_mutex_lock(&g_pmu);
+    }
+    int r = g_end ? 0 : cgt_released(id);
     if (r) {
       step = r == 2;
       break;
     }
-    if (!g_ctl || !g_on || (why == CGT_WHY_HOLD && !g_stop)) break;
+    if (!g_end && (!g_ctl || !g_on || (why == CGT_WHY_HOLD && !g_stop))) break;
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_nsec += 200 * 1000 * 1000;
+    until.tv_nsec += 50 * 1000 * 1000;
     if (until.tv_nsec >= 1000000000) {
       until.tv_sec++;
       until.tv_nsec -= 1000000000;
     }
     pthread_cond_timedwait(&g_pcv, &g_pmu, &until);
   }
+  cgt_in(ts);
   g_npaused--;
   int listed = 0;
   for (int i = 0; i < g_nwait; i++)
@@ -608,8 +623,8 @@ static void cgt_pause(cgt_ts *ts, int why, const char *hook, unsigned fid, int a
   cgt_freeze_update();
   cgt_ev_go(id, step);
   pthread_mutex_unlock(&g_pmu);
-  ts->busy = 0;
-  t_busy = busy;
+  t_busy = 0;
+  cgt_out(ts);
 }
 
 /* a hook on this call whose caller and condition hold (under g_pmu) */
@@ -638,6 +653,7 @@ static void cgt_at_slow(unsigned fid) {
   cgt_ts *ts = t_ts;
   if (!ts || t_busy || !g_on || ts->done || ts->cal || !g_ctl || fid >= CGT_NFN) {
     if (ts) ts->cap = 0;
+    if (g_end) cgt_meanwhile();
     return;
   }
   int args = ts->cap == ts->depth;
