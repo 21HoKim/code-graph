@@ -21,7 +21,7 @@
 ## Runtime
 
 - **Stop on a wire**: program paused when a call goes along a chosen wire, optionally only under a condition on its values
-- **More of the system**: processes (`fork`, `exec`, `posix_spawn`), pipes and signals beside the files and sockets a run records already; files and sockets of C/C++ programs on macOS and Windows; io_uring
+- **More of the system**: what starts a process (`fork`, `exec`, `posix_spawn`), pipes and signals drawn beside the files and sockets a run records already; files and sockets of C/C++ programs on macOS and Windows; io_uring
   - Shown on the blocks that made them
   - Traced libraries chosen in `.codegraph.json`
 - **Follow a value**: one value (a request id, a key) tracked through every function and thread it passes, as a fingerprint rather than the value itself
