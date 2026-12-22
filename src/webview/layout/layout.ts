@@ -15,7 +15,6 @@ export const newWork = (): WireWork => ({ steps: 0, searches: 0, ordered: 0 });
 
 /** Lays out a sheet, giving way every few milliseconds. */
 export function* layOut(s: Sheet, placer: Placer, work = newWork()): Generator<void, Laid> {
-  const t0 = performance.now();
   const boxes = new Float64Array(4 * s.parent.length);
   const size = yield* placer.place(s, boxes);
   yield;
@@ -30,7 +29,7 @@ export function* layOut(s: Sheet, placer: Placer, work = newWork()): Generator<v
       points[k++] = p.x;
       points[k++] = p.y;
     }
-  return { boxes, first, points, width: size.width, height: size.height, ms: performance.now() - t0 };
+  return { boxes, first, points, width: size.width, height: size.height };
 }
 
 /** The layout of a projection, at once and here (tests, tools). */

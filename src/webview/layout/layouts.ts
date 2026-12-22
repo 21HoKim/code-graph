@@ -63,7 +63,8 @@ export class Layouts {
     const k = this.ask(named.sheet);
     if (k.laid) return resultOf(named, k.laid);
     this.tell({ t: 'first', id: k.id });
-    return new Promise((done, failed) => k.waiting.push({ done: (laid) => done(resultOf(named, laid)), failed }));
+    const asked = performance.now();
+    return new Promise((done, failed) => k.waiting.push({ done: (laid) => done(resultOf(named, laid, performance.now() - asked)), failed }));
   }
 
   /**

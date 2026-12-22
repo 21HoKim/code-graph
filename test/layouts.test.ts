@@ -51,6 +51,7 @@ describe('layouts kept on the page', () => {
     for (const b of first.boxes.values()) b.x += 1000;
     const again = layouts.get(sheet(SMALL));
     assert.ok(!(again instanceof Promise), 'nothing to wait for');
+    assert.ok(first.ms > 0 && again.ms === 0, `waited for ${first.ms} and ${again.ms} ms`);
     assert.deepEqual(placesOf(again), was);
     assert.deepEqual(placesOf(await new Layouts(here).get(sheet(SMALL))), was);
     assert.equal(layouts.asked, 1);

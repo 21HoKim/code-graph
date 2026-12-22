@@ -32,5 +32,6 @@ export interface LayoutResult {
   routes: Map<string, Pt[]>;
   width: number;
   height: number;
+  /** How long the view waited for it (ms): not at all for one laid out before or ahead. */
   ms: number;
 }

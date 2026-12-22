@@ -50,7 +50,6 @@ export interface Laid {
   points: Float64Array;
   width: number;
   height: number;
-  ms: number;
 }
 
 /** A sheet, and the ids its blocks and wires have in the projection. */
@@ -165,8 +164,8 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
   return { sheet: { style: o.style, dir: o.dir, compact, parent, kind, w, h, entry, src, dst, host, row, way }, blocks, wires: edges.map((e) => e.id) };
 }
 
-/** The places of a sheet's blocks and wires, by the ids they have in the projection. */
-export function resultOf({ blocks, wires }: NamedSheet, laid: Laid): LayoutResult {
+/** The places of a sheet's blocks and wires, by the ids they have in the projection; `ms`: how long they were waited for. */
+export function resultOf({ blocks, wires }: NamedSheet, laid: Laid, ms = 0): LayoutResult {
   const { boxes: b, first, points } = laid;
   const boxes = new Map<string, Box>();
   blocks.forEach((id, i) => boxes.set(id, { x: b[4 * i], y: b[4 * i + 1], w: b[4 * i + 2], h: b[4 * i + 3] }));
@@ -176,5 +175,5 @@ export function resultOf({ blocks, wires }: NamedSheet, laid: Laid): LayoutResul
     for (let k = first[i]; k < first[i + 1]; k++) pts.push({ x: points[2 * k], y: points[2 * k + 1] });
     routes.set(id, pts);
   });
-  return { boxes, routes, width: laid.width, height: laid.height, ms: laid.ms };
+  return { boxes, routes, width: laid.width, height: laid.height, ms };
 }
