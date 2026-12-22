@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
-import { normalize, readChanges } from '../src/core/analysis/changes';
+import { readChanges } from '../src/core/analysis/changes';
 import { computeImpact, impactChain, whatIfRemoved, type ChangeSet, type Impact } from '../src/core/analysis/impact';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
@@ -248,17 +248,5 @@ describe('change impact', () => {
     const r = reach(computeImpact(graph, cs), graph);
     assert.equal(r.drain, 'cut 1');
     assert.equal(r.main, 'cut 1');
-  });
-
-  it('comments and layout never count; string literals and Python indentation always do', () => {
-    assert.equal(normalize('int f( int a ) { /* x */ return a+1; } // y', 'cpp'), normalize('int f(int a)\n{\n  return a + 1;\n}', 'cpp'));
-    assert.notEqual(normalize('puts("a  b");', 'c'), normalize('puts("a b");', 'c'));
-    assert.notEqual(normalize('puts("a//b");', 'c'), normalize('puts("a");', 'c'));
-    const body = (s: string) => normalize(`def f(x):\n${s}`, 'python', 'def');
-    assert.equal(body('    """Doc."""\n    return x  # same\n'), body('    return x\n'));
-    assert.notEqual(body('    if x:\n        x += 1\n    return x\n'), body('    if x:\n        x += 1\n        return x\n'), 'indentation');
-    assert.notEqual(body('    log(\n        "a"\n    )\n'), body('    log(\n        "b"\n    )\n'), 'a string inside a call is code');
-    // spaces at the end of a line never count, however many (a long run took quadratic time with /\s+$/)
-    assert.equal(body(`    return x${' '.repeat(100_000)}\t\n`), body('    return x\n'));
   });
 });

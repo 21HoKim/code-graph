@@ -19,6 +19,7 @@
  * a real error beside it still reported.
  */
 import type { Node, Parser, Tree } from 'web-tree-sitter';
+import { closing, pieces } from '../../source/lexical';
 import type { Lang } from '../model';
 
 /** `text[start, end)` becomes `to`: just as long, line breaks where they were. */
@@ -94,29 +95,18 @@ function defaultsIn(f: Failed, open: number, close: number): Edit[] {
     if (value.trim() && f.parses(`_(${value})\n`)) out.push({ start: eq, end: at, to: blank(t.slice(eq, at)) });
     eq = -1;
   };
-  for (let i = open + 1; i < close; i++) {
-    const c = t[i];
-    if (c === '#') i = t.indexOf('\n', i) < 0 ? close : t.indexOf('\n', i) - 1;
-    else if (c === '"' || c === "'") i = skipPyString(t, i) - 1;
-    else if (c === '(' || c === '[' || c === '{') depth++;
-    else if (c === ')' || c === ']' || c === '}') depth--;
-    else if (depth === 0 && c === ',') end(i);
-    else if (depth === 0 && c === '=' && !'=!<>:'.includes(t[i - 1]) && t[i + 1] !== '=') eq = i;
+  for (const p of pieces(t, 'python', open + 1)) {
+    if (p.from >= close) break;
+    for (let i = p.from; p.kind === 'code' && i < Math.min(p.to, close); i++) {
+      const c = t[i];
+      if (c === '(' || c === '[' || c === '{') depth++;
+      else if (c === ')' || c === ']' || c === '}') depth--;
+      else if (depth === 0 && c === ',') end(i);
+      else if (depth === 0 && c === '=' && !'=!<>:'.includes(t[i - 1]) && t[i + 1] !== '=') eq = i;
+    }
   }
   end(close);
   return out;
-}
-
-/** The index after the Python string literal opening at `i` (a quote; prefixes come before it). */
-function skipPyString(t: string, i: number): number {
-  const q = t[i];
-  const close = t.startsWith(q + q + q, i) ? q + q + q : q;
-  for (let j = i + close.length; j < t.length; j++) {
-    if (t[j] === '\\') j++;
-    else if (t.startsWith(close, j)) return j + close.length;
-    else if (close.length === 1 && t[j] === '\n') return j;
-  }
-  return t.length;
 }
 
 /** C++20 modules: `export module m;`, `module m:part;`, `import x;`, `export import x;`, `export` before declarations. */
@@ -142,7 +132,7 @@ const modules: NewerSyntax = {
       const brace = /^\s*\{/.exec(f.text.slice(start + 6, start + 6 + 200));
       if (!brace) continue;
       const open = start + 6 + brace[0].length - 1;
-      const close = matchingBrace(f.text, open);
+      const close = closing(f.text, open, 'cpp', '{', '}');
       if (close < 0) continue;
       out.push({ start: open, end: open + 1, to: ' ' }, { start: close, end: close + 1, to: ' ' });
     }
@@ -284,21 +274,6 @@ function lineOf(f: Failed, row: number): string {
 /** Spaces for every character but line breaks. */
 function blank(s: string): string {
   return s.replace(/[^\n\r]/g, ' ');
-}
-
-/** The `}` closing the `{` at `open` (C, C++: strings, characters and comments skipped), or -1. */
-function matchingBrace(t: string, open: number): number {
-  let depth = 0;
-  for (let i = open; i < t.length; i++) {
-    const c = t[i];
-    if (c === '/' && t[i + 1] === '/') i = t.indexOf('\n', i) < 0 ? t.length : t.indexOf('\n', i);
-    else if (c === '/' && t[i + 1] === '*') i = t.indexOf('*/', i + 2) < 0 ? t.length : t.indexOf('*/', i + 2) + 1;
-    else if (c === '"' || c === "'") {
-      for (i++; i < t.length && t[i] !== c && t[i] !== '\n'; i++) if (t[i] === '\\') i++;
-    } else if (c === '{') depth++;
-    else if (c === '}' && --depth === 0) return i;
-  }
-  return -1;
 }
 
 /** `text` with `edits` made: those that overlap one before them, or would move a line, are left out. */

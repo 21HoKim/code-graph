@@ -2,6 +2,7 @@
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { peekLines, type Peek } from '../core/source/peek';
+import { codeLines, type CodeLines } from '../core/source/lexical';
 import { returnStatements, statementAt } from '../core/source/snippets';
 import { processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
@@ -122,7 +123,7 @@ export class CircuitPanel implements vscode.Disposable {
   private verifyAbort?: AbortController;
   /** Snippets for the details panel, from files of the analyzed graph only. */
   private async code(asks: CodeAsk[]): Promise<(CodeSnip[] | null)[]> {
-    const texts = new Map<string, string | undefined>();
+    const sources = new Map<string, CodeLines | undefined>();
     const out: (CodeSnip[] | null)[] = [];
     for (const a of asks) {
       if (a.what === 'text') {
@@ -133,20 +134,19 @@ export class CircuitPanel implements vscode.Disposable {
         out.push([{ first: 1, last: lines.length, lines, html: peek.html }]);
         continue;
       }
-      if (!texts.has(a.file)) {
+      if (!sources.has(a.file)) {
         const abs = this.service.abs(a.file);
-        texts.set(a.file, abs ? await sourceText(abs) : undefined);
+        const lang = this.service.graph?.files.find((f) => f.path === a.file)?.lang;
+        const text = abs && lang ? await sourceText(abs) : undefined;
+        sources.set(a.file, text === undefined || !lang ? undefined : codeLines(text, lang));
       }
-      const text = texts.get(a.file);
-      const lang = this.service.graph?.files.find((f) => f.path === a.file)?.lang;
-      if (text === undefined || !lang) {
+      const src = sources.get(a.file);
+      if (!src) {
         out.push(null);
         continue;
       }
       const snips =
-        a.what === 'returns'
-          ? returnStatements(text, a.lines ?? [], lang)
-          : [statementAt(text, a.line, lang)].filter((s): s is NonNullable<typeof s> => !!s);
+        a.what === 'returns' ? returnStatements(src, a.lines ?? []) : [statementAt(src, a.line)].filter((s): s is NonNullable<typeof s> => !!s);
       const shown: CodeSnip[] = [];
       for (const s of snips) {
         const c: CodeSnip = { first: s.first, last: s.last, lines: tidy(s.lines) };

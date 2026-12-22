@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { codeOnly, returnStatements, statementAt } from '../src/core/source/snippets';
+import { codeLines } from '../src/core/source/lexical';
+import * as snippets from '../src/core/source/snippets';
+import type { Lang } from '../src/shared/langs';
 import { placeLabel } from '../src/webview/layout';
+
+const statementAt = (text: string, line: number, lang: Lang) => snippets.statementAt(codeLines(text, lang), line);
+const returnStatements = (text: string, lines: number[], lang: Lang) => snippets.returnStatements(codeLines(text, lang), lines);
 
 const cpp = [
   'int pick(const Table& t, int key) {', // 1
@@ -20,7 +25,7 @@ const cpp = [
 
 describe('code snippets', () => {
   it('blanks comments and strings but keeps positions', () => {
-    const [a, b] = codeOnly(['x = "a;b"; // c;', 'y /* z */ = 1;'], 'cpp');
+    const [a, b] = codeLines('x = "a;b"; // c;\ny /* z */ = 1;', 'cpp').code;
     assert.equal(a.length, 'x = "a;b"; // c;'.length);
     assert.ok(!a.includes('a;b') && !a.includes('c;'));
     assert.ok(b.startsWith('y ') && b.endsWith('= 1;') && !b.includes('z'));
@@ -72,6 +77,19 @@ describe('code snippets', () => {
     const r = returnStatements(py, [6, 9], 'python');
     assert.deepEqual(r.map((s) => [s.first, s.last]), [[6, 6], [9, 10]]);
     assert.deepEqual(statementAt(py, 8, 'python'), { first: 7, last: 8, lines: ['    rows = read(path,', '                strict=True)'] });
+  });
+
+  it('a quote inside a number, a raw string and a text over several lines are passed over whole', () => {
+    const lines = (text: string[], line: number, lang: Lang) => {
+      const s = statementAt(text.join('\n'), line, lang)!;
+      return [s.first, s.last];
+    };
+    // C++14 and C23: 1'000 is a number, not the start of a character
+    for (const lang of ['c', 'cpp'] as const) assert.deepEqual(lines(["wait(1'000, \"a\");", 'int b;', 'int c;'], 1, lang), [1, 1]);
+    const raw = ['send(R"q(', '  SELECT ";" FROM (t', ')q", 3);', 'next();'];
+    assert.deepEqual([lines(raw, 1, 'cpp'), lines(raw, 3, 'cpp'), lines(raw, 4, 'cpp')], [[1, 3], [1, 3], [4, 4]]);
+    const doc = ['text = """', '  a (', '""".strip()', 'use(text)'];
+    assert.deepEqual([lines(doc, 1, 'python'), lines(doc, 3, 'python'), lines(doc, 4, 'python')], [[1, 3], [1, 3], [4, 4]]);
   });
 });
 
