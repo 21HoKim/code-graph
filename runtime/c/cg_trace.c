@@ -1,5 +1,5 @@
 /*
- * CodeGraph runtime tracer for C and C++ programs (Linux, macOS; gcc or clang).
+ * CodeGraph runtime tracer for C and C++ programs (Linux, macOS, Windows; gcc or clang).
  *
  * Linked into the instrumented build made by Run & Trace. Inactive unless the
  * environment variable CODE_GRAPH_TRACE names an output file, so the
@@ -70,6 +70,7 @@
 
 /* the probes as the instrumented code declares them: every definition below is checked against its declaration */
 #define CGT_RUNTIME 1
+#include <mach/mach.h>
 #include "cg_trace.h"
 
 #ifndef CGT_NFN
@@ -114,6 +115,7 @@ typedef struct {
   char kind; /* i u d b s p c o n, as the cgt_arg_* that kept it */
   long long i;
   unsigned long long u, size;
+#define CGT_SHOWN 48 /* bytes of a text that are written */
   double d;
   const void *p;
   char s[256];
@@ -341,6 +343,45 @@ static void cgt_sched_take(cgt_ts *ts) {
   if (ts->tid && cgt_sched(ts->tid, &r, &w) && r >= ts->run0 && w >= ts->wait0) {
     ts->run = r - ts->run0;
     ts->wait = w - ts->wait0;
+/* Can the program read the byte at p (and the rest of its page)? Asked of the system: trying it could end the program. */
+static int cgt_readable(const char *p) {
+#if defined(__linux__)
+  /* the kernel reads these 8 bytes, or fails with EFAULT, before it finds that there is no such request */
+  int e = errno;
+  int ok = syscall(SYS_rt_sigprocmask, -1L, (uintptr_t)p & ~(uintptr_t)7, (void *)0, (size_t)8) == -1 && errno != EFAULT;
+  errno = e;
+  return ok;
+#elif defined(__APPLE__)
+  char b;
+  vm_size_t got = 0;
+  return vm_read_overwrite(mach_task_self(), (vm_address_t)p, 1, (vm_address_t)&b, &got) == KERN_SUCCESS;
+#elif defined(_WIN32)
+  char b;
+  SIZE_T got = 0;
+  return ReadProcessMemory(GetCurrentProcess(), p, &b, 1, &got) && got == 1;
+#else
+  (void)p;
+  return 1;
+#endif
+}
+
+/* The program's text at `s`, copied: at most cap - 1 bytes of it. 0 when there is none to read: a pointer that is passed
+   on and never followed may point anywhere, and reading it here must not be what ends the program. Byte by byte: a text
+   without its 0 ends where the memory does, and a checked strnlen (-fsanitize=address) would report it. */
+static int cgt_text(char *out, size_t cap, const char *s) {
+  size_t n = 0;
+  for (; n + 1 < cap; n++) {
+    if ((n == 0 || ((uintptr_t)(s + n) & 4095) == 0) && !cgt_readable(s + n)) break; /* a page is 4096 bytes or more */
+    if (!s[n]) {
+      out[n] = 0;
+      return 1;
+    }
+    out[n] = s[n];
+  }
+  out[n] = 0;
+  return n > 0;
+}
+
   }
 }
 
@@ -955,20 +996,22 @@ void cgt_arg_s(const char *name, const char *s) {
   if (w) {
     if (null) {
       cgt_put(ts, "\"n\",\"NULL\"]", 11);
-    } else {
+    } else if (is_text) {
       cgt_put(ts, "\"s\",", 4);
-      cgt_put_str(ts, s, 48);
+      cgt_put_str(ts, text, CGT_SHOWN);
       cgt_putf(ts, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
-    }
+    } else
+      cgt_putf(ts, "\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P((const void *)s), CGT_P((const void *)s));
   }
-  cgt_av *a = cgt_keep(ts, name, null ? 'n' : 's');
+  char kind = 'p';
+  if (null)
+    kind = 'n';
+  else if (is_text)
+    kind = 's';
+  cgt_av *a = cgt_keep(ts, name, kind);
   if (a && null) a->i = 1; /* written NULL, as on the call's line */
-  if (a && !null) {
-    a->p = s;
-    size_t n = strnlen(s, sizeof a->s - 1);
-    memcpy(a->s, s, n);
-    a->s[n] = 0;
-  }
+  if (a && !null) a->p = s;
+  if (a && is_text) memcpy(a->s, text, strlen(text) + 1);
   cgt_arg_end(ts);
 }
 void cgt_arg_p(const char *name, const void *p) {
@@ -1018,6 +1061,8 @@ static cgt_ts *cgt_ret_begin(uint64_t *a) {
   ts->busy = 1;
   return ts;
 }
+  char text[sizeof ts->av[0].s];
+  int is_text = !null && cgt_text(text, cgt_keeping(ts) ? sizeof text : CGT_SHOWN + 2, s);
 
 static void cgt_ret_end(cgt_ts *ts, uint64_t a, const char *v, int n) {
   int d = ts->depth - 1;
@@ -1073,10 +1118,15 @@ void cgt_ret_s(const char *s) {
     cgt_ret_end(ts, a, "[\"n\",\"NULL\"]", (int)strlen("[\"n\",\"NULL\"]"));
     return;
   }
-  char t[CGT_RV];
+  char t[CGT_RV], text[CGT_SHOWN + 2];
+  if (!cgt_text(text, sizeof text, s)) {
+    int n = snprintf(t, sizeof t, "[\"o\",\"" CGT_PTR "\",\"" CGT_PTR "\"]", CGT_P((const void *)s), CGT_P((const void *)s));
+    cgt_ret_end(ts, a, t, n);
+    return;
+  }
   size_t o = 5;
   memcpy(t, "[\"s\",", 5); // NOLINT(bugprone-not-null-terminated-result): t goes out with its length, never as a C string
-  o += cgt_str(t + o, sizeof t - o - 32, s, 48);
+  o += cgt_str(t + o, sizeof t - o - 32, text, CGT_SHOWN);
   o += (size_t)snprintf(t + o, sizeof t - o, ",\"" CGT_PTR "\"]", CGT_P((const void *)s));
   cgt_ret_end(ts, a, t, (int)o);
 }
