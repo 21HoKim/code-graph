@@ -78,6 +78,7 @@
   - The time stopped counts in no call's time, nor in the time limit
   - The same in C, C++ and Python, on this machine and in Docker Compose (every traced container stops together); commands `CodeGraph: Resume the Threads Stopped by Hooks`, `CodeGraph: Remove All Hooks`
 - Windows and macOS checked on every change: the tests build, trace, stop and debug real C, C++ and Python programs there as on Linux (workflow `Platforms`), what a system cannot do skipped with its reason
+  - Python 3.8, the oldest supported, and 3.11 the same way on Linux (before: only the newest)
   - Windows: C and C++ programs traced and stopped by hooks, built with MinGW-w64 `gcc` (before: untested); `gdb` attaches to a program a hook stopped
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
@@ -116,6 +117,15 @@
 ### Fixed
 - Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
 - Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen
+- Run & Trace: a program stopped at an unlucky moment (**■ Stop**, the time limit, a `SIGTERM`) crashed, hung until it was killed, or left a trace without its last calls and its end, as the stop had landed while the tracer was recording a call. Now one thread ends the trace once the others are out of its way: the run ends at once, whatever it was doing, with everything recorded (C, C++, Python)
+  - A program that waits for the stop signal itself (`sigwait`, `signalfd`) was ended before it could shut down, the signal taken by a thread of the tracer's; now it gets the signal as it does untraced
+- Run & Trace of C and C++: a program that passes a `const char *` that is no text (a number kept in a pointer, a buffer without its closing 0) crashed only when traced, the tracer reading it as text; now recorded as an address
+- Run & Trace of Python: a program with several threads ran 4 to 7 times slower than with one, its threads handing the tracer's lock to each other at every call, and took seconds to end; now as fast as with one (17,000 → 83,000 calls a second with 4 threads)
+- Run & Trace of Python: a program did not end as it does alone. What `sys.exit("message")` says was not shown, the program's own `sys.excepthook` was not called, and functions registered with `atexit` were missing from the trace; now the interpreter ends the program itself, and the trace after it
+  - An exception whose own text fails (its `__str__` raises) reached the program as that other error
+- Run & Trace of Python: threads that ran one after another were shown as one, under the name of the first; now each on its own. A thread that ends by `sys.exit()` is no longer a failure
+- Run & Trace on Python 3.8–3.11: a call that an exception ended was shown as returning `None`; now as ended by an exception. Its type is not told there, unless no one catches it
+- A trace with many exceptions took long to open, the time growing with the square of their number (100,000 exceptions: 19 s → 0.3 s)
 - Run & Trace of C and C++: a program that builds without a warning could fail to build once traced, the tracer adding warnings of its own to a strict build with `-Werror` (`-Wold-style-cast`, `-Wuseless-cast`, `-pedantic` in C89 and C++98, Clang's `-Weverything`, `-Wglobal-constructors` from Clang 21 on), and C++98/03 code did not build at all (`nullptr`). Now the tracer adds no warning in any standard from C89 and C++98, with GCC or Clang
 - Run & Trace of C and C++: a program that crashed inside the C library's heap (memory freed twice, a block overrun that `malloc` or `free` reports) hung until the time limit instead of ending with the crash, and a stop that came while the program was in `malloc` or `free` hung until the program was killed 2.5 s later (2 stops in 3 for a program that allocates all the time). Ending the trace no longer touches the heap: the run ends at once, with the crash or the stop recorded
 - Run & Trace of C and C++: a program ended by a trap instruction came back with no crash and with the calls still in memory lost (an empty trace for a short run). A failed check runs one: `__builtin_trap()` on ARM, the heap's own checks on macOS on Apple silicon (memory freed twice), an `int3`, `__debugbreak()` on Windows. Now a crash like any other, recorded as `SIGTRAP` with every thread's stack
@@ -200,6 +210,9 @@
 - Run & Trace: how a run ended decided in one place, the same for C, C++ and Python, on this machine or in a container
   - A cancelled run, a program ended by `SIGHUP` and a service with its own `stop_signal` showed as failed or crashed; now stopped
   - Crashes (faults such as `SIGSEGV`) stay crashes whoever stopped the run
+  - A fault where the tracer sees none (in a C extension of Python) and a kill from outside (`SIGKILL` when memory runs out) showed no ending on this machine and an exit code (139, 137) in a container; now a crash, and *ended by SIGKILL*, in both
+  - A Python program that an uncaught exception ended: a crash with the exception's type, as in C++, instead of exit code 1
+  - A program stopped from outside no longer said to be stopped at the time limit, nor one whose ending is not known to have ended normally
 - Heat on a busy machine (a build, other programs): short functions called very often showed hotter than they are, as the tracer's cost was measured on a CPU to itself while the program's calls waited their turn
   - The cost now stretched by the time each thread waited for a CPU, from the scheduler's own account (Linux); the heat checks of the tests run on their own, without retries
 - Two definitions of the same name on one line: a run's calls given to the first one; now told apart by their column
