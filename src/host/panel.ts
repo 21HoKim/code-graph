@@ -510,6 +510,8 @@ export class CircuitPanel implements vscode.Disposable {
         const q = this.queue;
         this.queue = [];
         for (const msg of q) this.send(msg);
+        // an analysis under way (asked from elsewhere): its graph as it is shown, with the servers' first answers
+        if (this.service.graph) await this.service.settled();
         if (this.service.graph) {
           this.post({ type: 'graph', graph: this.service.graph, settings: viewSettings(), reason: 'initial' });
           if (this.pendingFocus) {

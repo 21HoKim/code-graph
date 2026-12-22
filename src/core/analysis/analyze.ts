@@ -188,15 +188,18 @@ export class AnalysisSession {
   private async parse(entries: FileEntry[], onProgress?: Progress): Promise<number> {
     const todo = entries.filter((e) => !fresh(this.cache.get(e.rel), e));
     const parsed = await this.pool.parse(todo, onProgress);
-    // a file read again may have changed: what a server said about it no longer holds
-    for (const e of todo) this.answers.forget(e.rel);
-    parsed.forEach((facts, i) => this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts }));
+    parsed.forEach((facts, i) => {
+      this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts });
+      // a file read again may have changed: what a server said about it holds only if it has not
+      this.answers.read(todo[i].rel, facts.hash);
+    });
     return todo.length;
   }
 
-  /** Forget the facts of files not in `live`. */
+  /** Forget the facts of files not in `live`, and what a server said about them. */
   private keepOnly(live: ReadonlySet<string>): void {
     for (const k of this.cache.keys()) if (!live.has(k)) this.cache.delete(k);
+    this.answers.keepOnly(live);
   }
 
   /** Facts of every file, as last analyzed. */

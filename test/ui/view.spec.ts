@@ -4,7 +4,7 @@
  *
  *   - the same circuit in the same place on screen with or without a run, live or replayed
  *   - one range of wire widths, and charges that mean the same in a live run and in its replay
- *   - wires that pass through no block but those holding their ends, do not go round the whole picture, and run
+ *   - wires that pass through no block but those holding their ends, do not go far round (past their two ends), and run
  *     side by side 6 px apart or more (never on one line), at every level of every sample, with the full and the
  *     compact wiring
  *   - no work the view can skip: a picture seen before is not laid out again, charges drawn off the page’s thread (or, without a worker, not redrawn during a pan or zoom)
@@ -174,7 +174,14 @@ test.describe('wiring at every level of every sample', () => {
             if (Math.min(x.hi, y.hi) - Math.max(x.lo, y.lo) > 12) close.push(`${dir === 'h' ? 'y' : 'x'} ${x.pos.toFixed(1)} / ${y.pos.toFixed(1)}: ${x.id} and ${y.id}`);
           }
       }
-      return { through, detours, close, wires: g.proj.edges.length };
+      // how far wires go past the box their two ends span, on average: a wire that runs down a column of blocks and back
+      // up adds hundreds or thousands of pixels
+      let past = 0;
+      for (const pts of routes.values()) {
+        const [s, d] = [pts[0], pts[pts.length - 1]];
+        past += Math.max(...pts.map((q) => Math.max(Math.min(s.x, d.x) - q.x, q.x - Math.max(s.x, d.x), Math.min(s.y, d.y) - q.y, q.y - Math.max(s.y, d.y))));
+      }
+      return { through, detours, past: past / Math.max(1, routes.size), close, wires: g.proj.edges.length };
     });
 
   for (const routing of ['auto', 'fast'] as const)
@@ -189,6 +196,7 @@ test.describe('wiring at every level of every sample', () => {
           const r = await check(page);
           expect(r.through, `${name}, ${l} level: wires through blocks`).toEqual([]);
           expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
+          expect(r.past, `${name}, ${l} level: pixels wires go past their two ends, on average`).toBeLessThan(40);
           expect(r.close, `${name}, ${l} level: wires side by side nearer than 6 px`).toEqual([]);
         }
       });

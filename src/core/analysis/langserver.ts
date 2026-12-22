@@ -46,11 +46,32 @@ export interface Answers {
 
 const key = (file: string, line: number, name: string) => `${file}\u0000${line}\u0000${name}`;
 
-/** Answers gathered from a language server, kept per file so that a file changed since is asked again. */
+/**
+ * An answer book as kept between sessions (`AnswerBook.toJSON` / `restore`): plain data, each file with the content
+ * hash it had when the server answered (FileFacts.hash).
+ */
+export interface SavedAnswers {
+  v: 1;
+  hashes: Record<string, string>;
+  /** [file, name, kind] */
+  kinds: [string, string, NameKind][];
+  /** [file, line, name, where the call goes] */
+  targets: [string, number, string, Loc][];
+  /** [file, line, name, ask] of the questions answered or left to the linker */
+  asked: [string, number, string, Question['ask']][];
+}
+
+/**
+ * Answers gathered from a language server, kept per file while the file has the content it had when they were given
+ * (`read`), so that a changed file is asked again and an unchanged one never is: not after a save that changed
+ * nothing, nor in the next session (`toJSON` / `restore`).
+ */
 export class AnswerBook implements Answers {
   private kinds = new Map<string, Map<string, NameKind>>();
   private targets = new Map<string, Loc>();
   private asked = new Set<string>();
+  /** The content hash of each file read, as the answers about it (and the calls going into it) were given. */
+  private hashes = new Map<string, string>();
 
   kindAt(file: string, name: string): NameKind | undefined {
     return this.kinds.get(file)?.get(name);
@@ -94,14 +115,82 @@ export class AnswerBook implements Answers {
     for (const k of this.asked) if (k.startsWith(prefix)) this.asked.delete(k);
   }
 
+  /**
+   * The file was read (again) with this content hash: what was said about it, and where calls into it go, holds
+   * while the hash is the one it had then. An empty hash (content unknown) never matches.
+   */
+  read(file: string, hash: string): void {
+    const was = this.hashes.get(file);
+    if (was === undefined || was !== hash || !hash) this.forget(file);
+    if (hash) this.hashes.set(file, hash);
+    else this.hashes.delete(file);
+  }
+
+  /** Forget the files not in `live` (no longer analyzed), as they would be if they had changed. */
+  keepOnly(live: ReadonlySet<string>): void {
+    for (const f of this.hashes.keys()) {
+      if (live.has(f)) continue;
+      this.forget(f);
+      this.hashes.delete(f);
+    }
+  }
+
   get size(): number {
     let n = this.targets.size;
     for (const m of this.kinds.values()) n += m.size;
     return n;
   }
+
+  /** What to keep for the next session: the answers about files read, with the hashes those files had. */
+  toJSON(): SavedAnswers {
+    const out: SavedAnswers = { v: 1, hashes: {}, kinds: [], targets: [], asked: [] };
+    const used = new Set<string>();
+    for (const [file, m] of this.kinds) {
+      if (!this.hashes.has(file)) continue;
+      used.add(file);
+      for (const [name, kind] of m) out.kinds.push([file, name, kind]);
+    }
+    for (const [k, to] of this.targets) {
+      const [file, line, name] = k.split('\u0000');
+      if (!this.hashes.has(file) || !this.hashes.has(to.file)) continue;
+      used.add(file).add(to.file);
+      out.targets.push([file, Number(line), name, to]);
+    }
+    for (const k of this.asked) {
+      const [file, line, name, ask] = k.split('\u0000');
+      if (!this.hashes.has(file)) continue;
+      used.add(file);
+      out.asked.push([file, Number(line), name, ask as Question['ask']]);
+    }
+    for (const f of used) out.hashes[f] = this.hashes.get(f)!;
+    return out;
+  }
+
+  /**
+   * Take back what an earlier session kept (`toJSON`); anything else (another version, damaged data) is ignored.
+   * Each file is then `read` as it is analyzed: what was said about a file changed since is forgotten.
+   */
+  restore(saved: unknown): void {
+    const s = saved as Partial<SavedAnswers> | undefined;
+    if (!s || s.v !== 1 || typeof s.hashes !== 'object' || !s.hashes || !Array.isArray(s.kinds) || !Array.isArray(s.targets) || !Array.isArray(s.asked)) return;
+    const hashes = s.hashes;
+    const known = (f: unknown): f is string => typeof f === 'string' && typeof hashes[f] === 'string' && hashes[f] !== '';
+    for (const f of Object.keys(hashes)) if (known(f)) this.hashes.set(f, hashes[f]);
+    for (const k of s.kinds) if (Array.isArray(k) && known(k[0]) && typeof k[1] === 'string' && (k[2] === 'value' || k[2] === 'type')) this.setKind(k[0], k[1], k[2]);
+    for (const t of s.targets) {
+      if (!Array.isArray(t) || !known(t[0]) || typeof t[1] !== 'number' || typeof t[2] !== 'string') continue;
+      const to = t[3];
+      if (!to || !known(to.file) || typeof to.line !== 'number') continue;
+      this.setTarget(t[0], t[1], t[2], { file: to.file, line: to.line, endLine: typeof to.endLine === 'number' ? to.endLine : to.line });
+    }
+    for (const a of s.asked) {
+      if (!Array.isArray(a) || !known(a[0]) || typeof a[1] !== 'number' || typeof a[2] !== 'string' || (a[3] !== 'kind' && a[3] !== 'target')) continue;
+      this.asked.add(questionKey({ file: a[0], line: a[1], name: a[2], ask: a[3] }));
+    }
+  }
 }
 
-function questionKey(q: Question): string {
+function questionKey(q: Pick<Question, 'file' | 'line' | 'name' | 'ask'>): string {
   return `${q.file}\u0000${q.line}\u0000${q.name}\u0000${q.ask}`;
 }
 
@@ -230,4 +319,62 @@ export async function askAll(
     added++;
   }
   return added;
+}
+
+/** How `askInRounds` asks, and what it does with the answers. */
+export interface Rounds<G> {
+  signal?: AbortSignal;
+  /** The wait before each round (the first is usually 0): a server may still be indexing. */
+  waitsMs: readonly number[];
+  /** How long the caller waits for the first round's answers. */
+  firstMs: number;
+  /** Link again with the answers so far (undefined: not now). */
+  relink(): G | undefined;
+  /** Answers that came after the caller stopped waiting, linked in. */
+  refined(g: G): void;
+  log?(line: string): void;
+}
+
+/**
+ * Put the questions to a server in rounds, further apart each time, until all are answered or the rounds are over.
+ * Resolves as soon as the first round is over, or `firstMs` has passed: with the graph linked again with the first
+ * round's answers when some came in time (the caller shows it, so the view opens on the picture it keeps), else
+ * undefined. Every later answer is linked in and handed to `refined`. Rounds stop when `signal` aborts.
+ */
+export function askInRounds<G>(
+  questions: readonly Question[],
+  oracle: LanguageOracle,
+  book: AnswerBook,
+  lineText: (file: string, line: number) => string | undefined,
+  o: Rounds<G>,
+): Promise<G | undefined> {
+  return new Promise((resolve) => {
+    let waiting = true;
+    const timer = setTimeout(() => stopWaiting(undefined), o.firstMs);
+    function stopWaiting(g: G | undefined): boolean {
+      if (!waiting) return false;
+      waiting = false;
+      clearTimeout(timer);
+      resolve(g);
+      return true;
+    }
+    const rounds = async () => {
+      for (const [round, wait] of o.waitsMs.entries()) {
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+        if (o.signal?.aborted) return;
+        const open = questions.filter((q) => !book.isDone(q));
+        if (!open.length) return;
+        const added = await askAll(open, oracle, book, lineText, { signal: o.signal });
+        if (o.signal?.aborted) return;
+        o.log?.(`${added} of ${open.length} guesses answered`);
+        const g = added ? o.relink() : undefined;
+        // the first round's graph goes to the caller still waiting for it, not as a refinement
+        if (round === 0 && stopWaiting(g)) continue;
+        if (g !== undefined) o.refined(g);
+      }
+    };
+    rounds()
+      .catch((e: unknown) => o.log?.(String(e)))
+      .finally(() => stopWaiting(undefined));
+  });
 }

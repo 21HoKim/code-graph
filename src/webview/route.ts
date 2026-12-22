@@ -282,13 +282,26 @@ export function routeAround(a: Box, b: Box, first: Pt[], obstacles: Obstacles, s
   const across = { simple: () => simple(a, b), around: () => around(a, b, (p, r) => obstacles.hits(p, r, skip)) };
   const upDown = { simple: () => simple(fa, fb).map(flipPts), around: () => around(fa, fb, flippedHits).map(flipPts) };
   const [one, two] = sideFirst ? [across, upDown] : [upDown, across];
-  return pick(one.simple()) ?? pick(two.simple()) ?? pick(one.around()) ?? pick(two.around()) ?? best;
+  const shapes = pick(one.simple()) ?? pick(two.simple());
+  if (shapes) return shapes;
+  // a detour: the shortest of those passing no block (below or above, either way out), not the first found — the
+  // first may go round a whole column of blocks when the way past their other end is short
+  let detour: Pt[] | undefined;
+  for (const raw of [...one.around(), ...two.around()]) {
+    const c = tidy(raw);
+    if (detour && cost(c) >= cost(detour)) continue;
+    if (obstacles.crossings(c, skip, 0) === 0) detour = c;
+    else if (!detour) pick([c]);
+  }
+  return detour ?? best;
 }
 
 /** What a turn costs in a searched path, in length: a wire with fewer turns is easier to follow. */
 const TURN_COST = 60;
 /** Room around the two ends searched first; the whole picture next. */
 const SEARCH_MARGIN = 300;
+/** What visiting a grid point costs, counted in points laid out. */
+const VISIT_STEPS = 10;
 /** Lines of the search grid at most (per axis): past it the search is not tried (a huge picture). */
 const SEARCH_LINES = 600;
 
@@ -299,11 +312,19 @@ export interface WireEnd {
 }
 
 /**
+ * What searches cost, as steps: grid points laid out and points visited. The same for the same picture on any
+ * machine, so a limit on it (layout.ts `clearWires`) never makes the picture depend on how fast the machine is.
+ */
+export interface SearchWork {
+  steps: number;
+}
+
+/**
  * The shortest wire from `a` to `b` with the fewest turns that passes no block, found on a grid of the lines along the
  * blocks' sides (a GAP away from them): out of the side of `a` facing `b`, into the side of `b` facing `a` — or at the
  * given ends (`from`, `to`: the rows of a block with pins). Searched near the two ends first, then over the whole
  * picture; undefined when no such wire exists. Slower than `routeAround` (whose simple shapes come first), so it is
- * kept for the wires those shapes cannot draw without crossing a block.
+ * kept for the wires those shapes cannot draw without crossing a block. `work` adds up what the searches cost.
  */
 export function searchAround(
   a: Box,
@@ -313,6 +334,7 @@ export function searchAround(
   extent: Box,
   from?: WireEnd,
   to?: WireEnd,
+  work?: SearchWork,
 ): Pt[] | undefined {
   const { s: s0, e: e0, dir } = ends(a, b);
   const s = from?.p ?? s0;
@@ -326,7 +348,7 @@ export function searchAround(
   const near: Box = { x: x0 - SEARCH_MARGIN, y: y0 - SEARCH_MARGIN, w: x1 - x0 + 2 * SEARCH_MARGIN, h: y1 - y0 + 2 * SEARCH_MARGIN };
   const all: Box = { x: extent.x - 4 * GAP, y: extent.y - 4 * GAP, w: extent.w + 8 * GAP, h: extent.h + 8 * GAP };
   for (const area of [near, all]) {
-    const path = search(s1, e1, area, obstacles, skip);
+    const path = search(s1, e1, area, obstacles, skip, work);
     if (path) return tidy([s, ...path, e]);
   }
   return undefined;
@@ -355,7 +377,7 @@ function firstPast(list: readonly number[], v: number, orAt = false): number {
   return lo;
 }
 
-function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: ReadonlySet<string>): Pt[] | undefined {
+function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: ReadonlySet<string>, work?: SearchWork): Pt[] | undefined {
   const blocks = outermost(obstacles.near(area.x, area.y, area.x + area.w, area.y + area.h, skip));
   const xs = new Set([from.x, to.x, area.x, area.x + area.w]);
   const ys = new Set([from.y, to.y, area.y, area.y + area.h]);
@@ -414,7 +436,9 @@ function search(from: Pt, to: Pt, area: Box, obstacles: Obstacles, skip: Readonl
     prev[next] = st;
     heap.push(next, nc + h(j));
   };
+  if (work) work.steps += n;
   while (heap.size) {
+    if (work) work.steps += VISIT_STEPS;
     const st = heap.pop();
     const i = st >> 1;
     const way = st & 1;
