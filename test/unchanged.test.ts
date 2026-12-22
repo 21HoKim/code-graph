@@ -36,8 +36,9 @@ interface Program {
   alone(...args: string[]): Did;
   /** By Run & Trace. */
   traced(...args: string[]): Promise<{ did: Did; trace: RunTrace }>;
-  /** Started by itself, traced for what its environment says, as in a container (Python). */
-  contained(...args: string[]): { did: Did; trace: RunTrace };
+  /** Started by itself, traced for what its environment says, as in a container (Python). Not on Windows: a container
+   *  runs Linux, and its environment is written that way (`:` between the folders). */
+  contained?(...args: string[]): { did: Did; trace: RunTrace };
 }
 
 /** The command of the program `compiler` builds from a file. */
@@ -92,11 +93,13 @@ async function program(file: string, src: string): Promise<Program> {
       assert.ok(r.trace, `${r.notes.join('\n')}\n${r.output}`);
       return { did: { output: r.output, end: r.trace.exit.signal ?? r.trace.exit.code }, trace: r.trace };
     },
-    contained: (...args) => {
-      const out = path.join(tmp(), 'trace.jsonl');
-      const did = start(args, { PYTHONPATH: path.join(ROOT, 'runtime', 'python'), CODE_GRAPH_TRACE: out, CODE_GRAPH_PY_ROOTS: dir });
-      return { did, trace: parseTrace(fs.readFileSync(out, 'utf8'), graph) };
-    },
+    contained: windows
+      ? undefined
+      : (...args) => {
+          const out = path.join(tmp(), 'trace.jsonl');
+          const did = start(args, { PYTHONPATH: path.join(ROOT, 'runtime', 'python'), CODE_GRAPH_TRACE: out, CODE_GRAPH_PY_ROOTS: dir });
+          return { did, trace: parseTrace(fs.readFileSync(out, 'utf8'), graph) };
+        },
   };
 }
 
@@ -440,7 +443,7 @@ describe('the functions a tracer stands in for are the ones they were (Python)',
     const p = await program('kept.py', PY_BUILTINS);
     const alone = went(p.alone());
     same('started by Run & Trace', alone, (await p.traced()).did);
-    same('started by itself', alone, p.contained().did);
+    if (p.contained) same('started by itself', alone, p.contained().did);
   });
 });
 
@@ -551,7 +554,9 @@ describe('a program ends as it does alone, and the trace says how (Python)', () 
     it(`by ${how}`, { skip: !tc.python && 'no Python' }, async () => {
       const p = await program('ends.py', PY_ENDS);
       const alone = p.alone(how);
-      for (const [by, { did, trace }] of [['Run & Trace', await p.traced(how)], ['itself', p.contained(how)]] as const) {
+      const ways = new Map([['Run & Trace', await p.traced(how)]]);
+      if (p.contained) ways.set('itself', p.contained(how));
+      for (const [by, { did, trace }] of ways) {
         same(`started by ${by}`, alone, did);
         assert.deepEqual(endingOf(trace.exit), ending, `started by ${by}: ${JSON.stringify(trace.exit)}`);
         const calls = (fn: string) => trace.calls.reduce((n, [f, c]) => n + (trace.fns[f].name === fn ? c : 0), 0);
