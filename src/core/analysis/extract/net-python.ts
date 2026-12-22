@@ -15,7 +15,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { AddrExpr, RawBoundary, RawConstant, RawEntity, RawPass, RawReturn, SockRef } from '../model';
 import { clip, formatPieces, lineOf, lookup, named } from './common';
-import { type Api, openMode, flagsMode, FN_API, FILE_COPY, OBJECT_API, PATH_METHODS, PATH_TYPES, METHOD_API, ROUTE_METHODS, CONFIG_GETTER, CONVERT, PATH_JOIN } from './net-python-apis';
+import { type Api, openMode, flagsMode, FN_API, FILE_COPY, HANDLE_WRAP, OBJECT_API, PATH_METHODS, PATH_TYPES, METHOD_API, ROUTE_METHODS, CONFIG_GETTER, CONVERT, PATH_JOIN } from './net-python-apis';
 
 interface Scope {
   key: string;
@@ -68,6 +68,8 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       return;
     }
     if (n.type === 'decorated_definition') route(n);
+    // `with ctx.wrap_socket(raw) as tls:`
+    if (fn && n.type === 'as_pattern') handOver(named(n)[0], asTarget(n, scopeOf(fn)), n, scopeOf(fn));
     // a decorator's call (`@app.post("/x")`) declares a route, it does not send anything
     if (n.type === 'call' && n.parent?.type !== 'decorator') call(n, scopeOf(fn));
     // `for line in f:` reads the file, if `f` turns out to be one
@@ -80,7 +82,10 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (!fn && n.type === 'assignment' && n.parent?.type === 'expression_statement' && n.parent.parent?.type === 'module') moduleConstant(n);
     // `self.sock = sock`: a member taking a socket given as a parameter, if it is one
     if (fn && n.type === 'assignment') adopt(n, scopeOf(fn));
-    if (fn && n.type === 'return_statement') returned(n, scopeOf(fn));
+    if (fn && n.type === 'return_statement') {
+      handOver(named(n)[0], { returned: true }, n, scopeOf(fn));
+      returned(n, scopeOf(fn));
+    }
     for (const c of named(n)) visit(c, fn, depth + 1);
   };
 
@@ -139,9 +144,38 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     if (obj.type === 'identifier') {
       const def = (defsOf(s).get(obj.text) ?? []).findLast((d) => d.line <= line) ?? (s !== moduleScope ? (defsOf(moduleScope).get(obj.text) ?? []).slice(-1)[0] : undefined);
       obj = def?.value ?? obj;
-      while (obj.type === 'await') obj = named(obj)[0] ?? obj;
+    } else if (obj.type === 'attribute') {
+      // `self.ctx`, set by any method of the class (`self.ctx = zmq.Context()` in `__init__`)
+      const path = attrPath(obj);
+      if (path?.length === 2 && (path[0] === 'self' || path[0] === 'cls')) obj = membersOf(s).get(path[1]) ?? obj;
     }
+    while (obj.type === 'await') obj = named(obj)[0] ?? obj;
     return obj.type === 'call' ? dotted(obj.childForFieldName('function')) : undefined;
+  };
+
+  /** The calls whose results the class around a method keeps in its members (`self.ctx = zmq.Context()`), the first of each. */
+  const members = new Map<number, Map<string, Node>>();
+  const membersOf = (s: Scope): Map<string, Node> => {
+    let cls: Node | null = s.node;
+    while (cls && cls.type !== 'class_definition') cls = cls.parent;
+    if (!cls) return new Map();
+    const known = members.get(cls.id);
+    if (known) return known;
+    const out = new Map<string, Node>();
+    members.set(cls.id, out);
+    const walk = (n: Node, depth: number) => {
+      if (depth > 300) return;
+      if (n.type === 'assignment') {
+        const left = n.childForFieldName('left');
+        let right = n.childForFieldName('right');
+        while (right?.type === 'await') right = named(right)[0] ?? null;
+        const path = left?.type === 'attribute' ? attrPath(left) : undefined;
+        if (right?.type === 'call' && path?.length === 2 && (path[0] === 'self' || path[0] === 'cls') && !out.has(path[1])) out.set(path[1], right);
+      }
+      for (const c of named(n)) if (c.type !== 'class_definition') walk(c, depth + 1);
+    };
+    for (const c of named(cls)) walk(c, 0);
+    return out;
   };
 
   const push = (n: Node, s: Scope, api: string, a: Api, line: number, on?: SockRef) => {
@@ -284,13 +318,26 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
   };
 
   const adopted: RawBoundary[] = [];
+  /** `self.sock = sock`, `tls = ctx.wrap_socket(raw)`, `f = sock.makefile("rb")`: the same connection there, if it is one. */
   const adopt = (n: Node, s: Scope) => {
     const left = n.childForFieldName('left');
-    const right = n.childForFieldName('right');
-    if (left?.type !== 'attribute' || right?.type !== 'identifier') return;
-    const i = s.params.indexOf(right.text);
-    const into = sockRef(left, s);
-    if (i >= 0 && into?.self) adopted.push({ caller: s.key, line: lineOf(n), api: clip(n.text, 40), role: 'adopt', on: { param: i }, into });
+    if (left?.type === 'attribute' || left?.type === 'identifier') handOver(n.childForFieldName('right') ?? undefined, sockRef(left, s), n, s);
+  };
+
+  const handOver = (from: Node | undefined, into: SockRef | undefined, at: Node, s: Scope) => {
+    const on = from && into ? handedOver(from, s) : undefined;
+    if (on && JSON.stringify(on) !== JSON.stringify(into)) adopted.push({ caller: s.key, line: lineOf(at), api: clip(at.text, 40), role: 'adopt', on, into });
+  };
+
+  /** The handle an expression hands over: a name, or the one a stream or a file is made over (`HANDLE_WRAP`). */
+  const handedOver = (n: Node, s: Scope, depth = 0): SockRef | undefined => {
+    while (n.type === 'await' || (n.type === 'parenthesized_expression' && named(n).length === 1)) n = named(n)[0];
+    if (n.type === 'identifier' || n.type === 'attribute') return sockRef(n, s);
+    if (n.type !== 'call' || depth > 4) return undefined;
+    const f = n.childForFieldName('function');
+    const wrap = lookup(HANDLE_WRAP, (f?.type === 'attribute' ? f.childForFieldName('attribute')?.text : f?.text) ?? '');
+    const over = wrap === 'object' ? f?.childForFieldName('object') : wrap ? (positional(n)[wrap.arg] ?? keywords(n).get(wrap.kw)) : undefined;
+    return over ? handedOver(over, s, depth + 1) : undefined;
   };
 
   /** A receiver or socket argument: a parameter, a local, a member (`self.sock`), a module variable. */
@@ -317,12 +364,15 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       if (left?.type === 'pattern_list' || left?.type === 'tuple_pattern') left = named(left)[0] ?? null;
       return left ? sockRef(left, s) : undefined;
     }
-    if (p?.type === 'as_pattern') {
-      const t = p.childForFieldName('alias') ?? named(p).find((c) => c.type === 'as_pattern_target');
-      const id = t ? (t.type === 'identifier' ? t : named(t)[0]) : undefined;
-      return id ? sockRef(id, s) : undefined;
-    }
+    if (p?.type === 'as_pattern') return asTarget(p, s);
     return undefined;
+  };
+
+  /** The name `with … as s` or `except … as e` gives. */
+  const asTarget = (p: Node, s: Scope): SockRef | undefined => {
+    const t = p.childForFieldName('alias') ?? named(p).find((c) => c.type === 'as_pattern_target');
+    const id = t ? (t.type === 'identifier' ? t : named(t)[0]) : undefined;
+    return id ? sockRef(id, s) : undefined;
   };
 
   const defsOf = (s: Scope) => {

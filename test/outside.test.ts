@@ -1111,3 +1111,286 @@ describe('outside: addresses and paths built or handed over (every language)', (
     ]);
   });
 });
+
+/** The endpoints a function is wired to, by label: what the handle it was given turned out to be. */
+const endsOf = (g: CodeGraph, fn: string): string[] => {
+  const label = new Map((g.outside ?? []).map((e) => [e.id, `${e.role} ${e.proto ?? '-'} ${e.label}`]));
+  const id = g.entities.find((e) => e.qname === fn)?.id;
+  assert.ok(id, `${fn} in ${g.entities.map((e) => e.qname).join(', ')}`);
+  return [...new Set(g.relations.filter((r) => r.kind === 'net' && (r.from === id || r.to === id)).map((r) => label.get(r.from) ?? label.get(r.to)!))].sort();
+};
+
+describe('outside: a handle followed wherever the code hands it', () => {
+  it('C++: a TLS stream made over a socket, given to functions of another file, on both sides', async () => {
+    const g = await analyze({
+      'wire.hpp': ['#pragma once', '#include <boost/asio/ssl.hpp>', 'using boost::asio::ip::tcp;', 'namespace ssl = boost::asio::ssl;', 'using Stream = ssl::stream<tcp::socket>;', 'void put(ssl::stream<tcp::socket>& stream);', 'void take(ssl::stream<tcp::socket>& stream);', 'void answer(ssl::stream<tcp::socket>& stream);'].join('\n'),
+      'wire.cpp': [
+        '#include "wire.hpp"',
+        'void put(ssl::stream<tcp::socket>& stream) { http::write(stream, req); }',
+        'void take(ssl::stream<tcp::socket>& stream) { http::read(stream, buf, res); }',
+        'void answer(ssl::stream<tcp::socket>& stream) { http::write(stream, res); }',
+      ].join('\n'),
+      'client.cpp': [
+        '#include "wire.hpp"',
+        'void ask(boost::asio::io_context& io, ssl::context& ctx) {',
+        '  tcp::socket sock(io);',
+        '  sock.connect(tcp::endpoint(boost::asio::ip::make_address("192.0.2.7"), 8443));',
+        '  ssl::stream<tcp::socket> stream(std::move(sock), ctx);',
+        '  put(stream);',
+        '  take(stream);',
+        '}',
+      ].join('\n'),
+      'server.cpp': [
+        '#include "wire.hpp"',
+        'void serve(tcp::socket sock, ssl::context& ctx) {',
+        '  std::optional<ssl::stream<tcp::socket>> stream;',
+        '  stream.emplace(std::move(sock), ctx);',
+        '  answer(*stream);',
+        '}',
+        'void run(boost::asio::io_context& io, ssl::context& ctx) {',
+        '  tcp::acceptor acceptor(io, tcp::endpoint(tcp::v4(), 9443));',
+        '  for (;;) {',
+        '    tcp::socket s = acceptor.accept();',
+        '    serve(std::move(s), ctx);',
+        '  }',
+        '}',
+      ].join('\n'),
+    });
+    assert.deepEqual(endsOf(g, 'put'), ['client tcp 192.0.2.7:8443']);
+    assert.deepEqual(endsOf(g, 'take'), ['client tcp 192.0.2.7:8443']);
+    assert.deepEqual(endsOf(g, 'answer'), ['server tcp *:9443']);
+    assert.equal(g.outside!.length, 2, summary(g).ends.join('\n'));
+  });
+
+  it('C++: a connection a function returns, one given back with its caller’s own, members made over another', async () => {
+    const g = await analyze({
+      'a.cpp': [
+        'using boost::asio::ip::tcp;',
+        'tcp::socket dial(boost::asio::io_context& io) {',
+        '  tcp::socket s(io);',
+        '  s.connect(tcp::endpoint(boost::asio::ip::make_address("192.0.2.1"), 7001));',
+        '  return s;',
+        '}',
+        'ssl::stream<tcp::socket> login(tcp::socket raw, ssl::context& ctx) {',
+        '  ssl::stream<tcp::socket> tls(std::move(raw), ctx);',
+        '  return tls;',
+        '}',
+        'void say(tcp::socket& s) { boost::asio::write(s, buf); }',
+        'void hear(ssl::stream<tcp::socket>& s) { boost::asio::read(s, buf); }',
+        'void reply(ssl::stream<tcp::socket>& s) { boost::asio::write(s, buf); }',
+        'void caller(boost::asio::io_context& io, ssl::context& ctx) {',
+        '  auto s = dial(io);',
+        '  say(s);',
+        '  auto tls = login(std::move(s), ctx);',
+        '  hear(tls);',
+        '}',
+        'class Session {',
+        ' public:',
+        '  Session(tcp::socket s, ssl::context& ctx) : stream_(std::move(s), ctx) {}',
+        '  void go() { reply(stream_); }',
+        ' private:',
+        '  ssl::stream<tcp::socket> stream_;',
+        '};',
+        'void host(boost::asio::io_context& io, ssl::context& ctx) {',
+        '  tcp::acceptor acceptor(io, tcp::endpoint(tcp::v4(), 7002));',
+        '  tcp::socket c = acceptor.accept();',
+        '  auto t = login(std::move(c), ctx);',
+        '  t.write_some(buf);',
+        '  tcp::socket d = acceptor.accept();',
+        '  Session one(std::move(d), ctx);',
+        '  one.go();',
+        '}',
+      ].join('\n'),
+    });
+    assert.deepEqual(endsOf(g, 'say'), ['client tcp 192.0.2.1:7001']);
+    assert.deepEqual(endsOf(g, 'hear'), ['client tcp 192.0.2.1:7001'], 'login gives back what this caller gave it, not the server’s');
+    assert.deepEqual(endsOf(g, 'host'), ['server tcp *:7002']);
+    assert.deepEqual(endsOf(g, 'reply'), ['server tcp *:7002']);
+    assert.equal(g.outside!.length, 2, summary(g).ends.join('\n'));
+  });
+
+  it('C: a descriptor a function of another file returns, through a function returning that', async () => {
+    const g = await analyze({
+      'dial.h': 'int dial(void);\nint dial_again(void);\n',
+      'dial.c': [
+        '#include "dial.h"',
+        'int dial(void) {',
+        '  struct sockaddr_in a = {0};',
+        '  a.sin_port = htons(7003);',
+        '  inet_pton(AF_INET, "192.0.2.3", &a.sin_addr);',
+        '  int fd = socket(AF_INET, SOCK_STREAM, 0);',
+        '  connect(fd, (struct sockaddr *)&a, sizeof a);',
+        '  return fd;',
+        '}',
+        'int dial_again(void) { return dial(); }',
+      ].join('\n'),
+      'main.c': [
+        '#include "dial.h"',
+        'static int link_fd;',
+        'void put(int fd) { send(fd, "x", 1, 0); }',
+        'void beat(void) { send(link_fd, "x", 1, 0); }',
+        'int main(void) {',
+        '  int fd = dial_again();',
+        '  recv(fd, buf, sizeof buf, 0);',
+        '  put(dial());',
+        '  link_fd = dial();',
+        '  beat();',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+    });
+    for (const f of ['put', 'beat', 'main', 'dial']) assert.deepEqual(endsOf(g, f), ['client tcp 192.0.2.3:7003'], f);
+    assert.equal(g.outside!.length, 1, summary(g).ends.join('\n'));
+  });
+
+  it('Python: a connection wrapped in TLS, returned, kept in a member and read as a file', async () => {
+    const g = await analyze({
+      'net.py': [
+        'import socket',
+        'import ssl',
+        '',
+        'def dial():',
+        '    raw = socket.create_connection(("192.0.2.4", 7004))',
+        '    tls = ssl.create_default_context().wrap_socket(raw, server_hostname="x")',
+        '    return tls',
+        '',
+        'def secure(ctx, sock):',
+        '    return ctx.wrap_socket(sock, server_side=True)',
+      ].join('\n'),
+      'app.py': [
+        'import socket',
+        'from net import dial, secure',
+        '',
+        'def put(conn):',
+        '    conn.sendall(b"x")',
+        '',
+        'class Link:',
+        '    def __init__(self):',
+        '        self.conn = dial()',
+        '    def beat(self):',
+        '        self.conn.sendall(b"x")',
+        '',
+        'def lines(conn):',
+        '    f = conn.makefile("rb")',
+        '    return f.readline()',
+        '',
+        'def reply(conn):',
+        '    conn.sendall(b"x")',
+        '',
+        'def serve(ctx):',
+        '    srv = socket.socket()',
+        '    srv.bind(("0.0.0.0", 7005))',
+        '    srv.listen()',
+        '    c, _ = srv.accept()',
+        '    reply(secure(ctx, c))',
+        '',
+        'def main():',
+        '    c = dial()',
+        '    put(c)',
+        '    lines(c)',
+      ].join('\n'),
+    });
+    for (const f of ['app.put', 'app.Link.beat', 'app.lines']) assert.deepEqual(endsOf(g, f), ['client tcp 192.0.2.4:7004'], f);
+    assert.deepEqual(endsOf(g, 'app.reply'), ['server tcp *:7005']);
+    assert.equal(g.outside!.length, 2, summary(g).ends.join('\n'));
+  });
+});
+
+describe('outside: library objects declared elsewhere', () => {
+  it('C++: a class member, a parameter, a variable of the file, made in the constructor, set part by part', async () => {
+    const g = await analyze({
+      'store.hpp': [
+        '#pragma once',
+        '#include <soci/soci.h>',
+        'class Store {',
+        ' public:',
+        '  Store();',
+        '  void open(const std::string& dsn);',
+        '  void report();',
+        ' private:',
+        '  soci::session db_;',
+        '  httplib::Client cli_;',
+        '  std::unique_ptr<soci::session> spare_;',
+        '  QSqlDatabase qt_;',
+        '};',
+      ].join('\n'),
+      'store.cpp': [
+        '#include "store.hpp"',
+        'static soci::session shared;',
+        'Store::Store() : cli_("http://192.0.2.9:8080") {}',
+        'void Store::open(const std::string& dsn) { db_.open(soci::mysql, dsn); }',
+        'void Store::report() {',
+        '  spare_ = std::make_unique<soci::session>(soci::postgresql, "host=192.0.2.10 port=5433");',
+        '  shared.open(soci::mysql, "host=192.0.2.11 port=3307");',
+        '}',
+        'void attach(soci::session& s) { s.open(soci::postgresql, "host=192.0.2.12 port=5434"); }',
+        'void other(std::map<int, int>& m) { m.get(1); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(endsOf(g, 'Store::Store'), ['client http 192.0.2.9:8080']);
+    assert.deepEqual(endsOf(g, 'Store::open'), ['client mysql ?']);
+    assert.deepEqual(endsOf(g, 'Store::report'), ['client mysql 192.0.2.11:3307', 'client postgres 192.0.2.10:5433']);
+    assert.deepEqual(endsOf(g, 'attach'), ['client postgres 192.0.2.12:5434']);
+    assert.deepEqual(endsOf(g, 'other'), []);
+  });
+
+  it('Python: what a member made by a library makes', async () => {
+    const g = await analyze({
+      'q.py': [
+        'import zmq',
+        '',
+        'class Queue:',
+        '    def __init__(self):',
+        '        self.ctx = zmq.Context()',
+        '    def start(self):',
+        '        self.out = self.ctx.socket(zmq.PUSH)',
+        '        self.out.connect("tcp://192.0.2.13:5555")',
+        '    def put(self, x):',
+        '        self.out.send(x)',
+      ].join('\n'),
+    });
+    assert.deepEqual(endsOf(g, 'q.Queue.put'), ['client zmq 192.0.2.13:5555']);
+  });
+});
+
+describe('outside: a bind that only picks the address a client connects from', () => {
+  it('C, C++ and Python: no server; one that listens on port 0 is still one', async () => {
+    const g = await analyze({
+      'c.c': [
+        'void c_client(void) {',
+        '  struct sockaddr_in me = {0}, a = {0};',
+        '  int fd = socket(AF_INET, SOCK_STREAM, 0);',
+        '  me.sin_port = htons(0);',
+        '  bind(fd, (struct sockaddr *)&me, sizeof me);',
+        '  a.sin_port = htons(7100);',
+        '  inet_pton(AF_INET, "192.0.2.20", &a.sin_addr);',
+        '  connect(fd, (struct sockaddr *)&a, sizeof a);',
+        '}',
+      ].join('\n'),
+      'cpp.cpp': [
+        'using boost::asio::ip::tcp;',
+        'void cpp_client(boost::asio::io_context& io) {',
+        '  tcp::socket s(io);',
+        '  s.open(tcp::v4());',
+        '  s.bind(tcp::endpoint(boost::asio::ip::make_address("192.0.2.5"), 0));',
+        '  s.connect(tcp::endpoint(boost::asio::ip::make_address("192.0.2.21"), 7101));',
+        '}',
+      ].join('\n'),
+      'py.py': [
+        'import socket',
+        'def py_client():',
+        '    s = socket.socket()',
+        '    s.bind(("192.0.2.5", 6000))',
+        '    s.connect(("192.0.2.22", 7102))',
+        'def any_port():',
+        '    s = socket.socket()',
+        '    s.bind(("127.0.0.1", 0))',
+        '    s.listen()',
+      ].join('\n'),
+    });
+    assert.deepEqual(endsOf(g, 'c_client'), ['client tcp 192.0.2.20:7100']);
+    assert.deepEqual(endsOf(g, 'cpp_client'), ['client tcp 192.0.2.21:7101']);
+    assert.deepEqual(endsOf(g, 'py.py_client'), ['client tcp 192.0.2.22:7102']);
+    assert.deepEqual(endsOf(g, 'py.any_port'), ['server tcp 127.0.0.1:0']);
+  });
+});

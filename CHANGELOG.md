@@ -24,6 +24,9 @@
 - Outside: what a program talks to beyond itself, found in its code (a block **Outside** beside the files)
   - One block per endpoint (a host and port, a URL, a socket whose address the code does not give, a file); dashed green wires from the functions connecting, sending, requesting or writing, and to the functions listening, accepting, receiving, reading or handling what comes in
   - Sockets and files followed through variables, members, call and thread arguments and accepted connections, and known by their declared types (`tcp::socket&`, `std::ofstream`, `FILE *`); a read or a write goes to what its handle turns out to be (`std::cout`, `stderr` and string streams left out)
+  - TLS and WebSocket streams made over a socket, and connections functions return, followed as the same connection, across files and in every language
+  - Library objects (a database session, an HTTP client) known as class members, parameters and variables of a file, not only as locals
+  - A `bind` that only picks a client's own address (port 0, a socket that then connects) not shown as a server
   - Files read, written or both, their paths followed like addresses
   - Addresses followed through literals, constants, environment variables, command-line arguments and options, configuration keys, parameters and members; each step linked to the code in an endpoint's details
   - Addresses and paths built from parts (`root + "/index.html"`, `os.path.join`, `fs::path(root) / "x"`, `snprintf`, f-strings), each part followed, and what a function of the program returns (`open(data_dir() + "/x")`, `dial(peer())`)
@@ -38,7 +41,9 @@
 - Outside, confirmed by a run: the files and sockets a run used, on the endpoints found in the code (`codeGraph.run.captureIo`, on by default; `--no-io` on the command line)
   - An endpoint the run used: solid border and the bytes it moved; in its details the address as it ran, each function's calls and failures, the bytes each way, the processes, the other end of its connections. One it did not use: faded. One only the run found (an address read from a file, a connection made inside a library): dotted
   - Wires the run used lit, as thick as their bytes; pairs the code does not show drawn as wires of their own
-  - A connection paired with the server that took it, across threads, processes and the containers of a Compose run, whatever their languages: a wire from the function that sent to the function that received
+  - One block per address the run used where the code gives none, instead of one `?` for all of them
+  - Replay: data flowing out to the endpoints and in from them, as it happened
+  - A connection paired with the server that took it, across threads, processes and the containers of a Compose run, whatever their languages: a wire from the function that sent to the function that received, in both directions
   - C/C++ (Linux): every socket and file function of the C library, also when a library the program loads calls it (C++ file streams, libcurl, database clients)
   - Python: sockets, TLS sockets and files on every system; on Linux with a C compiler at hand, the sockets of C extensions (database drivers, gRPC) too
   - Files of the system and the interpreter left out; addresses and paths left out with `run.captureValues` off
@@ -119,6 +124,7 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Long addresses and paths of Outside endpoints ran past the edge of their blocks
 - Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
 - Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen
 - Run & Trace: a program stopped at an unlucky moment (**■ Stop**, the time limit, a `SIGTERM`) crashed, hung until it was killed, or left a trace without its last calls and its end, as the stop had landed while the tracer was recording a call. Now one thread ends the trace once the others are out of its way: the run ends at once, whatever it was doing, with everything recorded (C, C++, Python)

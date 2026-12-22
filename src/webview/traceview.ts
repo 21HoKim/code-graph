@@ -4,8 +4,9 @@
  * where one object travelled (data tracking).
  */
 import type { CodeGraph, Relation } from '../core/analysis/model';
-import { ioWires, overlayIo } from '../core/runtime/runio';
+import { ioMoves, ioWires, overlayIo } from '../core/runtime/runio';
 import type { ArgVal, RunTrace, Val } from '../core/runtime/trace';
+import { IoTimes } from './iotimes';
 import type { Projection } from './projection';
 
 /** Distinct, readable on dark and light themes; thread 1 (main) gets the first. */
@@ -33,6 +34,7 @@ export class TraceModel {
   readonly byThread = new Map<number, number[]>();
   readonly stats: FnStat[];
   private objIndex?: Map<string, Sighting[]>;
+  private io?: { graph: CodeGraph; times: IoTimes };
 
   constructor(readonly tr: RunTrace) {
     const s = tr.spans;
@@ -62,6 +64,12 @@ export class TraceModel {
 
   get duration(): number {
     return Math.max(1, this.tr.durationNs);
+  }
+
+  /** When data went out and came in, on the graph augmentGraph made of this trace: worked out once for it. */
+  ioTimes(graph: CodeGraph): IoTimes {
+    if (this.io?.graph !== graph) this.io = { graph, times: new IoTimes(ioMoves(graph, this.tr), this.tr) };
+    return this.io.times;
   }
 
   /** Calls that start in (a, b]. */
@@ -209,12 +217,13 @@ export class RuntimeMap {
   readonly fnNode: (string | undefined)[];
   private ends = new Map<string, string>();
   readonly overlay: RuntimeOverlay;
+  private netEnds = new Map<string, string>();
 
   /** `graph`: the one augmentGraph made of the trace, for the endpoints and wires to the outside it marked */
   constructor(
     readonly model: TraceModel,
     readonly proj: Projection,
-    graph?: CodeGraph,
+    private readonly graph?: CodeGraph,
   ) {
     const tr = model.tr;
     this.fnNode = tr.fns.map((f) => (f.id ? proj.repOf(f.id) : undefined));
@@ -257,7 +266,7 @@ export class RuntimeMap {
     // the outside: endpoints the run used, and the bytes on the wires to them (and between processes)
     const bytes = new Map<string, number>();
     if (graph && tr.io) {
-      const netEnds = new Map(proj.edges.filter((e) => e.kind === 'net').map((e) => [e.src + '\u0001' + e.dst, e.id]));
+      this.netEnds = new Map(proj.edges.filter((e) => e.kind === 'net').map((e) => [e.src + '\u0001' + e.dst, e.id]));
       for (const ep of graph.outside ?? []) {
         const node = ep.run ? proj.repOf(ep.id) : undefined;
         if (!node || !ep.run) continue;
@@ -269,7 +278,7 @@ export class RuntimeMap {
         const a = proj.repOf(w.from);
         const b = proj.repOf(w.to);
         for (const [id, node] of [[w.from, a], [w.to, b]] as const) if (id.startsWith('net:') && node) for (const th of w.threads) blocks.get(node)?.threads.add(th);
-        const id = a && b && a !== b ? netEnds.get(a + '\u0001' + b) : undefined;
+        const id = a && b && a !== b ? this.netEnds.get(a + '\u0001' + b) : undefined;
         if (!id) continue;
         const x = wires.get(id) ?? wires.set(id, { n: 0, threads: new Set() }).get(id)!;
         x.n += w.n;
@@ -292,6 +301,21 @@ export class RuntimeMap {
     const nb = this.fnNode[b];
     if (!na || !nb || na === nb) return undefined;
     return this.ends.get(na + '\u0001' + nb);
+  }
+
+  /** What went out and came in during (a, b]: the wires it took, with the thread that moved it and the endpoint's block. */
+  ioIn(a: number, b: number, max: number): { edge: string; th: number; endpoint?: string }[] {
+    if (!this.graph || !this.netEnds.size) return [];
+    const times = this.model.ioTimes(this.graph);
+    const out: { edge: string; th: number; endpoint?: string }[] = [];
+    for (const k of times.in(a, b, max)) {
+      const m = times.moves[k];
+      const from = this.proj.repOf(m.from);
+      const to = this.proj.repOf(m.to);
+      const edge = from && to && from !== to ? this.netEnds.get(from + '\u0001' + to) : undefined;
+      if (edge) out.push({ edge, th: m.th, endpoint: m.to.startsWith('net:') ? to : m.from.startsWith('net:') ? from : undefined });
+    }
+    return out;
   }
 
   /** Wire from whatever the parent thread was running when the child started to the child's entry. */

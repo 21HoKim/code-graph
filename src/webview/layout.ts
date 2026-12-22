@@ -78,6 +78,8 @@ interface ElkEdge {
 export type Measure = (text: string, font: string) => number;
 
 export const FONT_TITLE = '600 12px var(--cc-font)';
+/** An endpoint's address or path (style.css `.n.endpoint .t1`). */
+const FONT_ADDRESS = '600 12px var(--cc-mono)';
 export const FONT_SUB = '10.5px var(--cc-mono)';
 export const FONT_HEAD = '600 12px var(--cc-font)';
 export const FONT_TAG = '600 9px var(--cc-mono)';
@@ -99,6 +101,7 @@ export function signature(n: PNode): string | undefined {
 
 export function labelOf(n: PNode, counts: (n: PNode) => string): NodeLabel {
   const t = n.t;
+  if (t.widest) return { title: truncate(t.label, t.widest.length), sub: counts(n) };
   if (n.container) return { title: t.label };
   if (t.kind === 'function' && !t.children.length) return { title: t.label, sub: truncate(signature(n) ?? '', 38) };
   return { title: t.label, sub: counts(n) };
@@ -167,8 +170,8 @@ export function tagWidth(tag: string, measure: Measure): number {
 }
 
 export function leafSize(n: PNode, label: NodeLabel, measure: Measure): { w: number; h: number } {
-  const title = truncate(label.title, 34);
-  const tw = measure(title, FONT_TITLE);
+  const title = truncate(n.t.widest ?? label.title, 34);
+  const tw = measure(title, n.t.endpoint ? FONT_ADDRESS : FONT_TITLE);
   const sw = label.sub ? measure(label.sub, FONT_SUB) : 0;
   const w = Math.ceil(Math.max(tw + tagWidth(n.t.tag, measure) + 6, sw) + 26);
   return { w: Math.max(96, Math.min(300, w)), h: label.sub ? 42 : 30 };

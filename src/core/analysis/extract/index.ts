@@ -125,9 +125,10 @@ export function extractFile(parsers: Parsers, relPath: string, text: string): Fi
 }
 
 /** The file's network edge (see net-cpp.ts, net-python.ts), kept only when there is one. */
-function edge(f: FileFacts, r: Pick<FileFacts, 'boundaries' | 'constants' | 'passes' | 'returns'>): void {
+function edge(f: FileFacts, r: Pick<FileFacts, 'boundaries' | 'objectCalls' | 'constants' | 'passes' | 'returns'>): void {
   if (r.boundaries?.length) f.boundaries = r.boundaries;
   if (r.constants?.length) f.constants = r.constants;
+  if (r.objectCalls?.length) f.objectCalls = r.objectCalls;
   if (r.passes?.length) f.passes = r.passes;
   if (r.returns?.length) f.returns = r.returns;
 }
