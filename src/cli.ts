@@ -32,7 +32,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AnalysisSession, LIST_LIMIT, walk, type FileEntry } from './core/analysis/analyze';
+import { AnalysisSession, LIST_LIMIT, sourceFiles, walk, type FileEntry } from './core/analysis/analyze';
 import { ParsePool, defaultWorkerCount } from './core/analysis/pool';
 import { loadParsers } from './core/analysis/extract';
 import { compileCommandsOf, readBuildTargets, targetsFor } from './core/verify/buildinfo';
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
     }
     const r = await verifyWorkspace({
       root,
-      files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: (/\.py$/i.test(f.rel) ? 'python' : /\.c$/i.test(f.rel) ? 'c' : 'cpp') as 'c' | 'cpp' | 'python' })).filter((f) => !/\.pyi$/i.test(f.rel)),
+      files: sourceFiles(files, graph),
       includePaths: session.includePaths,
       toolchain: detectToolchain({ cc: process.env.CC, cxx: process.env.CXX }),
       compileCommands,
@@ -212,9 +212,7 @@ async function traceMain(argv: string[]): Promise<void> {
   const files = listForRun(root);
   const session = new AnalysisSession(root, pool);
   const graph = await session.analyze(files);
-  const fileList = files
-    .filter((f) => !/\.pyi$/i.test(f.rel))
-    .map((f) => ({ abs: f.abs, rel: f.rel, lang: (/\.py$/i.test(f.rel) ? 'python' : graph.files.find((x) => x.path === f.rel)?.lang === 'c' ? 'c' : 'cpp') as 'c' | 'cpp' | 'python' }));
+  const fileList = sourceFiles(files, graph);
   const t0 = Date.now();
   const workDir = path.join(os.tmpdir(), `code-graph-run-${process.pid}`);
   let r: Omit<RunResult, 'stage'>;

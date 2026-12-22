@@ -3,6 +3,7 @@
  * Plain text in, line ranges out. A light scanner, not a parser: it skips comments and strings and counts
  * brackets, which is enough to find where a statement starts and ends.
  */
+import type { Lang } from '../../shared/langs';
 
 export interface Snippet {
   /** 1-based first line. */
@@ -11,8 +12,6 @@ export interface Snippet {
   last: number;
   lines: string[];
 }
-
-type Lang = 'c' | 'cpp' | 'python';
 
 const MAX_LINES = 10;
 

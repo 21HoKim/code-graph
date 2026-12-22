@@ -7,6 +7,7 @@ import type { PauseState } from '../core/runtime/pauses';
 import type { Peek } from '../core/source/peek';
 import type { RunTrace } from '../core/runtime/trace';
 import type { GraphPatch } from './graphpatch';
+import type { Lang } from './langs';
 
 export type { VerifyInfo };
 
@@ -42,7 +43,7 @@ export interface CodeAsk {
   /** returns: the lines of the function's own return statements (`Entity.rets`). */
   lines?: number[];
   text?: string;
-  lang?: 'c' | 'cpp' | 'python';
+  lang?: Lang;
 }
 
 /** A few lines of code, dedented; `html`: the same lines with the editor theme's syntax colours (escaped). */

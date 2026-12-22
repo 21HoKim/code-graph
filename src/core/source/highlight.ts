@@ -5,13 +5,15 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHighlighterCore, type HighlighterCore, type ThemeRegistrationAny, type ThemedToken } from 'shiki/core';
+import { createHighlighterCore, type HighlighterCore, type LanguageRegistration, type ThemeRegistrationAny, type ThemedToken } from 'shiki/core';
 import { createOnigurumaEngine } from 'shiki/engine/oniguruma';
 import c from 'shiki/dist/langs/c.mjs';
 import cpp from 'shiki/dist/langs/cpp.mjs';
 import python from 'shiki/dist/langs/python.mjs';
+import type { Lang } from '../../shared/langs';
 
-export type HighlightLang = 'c' | 'cpp' | 'python';
+/** Each language's grammar: the last of its module's, after those it embeds. */
+const GRAMMARS: Readonly<Record<Lang, readonly LanguageRegistration[]>> = { c, cpp, python };
 
 /** What a VS Code colour theme gives a grammar: its name, kind and token colours (`colors` for the default fore-/background). */
 export interface EditorTheme {
@@ -19,14 +21,6 @@ export interface EditorTheme {
   type: 'dark' | 'light';
   colors?: Record<string, string>;
   tokenColors: unknown[];
-}
-
-export function langOf(file: string): HighlightLang | undefined {
-  if (/\.pyi?$/i.test(file)) return 'python';
-  if (/\.c$/i.test(file)) return 'c';
-  // headers: C++ grammar reads C headers fine, and the other way round loses classes and namespaces
-  if (/\.(h|hh|hpp|hxx|h\+\+|cc|cpp|cxx|c\+\+|ipp|inl)$/i.test(file)) return 'cpp';
-  return undefined;
 }
 
 let core: Promise<HighlighterCore> | undefined;
@@ -42,7 +36,7 @@ export function setHighlightWasm(file: string): void {
 function highlighter(): Promise<HighlighterCore> {
   core ??= fs.promises
     .readFile(wasmFile)
-    .then((wasm) => createHighlighterCore({ langs: [c, cpp, python], themes: [], engine: createOnigurumaEngine(wasm) }))
+    .then((wasm) => createHighlighterCore({ langs: Object.values(GRAMMARS).flat(), themes: [], engine: createOnigurumaEngine(wasm) }))
     .then((hl) => {
       ready = true;
       return hl;
@@ -86,7 +80,7 @@ export async function warmHighlighter(): Promise<void> {
 let generation = 0;
 
 /** `lines` coloured as one piece of `lang` code; null when the theme cannot be used. */
-export async function highlightLines(lines: string[], lang: HighlightLang, theme: EditorTheme): Promise<string[] | null> {
+export async function highlightLines(lines: string[], lang: Lang, theme: EditorTheme): Promise<string[] | null> {
   const hl = await highlighter();
   const key = `cg${generation}:${theme.name}`;
   if (!loaded.has(key)) {
@@ -98,7 +92,7 @@ export async function highlightLines(lines: string[], lang: HighlightLang, theme
     }
   }
   const fg = theme.colors?.['editor.foreground']?.toLowerCase();
-  const { tokens } = hl.codeToTokens(lines.join('\n'), { lang, theme: key });
+  const { tokens } = hl.codeToTokens(lines.join('\n'), { lang: GRAMMARS[lang].at(-1)!.name, theme: key });
   return tokens.map((row) => row.map((t) => span(t, t.content, fg)).join(''));
 }
 

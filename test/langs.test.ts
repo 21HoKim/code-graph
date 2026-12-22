@@ -15,6 +15,7 @@ import { planServices, type ComposeProject } from '../src/core/docker/compose';
 import { placeHooks, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession } from '../src/core/runtime/pauses';
 import { showVal, type TraceFn } from '../src/core/runtime/trace';
+import { EDITOR_LANGUAGES, fileKind, LANGS, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
 import { folderGraph } from '../src/webview/folderscope';
 import { ALL_KINDS, buildTree, project as projectView } from '../src/webview/projection';
 import { blockPins } from '../src/webview/pins';
@@ -52,6 +53,59 @@ function rels(g: CodeGraph, kind: Relation['kind']): string[] {
 
 const functions = (g: CodeGraph): string[] => g.entities.filter((e: Entity) => e.kind === 'function').map((e) => e.qname).sort();
 const syntax = (g: CodeGraph) => (g.diagnostics ?? []).filter((d) => d.source === 'syntax');
+
+describe('the language of a file', () => {
+  it('its ending tells it, and its text where two languages share the ending', () => {
+    const text = (s: string) => languageOf('a.h', s);
+    assert.equal(languageOf('src/a.c'), 'c');
+    assert.equal(languageOf('src/A.CPP'), 'cpp');
+    assert.equal(languageOf('pkg/mod.py'), 'python');
+    assert.equal(languageOf('pkg/mod.pyi'), 'python');
+    // a header: C as long as nothing in it is C++'s own; not known from the name alone, so what reads both
+    assert.equal(text('int f(struct a *p);'), 'c');
+    assert.equal(text('class A;'), 'cpp');
+    assert.equal(text('std::size_t f();'), 'cpp');
+    assert.equal(languageOf('a.h'), 'cpp');
+  });
+
+  it('is asked of the name of the file alone: no source file, a hidden file, a folder with a dot', () => {
+    for (const p of ['README.md', 'Makefile', '.c', 'lib/.py', 'a.c/notes', 'x.cs', 'a.c.txt', 'c', '']) assert.equal(languageOf(p), undefined, p);
+    assert.equal(languageOf('a.b/c.d.py'), 'python');
+    assert.equal(languageOf('C:\\src\\a.b\\main.c'), 'c');
+  });
+
+  it('every ending is one kind of file, which the view calls by the first of its list', () => {
+    const tags = (p: string) => [fileKind(p)?.role, fileKind(p)?.tag];
+    assert.deepEqual(tags('a.c++'), ['source', 'cpp']);
+    assert.deepEqual(tags('a.h'), ['header', 'h']);
+    assert.deepEqual(tags('a.inl'), ['header', 'hpp']);
+    assert.deepEqual(tags('a.pyi'), ['stub', 'pyi']);
+    for (const lang of Object.keys(LANGS) as Lang[]) {
+      for (const [role, endings] of Object.entries(LANGS[lang].files)) {
+        for (const e of endings) {
+          assert.equal(e, e.toLowerCase());
+          assert.ok(fileKind('a.' + e)?.langs.includes(lang), e);
+          assert.equal(fileKind('a.' + e)?.role, role, `${e} is a ${role} in one language and something else in another`);
+        }
+      }
+    }
+  });
+
+  it('the menus of VS Code offer CodeGraph for every file and language it reads', () => {
+    const { contributes } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { contributes: { menus: Record<string, { when?: string }[]> } };
+    /** What the conditions on `key` accept: `key =~ /^(a|b)$/` → a, b. */
+    const lists = (key: string) =>
+      Object.values(contributes.menus)
+        .flat()
+        .flatMap((m) => [...(m.when ?? '').matchAll(new RegExp(`${key} =~ /\\^(?:\\\\.)?\\(([^)]*)\\)\\$/`, 'g'))])
+        .map((m) => m[1].replaceAll('\\', '').split('|').sort());
+    const endings = lists('resourceExtname');
+    const editors = lists('editorLangId');
+    assert.deepEqual([endings.length, editors.length], [1, 3]);
+    for (const l of endings) assert.deepEqual(l, [...SOURCE_ENDINGS].sort());
+    for (const l of editors) assert.deepEqual(l, [...EDITOR_LANGUAGES].sort());
+  });
+});
 
 describe('code is read by the rules of its own language', () => {
   it('C: what C++ keeps for itself is a name like any other', async () => {

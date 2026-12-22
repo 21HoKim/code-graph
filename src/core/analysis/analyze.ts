@@ -8,7 +8,8 @@ import { readComposeEnv } from '../docker/composeenv';
 import { composeFilesOf, loadProjectConfig } from '../config';
 import { includeDirsOf } from '../verify/buildflags';
 import { compileDatabases } from '../verify/verify';
-import { languageOf } from './extract';
+import { fileKind, languageOf, roleOf, type Lang } from '../../shared/langs';
+import { blankFacts } from './extract';
 import { AnswerBook } from './langserver';
 import { fileDependencies, link, type LinkOptions } from './link';
 import type { CodeGraph, FileFacts, FileReading, PartialInfo } from './model';
@@ -32,9 +33,18 @@ export interface FileEntry extends FileRef {
   size: number;
 }
 
-/** What is known of a file that is not analyzed: its path, and its language by the extension. */
-export function pathOnlyFacts(rel: string): FileFacts {
-  return { path: rel, lang: languageOf(rel) ?? 'cpp', lines: 0, hash: '', entities: [], calls: [], includes: [], imports: [], usingNamespaces: [], parseMs: 0 };
+/** A file whose code can be checked and run, with the language it is read in. */
+export interface SourceFile extends FileRef {
+  lang: Lang;
+}
+
+/** The files of `refs` that hold code (no stubs), each in the language the analysis read it in (`.h`: C or C++). */
+export function sourceFiles(refs: readonly FileRef[], g: CodeGraph | undefined): SourceFile[] {
+  const read = new Map(g?.files.map((f) => [f.path, f.lang]));
+  return refs.flatMap(({ abs, rel }) => {
+    const lang = read.get(rel) ?? languageOf(rel);
+    return lang && roleOf(rel) !== 'stub' ? [{ abs, rel, lang }] : [];
+  });
 }
 
 export function toPosix(p: string): string {
@@ -65,7 +75,7 @@ export function walk(root: string, opts: { excludeDirs?: string[]; maxFiles?: nu
         if (!exclude.has(e.name) && !e.name.startsWith('cmake-build-')) stack.push(abs);
         continue;
       }
-      if (!e.isFile() || !languageOf(e.name)) continue;
+      if (!e.isFile() || !fileKind(e.name)) continue;
       try {
         const st = fs.statSync(abs);
         files.push({ abs, rel: toPosix(path.relative(root, abs)), mtimeMs: st.mtimeMs, size: st.size });
@@ -137,7 +147,7 @@ export class AnalysisSession {
     before = await this.parse(await statAll(plan.files), progress);
     // what the analyzed files include or import, resolved over the whole workspace (the other files by their path)
     const others = all.filter((f) => !analyzed.has(f.rel));
-    const pathOnly = new Map(others.map((f) => [f.rel, pathOnlyFacts(f.rel)]));
+    const pathOnly = new Map(others.map((f) => [f.rel, blankFacts(f.rel)]));
     const read = plan.files.flatMap((f) => this.cache.get(f.rel)?.facts ?? []);
     const opts = { root: path.basename(this.root), includePaths: this.includePaths };
     const wanted = new Set(dependenciesOf(fileDependencies([...read, ...pathOnly.values()], opts), analyzed, limit));

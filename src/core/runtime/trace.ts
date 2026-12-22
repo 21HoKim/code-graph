@@ -38,7 +38,7 @@
  * Lines may arrive out of time order (per-thread buffers); the parser sorts.
  */
 import { isStopSignal, signalName, type ExitInfo } from './ending';
-import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
+import type { CodeGraph, Diagnostic, Entity, Lang } from '../analysis/model';
 
 export type ValKind = 'i' | 'd' | 'b' | 's' | 'n' | 'c' | 'o';
 /** [kind, repr, identity?, size?] */
@@ -181,7 +181,7 @@ export interface Spans {
 
 export interface RunTrace {
   schema: 1;
-  lang: 'python' | 'c' | 'cpp';
+  lang: Lang;
   command: string;
   started: string;
   durationNs: number;

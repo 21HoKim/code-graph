@@ -11,8 +11,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { AnalysisSession } from './analyze';
 import type { ChangeSet, ChangedEntity, ChangedFile } from './impact';
-import { lookup } from '../../shared/table';
-import { SOURCE_EXTENSIONS, type CodeGraph, type Entity, type FileFacts, type Lang } from './model';
+import { fileKind, LANGS } from '../../shared/langs';
+import type { CodeGraph, Entity, FileFacts, Lang } from './model';
 import { isUnder } from './partial';
 import type { ParsePool } from './pool';
 
@@ -52,8 +52,7 @@ export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
   const inWorkspace = new Set(o.graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path));
   const part = o.graph.partial;
   const wasRead = (p: string) => !part || part.paths.some((q) => isUnder(p, q));
-  const source = (p: string) => !!lookup(SOURCE_EXTENSIONS, path.extname(p).toLowerCase());
-  const relevant = files.filter((f) => source(f.path) && (f.status === 'deleted' ? wasRead(f.path) : inWorkspace.has(f.path)));
+  const relevant = files.filter((f) => fileKind(f.path) && (f.status === 'deleted' ? wasRead(f.path) : inWorkspace.has(f.path)));
   const local = (rel: string) => rel.slice(pre.length);
 
   // the base version of every changed file it had, parsed as if it were in the workspace today
@@ -184,11 +183,12 @@ export function compare(
     ];
     out.push({ id, kind: 'removed', qname: e.qname, file: where(e).file, line: where(e).line, callers });
   }
-  // C and C++ files: code outside functions and classes (macros, globals, includes, declarations)
+  // files that are no module, compared above (C, C++): code outside functions and classes (macros, globals, includes)
+  const modules = new Set(now.entities.filter((e) => e.sub === 'module').map((e) => where(e).file));
   for (const f of files) {
-    if (f.status === 'deleted' || f.status === 'added' || /\.pyi?$/i.test(f.path)) continue;
+    const lang = now.files.find((x) => x.path === f.path)?.lang;
+    if (f.status === 'deleted' || f.status === 'added' || !lang || modules.has(f.path)) continue;
     const from = f.status === 'renamed' ? f.from! : f.path;
-    const lang = now.files.find((x) => x.path === f.path)?.lang ?? 'cpp';
     if (outside(lines('b', from), spans(before, from), lang) !== outside(lines('n', f.path), spans(now, f.path), lang)) {
       out.push({ id: 'f:' + f.path, kind: 'body', qname: f.path, file: f.path, line: 1 });
     }
@@ -196,10 +196,10 @@ export function compare(
   return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 }
 
-/** What a caller has to match: parameters (with their names in Python, keywords) and the return type. */
+/** What a caller has to match: parameters (with their names where a call can use them) and the return type. */
 function signature(e: Entity): string {
-  const py = e.lang === 'python';
-  const params = (e.params ?? []).map((p) => squash([p.type ?? '', py ? (p.name ?? '') : ''].filter(Boolean).join(' '))).join(', ');
+  const { named } = LANGS[e.lang].args;
+  const params = (e.params ?? []).map((p) => squash([p.type ?? '', named ? (p.name ?? '') : ''].filter(Boolean).join(' '))).join(', ');
   return `${e.name}(${params})${e.returns ? ' → ' + squash(e.returns) : ''}`;
 }
 

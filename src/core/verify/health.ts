@@ -12,6 +12,7 @@
  *
  * Pure functions over the CodeGraph: no Node or DOM dependencies (used by the webview and tests).
  */
+import { roleOf } from '../../shared/langs';
 import type { CodeGraph, Diagnostic, Relation } from '../analysis/model';
 
 export interface Affected {
@@ -35,7 +36,6 @@ export interface Health {
 }
 
 const DEPENDENCY: ReadonlySet<string> = new Set(['call', 'spawn', 'instantiate', 'inherit', 'include', 'import']);
-const HEADER = /\.(h|hh|hpp|hxx|h\+\+|inl|ipp)$/i;
 /** Problems that stop a file from compiling (so everything including it fails too). */
 const COMPILE_BREAKING: ReadonlySet<string> = new Set(['compiler', 'syntax', 'editor']);
 /** Failures that take a whole file down (the module cannot be imported / the TU cannot start). */
@@ -94,7 +94,7 @@ export function computeHealth(g: CodeGraph, diags: Diagnostic[]): Health {
   // where the break propagates from: broken blocks, plus headers that no longer compile
   const seeds = new Set<string>(broken.keys());
   for (const ds of broken.values()) {
-    for (const d of ds) if (COMPILE_BREAKING.has(d.source) && HEADER.test(d.file)) seeds.add('f:' + d.file);
+    for (const d of ds) if (COMPILE_BREAKING.has(d.source) && roleOf(d.file) === 'header') seeds.add('f:' + d.file);
   }
   // a file that fails as a whole takes every symbol defined in it down with it
   const brokenFiles = new Set([...seeds].filter((id) => id.startsWith('f:')));

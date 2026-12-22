@@ -10,8 +10,9 @@ import { createConfigCommand, options } from './host/project';
 import { clearTraceCommand, finishRun, loadTraceCommand, runComposeCommand, runTraceCommand, splitTraceCommand, stopRun } from './host/run';
 import { HOME_VIEW, HomeView } from './host/home';
 import { initHooks, removeHooks, resumeRun } from './host/hooks';
-import { AnalysisService } from './host/service';
+import { AnalysisService, SOURCE_GLOB } from './host/service';
 import { onThemeChange } from './host/theme';
+import { EDITOR_LANGUAGES } from './shared/langs';
 
 let service: AnalysisService | undefined;
 
@@ -110,7 +111,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (svc.isSupported(uri)) home.foldersChanged();
     schedule(uri);
   };
-  const watcher = vscode.workspace.createFileSystemWatcher('**/*.{c,h,cc,cpp,cxx,hpp,hh,hxx,py,pyi}');
+  const watcher = vscode.workspace.createFileSystemWatcher(SOURCE_GLOB);
   ctx.subscriptions.push(
     watcher,
     watcher.onDidCreate(listed),
@@ -196,14 +197,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }),
   );
 
-  // status bar shortcut for C/C++/Python editors
+  // status bar shortcut while a source file is edited
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
   item.text = '$(circuit-board) CodeGraph';
   item.tooltip = vscode.l10n.t('Show this file in the CodeGraph circuit view');
   item.command = 'codeGraph.showFile';
   const sync = () => {
-    const lang = vscode.window.activeTextEditor?.document.languageId;
-    if (lang === 'c' || lang === 'cpp' || lang === 'python') item.show();
+    if (EDITOR_LANGUAGES.has(vscode.window.activeTextEditor?.document.languageId ?? '')) item.show();
     else item.hide();
   };
   sync();

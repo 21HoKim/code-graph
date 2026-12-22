@@ -11,7 +11,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { CodeGraph } from '../analysis/model';
+import type { CodeGraph, Lang } from '../analysis/model';
 import { controlText, placeHooks, type ControlHook, type Hook } from './hooks';
 import { EntityLocator, textOf, type ArgVal, type TraceFn } from './trace';
 
@@ -35,7 +35,7 @@ export interface Pause {
   /** The runtime's thread number and name. */
   th: number;
   thread: string;
-  lang: 'c' | 'cpp' | 'python';
+  lang: Lang;
   /** hook: a hook stopped it · step: one step ended · hold: another thread is stopped. */
   why: 'hook' | 'step' | 'hold';
   hook?: string;

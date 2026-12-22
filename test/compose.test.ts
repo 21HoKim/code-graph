@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { AnalysisSession, sourceFiles, walk } from '../src/core/analysis/analyze';
 import {
   composeOverride,
   conflictsWith,
@@ -15,7 +15,6 @@ import {
   runComposeTrace,
   type ComposeProject,
   type ComposeRunInput,
-  type SourceFile,
 } from '../src/core/docker/compose';
 import type { ProjectConfig } from '../src/core/config';
 import { loadParsers } from '../src/core/analysis/extract';
@@ -52,11 +51,10 @@ async function analyze(dir: string) {
   const session = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
   const { files } = walk(dir);
   const g = await session.analyze(files);
-  return { g, files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: g.files.find((x) => x.path === f.rel)!.lang })) };
+  return { g, files: sourceFiles(files, g) };
 }
 
-const sourcesOf = (dir: string): SourceFile[] =>
-  walk(dir).files.map((f) => ({ rel: f.rel, lang: f.rel.endsWith('.py') ? 'python' : f.rel.endsWith('.c') ? 'c' : 'cpp' }));
+const sourcesOf = (dir: string) => sourceFiles(walk(dir).files, undefined);
 
 const project: ComposeProject = {
   name: 'pair',

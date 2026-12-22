@@ -13,6 +13,8 @@ import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { roleOf } from '../../shared/langs';
+import type { SourceFile } from '../analysis/analyze';
 import type { Diagnostic } from '../analysis/model';
 import { commandDefines, configurationGuard, type ConfigurationGuard } from '../analysis/preproc';
 import { spelledUnder } from '../paths';
@@ -34,7 +36,7 @@ export interface CompileCommand {
 
 export interface VerifyInput {
   root: string;
-  files: { abs: string; rel: string; lang: 'c' | 'cpp' | 'python' }[];
+  files: SourceFile[];
   includePaths: string[];
   toolchain: Toolchain;
   compileCommands?: CompileCommand[];
@@ -59,7 +61,6 @@ export interface VerifyResult {
   ms: number;
 }
 
-const TU = /\.(c|cc|cpp|cxx|c\+\+)$/i;
 
 function probe(cmd: string): string | undefined {
   try {
@@ -447,7 +448,7 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
   const units = new Map<string, Diagnostic[]>();
   const relOf = o.relOf ?? relTo(o.root);
   const notes: string[] = [];
-  const tus = o.files.filter((f) => f.lang !== 'python' && TU.test(f.abs));
+  const tus = o.files.filter((f) => f.lang !== 'python' && roleOf(f.abs) === 'source');
   const pys = o.files.filter((f) => f.lang === 'python');
   const total = tus.length + (pys.length ? 1 : 0);
   let done = 0;

@@ -32,6 +32,7 @@ import { endedByStop, signalName } from '../runtime/ending';
 import { analyzeDockerfile, copiedBy, traceDockerfile, type DockerfileCopy } from './dockerfile';
 import { LiveTail, type LiveUpdate } from '../runtime/live';
 import { heldNote, type PauseSession } from '../runtime/pauses';
+import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from '../runtime/instrument';
 import { mirrorWorkspace } from '../runtime/mirror';
@@ -110,11 +111,6 @@ export interface ServicePlan {
   stopSignal?: string;
 }
 
-export interface SourceFile {
-  rel: string;
-  lang: 'c' | 'cpp' | 'python';
-}
-
 /** The workspace's main compose file (for showing the Compose button), if any. */
 export function findComposeFile(root: string, setting?: string): string | undefined {
   return findComposeFiles(root, setting ? [setting] : undefined)[0];
@@ -149,7 +145,7 @@ const inside = (root: string, p: string): string | undefined => {
 export function planServices(
   project: ComposeProject,
   root: string,
-  o: { only?: string[]; config?: ProjectConfig['compose']; sources?: SourceFile[] } = {},
+  o: { only?: string[]; config?: ProjectConfig['compose']; sources?: Pick<SourceFile, 'rel' | 'lang'>[] } = {},
 ): { plans: ServicePlan[]; skipped: { name: string; why: string }[] } {
   const plans: ServicePlan[] = [];
   const skipped: { name: string; why: string }[] = [];
@@ -305,7 +301,7 @@ export function composeOverride(
 export interface ComposeRunInput {
   root: string;
   graph: CodeGraph;
-  files: { abs: string; rel: string; lang: 'c' | 'cpp' | 'python' }[];
+  files: SourceFile[];
   /** Compose files (absolute), in order. */
   composeFiles: string[];
   profiles?: string[];

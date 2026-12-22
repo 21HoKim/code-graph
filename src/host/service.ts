@@ -4,7 +4,7 @@
  */
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, statAll, type FileRef } from '../core/analysis/analyze';
+import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, sourceFiles, statAll, type FileRef, type SourceFile } from '../core/analysis/analyze';
 import { readChanges } from '../core/analysis/changes';
 import type { ChangeSet } from '../core/analysis/impact';
 import type { CodeGraph, Diagnostic } from '../core/analysis/model';
@@ -13,11 +13,13 @@ import { ParsePool, defaultWorkerCount } from '../core/analysis/pool';
 import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/verify/buildinfo';
 import { detectToolchain, loadCompileCommands, verifyWorkspace, type Toolchain } from '../core/verify/verify';
 import type { RunTrace } from '../core/runtime/trace';
+import { fileKind, roleOf, SOURCE_ENDINGS } from '../shared/langs';
 import type { VerifyInfo } from '../shared/protocol';
 import { AnswerBook } from '../core/analysis/langserver';
 import { FIRST_ROUND_MS, LanguageServers, type RefineHost } from './langserver';
 
-const SOURCE_GLOB = '**/*.{c,h,cc,cpp,cxx,c++,hpp,hh,hxx,h++,ipp,inl,py,pyi}';
+/** Every source file, for the file search here and the watcher in extension.ts. */
+export const SOURCE_GLOB = `**/*.{${SOURCE_ENDINGS.join(',')}}`;
 /** Workspace state: the folders analyzed while the workspace has more source files than `codeGraph.maxFiles`. */
 const PATHS_KEY = 'codeGraph.analyzedPaths';
 /** What language servers said, kept for the next session: `{ root, answers }` (AnswerBook.toJSON). */
@@ -115,7 +117,7 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
   }
 
   isSupported(uri: vscode.Uri): boolean {
-    return uri.scheme === 'file' && /\.(c|h|cc|cpp|cxx|c\+\+|hpp|hh|hxx|h\+\+|ipp|inl|py|pyi)$/i.test(uri.fsPath);
+    return uri.scheme === 'file' && !!fileKind(uri.fsPath);
   }
 
   invalidate(): void {
@@ -167,15 +169,8 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
   }
 
   /** Source files of the last analysis with their language. */
-  sourceFiles(): { abs: string; rel: string; lang: 'c' | 'cpp' | 'python' }[] {
-    const out: { abs: string; rel: string; lang: 'c' | 'cpp' | 'python' }[] = [];
-    const cpp = new Set(this.graph?.files.filter((f) => f.lang === 'cpp').map((f) => f.path));
-    for (const e of this.entries) {
-      if (/\.py$/i.test(e.rel)) out.push({ abs: e.abs, rel: e.rel, lang: 'python' });
-      else if (/\.c$/i.test(e.rel)) out.push({ abs: e.abs, rel: e.rel, lang: 'c' });
-      else if (!/\.pyi$/i.test(e.rel)) out.push({ abs: e.abs, rel: e.rel, lang: /\.h$/i.test(e.rel) && !cpp.has(e.rel) ? 'c' : 'cpp' });
-    }
-    return out;
+  sourceFiles(): SourceFile[] {
+    return sourceFiles(this.entries, this.graph);
   }
 
   private buildInfo?: Promise<{ targets: BuildTarget[]; from?: BuildTarget['from']; error?: string }>;
@@ -274,7 +269,6 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
   unitsAffectedBy(changed: string[]): string[] {
     const g = this.graph;
     const out = new Set<string>();
-    const isUnit = (rel: string) => /\.(c|cc|cpp|cxx|c\+\+|py)$/i.test(rel);
     const includers = new Map<string, string[]>();
     for (const r of g?.relations ?? []) {
       if (r.kind !== 'include' || !r.from.startsWith('f:') || !r.to.startsWith('f:')) continue;
@@ -287,7 +281,7 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
       const f = stack.pop()!;
       if (seen.has(f)) continue;
       seen.add(f);
-      if (isUnit(f)) out.add(f);
+      if (roleOf(f) === 'source') out.add(f);
       for (const by of includers.get(f) ?? []) stack.push(by);
     }
     return [...out];

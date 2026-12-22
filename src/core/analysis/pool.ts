@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import { Worker } from 'worker_threads';
-import { extractFile, loadParsers, type Parsers } from './extract';
+import { blankFacts, extractFile, loadParsers, type Parsers } from './extract';
 import type { FileFacts } from './model';
 
 export interface ParseJob {
@@ -146,18 +146,6 @@ export function parseOne(parsers: Parsers, job: ParseJob): FileFacts {
     const text = job.text ?? fs.readFileSync(job.abs, 'utf8');
     return extractFile(parsers, job.rel, text);
   } catch (e) {
-    return {
-      path: job.rel,
-      lang: 'cpp',
-      lines: 0,
-      hash: '',
-      entities: [],
-      calls: [],
-      includes: [],
-      imports: [],
-      usingNamespaces: [],
-      parseMs: 0,
-      error: String((e as Error)?.message ?? e),
-    };
+    return { ...blankFacts(job.rel, job.text), error: String((e as Error)?.message ?? e) };
   }
 }

@@ -1,9 +1,9 @@
 import * as path from 'path';
 import { Language, Parser } from 'web-tree-sitter';
 import type { Node } from 'web-tree-sitter';
-import type { FileFacts, Lang } from '../model';
-import { SOURCE_EXTENSIONS } from '../model';
-import { hashText, lookup } from './common';
+import { languageOf } from '../../../shared/langs';
+import type { FileFacts } from '../model';
+import { hashText } from './common';
 import { extractCpp } from './cpp';
 import { scanCppBoundaries } from './net-cpp';
 import { scanPyBoundaries } from './net-python';
@@ -38,33 +38,19 @@ export async function loadParsers(wasmDir: string): Promise<Parsers> {
   return { c: mk(c), cpp: mk(cpp), python: mk(py) };
 }
 
-export function languageOf(relPath: string, text?: string): Lang | undefined {
-  const ext = path.extname(relPath).toLowerCase();
-  const l = lookup(SOURCE_EXTENSIONS, ext);
-  if (!l) return undefined;
-  if (l !== 'header') return l;
-  // .h is shared by C and C++. Look for C++-only syntax.
-  if (text === undefined) return 'cpp';
-  return /\b(class|namespace|template\s*<|public:|private:|protected:|virtual|constexpr|nullptr|typename)\b|::|\bstd::/.test(text) ? 'cpp' : 'c';
+/** Facts of a source file with nothing read from it: its path, and its language as far as its name (and `text`) tells. */
+export function blankFacts(relPath: string, text?: string): FileFacts {
+  const lang = languageOf(relPath, text);
+  if (!lang) throw new Error(`not a source file: ${relPath}`);
+  return { path: relPath, lang, lines: 0, hash: '', entities: [], calls: [], includes: [], imports: [], usingNamespaces: [], parseMs: 0 };
 }
 
 const MAX_FILE_BYTES = 2_000_000;
 
 export function extractFile(parsers: Parsers, relPath: string, text: string): FileFacts {
   const t0 = Date.now();
-  const lang = languageOf(relPath, text) ?? 'cpp';
-  const base: FileFacts = {
-    path: relPath,
-    lang,
-    lines: countLines(text),
-    hash: hashText(text),
-    entities: [],
-    calls: [],
-    includes: [],
-    imports: [],
-    usingNamespaces: [],
-    parseMs: 0,
-  };
+  const base: FileFacts = { ...blankFacts(relPath, text), lines: countLines(text), hash: hashText(text) };
+  const { lang } = base;
   if (text.length > MAX_FILE_BYTES) {
     base.error = `skipped: file larger than ${MAX_FILE_BYTES} bytes`;
     return base;

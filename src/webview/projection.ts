@@ -16,7 +16,7 @@
  *
  * Pure functions, no DOM: unit-tested in Node.
  */
-import { lookup, table } from '../shared/table';
+import { familyOf, fileKind, LANGS, roleOf, type Lang } from '../shared/langs';
 import type { CodeGraph, Confidence, Endpoint, Entity, FileInfo, FileReading, Loc, Relation, RelationKind } from '../core/analysis/model';
 
 export type ViewKind = 'dir' | 'file' | 'namespace' | 'class' | 'function';
@@ -65,15 +65,7 @@ export interface ViewTree {
   fileNode: Map<string, string>;
 }
 
-const EXT_TAG: Record<string, string> = table({
-  c: 'c', h: 'h', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', 'c++': 'cpp', hpp: 'hpp', hh: 'hpp', hxx: 'hpp',
-  ipp: 'hpp', inl: 'hpp', py: 'py', pyi: 'pyi',
-});
-
-function fileTag(path: string): string {
-  const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
-  return lookup(EXT_TAG, ext) ?? ext;
-}
+const fileTag = (path: string): string => fileKind(path)?.tag ?? '';
 
 function entityTag(e: Entity): string {
   if (e.kind === 'namespace') return e.sub === 'package' ? 'pkg' : e.sub === 'module' ? 'mod' : 'ns';
@@ -121,8 +113,8 @@ export function buildTree(g: CodeGraph, mode: GroupMode, opts: TreeOptions = {})
     if (mode === 'files') gatherRest(t);
   }
   addOutside(t, g);
-  compact(t, 'dir', '/');
-  compact(t, 'namespace', '::');
+  compact(t, 'dir');
+  compact(t, 'namespace');
   finalize(t);
   rememberLevels(t, g);
   return t;
@@ -188,9 +180,6 @@ function isFileLevelNamespace(e: Entity): boolean {
   return e.kind === 'namespace' && (e.sub === 'module' || e.sub === 'package');
 }
 
-const HEADER_EXT = /\.(h|hh|hpp|hxx|h\+\+|inl|ipp)$/i;
-const SOURCE_EXT = /\.(c|cc|cpp|cxx|c\+\+)$/i;
-
 function stem(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
 }
@@ -200,26 +189,27 @@ function dirOf(path: string): string {
 }
 
 /**
- * C/C++ source → the header it implements: the one declaring most of what the source defines,
- * else a header of the same name that the source includes or that sits next to it.
+ * Source → the header it implements, in languages that have headers (C, C++): the one declaring most of what the
+ * source defines, else a header of the same name that the source includes or that sits next to it.
  * Callers see the header; the source is how it works inside.
  */
 export function pairSources(g: CodeGraph): Map<string, string> {
   // candidates by name and by what the source defines, scored in the order of the files (ties: the first one);
   // in a workspace analyzed in part, among the files analyzed (the others stay where they are)
   const order = new Map<string, number>();
-  const byStem = new Map<string, string[]>();
+  const byName = new Map<string, string[]>();
+  const nameOf = (f: FileInfo) => `${familyOf(f.lang)}:${stem(f.path)}`;
   g.files.forEach((f, i) => {
-    if (!HEADER_EXT.test(f.path) || f.partial) return;
+    if (roleOf(f.path) !== 'header' || f.partial) return;
     order.set(f.path, i);
-    const list = byStem.get(stem(f.path));
+    const list = byName.get(nameOf(f));
     if (list) list.push(f.path);
-    else byStem.set(stem(f.path), [f.path]);
+    else byName.set(nameOf(f), [f.path]);
   });
   const links = new Map<string, Map<string, number>>(); // source -> header -> definitions declared there
   for (const e of g.entities) {
     if (!e.decl || !e.def || e.decl.file === e.def.file) continue;
-    if (!order.has(e.decl.file) || !SOURCE_EXT.test(e.def.file)) continue;
+    if (!order.has(e.decl.file) || roleOf(e.def.file) !== 'source') continue;
     const m = links.get(e.def.file) ?? new Map<string, number>();
     m.set(e.decl.file, (m.get(e.decl.file) ?? 0) + 1);
     links.set(e.def.file, m);
@@ -233,9 +223,9 @@ export function pairSources(g: CodeGraph): Map<string, string> {
   }
   const out = new Map<string, string>();
   for (const f of g.files) {
-    if (!SOURCE_EXT.test(f.path) || f.partial) continue;
+    if (roleOf(f.path) !== 'source' || f.partial) continue;
     const defs = links.get(f.path);
-    const cands = new Set([...(byStem.get(stem(f.path)) ?? []), ...(defs?.keys() ?? [])]);
+    const cands = new Set([...(byName.get(nameOf(f)) ?? []), ...(defs?.keys() ?? [])]);
     let best: string | undefined;
     let score = 0;
     for (const h of [...cands].sort((a, b) => order.get(a)! - order.get(b)!)) {
@@ -341,20 +331,20 @@ function buildFilesTree(g: CodeGraph, pair: boolean): ViewTree {
   for (const e of g.entities) {
     if (e.kind === 'namespace' && e.sub === 'module' && e.def) t.entityNode.set(e.id, 'f:' + e.def.file);
   }
-  // a folder with __init__.py is a Python package
-  for (const f of g.files) {
-    if (!f.path.endsWith('__init__.py')) continue;
-    const dir = t.nodes.get(t.nodes.get('f:' + f.path)?.parent ?? '');
+  // a package is the folder its own file is in (Python: __init__.py)
+  for (const e of g.entities) {
+    if (e.sub !== 'package' || !e.def) continue;
+    const dir = t.nodes.get(t.nodes.get('f:' + e.def.file)?.parent ?? '');
     if (dir?.kind === 'dir') dir.tag = 'pkg';
   }
   return t;
 }
 
 /**
- * Logical grouping, per language:
- *   C++     namespaces → classes → methods, merged across files (globals under "(global)")
- *   Python  packages → modules → classes → functions (packages/modules are folder/file-kind: no namespaces)
- *   C       no logical scopes: grouped by folder / file like the files view
+ * Logical grouping, by the scopes a language has:
+ *   namespaces → classes → methods, merged across files (C++)
+ *   packages → modules → classes → functions: folder/file-kind, no namespaces (Python)
+ *   what is in no scope: in one "(global)" group (C++), or by folder / file like the files view (C)
  */
 function buildSymbolsTree(g: CodeGraph): ViewTree {
   const t = newTree('symbols');
@@ -365,7 +355,11 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
     for (let p = e.parent ? ents.get(e.parent) : undefined; p && d < 64; p = p.parent ? ents.get(p.parent) : undefined) d++;
     return d;
   };
-  const GLOBAL = 'g:cc';
+  const globalNodeFor = (lang: Lang): string => {
+    const id = 'g:' + familyOf(lang);
+    if (!t.nodes.has(id)) addNode(t, { id, kind: 'namespace', label: '(global)', tag: 'ns', parent: null, children: [], fnCount: 0, depth: 0 });
+    return id;
+  };
   const fileNodeFor = (path: string): string => {
     const id = 'f:' + path;
     if (t.nodes.has(id)) return id;
@@ -395,30 +389,22 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
   const sorted = [...g.entities].sort((a, b) => depthOf(a) - depthOf(b));
   for (const e of sorted) {
     const id = 'e:' + e.id;
-    let node: TNode;
-    if (e.lang === 'python' && e.kind === 'namespace') {
+    let parent: string | null = e.parent && ents.has(e.parent) ? 'e:' + e.parent : null;
+    if (!parent && e.kind !== 'namespace') {
+      const { ungrouped } = LANGS[e.lang];
+      const loc = e.def ?? e.decl;
+      if (ungrouped === 'file' && !loc) continue;
+      if (ungrouped) parent = ungrouped === 'file' ? fileNodeFor(loc!.file) : globalNodeFor(e.lang);
+    }
+    const node = entityViewNode(id, e, parent);
+    if (isFileLevelNamespace(e)) {
       // packages and modules are folders and files, not namespaces
-      const parent = e.parent && ents.has(e.parent) ? 'e:' + e.parent : null;
-      node = entityViewNode(id, e, parent);
       node.kind = e.sub === 'package' ? 'dir' : 'file';
-      node.tag = e.sub === 'package' ? 'pkg' : 'py';
+      if (e.sub === 'module') node.tag = LANGS[e.lang].files.source?.[0] ?? node.tag;
       if (e.sub === 'module' && e.def) {
         node.file = fileOf.get(e.def.file);
         t.fileNode.set('f:' + e.def.file, id);
       }
-    } else if (e.lang === 'c' && !(e.parent && ents.get(e.parent)?.kind === 'class')) {
-      const loc = e.def ?? e.decl;
-      if (e.kind === 'namespace' || !loc) continue;
-      node = entityViewNode(id, e, e.parent && ents.get(e.parent)?.kind === 'function' ? 'e:' + e.parent : fileNodeFor(loc.file));
-    } else {
-      let parent: string | null = e.parent && ents.has(e.parent) ? 'e:' + e.parent : null;
-      if (!parent && e.lang !== 'python' && e.kind !== 'namespace') {
-        if (!t.nodes.has(GLOBAL)) {
-          addNode(t, { id: GLOBAL, kind: 'namespace', label: '(global)', tag: 'ns', parent: null, children: [], fnCount: 0, depth: 0 });
-        }
-        parent = GLOBAL;
-      }
-      node = entityViewNode(id, e, parent);
     }
     addNode(t, node);
     t.entityNode.set(e.id, id);
@@ -426,8 +412,8 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
   return t;
 }
 
-/** Merge single-child chains of the same kind: src/ -> net/ becomes "src/net". */
-function compact(t: ViewTree, kind: ViewKind, sep: string): void {
+/** Merge single-child chains of the same kind: src/ -> net/ becomes "src/net", scopes by their language's separator. */
+function compact(t: ViewTree, kind: ViewKind): void {
   const remap = new Map<string, string>();
   for (const id of t.nodes.keys()) {
     const n = t.nodes.get(id);
@@ -435,8 +421,8 @@ function compact(t: ViewTree, kind: ViewKind, sep: string): void {
     const c = t.nodes.get(n.children[0])!;
     if (c.kind !== kind || c.entity?.sub === 'module' || n.entity?.sub === 'module') continue;
     // splice n out: c takes its place
-    const s = n.entity?.lang === 'python' || c.entity?.lang === 'python' ? '.' : sep;
-    c.label = n.label + s + c.label;
+    const scope = n.entity ?? c.entity;
+    c.label = n.label + (scope ? LANGS[scope.lang].separator : '/') + c.label;
     c.parent = n.parent;
     const siblings = n.parent ? t.nodes.get(n.parent)!.children : t.roots;
     siblings[siblings.indexOf(n.id)] = c.id;
@@ -521,7 +507,7 @@ export interface Projection {
 }
 
 /**
- * Levels that exist in this code base: Namespace only with C++ namespaces, Class only with C++/Python classes
+ * Levels that exist in this code base: Namespace only with namespaces, Class only with types that have methods
  * (C structs are not classes), Folder/File only when the grouping has them.
  */
 export function availableLevels(tree: ViewTree, g: CodeGraph): ViewKind[] {
@@ -531,14 +517,14 @@ export function availableLevels(tree: ViewTree, g: CodeGraph): ViewKind[] {
   if (kinds.has('dir')) out.push('dir');
   if (kinds.has('file')) out.push('file');
   if (kinds.has('namespace') && g.entities.some((e) => e.kind === 'namespace' && e.sub === 'namespace')) out.push('namespace');
-  if (g.entities.some((e) => e.kind === 'class' && e.lang !== 'c')) out.push('class');
+  if (g.entities.some((e) => e.kind === 'class' && LANGS[e.lang].receiver)) out.push('class');
   out.push('function');
   return out;
 }
 
-/** The symbols grouping only differs from files for C++ (namespaces and classes merge across files). */
+/** The symbols grouping only differs from files where namespaces and classes merge across files (C++). */
 export function hasSymbolsMode(g: CodeGraph): boolean {
-  return g.entities.some((e) => e.lang === 'cpp' && (e.kind === 'namespace' || e.kind === 'class'));
+  return g.entities.some((e) => LANGS[e.lang].acrossFiles && (e.kind === 'namespace' || e.kind === 'class'));
 }
 
 const levelCache = new WeakMap<ViewTree, ViewKind[]>();

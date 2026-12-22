@@ -25,6 +25,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Node } from 'web-tree-sitter';
+import { roleOf, type LangOf } from '../../shared/langs';
+import type { FileRef } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
 import { named, ownReturnNodes } from '../analysis/extract/common';
 import { CPP_RETURNS, findFnDeclarator } from '../analysis/extract/cpp';
@@ -33,7 +35,7 @@ import type { TraceFn } from './trace';
 
 export interface InstrumentInput {
   /** Every C/C++ source and header of the workspace. */
-  files: { abs: string; rel: string; lang: 'c' | 'cpp' }[];
+  files: (FileRef & { lang: LangOf<'cc'> })[];
   outDir: string;
   graph: CodeGraph;
   parsers: Parsers;
@@ -81,7 +83,7 @@ export function instrumentSources(o: InstrumentInput): InstrumentResult {
     } catch {
       continue;
     }
-    const isHeader = !/\.(c|cc|cpp|cxx|c\+\+)$/i.test(f.rel);
+    const isHeader = roleOf(f.rel) === 'header';
     // a header that any C file includes must stay valid C
     const cStyle = f.lang === 'c' || (isHeader && cHeaders.has(f.rel));
     const parser = f.lang === 'c' ? o.parsers.c : o.parsers.cpp;
@@ -420,7 +422,7 @@ function headersIncludedByC(g: CodeGraph): Set<string> {
     (out.get(a) ?? out.set(a, []).get(a)!).push(r.to.slice(2));
   }
   const seen = new Set<string>();
-  const stack = g.files.filter((f) => f.lang === 'c' && /\.c$/i.test(f.path)).map((f) => f.path);
+  const stack = g.files.filter((f) => f.lang === 'c' && roleOf(f.path) === 'source').map((f) => f.path);
   while (stack.length) {
     const f = stack.pop()!;
     for (const h of out.get(f) ?? []) {

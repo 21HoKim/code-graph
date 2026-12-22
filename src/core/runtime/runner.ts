@@ -17,6 +17,8 @@ import * as path from 'path';
 import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type BuildTarget, type LibraryGuess } from '../verify/buildinfo';
 import { LiveTail, type LiveUpdate } from './live';
 import { heldNote, runningTimer, type PauseSession } from './pauses';
+import { roleOf } from '../../shared/langs';
+import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from './instrument';
 import { mirrorWorkspace } from './mirror';
@@ -41,7 +43,7 @@ export interface EntryPoint {
 export interface RunInput {
   root: string;
   graph: CodeGraph;
-  files: { abs: string; rel: string; lang: 'c' | 'cpp' | 'python' }[];
+  files: SourceFile[];
   entry: EntryPoint;
   args: string[];
   cwd?: string;
@@ -98,7 +100,6 @@ export interface RunResult {
   command: string;
 }
 
-const TU = /\.(c|cc|cpp|cxx|c\+\+)$/i;
 const OUTPUT_MAX = 64 * 1024;
 
 /** Programs CodeGraph can start: C/C++ `main` functions and Python scripts with a __main__ guard. */
@@ -606,7 +607,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
 
 /** Translation units needed by `main`: its own file plus every unit defining something it (transitively) uses. */
 export function selectUnits(g: CodeGraph, main: Entity, files: { rel: string }[]): string[] {
-  const tus = new Set(files.map((f) => f.rel).filter((r) => TU.test(r)));
+  const tus = new Set(files.map((f) => f.rel).filter((r) => roleOf(r) === 'source'));
   const defFile = new Map<string, string>();
   const methodsOf = new Map<string, string[]>();
   const otherMains = new Set<string>();
@@ -657,7 +658,7 @@ function unitsDefining(g: CodeGraph, symbols: string[], byRel: Map<string, unkno
   const out = new Set<string>();
   for (const s of symbols) {
     const q = symbolName(s);
-    for (const e of g.entities) if (e.def && (e.qname === q || e.name === q) && byRel.has(e.def.file) && TU.test(e.def.file)) out.add(e.def.file);
+    for (const e of g.entities) if (e.def && (e.qname === q || e.name === q) && byRel.has(e.def.file) && roleOf(e.def.file) === 'source') out.add(e.def.file);
   }
   return [...out];
 }

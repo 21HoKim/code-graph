@@ -20,6 +20,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { roleOf } from '../../shared/langs';
 import { spelledUnder } from '../paths';
 import { expandFlagQueries } from './buildflags';
 import { run, type CompileCommand } from './verify';
@@ -44,7 +45,8 @@ export interface Invocation {
   argv: string[];
 }
 
-const SOURCE = /\.(c|cc|cpp|cxx|c\+\+|C|m|mm)$/;
+/** A source file on a compiler's command line: also Objective-C's, which a C or C++ program can have beside its own. */
+const isSource = (f: string): boolean => roleOf(f) === 'source' || /\.mm?$/.test(f);
 const OBJECT = /\.(o|obj|lo)$/;
 const ARCHIVE = /\.a$/;
 const SHARED = /\.(so(\.\d+)*|dylib)$/;
@@ -225,7 +227,7 @@ function parseCompiler(inv: Invocation): Parsed | undefined {
       const m = /^-(I|isystem|iquote|idirafter)(.*)$/.exec(x)!;
       p.compileFlags.push(`-${m[1]}`, abs(m[2]));
     } else if (x.startsWith('-')) p.compileFlags.push(x);
-    else if (SOURCE.test(x) || (lang && !OBJECT.test(x) && !ARCHIVE.test(x) && !SHARED.test(x))) p.sources.push(abs(x));
+    else if (isSource(x) || (lang && !OBJECT.test(x) && !ARCHIVE.test(x) && !SHARED.test(x))) p.sources.push(abs(x));
     else if (OBJECT.test(x) || ARCHIVE.test(x) || SHARED.test(x)) p.inputs.push(abs(x));
   }
   return p;

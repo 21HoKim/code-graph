@@ -16,9 +16,9 @@
  */
 
 import type { Question } from './langserver';
-import { table } from '../../shared/table';
+import type { Lang } from '../../shared/langs';
 
-export type Lang = 'c' | 'cpp' | 'python';
+export type { Lang };
 export type EntityKind = 'namespace' | 'class' | 'function';
 /** `net`: data crossing the program's edge — from a function to an outside endpoint (connecting, sending,
  *  requesting, writing a file) or from one to a function (listening, accepting, receiving, reading a file); see
@@ -612,25 +612,4 @@ export interface FileFacts {
   wildcardImport?: boolean;
   /** Python: has `if __name__ == "__main__":` — a program entry point. */
   mainGuard?: boolean;
-}
-
-export const SOURCE_EXTENSIONS: Record<string, Lang | 'header'> = table({
-  '.c': 'c',
-  '.h': 'header',
-  '.cc': 'cpp',
-  '.cpp': 'cpp',
-  '.cxx': 'cpp',
-  '.c++': 'cpp',
-  '.hpp': 'cpp',
-  '.hh': 'cpp',
-  '.hxx': 'cpp',
-  '.h++': 'cpp',
-  '.ipp': 'cpp',
-  '.inl': 'cpp',
-  '.py': 'python',
-  '.pyi': 'python',
-});
-
-export function langFamily(lang: Lang): 'cc' | 'py' {
-  return lang === 'python' ? 'py' : 'cc';
 }
