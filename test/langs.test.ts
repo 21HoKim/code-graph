@@ -16,10 +16,10 @@ import { placeHooks, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession } from '../src/core/runtime/pauses';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { parseTrace, savedRun, traceDiagnostics, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
-import { EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, langsOf, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
+import { ALL_LANGS, EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, langsOf, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
 import { folderGraph } from '../src/webview/folderscope';
 import { ALL_KINDS, buildTree, project as projectView } from '../src/webview/projection';
-import { blockPins } from '../src/webview/pins';
+import { blockPins, type BlockPins } from '../src/webview/pins';
 import { argsText, retText, TraceModel, valText } from '../src/webview/traceview';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -170,9 +170,24 @@ describe('names are looked up among the code of the same language', () => {
   });
 });
 
+/** A function `find` of a `key` with a type and an `n` without, and a member `size`, as the view writes them. */
+const WRITTEN: Readonly<Record<Lang, { type: string; written: string[] }>> = {
+  c: { type: 'int', written: ['int find(\n    int key,\n    n\n)', 'find()', 'int size;', 'size;'] },
+  cpp: { type: 'int', written: ['int find(\n    int key,\n    n\n)', 'find()', 'int size;', 'size;'] },
+  python: { type: 'str', written: ['def find(\n    key: str,\n    n,\n) -> str', 'def find()', 'size: str', 'size'] },
+};
+
 describe('the view writes each language its own way', () => {
   const functionLevel = (g: CodeGraph, mode: 'files' | 'symbols') =>
     projectView(buildTree(g, mode), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
+
+  it('declarations: a function with its parameters, a member, each with a type and without one', () => {
+    for (const lang of ALL_LANGS) {
+      const { type, written } = WRITTEN[lang];
+      const { param, member, function: head } = LANGS[lang].writes;
+      assert.deepEqual([head('find', [param('key', type), param('n', undefined)], type), head('find', [], undefined), member('size', type), member('size', undefined)], written, lang);
+    }
+  });
 
   it('scopes with one scope inside are drawn as one: packages joined by `.`, namespaces by `::`, folders by `/`', async () => {
     const labels = (g: CodeGraph, mode: 'files' | 'symbols') => [...functionLevel(g, mode).nodes.values()].filter((n) => n.t.kind === 'dir' || n.t.kind === 'namespace').map((n) => n.t.label);
@@ -198,21 +213,39 @@ describe('the view writes each language its own way', () => {
     assert.deepEqual({ f: around('f'), g: around('g'), h: around('h'), k: around('k') }, { f: ['(global)'], g: ['n'], h: ['b.c', 'lib'], k: ['c'] });
   });
 
+  /** What `told` says of the pins of each function in `file`, by its name. */
+  const pinsOf = <T>(g: CodeGraph, file: string, told: (pins: BlockPins) => T): Record<string, T> => {
+    const p = functionLevel(g, 'files');
+    const byId = new Map(g.entities.map((e) => [e.id, e]));
+    return Object.fromEntries(
+      [...p.nodes.values()]
+        .filter((n) => n.t.entity?.kind === 'function' && n.t.entity.def?.file === file)
+        .map((n) => [n.t.entity!.name, told(blockPins(n, p, { entity: (id) => byId.get(id), ctor: () => undefined })!)]),
+    );
+  };
+
   it('a function with no return type written: Python says it gives something back when it returns something', async () => {
     const g = await analyze({
       'a.py': ['def some():', '    return 1', 'def none():', '    pass', 'def typed() -> int:', '    return 1', 'def nothing() -> None:', '    return None'],
       'a.cpp': ['void none() {}', 'int typed() { return 1; }', 'auto some() { return 1; }'],
+      'b.c': ['void empty(void) {}', 'int size(void) { return 1; }'],
     });
-    const p = functionLevel(g, 'files');
-    const byId = new Map(g.entities.map((e) => [e.id, e]));
-    const out = (file: string) =>
-      Object.fromEntries(
-        [...p.nodes.values()]
-          .filter((n) => n.t.entity?.kind === 'function' && n.t.entity.def?.file === file)
-          .map((n) => [n.t.entity!.name, blockPins(n, p, { entity: (id) => byId.get(id), ctor: () => undefined })?.output]),
-      );
+    const out = (file: string) => pinsOf(g, file, (pins) => pins.output);
     assert.deepEqual(out('a.py'), { some: '', none: undefined, typed: 'int', nothing: undefined });
     assert.deepEqual(out('a.cpp'), { none: undefined, typed: 'int', some: 'auto' });
+    assert.deepEqual(out('b.c'), { empty: undefined, size: 'int' });
+  });
+
+  it('the object a method runs on: `this` in C++, `self` or the class itself in Python; none for a static method, and in C', async () => {
+    const g = await analyze({
+      'a.py': ['class Box:', '    def area(self, k):', '        return k', '    @classmethod', '    def make(cls):', '        return cls()', '    @staticmethod', '    def unit():', '        return 1'],
+      'a.cpp': ['struct Box {', '  int area(int k) { return k; }', '  static int unit() { return 1; }', '};', 'int alone(int k) { return k; }'],
+      'b.c': ['struct box { int k; };', 'int volume(struct box *b) { return b->k; }'],
+    });
+    const objects = (file: string) => pinsOf(g, file, (pins) => pins.inputs.filter((x) => x.self).map((x) => `${x.name}: ${x.type}`).join());
+    assert.deepEqual(objects('a.py'), { area: 'self: Box', make: 'cls: Box', unit: '' });
+    assert.deepEqual(objects('a.cpp'), { area: 'this: Box*', unit: '', alone: '' });
+    assert.deepEqual(objects('b.c'), { volume: '' });
   });
 
   it('text values: quoted by Python itself, in quotes from the view in C and C++', () => {

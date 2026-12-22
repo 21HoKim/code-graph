@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
-import { commandDefines, conditionalChains, configurationGuard, oneBranchText } from '../src/core/analysis/preproc';
+import { branchesToRead, commandDefines, conditionalChains, configurationGuard, oneBranch, ownDefines, splitChains } from '../src/core/analysis/preproc';
+import { codeLines } from '../src/core/source/lexical';
 import { buildFileMacros } from '../src/core/verify/checkers/cc';
 import type { CompileCommand } from '../src/core/verify/compiledb';
 import { COMPILED_AS } from '../src/core/verify/compiler';
@@ -146,13 +147,49 @@ describe('preprocessor chains', () => {
     assert.deepEqual([...buildFileMacros(dir)].sort(), ['FROM_MAKE', 'IN_IMAGE', 'LEVEL', 'MODE_X', 'NODE_B']);
   });
 
-  it('keeps one branch of every chain, at the same positions', () => {
-    const one = oneBranchText(SPLIT_BRACES)!;
-    assert.equal(one.length, SPLIT_BRACES.length);
-    assert.deepEqual(one.split('\n').map((l) => l.trim()), ['int pick(int a) {', '', 'if (a > 0) {', '', '', '', 'return 1;', '}', 'return 0;', '}', 'int use_pick(void) { return pick(2); }', '']);
-    // `#if 0` keeps the next branch
-    assert.match(oneBranchText('#if 0\nold();\n#else\nnew_();\n#endif\n')!, /^ +\n +\n +\nnew_\(\);\n +\n$/);
-    assert.equal(oneBranchText('int x;\n#ifdef A\nint y;\n#endif\n'), undefined);
+  /** The lines of `text`, empty those left out to read one branch of each chain that splits a statement. */
+  const read = (text: string, pick: 'likely' | 'last' = 'likely'): string[] => {
+    const { lines, code } = codeLines(text, 'c');
+    const chains = branchesToRead([...splitChains(conditionalChains(text), code)], code, pick, ownDefines(text));
+    const left = new Set([...chains].flatMap(([c, keep]) => Object.values(oneBranch(c, lines, keep)).flat()));
+    return lines.map((l, i) => (left.has(i) ? '' : l.trim()));
+  };
+
+  it('reads one branch of the chains that open or close a brace across their border, and all of every other', () => {
+    assert.deepEqual(read(SPLIT_BRACES), ['int pick(int a) {', '', '', '', 'if (a > 1) {', '', 'return 1;', '}', 'return 0;', '}', 'int use_pick(void) { return pick(2); }', '']);
+    const unless = SPLIT_BRACES.replace('#ifdef', '#ifndef');
+    assert.deepEqual([read(unless), read(unless, 'last')].map((l) => l.slice(1, 6)), [['', 'if (a > 0) {', '', '', ''], ['', '', '', 'if (a > 1) {', '']], 'the last');
+    const whole = '#ifdef A\nint f(void) { return 1; }\n#else\nint f(void) { return 2; }\n#endif\n';
+    assert.deepEqual(read(whole + SPLIT_BRACES).slice(0, 5), whole.split('\n').slice(0, 5), 'a chain of whole functions beside it stays');
+    // brackets in comments, strings and macros are none; a chain in a branch counts for what goes on after it
+    assert.deepEqual(read('#ifdef A\n/* { */ char *s = "{";\n#define BEGIN {\n#endif\n').filter(Boolean).length, 4);
+    const nested = ['#ifdef A', 'f(', '#ifdef B', 'x', '#endif', ');', '#endif', ''];
+    assert.deepEqual(read(nested.join('\n')), nested, 'closed in the same branch');
+    assert.deepEqual(read(['#ifndef A', '#ifndef B', 'if (a) {', '#else', 'if (b) {', '#endif', '#else', 'if (c) {', '#endif'].join('\n')), ['', '', 'if (a) {', '', '', '', '', '', '']);
+  });
+
+  it('of branches about as long the one a build takes, by the defines of the file; else the longest', () => {
+    const chosen = (first: string, other: string, before = '') =>
+      read(`${before}#if${first}\nif (a) { one();\n${other}\nif (b) { two();\n#endif\n}`).find((l) => l.startsWith('if'));
+    assert.equal(chosen('def _UNICODE', '#else'), 'if (b) { two();');
+    assert.equal(chosen('ndef _UNICODE', '#else'), 'if (a) { one();');
+    assert.equal(chosen(' LEVEL > 1', '#elif LEVEL == 1', '#define LEVEL 1\n'), 'if (b) { two();');
+    assert.equal(chosen(' LEVEL > 1', '#else', '#define LEVEL 0x2\n'), 'if (a) { one();');
+    assert.equal(chosen(' __has_include(<a.h>)', '#else'), 'if (a) { one();', 'a condition nothing is known about: the longest, the first of equals');
+    const calls = Array.from({ length: 20 }, (_, i) => `  setup_part_${i}(a);`);
+    const longer = ['#ifdef A', 'if (a) {', ...calls, '#else', 'if (b) {', '#endif', '}'];
+    assert.deepEqual(read(longer.join('\n')).filter(Boolean), ['if (a) {', ...calls.map((c) => c.trim()), '}']);
+    // chains with the same condition go together, also where only one of them has another branch
+    const twice = ['#ifdef A', 'if (a) {', '#else', 'if (b) {', '#endif', 'x();', '#ifdef A', '} else {', 'y();', '#endif', '}'];
+    assert.deepEqual(read(twice.join('\n')).filter(Boolean), ['if (b) {', 'x();', '}']);
+  });
+
+  it('... never an #if 0, and nothing of a chain without an #else when its last branch is asked for', () => {
+    const off = '#if 0\nif (old) {\n#else\nif (now) {\n#endif\n}';
+    assert.deepEqual(read(off), ['', '', '', 'if (now) {', '', '}']);
+    assert.deepEqual(read('#if 0\nif (old) {\n#endif\nx();'), ['#if 0', 'if (old) {', '#endif', 'x();'], 'code that is never there splits nothing');
+    const open = '#ifdef A\nif (a) {\n#endif\nx();\n';
+    assert.deepEqual([read(open), read(open, 'last')], [['', 'if (a) {', '', 'x();', ''], ['', '', '', 'x();', '']]);
   });
 
   it('reads a file with CRLF line endings as the same file with LF', () => {
@@ -163,8 +200,7 @@ describe('preprocessor chains', () => {
     assert.equal(branches(text).length, 2);
     const guarded = '#if defined(A)\n#elif defined(B)\n#else\n#error "pick one"\n#endif\n';
     assert.deepEqual(configurationGuard(crlf(guarded), 3)?.sets, [['A'], ['B']]);
-    // one branch kept, at the same positions, each line keeping its \r
-    assert.equal(oneBranchText(crlf(SPLIT_BRACES)), crlf(oneBranchText(SPLIT_BRACES)!));
+    assert.deepEqual(read(crlf(SPLIT_BRACES)), read(SPLIT_BRACES));
   });
 });
 

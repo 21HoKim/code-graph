@@ -17,10 +17,12 @@
  * The runtime (runtime/c/cg_trace.{h,c}) turns those into per-thread call
  * events. Every inserted id (fid) is recorded with the static entity it belongs
  * to, so the trace needs no symbol lookup. Files are read and written as latin1:
- * byte-exact whatever their encoding.
+ * byte-exact whatever their encoding, and parsed as the analysis parses them (extract/newer-syntax.ts): what a
+ * function is and where it starts is the same in both.
  *
  * Skipped on purpose: constexpr/consteval functions, coroutines, function-try
- * blocks, bodies the parser could not read cleanly.
+ * blocks, bodies the parser could not read cleanly, bodies that an #if chain
+ * begun before them ends in (the `{` is only one of several).
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -29,7 +31,9 @@ import { ofFamily, roleOf, type LangOf } from '../../shared/langs';
 import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
 import { named, ownReturnNodes } from '../analysis/extract/common';
-import { CPP_RETURNS, findFnDeclarator } from '../analysis/extract/cpp';
+import { CPP_RETURNS, fnDeclarator, type FnDeclarator } from '../analysis/extract/cpp';
+import { attributeMacros } from '../analysis/extract/macros';
+import { parseNewer } from '../analysis/extract/newer-syntax';
 import type { CodeGraph, Entity } from '../analysis/model';
 import type { TraceFn } from './trace';
 
@@ -79,20 +83,18 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
   const mains: { file: string; cStyle: boolean }[] = [];
   const outs = new Map<string, string>();
   const files = ofFamily(o.files, 'cc');
+  const macros = new HeadMacros(files);
 
   for (const f of files) {
-    let text: string;
-    try {
-      text = fs.readFileSync(f.abs, 'latin1');
-    } catch {
-      continue;
-    }
+    const text = readSource(f);
+    if (text === undefined) continue;
     const isHeader = roleOf(f.rel) === 'header';
     // a header that any C file includes must stay valid C
     const cStyle = BUILT_AS_C[f.lang] || (isHeader && cHeaders.has(f.rel));
-    const tree = (await o.parsers.of(f.lang)).parse(text);
+    const parsed = parseNewer(await o.parsers.of(f.lang), f.lang, text);
     const edits: Edit[] = [];
-    if (tree) {
+    if (parsed) {
+      const { tree, text: read } = parsed;
       for (const fd of tree.rootNode.descendantsOfType('function_definition')) {
         if (!fd || insideFunction(fd)) continue;
         const line = fd.startPosition.row + 1;
@@ -105,8 +107,10 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
           skipped.push({ file: f.rel, line, why: 'parse error' });
           continue;
         }
-        const head = text.slice(fd.startIndex, body.startIndex);
-        if (/\b(constexpr|consteval)\b/.test(head) || /\bnaked\b/.test(head)) {
+        const fn = fnDeclarator(fd.childForFieldName('declarator'));
+        if (!fn) continue;
+        const head = headOf(fd, fn, body, text, read, macros);
+        if (FIXED_BODY.test(head.meaning)) {
           skipped.push({ file: f.rel, line, why: 'constexpr' });
           continue;
         }
@@ -114,17 +118,19 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
           skipped.push({ file: f.rel, line, why: 'coroutine' });
           continue;
         }
-        const decl = findFnDeclarator(fd.childForFieldName('declarator'));
-        if (!decl) continue;
+        if (endsChain(text.slice(body.startIndex, body.endIndex))) {
+          skipped.push({ file: f.rel, line, why: '#if around its {' });
+          continue;
+        }
         const ent = defs.get(defKey(f.rel, line, fd.startPosition.column)) ?? defs.get(defKey(f.rel, line));
         const fid = fns.length;
-        fns.push({ id: ent?.id ?? '', name: ent?.qname ?? decl.childForFieldName('declarator')?.text ?? '?', file: f.rel, line });
-        const params = paramsOf(decl.childForFieldName('parameters'));
-        const early = cStyle ? undefined : initializerProbe(fd, fid, params);
+        fns.push({ id: ent?.id ?? '', name: ent?.qname ?? fn.parts.join('::'), file: f.rel, line });
+        const params = head.varies ? [] : paramsOf(fn.node.childForFieldName('parameters'));
+        const early = cStyle ? undefined : initializerProbe(fd, fid, params, text);
         if (early) edits.push(...early, { at: body.startIndex + 1, text: ` ::cgt::scope cgt_s_(${fid}u, this, ::cgt::entered());` });
-        else edits.push({ at: body.startIndex + 1, text: entryProbe(fid, params, cStyle, !cStyle && isMember(fd, head, ent)) });
-        edits.push(...returnEdits(text, fd, decl, body, cStyle));
-        if (!isHeader && isMain(fd, decl) && !mains.some((m) => m.file === f.rel)) mains.push({ file: f.rel, cStyle });
+        else edits.push({ at: body.startIndex + 1, text: entryProbe(fid, params, cStyle, !cStyle && isMember(fd, head.meaning, ent)) });
+        if (!head.varies) edits.push(...returnEdits(text, fd, fn, body, cStyle, head));
+        if (!isHeader && isMain(fd, fn) && !mains.some((m) => m.file === f.rel)) mains.push({ file: f.rel, cStyle });
       }
       tree.delete();
     }
@@ -145,6 +151,102 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
     fs.writeFileSync(dest, out, 'latin1');
   }
   return { fns, files: files.length, instrumented, skipped };
+}
+
+/** A source file byte by byte, one character each; undefined when it cannot be read. */
+function readSource(f: SourceFile): string | undefined {
+  try {
+    return fs.readFileSync(f.abs, 'latin1');
+  } catch {
+    return undefined;
+  }
+}
+
+/** What stands before a function's body. */
+interface Head {
+  /** Its text, followed by what the macros in it stand for. */
+  meaning: string;
+  /** What the macros in it stand for, as far as the workspace defines them. */
+  macros: string;
+  /** It has a macro that the workspace does not define. */
+  unknown: boolean;
+  /** An #if in it: its type and its parameters are those of one branch. */
+  varies: boolean;
+}
+
+/** `read`: the text as it was parsed, where spaces stand for the macros of a declaration (extract/macros.ts). */
+function headOf(fd: Node, fn: FnDeclarator, body: Node, text: string, read: string, macros: HeadMacros): Head {
+  let from = fd.startIndex;
+  while (from > 0 && /\s/.test(read[from - 1])) from--;
+  // a macro stands on the lines before it, not before the last directive on them
+  const directive = text.slice(from, fd.startIndex).split('\n').findLastIndex((l) => /^\s*#/.test(l));
+  for (let i = 0; i <= directive; i++) from = text.indexOf('\n', from) + 1;
+  const written = text.slice(from, body.startIndex);
+  const { bodies, unknown } = macros.of(written, read.slice(from, body.startIndex));
+  const stand = bodies.join('\n');
+  // (an #if that begins behind the parameters is one among a constructor's initializers)
+  const varies = hasDirective(text, from, fn.node.endIndex) || endsChain(text.slice(fn.node.endIndex, body.startIndex));
+  return { meaning: `${written}\n${stand}`, macros: stand, unknown, varies };
+}
+
+/** Whether a preprocessor line starts in `text[from, to)`. */
+function hasDirective(text: string, from: number, to: number): boolean {
+  return /\n[ \t]*#/.test(text.slice(from, to));
+}
+
+/**
+ * Functions that take no probe: evaluated by the compiler (`constexpr`), without a prologue of their own (`naked`), or
+ * run by another processor. The macros of libraries outside the workspace tell by their names.
+ */
+const FIXED_BODY = /\b(?:constexpr|consteval|naked|__device__|__global__|__kernel|[A-Z\d_]*(?:CONSTEXPR|CONSTEVAL|NAKED)[A-Z\d_]*)\b/;
+
+/** What the macros in the heads of functions stand for: read from the workspace's files when the first head has one. */
+class HeadMacros {
+  private defined?: Map<string, string>;
+
+  constructor(private readonly files: readonly SourceFile[]) {}
+
+  /** `written`: a head; `read`: the same with spaces for the macros in it. */
+  of(written: string, read: string): { bodies: string[]; unknown: boolean } {
+    const bodies = new Map<string, string>();
+    let unknown = false;
+    const look = (text: string, leftOut: (at: number) => boolean) => {
+      for (const { 0: word, index } of text.matchAll(/[A-Za-z_]\w*/g)) {
+        const macro = leftOut(index);
+        if (bodies.has(word) || (!macro && !/^[A-Z_][A-Z\d_]+$/.test(word))) continue;
+        this.defined ??= this.read();
+        const body = this.defined.get(word);
+        if (body === undefined) unknown ||= macro;
+        else {
+          bodies.set(word, body);
+          look(body, () => false); // `#define SHAPE_API EXPORT`
+        }
+      }
+    };
+    look(written, (at) => read[at] === ' ' && written[at] !== ' ');
+    return { bodies: [...bodies.values()], unknown };
+  }
+
+  /** Each macro that stands for an attribute, a keyword or nothing, with all that it is defined as. */
+  private read(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const f of this.files) {
+      const text = readSource(f);
+      if (text) for (const [name, body] of attributeMacros(text)) out.set(name, `${out.get(name) ?? ''} ${body}`);
+    }
+    return out;
+  }
+}
+
+/** Whether an #if chain begun before `part` of a text goes on or ends in it. */
+function endsChain(part: string): boolean {
+  let depth = 0;
+  for (const [, word] of part.matchAll(/^[ \t]*#[ \t]*(if|el|endif)/gm)) {
+    if (word === 'if') depth++;
+    else if (depth === 0) return true;
+    else if (word === 'endif') depth--;
+  }
+  return false;
 }
 
 /**
@@ -171,14 +273,14 @@ function entryProbe(fid: number, params: ParamProbe[], cStyle: boolean, member: 
  * (`::cgt::scope cgt_s_(7u, this, ::cgt::entered())`). Undefined, and the probe stays at the top of the body, when the
  * first initializer has no argument (`m_()`), expands a pack, or is a braced list whose first argument might be a
  * constant (where `{(…, 3)}` would be a narrowing `{3}` is not): braced lists take it when that argument is a string
- * or uses a parameter. Members initialized before the first one written (declared earlier, or by their default
- * initializer) still run before the probe.
+ * or uses a parameter; nor when an `#if` may leave that initializer out. Members initialized before the first one
+ * written (declared earlier, or by their default initializer) still run before the probe.
  */
-function initializerProbe(fd: Node, fid: number, params: ParamProbe[]): Edit[] | undefined {
+function initializerProbe(fd: Node, fid: number, params: ParamProbe[], text: string): Edit[] | undefined {
   const list = named(fd).find((c) => c.type === 'field_initializer_list');
   const first = named(list).find((c) => c.type === 'field_initializer');
   const argsNode = named(first).find((c) => c.type === 'argument_list' || c.type === 'initializer_list');
-  if (!argsNode || argsNode.text.includes('...')) return undefined;
+  if (!argsNode || argsNode.text.includes('...') || hasDirective(text, fd.startIndex, argsNode.endIndex)) return undefined;
   const arg = named(argsNode).find((c) => c.type !== 'comment');
   if (!arg) return undefined;
   if (argsNode.type === 'initializer_list') {
@@ -198,8 +300,8 @@ function cReturn(type: string, put: (v: string) => string, e: string): string {
 }
 
 /** `int main(…)` of the program, outside any class or namespace. */
-function isMain(fd: Node, decl: Node): boolean {
-  return decl.childForFieldName('declarator')?.text === 'main' && fd.parent?.type === 'translation_unit';
+function isMain(fd: Node, fn: FnDeclarator): boolean {
+  return fn.parts.join('::') === 'main' && fd.parent?.type === 'translation_unit';
 }
 
 /**
@@ -243,8 +345,8 @@ interface Edit {
  * write (`auto`, `decltype(auto)`, a template parameter: the value might be void), `return {…};`, and in C values
  * that cannot be summarised (structs by value, unknown typedefs).
  */
-function returnEdits(text: string, fd: Node, decl: Node, body: Node, cStyle: boolean): Edit[] {
-  const ret = returnOf(fd, decl, cStyle);
+function returnEdits(text: string, fd: Node, fn: FnDeclarator, body: Node, cStyle: boolean, head: Head): Edit[] {
+  const ret = returnOf(text, fd, fn, cStyle, head);
   if (!ret) return [];
   const out: Edit[] = [];
   for (const r of ownReturnNodes(body, CPP_RETURNS)) {
@@ -269,26 +371,27 @@ function returnEdits(text: string, fd: Node, decl: Node, body: Node, cStyle: boo
  * What a function returns, as `returnEdits` needs it: whether it is a reference, and in C the declared type with
  * the probe summarising it. Undefined when its returns are left alone.
  */
-function returnOf(fd: Node, decl: Node, cStyle: boolean): { ref: boolean; c?: { type: string; put: (v: string) => string } } | undefined {
+function returnOf(text: string, fd: Node, fn: FnDeclarator, cStyle: boolean, head: Head): { ref: boolean; c?: { type: string; put: (v: string) => string } } | undefined {
   // the declarators between the type and the function's own: `*` and `&` of the return type
   let ptr = 0;
   let ref = false;
-  for (let d = fd.childForFieldName('declarator'); d && d.id !== decl.id; ) {
+  for (let d = fn.converts ? null : fd.childForFieldName('declarator'); d && d.id !== fn.node.id; ) {
     if (d.type === 'pointer_declarator') ptr++;
     else if (d.type === 'reference_declarator') ref = true;
     else return undefined; // a function returning a function pointer and the like
     d = d.childForFieldName('declarator') ?? named(d).find((c) => c.type.endsWith('declarator')) ?? null;
   }
   const type = fd.childForFieldName('type');
-  const name = decl.childForFieldName('declarator');
-  if (!type) return name?.type === 'operator_cast' && !cStyle ? { ref: false } : undefined; // `operator int()`; constructors, destructors
-  const trailing = named(decl).find((c) => c.type === 'trailing_return_type');
-  const written = (trailing ?? type).text.replace(/^->\s*/, '').trim();
+  if (!type && !fn.converts) return undefined; // constructors, destructors
+  const trailing = named(fn.node).find((c) => c.type === 'trailing_return_type');
+  const written = fn.converts ?? (trailing ?? type!).text.replace(/^->\s*/, '').trim();
   if (ptr === 0 && !ref && /^(const\s+|volatile\s+)*void$/.test(written)) return undefined;
   if (/\b(auto|decltype|typename)\b|::type\b|\b(result_of|invoke_result)\b/.test(written)) return undefined;
   if (templateParams(fd).has(written.replace(/\b(const|volatile)\b|[&*\s]/g, ''))) return undefined;
-  if (!cStyle) return { ref };
-  if (ref) return undefined;
+  if (!cStyle) return { ref: ref || written.endsWith('&') };
+  // C: the value is kept in a variable of the declared type, so that type has to be known, a macro's `const` too
+  if (!type || ref || text.slice(type.startIndex, type.endIndex) !== type.text) return undefined;
+  if (ptr > 0 && (head.unknown || /\b(?:const|volatile)\b/.test(head.macros))) return undefined;
   const kind = cKind(type, ptr, false);
   if (!kind) return undefined;
   const quals = named(fd)
@@ -316,15 +419,18 @@ function insideFunction(n: Node): boolean {
   return false;
 }
 
-/** Can the body use `this`? (methods, constructors, destructors that are not static or friends) */
+/**
+ * Can the body use `this`? Methods, constructors and destructors that are not static or friends. `static` is written
+ * where a method is declared: of one defined outside its class, that has to be known.
+ */
 function isMember(fd: Node, head: string, ent: Entity | undefined): boolean {
-  if (/\b(static|friend)\b/.test(head)) return false;
-  if (ent) return (ent.sub === 'method' || ent.sub === 'ctor' || ent.sub === 'dtor') && !ent.flags?.includes('static');
+  if (/\b(static|friend)\b/.test(head) || fd.parent?.type === 'friend_declaration') return false;
   for (let p = fd.parent; p; p = p.parent) {
     if (p.type === 'field_declaration_list') return true;
-    if (p.type === 'namespace_definition' || p.type === 'translation_unit') return false;
+    if (p.type === 'namespace_definition') break;
   }
-  return false;
+  if (ent?.sub === 'method') return !!ent.decl && !ent.flags?.includes('static');
+  return ent?.sub === 'ctor' || ent?.sub === 'dtor';
 }
 
 function paramsOf(list: Node | null): ParamProbe[] {

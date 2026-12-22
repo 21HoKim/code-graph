@@ -8,7 +8,7 @@ import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
 import { applyGraphPatch } from '../shared/graphpatch';
-import { familyOf, languageOf, LANGS } from '../shared/langs';
+import { familyOf, languageOf } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { langs, setLang, t } from './i18n';
@@ -24,6 +24,7 @@ import {
   effectiveLevel,
   foldToFit,
   hasSymbolsMode,
+  levelWord,
   nodeOfPath,
   overLimit,
   pathOfNode,
@@ -927,7 +928,7 @@ export class App {
     const levels = h('div', { class: 'seg', role: 'group', 'data-role': 'levels' });
     const avail = this.levels();
     avail.forEach((l, i) => {
-      const b = h('button', { 'data-level': l, title: `${t(l)} (${i + 1})` }, esc(t(this.levelLabel(l))));
+      const b = h('button', { 'data-level': l, title: `${t(l)} (${i + 1})` }, esc(t(levelWord(l, this.graph))));
       b.onclick = () => this.setLevel(l);
       levels.append(b);
     });
@@ -1051,13 +1052,6 @@ export class App {
       tb.append(re);
     }
     this.updateToolbarState();
-  }
-
-  /** Folders and files by the words of the language: packages and modules where all the code calls them so (Python). */
-  levelLabel(l: ViewKind): ViewKind | 'package' | 'module' {
-    if (l !== 'dir' && l !== 'file') return l;
-    const words = new Set(this.graph?.files.map((f) => LANGS[f.lang].levels?.[l] ?? l));
-    return words.size === 1 ? [...words][0] : l;
   }
 
   /**

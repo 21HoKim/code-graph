@@ -27,6 +27,7 @@ import {
   type ReturnRules,
 } from './common';
 import { CppNames, type LibKind } from './cppnames';
+import { makesType } from './macros';
 
 /** A function's own returns: lambdas, local functions and local classes inside it return for themselves. */
 export const CPP_RETURNS: ReturnRules = {
@@ -50,8 +51,7 @@ function ownFunctions(root: Node): Set<string> {
         case 'function_definition':
         case 'declaration':
           for (const d of c.childrenForFieldName('declarator')) {
-            const name = findFnDeclarator(d)?.childForFieldName('declarator');
-            const last = name ? qualifiedParts(name).at(-1) : undefined;
+            const last = fnDeclarator(d)?.parts.at(-1);
             if (last) out.add(last);
           }
           break;
@@ -103,7 +103,7 @@ function fileNames(root: Node): FileNames {
     for (const fd of named(n.childForFieldName('body'))) {
       if (fd.type !== 'field_declaration') continue;
       for (const d of fd.childrenForFieldName('declarator')) {
-        if (d && findFnDeclarator(d)) continue; // a method
+        if (d && fnDeclarator(d)) continue; // a method
         const m = declName(d);
         if (m) fields.add(m);
       }
@@ -125,7 +125,7 @@ function fileNames(root: Node): FileNames {
     for (const c of named(n)) {
       if (c.type === 'declaration') {
         for (const d of c.childrenForFieldName('declarator')) {
-          if (!d || findFnDeclarator(d)) continue;
+          if (!d || fnDeclarator(d)) continue;
           const name = declName(d);
           if (name) out.values.add(name);
         }
@@ -242,6 +242,8 @@ export interface CppFacts {
 }
 
 const CLASS_NODES = new Set(['class_specifier', 'struct_specifier', 'union_specifier']);
+/** Constructors and destructors: a word before one is a macro, not its type (`API Shape(int n);`). */
+const RETURNS_NOTHING: ReadonlySet<string> = new Set(['ctor', 'dtor']);
 const MAX_DEPTH = 600;
 
 /** `cxx`: the file is C++ (C has no namespaces, so no `std::thread` is assumed from a bare `thread`). */
@@ -282,27 +284,98 @@ export function qualifiedParts(n: Node): string[] {
 export function innerDeclarator(n: Node): Node | null {
   return (
     n.childForFieldName('declarator') ??
-    named(n).find((c) => c.type.endsWith('declarator') || c.type === 'identifier' || c.type === 'field_identifier') ??
+    named(n).find((c) => c.type.endsWith('declarator') || c.type === 'identifier' || c.type === 'field_identifier' || c.type === 'qualified_identifier') ??
     null
   );
 }
 
-/** Walk through pointer/reference/attributed declarators to the function_declarator. */
-export function findFnDeclarator(d: Node | null): Node | null {
-  let cur = d;
-  for (let guard = 0; cur && guard < 8; guard++) {
-    if (cur.type === 'function_declarator') {
-      const inner = cur.childForFieldName('declarator');
-      // `void (*cb)(int)` is a function-pointer variable, not a function.
-      return inner && inner.type === 'parenthesized_declarator' ? null : cur;
-    }
-    if (cur.type === 'identifier' || cur.type === 'field_identifier' || cur.type === 'parenthesized_declarator') return null;
-    cur = innerDeclarator(cur);
-  }
-  return null;
+/** A function as its declarator writes it. */
+export interface FnDeclarator {
+  /** The node with its parameter list and what follows it (`const`, `override`). */
+  node: Node;
+  /** Its name, after the scopes written in front of it: `['Shape', 'area']`. */
+  parts: string[];
+  /** The type a conversion (`operator bool()`) converts to: a part of its name, and what it returns. */
+  converts?: string;
 }
 
-/** Name declared by a (possibly wrapped) declarator. */
+/**
+ * The function a declarator declares, through what stands around its name: `*f()`, `&f()`, `(f)()`, `(*f())(int)`;
+ * undefined for a variable, also one that points to a function: `(*f)(int)`, `(Shape::*f)(int)`.
+ */
+export function fnDeclarator(d: Node | null): FnDeclarator | undefined {
+  let cur = d;
+  for (let guard = 0; cur && guard < 12; guard++) {
+    if (cur.type === 'function_declarator') {
+      let name = cur.childForFieldName('declarator');
+      while (name?.type === 'parenthesized_declarator') name = innerDeclarator(name);
+      if (name?.type === 'function_declarator') return { node: cur, parts: [nameInMacro(name) ?? name.text.replace(/\s+/g, '')] };
+      if (name && !name.type.endsWith('_declarator') && lastPart(name)?.type !== 'pointer_type_declarator') return { node: cur, parts: qualifiedParts(name) };
+      cur = name;
+    } else if (cur.type === 'qualified_identifier' || cur.type === 'operator_cast') {
+      const last = lastPart(cur);
+      if (last?.type === 'operator_cast') return conversion(cur, last);
+      cur = last;
+    } else cur = innerDeclarator(cur);
+  }
+  return undefined;
+}
+
+/** `area` of `geo::Shape::area`, as a node: what stands behind the scopes. */
+function lastPart(n: Node): Node | null {
+  let cur: Node | null = n;
+  while (cur?.type === 'qualified_identifier') cur = cur.childForFieldName('name');
+  return cur;
+}
+
+/** `operator bool()`, `Shape::operator const char *()`: a function named by the type it converts to. */
+function conversion(d: Node, cast: Node): FnDeclarator | undefined {
+  let node = cast.childForFieldName('declarator');
+  while (node && node.type !== 'abstract_function_declarator') node = innerDeclarator(node);
+  const params = node?.childForFieldName('parameters');
+  if (!node || !params) return undefined;
+  const scopes: string[] = [];
+  for (let q: Node | null = d; q?.type === 'qualified_identifier'; q = q.childForFieldName('name')) {
+    const scope = q.childForFieldName('scope');
+    if (scope) scopes.push(...qualifiedParts(scope));
+  }
+  const converts = typeText(cast.text.slice('operator'.length, params.startIndex - cast.startIndex));
+  return { node, parts: [...scopes, `operator ${converts}`], converts };
+}
+
+/** A type as the views show it: `const char* const`, `int[4]`, `int (*)(int)`, whatever the spaces in the code. */
+function typeText(s: string): string {
+  const close = s.replace(/(?<!\s)\s+([&*[)])/g, '$1').replace(/(?<=\()\s+/g, '').replace(/(?<=\))\s+\(/g, '(');
+  return clip(close.replace(/(?<=[\w>\])])([&*]+)(?=[A-Za-z_])/g, '$1 '), 160);
+}
+
+/** `type` with the `const` and `volatile` of the declaration `n`, which stand beside it in the tree. */
+function qualified(n: Node, type: string): string {
+  const q = named(n).filter((c) => c.type === 'type_qualifier' && /^(?:const|volatile|_Atomic)$/.test(c.text));
+  return [...q.map((c) => c.text), type].join(' ');
+}
+
+/** What can stand in a declaration and is no part of the type. */
+const ASIDE = ['attribute_specifier', 'attribute_declaration', 'ms_declspec_modifier', 'comment'];
+const HAS_ASIDE = /__attribute|\[\[|__declspec|\/[/*]/;
+
+/** What a parameter or a declarator says of the type: its text without the `name`, a default value and what is no part of a type. */
+function without(n: Node, name: Node | undefined): string {
+  const text = n.text;
+  const value = n.childForFieldName('default_value');
+  const end = value ? text.lastIndexOf('=', value.startIndex - n.startIndex) : text.length;
+  const aside = HAS_ASIDE.test(text) ? n.descendantsOfType(ASIDE) : [];
+  const cuts = [name, ...aside].filter((c): c is Node => !!c).sort((a, b) => a.startIndex - b.startIndex);
+  let out = '';
+  let at = 0;
+  for (const c of cuts) {
+    const from = Math.min(end, c.startIndex - n.startIndex);
+    if (from > at) out += text.slice(at, from);
+    at = Math.max(at, c.endIndex - n.startIndex);
+  }
+  return at < end ? out + text.slice(at, end) : out;
+}
+
 /** The expression is assigned to, incremented / decremented, or has its address taken. */
 function writes(n: Node): boolean {
   const p = n.parent;
@@ -314,21 +387,35 @@ function writes(n: Node): boolean {
   return false;
 }
 
-function declName(d: Node | null): string | undefined {
+/** The name a (possibly wrapped) declarator declares, and the node that stands for it: the macro around it in `int UNUSED(argc)`. */
+function declared(d: Node | null): { name: string; node: Node } | undefined {
   let cur = d;
-  for (let guard = 0; cur && guard < 10; guard++) {
-    switch (cur.type) {
-      case 'identifier':
-      case 'field_identifier':
-      case 'type_identifier':
-        return cur.text;
-      case 'qualified_identifier':
-        return qualifiedParts(cur).at(-1);
-      default:
-        cur = innerDeclarator(cur);
-    }
+  for (let guard = 0; cur && guard < 12; guard++) {
+    if (cur.type === 'identifier' || cur.type === 'field_identifier' || cur.type === 'type_identifier') return { name: cur.text, node: cur };
+    const name = nameInMacro(cur);
+    if (name) return { name, node: cur };
+    cur = cur.type === 'qualified_identifier' ? lastPart(cur) : innerDeclarator(cur);
   }
   return undefined;
+}
+
+const declName = (d: Node | null): string | undefined => declared(d)?.name;
+
+const MACRO_NAME = /^[A-Z_][A-Z\d_]+$/;
+
+/** `argc` of `UNUSED(argc)`, `area` of `NS(area)(int w)`: a macro around a name, which reads as a function that takes one. */
+function nameInMacro(d: Node): string | undefined {
+  if (d.type !== 'function_declarator' || !MACRO_NAME.test(d.childForFieldName('declarator')?.text ?? '')) return undefined;
+  const given = named(d.childForFieldName('parameters'));
+  return given.length === 1 && given[0].type === 'parameter_declaration' && /^\w+$/.test(given[0].text) ? given[0].text : undefined;
+}
+
+/** The same of a call: `area` of `NS(area)`. */
+function nameInCall(call: Node): string | undefined {
+  const macro = call.childForFieldName('function');
+  if (macro?.type !== 'identifier' || !MACRO_NAME.test(macro.text)) return undefined;
+  const given = argNodes(call.childForFieldName('arguments'));
+  return given.length === 1 && given[0].type === 'identifier' ? given[0].text : undefined;
 }
 
 /** The variable a declarator declares, as the code names it: `p` for `*p`, `[a, b]` for a structured binding. */
@@ -345,14 +432,8 @@ function parseParams(list: Node | null): Param[] {
   const out: Param[] = [];
   for (const p of named(list)) {
     if (p.type === 'parameter_declaration' || p.type === 'optional_parameter_declaration') {
-      const name = declName(p.childForFieldName('declarator'));
-      let txt = p.text.split('=')[0];
-      if (name) {
-        const i = txt.lastIndexOf(name);
-        if (i >= 0) txt = txt.slice(0, i) + txt.slice(i + name.length);
-      }
-      const type = clip(txt.replace(/(?<!\s)\s+([&*])/g, '$1'), 160);
-      out.push({ name, type: type || undefined });
+      const d = declared(p.childForFieldName('declarator'));
+      out.push({ name: d?.name, type: typeText(without(p, d?.node)) || undefined });
     } else if (p.type === 'variadic_parameter_declaration' || p.type === 'variadic_parameter') {
       out.push({ name: '...', type: '...' });
     }
@@ -363,21 +444,23 @@ function parseParams(list: Node | null): Param[] {
   return out;
 }
 
-function returnType(def: Node, declarator: Node | null): string | undefined {
+function returnType(def: Node, declarator: Node | null, fn: FnDeclarator): string | undefined {
+  if (fn.converts) return fn.converts;
   const t = def.childForFieldName('type');
   if (!t) return undefined; // constructors, destructors
-  let s = t.text;
-  let cur = declarator;
-  for (let guard = 0; cur && cur.type !== 'function_declarator' && guard < 6; guard++) {
+  // `EXPORT(int) f(void)`: the type is what the macro is given
+  const given = t.type === 'macro_type_specifier' && !makesType(t.childForFieldName('name')?.text ?? '') ? t.childForFieldName('type') : null;
+  let s = qualified(def, (given ?? t).text);
+  for (let cur = declarator, guard = 0; cur && !sameNode(cur, fn.node) && guard < 12; guard++) {
     if (cur.type === 'pointer_declarator') s += '*';
     else if (cur.type === 'reference_declarator') s += cur.text.startsWith('&&') ? '&&' : '&';
+    else if (cur.type === 'function_declarator' || cur.type === 'array_declarator') {
+      s += ' ' + cur.text.replace(fn.node.text, ''); // `void (*signal(int n))(int)` returns `void (*)(int)`
+      break;
+    }
     cur = innerDeclarator(cur);
   }
-  const q = named(def)
-    .filter((c) => c.type === 'type_qualifier')
-    .map((c) => c.text)
-    .join(' ');
-  return clip((q ? q + ' ' : '') + s, 160);
+  return typeText(s);
 }
 
 function collectFlags(def: Node, fd: Node | null, out: Set<string>): void {
@@ -513,6 +596,10 @@ class CppExtractor {
       }
       case 'expression_statement':
         return;
+      case 'ERROR':
+        // what the parser read after the place it failed at
+        this.decls(named(n), scope, flags);
+        return;
       default:
         // #ifdef / #if / #else blocks (include guards!) contain declarations.
         if (n.type.startsWith('preproc_') && n.type !== 'preproc_def' && n.type !== 'preproc_function_def' && n.type !== 'preproc_call') {
@@ -618,21 +705,18 @@ class CppExtractor {
     const declarators = n.childrenForFieldName('declarator').filter((d): d is Node => !!d);
     const inClass = scope.kinds.at(-1) === 'class';
     for (const d of declarators) {
-      const fd = findFnDeclarator(d);
-      if (fd) {
-        this.fnDecl(n, d, fd, scope, flags);
+      const fn = fnDeclarator(d);
+      if (fn) {
+        this.fnDecl(n, d, fn, scope, flags);
         continue;
       }
       if (inClass) {
         // data member: remember its type for receiver inference
-        const name = declName(d);
+        const { name, node } = declared(d) ?? {};
         const owner = scope.classKey ? this.byKey.get(scope.classKey) : undefined;
         if (name && type && owner) {
           // as written, for display: the declarator's `*`, `&`, `[N]` belong to the type
-          const dt = d.text;
-          const at = dt.lastIndexOf(name);
-          const decor = at >= 0 ? (dt.slice(0, at) + dt.slice(at + name.length)).replace(/\s+/g, '') : '';
-          (owner.members ??= []).push({ name, type: clip(type.text + decor, 160) });
+          (owner.members ??= []).push({ name, type: typeText(qualified(n, `${type.text} ${without(d, node)}`)) });
           owner.fields ??= table();
           owner.fields[name] = this.names.type(normCppType(type.text));
           const elem = elemCppType(type.text);
@@ -745,31 +829,37 @@ class CppExtractor {
         case 'using_declaration':
           if (/^using\s+namespace\b/.test(m.text)) this.usingDecl(m); // `using Base::f;` in a class is not a name import
           break;
+        case 'friend_declaration': {
+          // `friend bool operator==(const A &a, const A &b) { … }`: a function of the namespace around the class
+          const def = named(m).find((c) => c.type === 'function_definition');
+          const depth = scope.kinds.findLastIndex((k) => k !== 'class') + 1;
+          if (def) this.fn(def, { names: scope.names.slice(0, depth), kinds: scope.kinds.slice(0, depth) }, ['friend'], true);
+          break;
+        }
         default:
-          if (m.type.startsWith('preproc_')) this.members(named(m), scope);
+          if (m.type.startsWith('preproc_') || m.isError) this.members(named(m), scope);
       }
     }
   }
 
   /** Prototype / method declaration without body. */
-  private fnDecl(n: Node, d: Node, fd: Node, scope: Scope, flags?: string[]): void {
-    const nameNode = fd.childForFieldName('declarator');
-    if (!nameNode) return;
-    const parts = qualifiedParts(nameNode);
+  private fnDecl(n: Node, d: Node, fn: FnDeclarator, scope: Scope, flags?: string[]): void {
+    const { node, parts } = fn;
     const name = parts[parts.length - 1];
     const qualifier = parts.slice(0, -1);
-    const params = parseParams(fd.childForFieldName('parameters'));
+    const params = parseParams(node.childForFieldName('parameters'));
     const fl = new Set<string>(flags ?? []);
-    collectFlags(n, fd, fl);
+    collectFlags(n, node, fl);
     if (scope.cLinkage && !fl.has('static')) fl.add('extern "C"');
     const dv = n.childForFieldName('default_value');
     if (dv && dv.text.trim() === '0') fl.add('abstract');
     const key = this.keys.unique(`${[...scope.names, ...qualifier, name].join('::')}(${params.map((p) => p.type ?? '').join(',')})`);
     if (!scope.classKey && !qualifier.length) this.names.declare(name);
+    const sub = this.fnSub(name, qualifier, scope);
     this.entities.push({
       key,
       kind: 'function',
-      sub: this.fnSub(name, qualifier, scope),
+      sub,
       name,
       scope: scope.names,
       scopeKinds: scope.kinds,
@@ -780,7 +870,7 @@ class CppExtractor {
       col: colOf(n),
       isDefinition: false,
       params,
-      returns: returnType(n, d),
+      returns: RETURNS_NOTHING.has(sub) ? undefined : returnType(n, d, fn),
       flags: fl.size ? [...fl] : undefined,
     });
   }
@@ -795,24 +885,21 @@ class CppExtractor {
 
   private fn(n: Node, scope: Scope, flags: string[] | undefined, _withBody: boolean): void {
     const declarator = n.childForFieldName('declarator');
-    const fd = findFnDeclarator(declarator);
-    if (!fd) return;
-    const nameNode = fd.childForFieldName('declarator');
-    if (!nameNode) return;
-    const parts = qualifiedParts(nameNode);
-    const name = parts[parts.length - 1];
-    if (!name) return;
-    const qualifier = parts.slice(0, -1);
-    const params = parseParams(fd.childForFieldName('parameters'));
+    const fn = fnDeclarator(declarator);
+    const name = fn?.parts.at(-1);
+    if (!fn || !name) return;
+    const qualifier = fn.parts.slice(0, -1);
+    const params = parseParams(fn.node.childForFieldName('parameters'));
     const fl = new Set<string>(flags ?? []);
-    collectFlags(n, fd, fl);
+    collectFlags(n, fn.node, fl);
     if (scope.cLinkage && !fl.has('static')) fl.add('extern "C"');
     const key = this.keys.unique(`${[...scope.names, ...qualifier, name].join('::')}(${params.map((p) => p.type ?? '').join(',')})`);
     if (!scope.classKey && !qualifier.length) this.names.declare(name);
+    const sub = this.fnSub(name, qualifier, scope);
     this.entities.push({
       key,
       kind: 'function',
-      sub: this.fnSub(name, qualifier, scope),
+      sub,
       name,
       scope: scope.names,
       scopeKinds: scope.kinds,
@@ -823,7 +910,7 @@ class CppExtractor {
       col: colOf(n),
       isDefinition: true,
       params,
-      returns: returnType(n, declarator),
+      returns: RETURNS_NOTHING.has(sub) ? undefined : returnType(n, declarator, fn),
       rets: ownReturns(n.childForFieldName('body'), CPP_RETURNS),
       flags: fl.size ? [...fl] : undefined,
     });
@@ -1261,9 +1348,12 @@ class CppExtractor {
           if (recv) this.body(recv, f, depth + 1);
           break;
         }
-        default:
-          // (*fp)(x), functor(), etc. – not statically resolvable
-          this.body(fn, f, depth + 1);
+        default: {
+          // `NS(area)(w)`: a function whose name a macro makes; (*fp)(x), functor(), etc. are not statically resolvable
+          const name = fn.type === 'call_expression' ? nameInCall(fn) : undefined;
+          if (name) this.calls.push({ caller: f.key, form: 'plain', name, line, args: argT, ...into(n) });
+          else this.body(fn, f, depth + 1);
+        }
       }
     }
     if (!skipArgs) for (const a of args) this.body(a, f, depth + 1);

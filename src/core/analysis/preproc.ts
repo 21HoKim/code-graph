@@ -8,7 +8,7 @@
  *                  unknown (`configurationGuard`, used by verify.ts)
  *   parser         tree-sitter reads every branch at once, so branches that each open the same brace
  *                  (`#ifdef X  if (a) {  #else  if (b) {  #endif`) look like a syntax error; the file is read again
- *                  with only one branch of every chain kept (`oneBranchText`)
+ *                  with one branch of such a chain (`splitChains`, `branchesToRead`; used by extract/newer-syntax.ts)
  *
  * Python has no preprocessor; a configuration check there is ordinary code and runs only when the program does.
  */
@@ -187,7 +187,7 @@ export function parseCondition(src: string): Expr | undefined {
 }
 
 /** Macro values: a name missing from the map is not defined (and reads 0, as the preprocessor reads it). */
-type Defines = Map<string, number>;
+export type Defines = Map<string, number>;
 
 function evaluate(e: Expr, d: Defines): number {
   switch (e.k) {
@@ -388,32 +388,125 @@ function plainlyFalse(b: PreprocBranch): boolean {
   return (b.kind === 'if' || b.kind === 'elif') && /^\(?\s*0\s*\)?$/.test(b.cond);
 }
 
+/** Brackets a piece of code opens without closing them, and closes without having opened them. */
+interface Brackets {
+  open: string[];
+  closed: string[];
+}
+
+const CLOSED_BY: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' };
+
 /**
- * The text with one branch of every conditional chain kept (the first, or with `last` the last; never an `#if 0`), and
- * the chain's directives and the bodies of its other branches blanked: same length, same lines and columns, so
- * positions stay valid. Undefined when the file has no chain with more than one branch.
+ * The chains whose branches do not stand on their own: one opens a bracket that is closed after the chain, or closes
+ * one opened before it (`#ifdef X  if (a) {  #else  if (b) {  #endif`). `code`: the lines without comments and text
+ * literals (`codeLines`).
  */
-export function oneBranchText(text: string, pick: 'first' | 'last' = 'first'): string | undefined {
-  const chains = conditionalChains(text).filter((c) => c.branches.length > 1 || plainlyFalse(c.branches[0]));
-  if (!chains.length) return undefined;
-  const lines = text.split('\n');
-  const blank = new Array<boolean>(lines.length).fill(false);
+export function splitChains(chains: readonly PreprocChain[], code: readonly string[]): Set<PreprocChain> {
+  /** The chains directly in a branch, by the line they start on. */
+  const inside = new Map<PreprocBranch, Map<number, PreprocChain>>();
   for (const c of chains) {
-    // every branch `#if 0`: blank them all
-    const live = c.branches.map((b, i) => (plainlyFalse(b) ? -1 : i)).filter((i) => i >= 0);
-    const keep = live.length ? (pick === 'first' ? live[0] : live[live.length - 1]) : -1;
-    // the directives go too: tree-sitter reads a chain as one node, so a brace opened inside it must close inside it
-    const directive = (l: number) => {
-      for (; l < lines.length; l++) {
-        blank[l] = true;
-        if (!/\\\s*$/.test(lines[l])) break;
-      }
-    };
-    c.branches.forEach((b, i) => {
-      directive(b.line);
-      if (i !== keep) for (let l = b.line + 1; l <= b.end; l++) blank[l] = true;
-    });
-    if (c.endif < lines.length && DIRECTIVE.exec(lines[c.endif])?.[1] === 'endif') directive(c.endif);
+    const b = c.parent?.chain.branches[c.parent.branch];
+    if (b) (inside.get(b) ?? inside.set(b, new Map()).get(b)!).set(c.branches[0].line, c);
   }
-  return lines.map((l, i) => (blank[i] ? l.replace(/[^\r]/g, ' ') : l)).join('\n');
+  const done = new Map<PreprocBranch, Brackets>();
+  const read = (b: PreprocBranch): Brackets => {
+    const out: Brackets = { open: [], closed: [] };
+    done.set(b, out);
+    const close = (s: string) => {
+      if (out.open.at(-1) === s) out.open.pop();
+      else out.closed.push(s);
+    };
+    for (let l = b.line + 1; l <= b.end; l++) {
+      const chain = inside.get(b)?.get(l);
+      if (chain) {
+        // what goes on after a chain goes on after any of its branches
+        const first = chain.branches.find((x) => !plainlyFalse(x));
+        const { open, closed } = (first && (done.get(first) ?? read(first))) ?? { open: [], closed: [] };
+        closed.forEach(close);
+        out.open.push(...open);
+        l = chain.endif;
+      } else if (/^\s*#/.test(code[l] ?? '')) while (/\\\s*$/.test(code[l] ?? '')) l++; // `#define BEGIN {`
+      else for (const [s] of (code[l] ?? '').matchAll(/[()[\]{}]/g)) if (s in CLOSED_BY) out.open.push(CLOSED_BY[s]); else close(s);
+    }
+    return out;
+  };
+  const split = (b: PreprocBranch) => {
+    const { open, closed } = done.get(b) ?? read(b);
+    return open.length > 0 || closed.length > 0;
+  };
+  return new Set(chains.filter((c) => c.branches.some((b) => !plainlyFalse(b) && split(b))));
+}
+
+/** Of branches that differ by no more characters of code than this, the one a build takes is read, not the longest. */
+const ABOUT_AS_LONG = 200;
+
+/**
+ * The branch to read of each chain, for a parser that can only read one; never an `#if 0`. `likely`: the one with the
+ * most code, and of two about as long the one a build takes where `defined` is all it knows (`#ifdef _UNICODE  int
+ * wmain(…)  #else  int main(…)  #endif`). `last`: the `#else`, nothing where there is none. Chains that begin with the
+ * same condition count as one, so that an `#ifdef A  if (a) {  #endif` and the `#ifdef A  }  #endif` that closes it
+ * are both read or both left out.
+ */
+export function branchesToRead(
+  chains: readonly PreprocChain[],
+  code: readonly string[],
+  pick: 'likely' | 'last',
+  defined: Defines,
+): Map<PreprocChain, PreprocBranch | undefined> {
+  const length = (b: PreprocBranch | undefined) => {
+    let n = 0;
+    if (b) for (let l = b.line + 1; l <= b.end; l++) n += (code[l] ?? '').trim().length;
+    return n;
+  };
+  const longest = (list: readonly PreprocBranch[]) => list.reduce<PreprocBranch | undefined>((a, b) => (a && length(a) >= length(b) ? a : b), undefined);
+  const live = (c: PreprocChain) => c.branches.filter((b) => !plainlyFalse(b));
+  /** Whether a build takes `b`; undefined when its condition cannot be told. */
+  const taken = (b: PreprocBranch) => {
+    const e = conditionOf(b);
+    return e === null ? true : e && evaluate(e, defined) !== 0;
+  };
+  /** By the condition of their first branch: how much more code these have than the longest others, and whether there are others. */
+  const first = new Map<string, { gain: number; others: boolean }>();
+  const condition = ({ branches: [b] }: PreprocChain) => `${b.kind} ${b.cond}`;
+  for (const c of chains) {
+    const sum = first.get(condition(c)) ?? { gain: 0, others: false };
+    const other = length(longest(live(c).filter((b) => b !== c.branches[0])));
+    first.set(condition(c), { gain: sum.gain + length(c.branches[0]) - other, others: sum.others || other > 0 });
+  }
+  const likely = (c: PreprocChain) => {
+    const { gain, others } = first.get(condition(c))!;
+    const near = others && Math.abs(gain) <= ABOUT_AS_LONG;
+    const rest = live(c).filter((b) => b !== c.branches[0]);
+    const readFirst = !plainlyFalse(c.branches[0]) && ((near ? taken(c.branches[0]) : undefined) ?? gain >= 0);
+    return readFirst ? c.branches[0] : ((near ? rest.find(taken) : undefined) ?? longest(rest));
+  };
+  return new Map(chains.map((c) => [c, pick === 'last' ? live(c).find((b) => b.kind === 'else') : likely(c)]));
+}
+
+/** The macros a file gives a value itself, with that; 1 for one that is no number. */
+export function ownDefines(text: string): Defines {
+  const out: Defines = new Map();
+  for (const [, name, value] of text.matchAll(/^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(?:[ \t]+(\w+))?/gm)) out.set(name, value && /^(?:0[xX][\dA-Fa-f]+|\d+)$/.test(value) ? Number(value) : 1);
+  return out;
+}
+
+/**
+ * The lines (0-based) left out of the text to read one branch of `chain`, `keep`. `directives` are the chain's own: a
+ * parser reads a chain as one piece of code, so a brace opened inside it would have to close inside it. `code` are
+ * the other branches.
+ */
+export function oneBranch(chain: PreprocChain, lines: readonly string[], keep: PreprocBranch | undefined): { directives: number[]; code: number[] } {
+  const directives: number[] = [];
+  const code: number[] = [];
+  const directive = (l: number) => {
+    do directives.push(l);
+    while (/\\\s*$/.test(lines[l]) && ++l < lines.length);
+    return l;
+  };
+  for (const b of chain.branches) {
+    const from = directive(b.line) + 1;
+    if (b !== keep) for (let l = from; l <= b.end; l++) code.push(l);
+  }
+  if (DIRECTIVE.exec(lines[chain.endif] ?? '')?.[1] === 'endif') directive(chain.endif);
+  return { directives, code };
 }

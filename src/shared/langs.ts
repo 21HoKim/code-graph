@@ -90,8 +90,6 @@ export interface LangTraits {
     readonly untyped: boolean;
   };
   readonly writes: Writing;
-  /** `#if` picks between branches before the code is read, so all of them read together may be no code at all. */
-  readonly conditional: boolean;
   /** Macros can stand for any piece of code: what looks like a syntax error may be none. */
   readonly macros: boolean;
   /**
@@ -126,7 +124,6 @@ const TABLE = {
     args: {},
     returns: { nothing: 'void', untyped: false },
     writes: TYPE_FIRST,
-    conditional: true,
     macros: true,
     ungrouped: 'file',
     acrossFiles: false,
@@ -142,7 +139,6 @@ const TABLE = {
     args: {},
     returns: { nothing: 'void', untyped: false },
     writes: TYPE_FIRST,
-    conditional: true,
     macros: true,
     ungrouped: 'program',
     acrossFiles: true,
@@ -161,7 +157,6 @@ const TABLE = {
       member: pyVariable,
       function: (name, params, returns) => `def ${name}(${lines(params, ',')})${returns ? ' -> ' + returns : ''}`,
     },
-    conditional: false,
     macros: false,
     acrossFiles: false,
     levels: { dir: 'package', file: 'module' },

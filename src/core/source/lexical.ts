@@ -109,6 +109,9 @@ export function* pieces(text: string, lang: Lang, at = 0): Generator<Piece> {
 
 const endOr = (text: string, at: number): number => (at < 0 ? text.length : at);
 
+/** As many spaces as `s` is long, its line breaks kept: what stands around it stays on its line and in its column. */
+export const spaces = (s: string): string => s.replace(/[^\n\r]/g, ' ');
+
 /** The `close` that ends the `open` at `at`, those in comments and text literals left out; -1 when none does. */
 export function closing(text: string, at: number, lang: Lang, open: string, close: string): number {
   let depth = 0;

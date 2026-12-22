@@ -1,13 +1,16 @@
 /**
- * Syntax newer than the tree-sitter grammars (core/analysis/extract/newer-syntax.ts): read as the language reads it, no
+ * Syntax the tree-sitter grammars do not know (core/analysis/extract/newer-syntax.ts): read as the language reads it, no
  * syntax error shown for it, the functions and calls around it found at their own lines, and a real error beside it
- * still reported. Each case passes as well once a grammar reads the syntax itself.
+ * still reported. Each case passes as well once a grammar reads the syntax itself. (Macros in declarations:
+ * test/declarations.test.ts.)
  */
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
 import { extractFile, loadParsers, type Parsers } from '../src/core/analysis/extract';
 import type { FileFacts } from '../src/core/analysis/model';
+import { langsOf } from '../src/shared/langs';
+import { sourceName } from './toolchain';
 
 const WASM = path.join(path.resolve(__dirname, '..'), 'dist', 'wasm');
 let parsers: Parsers;
@@ -103,6 +106,13 @@ describe('newer syntax: C++', () => {
     assert.deepEqual(calls(f), ['add', 'fast', 'slow', 'value']);
   });
 
+  it('pointers to members, as members of a class', async () => {
+    const f = await read('menu.cpp', ['struct Menu {', '  void (Shape::*draw)(int);', '  int (geo::Box<int>::*size)() const = nullptr;', '  void run(Shape &s) { step(s); }', '};']);
+    clean(f);
+    assert.deepEqual(defs(f), ['Menu@1', 'Menu::run@4']);
+    assert.deepEqual(f.entities[0].members?.map((m) => m.name), ['draw', 'size']);
+  });
+
   it('a real error beside them is still reported', async () => {
     const f = await read('broken.cpp', ['export module m;', 'export int f() { return g(; }', 'int h() { return 1; }']);
     assert.deepEqual(
@@ -145,4 +155,70 @@ describe('newer syntax: C', () => {
     clean(f);
     assert.deepEqual(defs(f), ['f@2']);
   });
+});
+
+describe('newer syntax: statements the preprocessor cuts, the same in C and C++', () => {
+  for (const lang of langsOf('cc')) {
+    const file = sourceName('cut', lang);
+
+    it(`#if in the middle of a statement: read with one of its branches, every other #if with all of them (${lang})`, async () => {
+      const f = await read(file, [
+        'int pick(int a) {', // 1
+        '#ifdef WIDE',
+        '  if (a > wide()) {',
+        '#else',
+        '  if (a > narrow()) {', // 5
+        '#endif',
+        '    return on(a);',
+        '  }',
+        '  return off(a)',
+        '#ifdef TRACED', // 10
+        '    + traced(a)',
+        '#endif',
+        '    ;',
+        '}',
+        '#ifdef WIDE', // 15
+        'int only_wide(int a) { return one(a); }',
+        '#else',
+        'int only_narrow(int a) { return two(a); }',
+        '#endif',
+        '#ifdef _UNICODE', // 20
+        'int wmain(int argc, wchar_t **argv)',
+        '#else',
+        'int main(int argc, char **argv)',
+        '#endif',
+        '{', // 25
+        '  return pick(argc);',
+        '}',
+      ]);
+      clean(f);
+      assert.deepEqual(defs(f), ['pick@1', 'only_wide@16', 'only_narrow@18', 'main@23']);
+      assert.deepEqual(calls(f), ['narrow', 'off', 'on', 'one', 'pick', 'traced', 'two']);
+    });
+
+    it(`#include, #define and the like among the values of a list (${lang})`, async () => {
+      const f = await read(file, [
+        'static const struct op ops[] = {', // 1
+        '#include "ops.inc"',
+        '};',
+        'static const char *const names[] = {',
+        '  "first",', // 5
+        '#define LAST(x) \\',
+        '  #x',
+        '  LAST(last),',
+        '#undef LAST',
+        '};', // 10
+        'int find(int a) { return look(names, a); }',
+      ]);
+      clean(f);
+      assert.deepEqual(defs(f), ['find@11']);
+      assert.deepEqual(calls(f), ['LAST', 'look']);
+    });
+
+    it(`a real error beside them is still reported (${lang})`, async () => {
+      const f = await read(file, ['int f(int a) {', '#ifdef A', '  if (a) {', '#else', '  if (!a) {', '#endif', '    return 1;', '  }', '  return g(;', '}', 'int h(void) { return 1; }']);
+      assert.deepEqual(f.syntaxErrors?.map((e) => e.line), [9]);
+      assert.deepEqual(defs(f), ['f@1', 'h@11']);
+    });
+  }
 });

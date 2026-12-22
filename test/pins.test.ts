@@ -11,6 +11,7 @@ import ELK from 'elkjs/lib/elk.bundled.js';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph, Entity } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
+import { langsOf } from '../src/shared/langs';
 import { runLayout, type Measure } from '../src/webview/layout';
 import { MAX_PIN_ROWS, bindArgs, blockPins, pinGeometry, rowText, typeClass, type PinLookup } from '../src/webview/pins';
 import { ALL_KINDS, buildTree, project, type Projection } from '../src/webview/projection';
@@ -60,8 +61,8 @@ describe('pins: arguments bound to parameters', () => {
     assert.deepEqual(bindArgs(['1', '2', '3'], [{ name: 'a' }, { name: '*rest' }], 'python'), [{ param: 'a', text: '1' }, { text: '2' }, { text: '3' }]);
   });
 
-  it('keyword syntax means nothing in C and C++', () => {
-    assert.deepEqual(bindArgs(['b=2'], params, 'cpp'), [{ param: 'a', text: 'b=2' }]);
+  it('neither means anything in C and C++: an assignment, a value read through a pointer', () => {
+    for (const lang of langsOf('cc')) assert.deepEqual(bindArgs(['b=2', '*p'], params, lang), [{ param: 'a', text: 'b=2' }, { param: 'b', text: '*p' }], lang);
   });
 
   it('arguments cut off by the extractor end the list', () => {

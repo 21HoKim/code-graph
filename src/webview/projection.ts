@@ -527,6 +527,13 @@ export function hasSymbolsMode(g: CodeGraph): boolean {
   return g.entities.some((e) => LANGS[e.lang].acrossFiles && (e.kind === 'namespace' || e.kind === 'class'));
 }
 
+/** What a level is called: folders and files are packages and modules where all the code calls them so (Python). */
+export function levelWord(level: ViewKind, g?: CodeGraph): ViewKind | 'package' | 'module' {
+  if (level !== 'dir' && level !== 'file') return level;
+  const words = new Set(g?.files.map((f) => LANGS[f.lang].levels?.[level] ?? level));
+  return words.size === 1 ? [...words][0] : level;
+}
+
 const levelCache = new WeakMap<ViewTree, ViewKind[]>();
 
 /** Requested level, snapped to the nearest finer level that exists (or the finest one). */

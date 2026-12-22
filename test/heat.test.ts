@@ -164,15 +164,32 @@ const fnHeat = (tr: RunTrace, name: string) => {
   return { h, f: h.byFn.get(fn)! };
 };
 
+/**
+ * The CPU time recorded for a function that computes is the one it measured of itself (ns, all it prints): its time from
+ * start to end would depend on what else the machine does.
+ */
+const computed = (cpu: number, output: string): void => {
+  const used = Number(output);
+  assert.ok(used > 0 && cpu > used * 0.6 && cpu < used * 1.6, `it used ${used} ns of a CPU, recorded ${cpu}`);
+};
+
 describe('heat: measured by the runtimes', () => {
   it('C: computing and waiting are told apart, and the tracing cost is calibrated', { skip: !native || process.platform !== 'linux' }, async () => {
     const dir = tmp('c');
     fs.writeFileSync(
       path.join(dir, 'main.c'),
       [
+        '#include <stdio.h>',
+        '#include <time.h>',
         '#include <unistd.h>',
         'static volatile unsigned long sink;',
-        'static void busy(void) { for (unsigned long i = 0; i < 300000000UL; i++) sink += i; }',
+        'static void busy(void) {',
+        '  struct timespec a, b;',
+        '  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);',
+        '  for (unsigned long i = 0; i < 300000000UL; i++) sink += i;',
+        '  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);',
+        '  printf("%lld", (b.tv_sec - a.tv_sec) * 1000000000LL + b.tv_nsec - a.tv_nsec);',
+        '}',
         'static void nap(void) { usleep(300 * 1000); }',
         'int main(void) { busy(); nap(); return 0; }',
       ].join('\n'),
@@ -181,7 +198,7 @@ describe('heat: measured by the runtimes', () => {
     assert.ok(tr.prof?.cal && tr.prof.cal[1] > 0, 'calibrated');
     const busy = fnHeat(tr, 'busy').f;
     const nap = fnHeat(tr, 'nap').f;
-    assert.ok(busy.cpu > busy.self * 0.6, `busy computes: ${busy.cpu} of ${busy.self}`);
+    computed(busy.cpu, tr.output);
     assert.ok(nap.self > 250e6 && nap.cpu < nap.self * 0.3, `nap waits: ${nap.cpu} of ${nap.self}`);
   });
 
@@ -241,8 +258,10 @@ describe('heat: measured by the runtimes', () => {
         '',
         'def busy():',
         '    t = 0',
+        '    used = time.thread_time()',
         '    for i in range(2_000_000):',
         '        t += i % 7',
+        '    print(round((time.thread_time() - used) * 1e9), flush=True)',
         '    return t',
         '',
         'def nap():',
@@ -266,7 +285,7 @@ describe('heat: measured by the runtimes', () => {
     const busy = fnHeat(tr, 'busy').f;
     const nap = fnHeat(tr, 'nap').f;
     const { h, f: serve } = fnHeat(tr, 'serve');
-    assert.ok(busy.cpu > busy.self * 0.6, `busy computes: ${busy.cpu} of ${busy.self}`);
+    computed(busy.cpu, tr.output);
     assert.ok(nap.self > 250e6 && nap.cpu < nap.self * 0.3, `nap waits: ${nap.cpu} of ${nap.self}`);
     assert.ok(serve.total > 0.5e9 && serve.total <= h.span, `serve ran until stopped: ${serve.total} of ${h.span}`);
   });
