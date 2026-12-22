@@ -192,7 +192,7 @@ describe('wire tracks: room made where a channel is short of it', () => {
   });
 });
 
-describe('wire tracks: every language, both wirings', () => {
+describe('wire tracks: every language, both placements', () => {
   for (const example of ['c/features', 'cpp/features', 'python/features'])
     for (const level of ['class', 'function'] as const)
       it(`${example}, ${level} level: no two wires side by side nearer than WIRE_GAP, none through a block`, async () => {
@@ -205,10 +205,10 @@ describe('wire tracks: every language, both wirings', () => {
           for (const end of [e.src, e.dst]) for (let n: string | null = end; n; n = p.nodes.get(n)?.parent ?? null) out.add(n);
           return out;
         };
-        for (const routing of ['full', 'fast'] as const) {
-          const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', routing);
-          assert.deepEqual(tooClose(l.routes), [], `${routing} wiring: wires too close`);
-          assert.deepEqual(through(l.routes, l.boxes, own), [], `${routing} wiring: wires through blocks`);
+        for (const placement of ['whole', 'compact'] as const) {
+          const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', placement);
+          assert.deepEqual(tooClose(l.routes), [], `${placement} placement: wires too close`);
+          assert.deepEqual(through(l.routes, l.boxes, own), [], `${placement} placement: wires through blocks`);
         }
       });
 });

@@ -4,9 +4,9 @@
  *
  *   - the same circuit in the same place on screen with or without a run, live or replayed
  *   - one range of wire widths, and charges that mean the same in a live run and in its replay
- *   - wires that pass through no block but those holding their ends, do not go far round (past their two ends), and run
+ *   - wires that pass through no block but those holding their ends, do not go far round (past their two blocks), and run
  *     side by side 6 px apart or more (never on one line), at every level of every sample, with the full and the
- *     compact wiring
+ *     compact placement
  *   - no work the view can skip: a picture seen before is not laid out again, charges drawn off the page’s thread (or, without a worker, not redrawn during a pan or zoom)
  *   - values of a replay that cover no block
  *   - a zoom of a large view that keeps up with the wheel: wires drawn in the forms that cost little, and a limit on
@@ -246,29 +246,33 @@ test.describe('wiring at every level of every sample', () => {
             if (Math.min(x.hi, y.hi) - Math.max(x.lo, y.lo) > 12) close.push(`${dir === 'h' ? 'y' : 'x'} ${x.pos.toFixed(1)} / ${y.pos.toFixed(1)}: ${x.id} and ${y.id}`);
           }
       }
-      // how far wires go past the box their two ends span, on average: a wire that runs down a column of blocks and back
-      // up adds hundreds or thousands of pixels
+      // how far wires go past the box their two blocks span, on average: a wire that runs down a column of blocks and
+      // back up adds hundreds or thousands of pixels (a wire to a block behind starts and ends on the far sides of the
+      // two, so the few pixels it takes to turn there count too)
       let past = 0;
-      for (const pts of routes.values()) {
-        const [s, d] = [pts[0], pts[pts.length - 1]];
-        past += Math.max(...pts.map((q) => Math.max(Math.min(s.x, d.x) - q.x, q.x - Math.max(s.x, d.x), Math.min(s.y, d.y) - q.y, q.y - Math.max(s.y, d.y))));
+      for (const e of g.proj.edges) {
+        const [pts, s, d] = [routes.get(e.id), boxes.get(e.src), boxes.get(e.dst)];
+        if (!pts || !s || !d) continue;
+        const [x0, y0] = [Math.min(s.x, d.x), Math.min(s.y, d.y)];
+        const [x1, y1] = [Math.max(s.x + s.w, d.x + d.w), Math.max(s.y + s.h, d.y + d.h)];
+        past += Math.max(0, ...pts.map((q) => Math.max(x0 - q.x, q.x - x1, y0 - q.y, q.y - y1)));
       }
       return { through, detours, past: past / Math.max(1, routes.size), close, wires: g.proj.edges.length };
     });
 
-  for (const routing of ['auto', 'fast'] as const)
+  for (const placement of ['auto', 'compact'] as const)
     for (const [name, i] of Object.entries(SAMPLE)) {
-      test(`${name}, ${routing === 'fast' ? 'compact' : 'usual'} wiring: no wire through a block or round the picture, wires side by side 6 px apart`, async ({ page }) => {
-        if (routing === 'fast') await page.evaluate(() => ((window as unknown as { CODE_GRAPH_ROUTING: string }).CODE_GRAPH_ROUTING = 'fast'));
+      test(`${name}, ${placement === 'compact' ? 'compact' : 'usual'} placement: no wire through a block or round the picture, wires side by side 6 px apart`, async ({ page }) => {
+        if (placement === 'compact') await page.evaluate(() => ((window as unknown as { CODE_GRAPH_PLACEMENT: string }).CODE_GRAPH_PLACEMENT = 'compact'));
         // a sample picked again is laid out again, with the wiring asked for
-        if (i || routing === 'fast') await relayout(page, () => page.selectOption('#demo-sample', String(i ? i : SAMPLE.python)));
-        if (!i && routing === 'fast') await relayout(page, () => page.selectOption('#demo-sample', String(i)));
+        if (i || placement === 'compact') await relayout(page, () => page.selectOption('#demo-sample', String(i ? i : SAMPLE.python)));
+        if (!i && placement === 'compact') await relayout(page, () => page.selectOption('#demo-sample', String(i)));
         for (const l of ['dir', 'file', 'namespace', 'class', 'function']) {
           if (!(await level(page, l))) continue;
           const r = await check(page);
           expect(r.through, `${name}, ${l} level: wires through blocks`).toEqual([]);
           expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
-          expect(r.past, `${name}, ${l} level: pixels wires go past their two ends, on average`).toBeLessThan(40);
+          expect(r.past, `${name}, ${l} level: pixels wires go past their two blocks, on average`).toBeLessThan(40);
           expect(r.close, `${name}, ${l} level: wires side by side nearer than 6 px`).toEqual([]);
         }
       });

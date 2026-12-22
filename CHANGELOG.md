@@ -88,6 +88,10 @@
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
 
 ### Changed
+- Circuit view: one wire pattern for every wire, however many there are. Views of more than 140 wires or 160 blocks, the class and function levels of most projects, used to switch to a simplified wiring, with wires leaving and entering on any side; now every wire leaves on the right and comes in on the left (bottom and top on a tall screen), turns next to a block, and shares a trunk with the other wires of its block
+  - No wire across the block it starts or ends at
+  - Network layout: the same, instead of straight lines across the blocks in a large view; bends that no longer swing out past the picture
+  - The "compact wiring" note in the status bar and the notice about simplified wiring removed
 - Circuit view zoomed out: the same picture, only smaller, like a sheet of paper seen from farther away. Signatures, tags and badges used to disappear below 50%, block names and dashes below 24%, and some names were enlarged
 - The CodeGraph sidebar redone: **Open Circuit View** on top, a **Show one folder** box (type a path or walk the folder list below it, which shows the folders inside the one typed with their file counts; ↑ ↓, Tab, Enter; a folder dialog) and **Verify** / **Run & Trace** (and **Run with Docker Compose**) with one line each. Buttons other places already have left it: Show Current File (editor title bar, status bar, explorer), Create .codegraph.json and Load Trace File… (the sidebar's **⋯** menu)
 - Charges on the wires are drawn in a web worker on an OffscreenCanvas: with charges flowing, the page's thread does no drawing for them (idle 0%, hovering and panning as light as without them) and they keep flowing at the display's frame rate during a pan or zoom. Where no worker can draw, they are drawn on the page as before

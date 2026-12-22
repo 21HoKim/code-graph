@@ -17,7 +17,7 @@ export const DATASETS = [
   { graph: 'out/bcpp.json', label: 'Broken C++ (compile check)' },
   { graph: 'out/bpy.json', label: 'Broken Python (compile check)' },
   { graph: 'out/outside.json', label: 'Python client and server (outside)' },
-  // many folders, files and calls (scripts/synthetic-project.mjs): the compact wiring, a view with a lot to move
+  // many folders, files and calls (scripts/synthetic-project.mjs): the compact placement, a view with a lot to move
   { graph: 'out/large.json', label: 'Large project (made up)' },
 ];
 

@@ -174,13 +174,13 @@ describe('pins: wires leave from their rows', () => {
     g = await analyze(path.join(ROOT, 'examples', 'python', 'pipeline'));
   });
 
-  for (const routing of ['full', 'fast'] as const) {
-    it(`${routing === 'full' ? 'routed by ELK' : 'drawn without ELK (a big view)'}: out at the row of the call, in at the title`, async () => {
+  for (const placement of ['whole', 'compact'] as const) {
+    it(`${placement} placement: out at the row of the call, in at the title`, async () => {
       const p = functionLevel(g);
       const n = nodeOf(p, 'pipeline.runner.process_frame');
       const pins = blockPins(n, p, lookup(g))!;
       const geo = pinGeometry(pins, n, measure);
-      const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', routing, new Map([[n.id, geo]]));
+      const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', placement, new Map([[n.id, geo]]));
       const b = l.boxes.get(n.id)!;
       assert.equal(b.w, geo.w);
       assert.equal(b.h, geo.h);
@@ -205,17 +205,17 @@ describe('layout: the same picture asked again (a save that changes nothing on s
     const real = new ELK();
     let calls = 0;
     const elk = { layout: (x: Parameters<typeof real.layout>[0]) => (calls++, real.layout(x)) } as unknown as InstanceType<typeof ELK>;
-    const first = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'full');
+    const first = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'whole');
     // what is done with one result (a route reversed, a box moved) does not reach the next
     for (const r of first.routes.values()) r.reverse();
     for (const b of first.boxes.values()) b.x += 1000;
-    const again = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'full');
+    const again = await runLayout(elk, p, 'circuit', 'RIGHT', measure, () => '', 'whole');
     assert.equal(calls, 1, 'laid out once');
-    const fresh = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', 'full');
+    const fresh = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', 'whole');
     assert.deepEqual([...again.boxes], [...fresh.boxes]);
     assert.deepEqual([...again.routes], [...fresh.routes]);
     // another picture: laid out
-    await runLayout(elk, p, 'circuit', 'DOWN', measure, () => '', 'full');
+    await runLayout(elk, p, 'circuit', 'DOWN', measure, () => '', 'whole');
     assert.equal(calls, 2);
   });
 });
