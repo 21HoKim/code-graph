@@ -11,7 +11,7 @@ import type { Diagnostic, Endpoint, Entity, Relation } from '../core/analysis/mo
 import { ALL_FAMILIES, FAMILIES, LANGS } from '../shared/langs';
 import type { CodeAsk, CodeSnip, VerifyInfo } from '../shared/protocol';
 import { t } from './i18n';
-import { signature } from './layout';
+import { signature } from './layout/labels';
 import { CONF_RANK, pathOfNode, type PEdge, type PNode, type TNode, type ViewKind } from './projection';
 import { esc } from './html';
 import { fmtBytes, opsText } from '../core/runtime/runio';

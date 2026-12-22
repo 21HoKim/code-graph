@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
-import type { Box } from '../src/webview/layout';
+import type { Box } from '../src/webview/layout/model';
 import { applyFit, durationFor, ease, fitOnto, momentAt, planMotion, WIRES_MS, type Fit, type Track } from '../src/webview/scene/motion';
 import type { Picture } from '../src/webview/scene/picture';
 import { drawn, madeUp } from './made-up';
@@ -13,10 +13,10 @@ const STILL: Fit = { sx: 1, sy: 1, tx: 0, ty: 0 };
 const FILE = 'f:src/part0/Unit0_1.cpp';
 let open: Picture;
 let closed: Picture;
-before(async () => {
+before(() => {
   const graph = madeUp({ folders: 2, files: 4, methods: 5 });
-  open = (await drawn(graph, 'function')).pic;
-  closed = (await drawn(graph, 'function', { collapse: [FILE] })).pic;
+  open = drawn(graph, 'function').pic;
+  closed = drawn(graph, 'function', { collapse: [FILE] }).pic;
 });
 
 const boxOf = (boxes: Float32Array, i: number): Box => ({ x: boxes[i * 4], y: boxes[i * 4 + 1], w: boxes[i * 4 + 2], h: boxes[i * 4 + 3] });

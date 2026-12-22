@@ -13,7 +13,7 @@
 //         idle, hovered, panned, zoomed or replaying: what makes every other interaction wait
 //   ms     time from an action until the new picture stands still (a level picked, a block opened and closed),
 //          transitions included
-//   layout of that, the time the view took to lay the pictures out (the status bar's "layout … ms", summed)
+//   layout of that, the time the view waited for the pictures to be laid out (the status bar's "layout … ms", summed)
 //   lag    how late the picture follows the hand while a large view is dragged, zoomed a wheel notch at a time (the
 //          picture is drawn again between two notches) or its blocks are clicked: from each event to the frame after the
 //          one that shows it (90th percentile)

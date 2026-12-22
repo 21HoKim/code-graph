@@ -214,7 +214,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 - `npm run lint`: every lint check, as the `lint` job in CI runs them (`scripts/lint/run.mjs`) — defects only, never style
   - Oxlint (`.oxlintrc.json`): its type-aware rules (TypeScript's types through oxlint-tsgolint) and this repository's rules in `scripts/lint/rules/`, one file each, its header saying the defect it prevents and how to fix what it reports
-  - How much the view draws for what it shows (`test/work.ts`), counted on a made-up screen for a small, a large and a very large picture: counts, not times, so the same on every machine (see below)
+  - How much the view does to lay out and draw what it shows (`test/work.ts`), counted on a made-up screen for a small, a large and a very large picture: counts, not times, so the same on every machine (see below)
   - The browser tests' types (`test/ui/tsconfig.json`, after `npm ci` in `test/ui`); `npm run typecheck` checks the rest
   - Ruff (`ruff.toml`) and vermin on the Python tracer and the examples, which run on Python 3.8 and later; ShellCheck on the shell scripts (those Run & Trace writes, `src/core/runtime/shims.ts`, in `npm test`: `test/compose.test.ts`)
   - actionlint and zizmor on the workflows: every action pinned to the commit of its tag, the tag in a comment (`uses: actions/checkout@<commit> # v7`), so a moved tag cannot run other code in a release; no credentials kept after a checkout, except where a step pushes
@@ -232,8 +232,8 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - More than counted: a failure, the findings of that rule in that file shown
   - Fewer: a failure too, until the count comes down — `npm run lint -- --lower-baseline` (it only lowers)
   - A new rule that finds old code: `npm run lint -- --baseline-rule <rule>`, once, in the pull request that turns it on
-- What the view draws (`scripts/lint/work.json`): shapes drawn and pixels copied for a still view, a pan, a zoom, the pointer, a selection, a frame of a replay, a slide
-  - More than counted: a failure — something is drawn for nothing, or once for everything there is instead of for what changed
+- What the view does (`scripts/lint/work.json`): what is laid out for a picture and for a block opened in it, shapes drawn and pixels copied for a still view, a pan, a zoom, the pointer, a selection, a frame of a replay, a slide
+  - More than counted: a failure — something is laid out or drawn for nothing, or once for everything there is instead of for what changed
   - Less: a failure too, until the count comes down with it — `npm run lint -- --lower-work` (it only lowers)
   - A picture that has to show more: the count raised by hand, the reason in the pull request
 - A new rule of the repository: a file in `scripts/lint/rules/`, its line in `scripts/lint/plugin.mjs` and in `.oxlintrc.json`, its cases in `test/lint/<rule>.ts` (a line to report ending in `// reported`, checked by `test/lint-rules.test.ts`)

@@ -147,12 +147,14 @@ export function spotOf(page, target) {
       if (!pic) return undefined;
       const s = stage.getBoundingClientRect();
       const onPage = (x, y) => ({ x: x * camera.k + camera.x + s.left, y: y * camera.k + camera.y + s.top });
-      const finds = ({ x, y }) => {
+      const isAt = (x, y) => {
         if (!free(x, y)) return false;
         const hit = scene.pick(x, y);
         // (`hit.wire`: a call's row of a block opened with its pins, which stands for the call's wire)
         return !!hit && !hit.body && !hit.wire && hit.id === (want.wire ?? id) && hit.act === want.act;
       };
+      // not on the very edge of it: a click comes with its place rounded, to one side of the edge or the other
+      const finds = ({ x, y }) => isAt(x - 0.1, y - 0.1) && isAt(x + 0.1, y + 0.1);
       let id = want.id;
       if (want.wire !== undefined) {
         const { ids, start, points } = pic.wires;

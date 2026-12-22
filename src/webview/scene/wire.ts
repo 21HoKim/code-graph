@@ -1,5 +1,5 @@
 /** Wires as data: their points one after another, how thick each is, their shape, and places along them. */
-import type { LayoutStyle, Pt } from '../layout';
+import type { LayoutStyle, Pt } from '../layout/model';
 
 /** Wires in columns: one entry each in every list, their points one after another. */
 export interface Wires {

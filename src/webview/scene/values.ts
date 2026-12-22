@@ -1,5 +1,5 @@
 /** Values passed during a run (an argument in, a return value out): each shown by its block for a moment. */
-import { clipLabel, type Measure } from '../layout';
+import { clipLabel, type Measure } from '../layout/labels';
 import { css, fade } from './color';
 import type { Prepared } from './prepared';
 import { rounded, tooSmall, write, type Ctx, type Rect, type View } from './surface';

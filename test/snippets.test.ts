@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { codeLines } from '../src/core/source/lexical';
 import * as snippets from '../src/core/source/snippets';
 import type { Lang } from '../src/shared/langs';
-import { placeLabel } from '../src/webview/layout';
+import { placeLabel } from '../src/webview/layout/labels';
 
 const statementAt = (text: string, line: number, lang: Lang) => snippets.statementAt(codeLines(text, lang), line);
 const returnStatements = (text: string, lines: number[], lang: Lang) => snippets.returnStatements(codeLines(text, lang), lines);

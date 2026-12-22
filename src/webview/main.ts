@@ -1,6 +1,6 @@
 /**
  * CodeGraph webview app.
- * State → project() → ELK (worker) → the circuit (scene/) and its charges (flow.ts), each on a canvas.
+ * State → project() → layout/ (a worker) → the circuit (scene/) and its charges (flow.ts), each on a canvas.
  */
 import './style.css';
 import { attachDiagnostics, computeHealth, type Health } from '../core/verify/health';
@@ -10,9 +10,14 @@ import { isUnder } from '../core/analysis/partial';
 import { applyGraphPatch } from '../shared/graphpatch';
 import { familyOf, languageOf } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
+import { Ahead } from './ahead';
 import { FlowLayer, makePath, type FlowMode } from './flow';
 import { langs, setLang, t } from './i18n';
-import { runLayout, type ElkLike, type FlowDir, type LayoutResult, type LayoutStyle, type Measure, type Placement } from './layout';
+import type { Measure } from './layout/labels';
+import { Layouts } from './layout/layouts';
+import { startMaker } from './layout/maker';
+import type { FlowDir, LayoutResult, LayoutStyle, Placement } from './layout/model';
+import { sheetOf, type NamedSheet } from './layout/sheet';
 import {
   ALL_KINDS,
   LEVELS,
@@ -56,7 +61,6 @@ import { MemberIndex } from './members';
 import { TypeIndex } from './usage';
 import { Viewport } from './viewport';
 import { api, KIND_ICON, epRoleText, readPalette, h } from './common';
-import { createElk } from './elk';
 import * as details from './details';
 import * as replay from './replay';
 import * as heatpanel from './heatpanel';
@@ -73,7 +77,7 @@ declare global {
   }
 }
 
-interface UIState {
+export interface UIState {
   level: ViewKind;
   levelChosen: boolean;
   mode: GroupMode;
@@ -154,7 +158,8 @@ export class App {
   layout?: LayoutResult;
   entities = new Map<string, Entity>();
   gen = 0;
-  elk: Promise<ElkLike>;
+  layouts = new Layouts(startMaker);
+  ahead = new Ahead(this);
   measure: Measure;
   scene: Scene;
   flow: FlowLayer;
@@ -285,7 +290,6 @@ export class App {
     }
     setLang(document.body.dataset.lang ?? navigator.language);
     this.measure = makeMeasure();
-    this.elk = createElk();
 
     const main = h('div', { class: 'main' });
     main.append(this.stage, this.details);
@@ -319,6 +323,7 @@ export class App {
     this.stage.addEventListener('pointermove', (e) => this.onHover(e));
     this.stage.addEventListener('pointerleave', () => {
       this.scene.hover(null);
+      this.ahead.over('');
       this.tooltip.hidden = true;
     });
     window.addEventListener('keydown', (e) => this.onKey(e));
@@ -680,14 +685,38 @@ export class App {
     return Math.max(16, Math.min(45, (window.innerWidth * window.innerHeight) / 30000));
   }
 
+  /**
+   * What a state of the view shows. A picture over the limit would freeze the panel: what else is open folds, from the
+   * inside out, before `opened` does (the block just opened or revealed).
+   */
+  projected(tree: ViewTree, graph: CodeGraph, s: UIState, opened?: string) {
+    const o = { level: s.level, expand: new Set(s.expand), collapse: new Set(s.collapse), kinds: new Set(s.kinds), minConf: s.minConf, focus: s.focus };
+    return { ...foldToFit(tree, graph, o, opened), expand: o.expand, collapse: o.collapse };
+  }
+
+  /** The sheet a projection is laid out on, and its blocks drawn with their pins. */
+  sheet(proj: Projection): { named: NamedSheet; pinned: Map<string, PinnedBlock> } {
+    const { measure, counts, codeIds } = this;
+    const pinned = this.pinsOf(proj);
+    const named = sheetOf(proj, {
+      style: this.state.style,
+      dir: this.direction(),
+      measure,
+      counts,
+      placement: (window as unknown as { CODE_GRAPH_PLACEMENT?: Placement }).CODE_GRAPH_PLACEMENT,
+      pins: new Map([...pinned].map(([id, pb]) => [id, pb.geo])),
+      // top-level blocks only the run found: beside the circuit, which stays where the code alone puts it
+      aside: codeIds && new Set(proj.roots.filter((r) => !codeIds.has(r))),
+    });
+    return { named, pinned };
+  }
+
   /** `opened`: the block just opened (or revealed); when the picture is too big, other blocks fold first. */
   async refresh(anchor?: { id: string; sx: number; sy: number }, animate = true, opened?: string): Promise<void> {
     if (!this.graph || !this.tree) return;
     const gen = ++this.gen;
     const s = this.state;
-    const o = { level: s.level, expand: new Set(s.expand), collapse: new Set(s.collapse), kinds: new Set(s.kinds), minConf: s.minConf, focus: s.focus };
-    // a picture over the limit would freeze the panel: fold what else is open, from the inside out
-    const { proj, folded } = foldToFit(this.tree, this.graph, o, opened);
+    const { proj, folded, expand, collapse } = this.projected(this.tree, this.graph, s, opened);
     const n = (x: number) => x.toLocaleString();
     const tooBig = overLimit(proj);
     if (tooBig && this.proj && this.drawn) {
@@ -699,30 +728,27 @@ export class App {
       return;
     }
     if (folded.length) {
-      s.expand = [...o.expand];
-      s.collapse = [...o.collapse];
+      s.expand = [...expand];
+      s.collapse = [...collapse];
       this.save();
     }
     // nothing on screen yet: drawn as it is, said so
     if (tooBig) this.showNotice(t('tooMany', { n: n(proj.nodes.size), w: n(proj.edges.length) }), 8000);
     else if (folded.length) this.showNotice(t('foldedToFit', { n: folded.length, b: n(VIEW_LIMIT.blocks), w: n(VIEW_LIMIT.wires) }), 7000);
     const busyTimer = setTimeout(() => {
+      // (another picture was asked for since: that one says so itself, and may be there already)
+      if (gen !== this.gen) return;
       this.busy.innerHTML = `<span class="spin"></span>${esc(t('layingOut', { n: proj.leaves }))}`;
       this.busy.hidden = false;
     }, 160);
-    let layout: LayoutResult;
-    const dir = this.direction();
-    const pinned = this.pinsOf(proj);
+    const { named, pinned } = this.sheet(proj);
     if (animate) this.scene.expect();
+    let layout: LayoutResult;
     try {
-      const placement = (window as unknown as { CODE_GRAPH_PLACEMENT?: Placement }).CODE_GRAPH_PLACEMENT ?? 'auto';
-      const geo = new Map([...pinned].map(([id, pb]) => [id, pb.geo]));
-      // top-level blocks only the run found: beside the circuit, which stays where the code alone puts it
-      const codeIds = this.codeIds;
-      const aside = codeIds ? new Set(proj.roots.filter((r) => !codeIds.has(r))) : undefined;
-      layout = await runLayout(await this.elk, proj, s.style, dir, this.measure, this.counts, placement, geo, aside);
+      layout = await this.layouts.get(named);
     } catch (err) {
       clearTimeout(busyTimer);
+      if (gen !== this.gen) return;
       this.busy.hidden = true;
       this.showNotice(String((err as Error)?.message ?? err), 8000);
       return;
@@ -736,7 +762,7 @@ export class App {
     this.proj = proj;
     this.layout = layout;
     this.pinned = pinned;
-    this.dir = dir;
+    this.dir = named.sheet.dir;
     if (anchor) {
       // the block that was clicked keeps its place on screen
       const b = layout.boxes.get(anchor.id);
@@ -757,6 +783,7 @@ export class App {
     this.reselect();
     this.updateStatus();
     this.updateToolbarState();
+    this.ahead.shown();
   }
 
   /** Merge problem sets: the compiler / interpreter verdict replaces tree-sitter's coarse parse errors. */
@@ -1283,21 +1310,25 @@ export class App {
     return b ? { id, sx: b.x * this.vp.k + this.vp.x, sy: b.y * this.vp.k + this.vp.y } : undefined;
   }
 
-  /** Expand a collapsed block / collapse a container. */
-  toggle(id: string): void {
-    const n = this.proj?.nodes.get(id);
-    if (!n || !n.t.children.length) return;
+  /** What is open once a collapsed block is expanded, or a container collapsed. */
+  toggled({ id, container }: PNode): Pick<UIState, 'expand' | 'collapse'> {
     const expand = new Set(this.state.expand);
     const collapse = new Set(this.state.collapse);
-    if (n.container) {
+    if (container) {
       expand.delete(id);
       collapse.add(id);
     } else {
       collapse.delete(id);
       expand.add(id);
     }
-    this.state.expand = [...expand];
-    this.state.collapse = [...collapse];
+    return { expand: [...expand], collapse: [...collapse] };
+  }
+
+  /** Expand a collapsed block / collapse a container. */
+  toggle(id: string): void {
+    const n = this.proj?.nodes.get(id);
+    if (!n || !n.t.children.length) return;
+    Object.assign(this.state, this.toggled(n));
     this.save();
     void this.refresh(this.anchorOf(id), true, n.container ? undefined : id);
   }

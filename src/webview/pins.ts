@@ -4,11 +4,11 @@
  * what the call returns and where that goes (`lookup(dst = pkt.dst) → int → port`). The wire to a callee leaves
  * from the row of its first call; calls to the same block are listed together.
  *
- * Pure functions, no DOM: unit-tested in Node. layout.ts gives the wires their ports, scene/pinned.ts draws the rows.
+ * Pure functions, no DOM: unit-tested in Node. layout/ leads the wires to their pins, scene/pinned.ts draws the rows.
  */
 import type { CallSite, Entity, Lang, Param, RelationKind } from '../core/analysis/model';
 import { LANGS } from '../shared/langs';
-import { FONT_TITLE, tagWidth, truncate, type Measure } from './layout';
+import { FONT_TITLE, tagWidth, truncate, type Measure } from './layout/labels';
 import type { PNode, Projection } from './projection';
 
 /** Calls shown as rows; the rest are counted on a last line. */

@@ -16,11 +16,11 @@ let large: Picture;
 let opened: Picture;
 let restore: () => void;
 let screen: Screen;
-before(async () => {
-  small = (await drawn(madeUp({ folders: 2, files: 5, methods: 6 }), 'function')).pic;
+before(() => {
+  small = drawn(madeUp({ folders: 2, files: 5, methods: 6 }), 'function').pic;
   const graph = madeUp({ folders: 8, files: 10, methods: 6 });
-  opened = (await drawn(graph, 'function')).pic;
-  large = (await drawn(graph, 'function', { collapse: ['f:src/part0/Unit0_1.cpp'] })).pic;
+  opened = drawn(graph, 'function').pic;
+  large = drawn(graph, 'function', { collapse: ['f:src/part0/Unit0_1.cpp'] }).pic;
 });
 beforeEach(() => {
   restore?.();

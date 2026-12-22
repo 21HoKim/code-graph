@@ -1,6 +1,7 @@
 /** Where the labels on wires and the marks of hooks go, worked out on the page from the picture. */
 import type { PEdge } from '../projection';
-import { clipLabel, placeLabel, type Box, type Measure, type Pt } from '../layout';
+import { clipLabel, placeLabel, type Measure } from '../layout/labels';
+import type { Box, Pt } from '../layout/model';
 import { LABEL_H, type HookDot, type Stop, type WireLabel } from './marks';
 import { coversOf, type Picture } from './picture';
 import { pointOn } from './wire';

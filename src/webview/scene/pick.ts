@@ -2,7 +2,7 @@
  * What is under a point of the picture, from the top down as it is drawn (paint.ts): marks and labels, blocks,
  * title bars, wires, containers. No DOM: the page asks for the pointer's place, tests ask what a click would meet.
  */
-import { HEADER_H } from '../layout';
+import { HEADER_H } from '../layout/labels';
 import { PIN_ROW } from '../pins';
 import { LABEL_H, STOP_H } from './marks';
 import type { Over, SceneState } from './paint';

@@ -99,15 +99,16 @@
       }
     },
     {
-      // what draws the circuit runs in a worker, where there is no page; the page's side of it: scene.ts tells it what
-      // to draw, theme.ts reads the colours, surface.ts makes the canvases where no worker can start
-      "files": ["src/webview/scene/**", "src/webview/flow-engine.ts", "src/webview/flow-worker.ts"],
-      "excludeFiles": ["src/webview/scene/scene.ts", "src/webview/scene/theme.ts", "src/webview/scene/surface.ts"],
+      // what lays out and draws the circuit runs in workers, where there is no page; the page's side of it: layouts.ts
+      // asks for layouts, maker.ts starts the worker, scene.ts tells the other what to draw, theme.ts reads the colours,
+      // surface.ts makes the canvases where no worker can start
+      "files": ["src/webview/layout/**", "src/webview/scene/**", "src/webview/flow-engine.ts", "src/webview/flow-worker.ts"],
+      "excludeFiles": ["src/webview/layout/layouts.ts", "src/webview/layout/maker.ts", "src/webview/scene/scene.ts", "src/webview/scene/theme.ts", "src/webview/scene/surface.ts"],
       "rules": {
         "eslint/no-restricted-globals": [
           "error",
-          { "name": "document", "message": "a worker has no page: scene/scene.ts passes what is needed of it" },
-          { "name": "window", "message": "a worker has no page: scene/scene.ts passes what is needed of it" },
+          { "name": "document", "message": "a worker has no page: layout/sheet.ts and scene/scene.ts pass what is needed of it" },
+          { "name": "window", "message": "a worker has no page: layout/sheet.ts and scene/scene.ts pass what is needed of it" },
           { "name": "getComputedStyle", "message": "a worker has no styles: scene/theme.ts reads them on the page" },
           { "name": "matchMedia", "message": "a worker has no styles: scene/theme.ts reads them on the page" }
         ]

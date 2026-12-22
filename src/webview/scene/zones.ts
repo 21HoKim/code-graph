@@ -1,5 +1,5 @@
 /** Draws the containers: their bodies, title bars and buttons. */
-import { HEADER_H } from '../layout';
+import { HEADER_H } from '../layout/labels';
 import { css } from './color';
 import type { Act, Zone } from './picture';
 import type { Prepared } from './prepared';

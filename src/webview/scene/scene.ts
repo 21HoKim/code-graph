@@ -9,7 +9,7 @@
  * What is told in one go (a new picture, its selection, its labels) reaches the engine as one message, so no frame
  * shows a part of it.
  */
-import type { Measure } from '../layout';
+import type { Measure } from '../layout/labels';
 import type { PEdge } from '../projection';
 import { OffPage } from '../offpage';
 import { parseColor } from './color';

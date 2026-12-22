@@ -95,7 +95,7 @@ export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void 
   this.buildToolbar();
   this.buildLegend();
   // the picture keeps its place on screen: a run, its replay and the code alone show the same circuit (the wires only
-  // a run found take no part in placing the blocks, layout.ts runOnly), so the view does not jump when the run
+  // a run found take no part in placing the blocks, layout/sheet.ts runOnly), so the view does not jump when the run
   // starts, ends or is closed; only a view with nothing drawn yet is fitted
   this.fitPending ||= !this.proj;
   void this.refresh();

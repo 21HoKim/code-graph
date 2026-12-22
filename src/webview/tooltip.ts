@@ -4,7 +4,7 @@
  * Methods of the view's `App` (main.ts), installed on its prototype: `this` is the App.
  */
 import { t } from './i18n';
-import { signature } from './layout';
+import { signature } from './layout/labels';
 import { esc } from './html';
 import { threadColor } from './traceview';
 import type { Peek } from '../core/source/peek';
@@ -16,6 +16,8 @@ export function onHover(this: App, ev: PointerEvent): void {
   const hit = this.scene.hover((ev.target as Element).closest('.ui') ? null : ev);
   if (ev.buttons) return;
   this.lastHover = ev;
+  // (a click on an open block's body, its background, does not close it)
+  this.ahead.over(hit && !hit.edge && !hit.body ? hit.id : '');
   // buttons and badges explain themselves; an open block's body is background
   if (!hit || hit.act || hit.body || !this.proj) {
     this.tooltip.hidden = true;

@@ -13,7 +13,7 @@
  * This file works out what moves where, and how far it is at a time; slide.ts draws it. Boxes are in the world of
  * the new picture: the old ones are taken through the change of view, so what keeps its place on screen does not move.
  */
-import type { Box } from '../layout';
+import type { Box } from '../layout/model';
 import type { Picture } from './picture';
 
 /** The map that takes box `to` onto box `from`: p ↦ p·s + t. */
