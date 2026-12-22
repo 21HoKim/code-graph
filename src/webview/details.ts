@@ -14,7 +14,7 @@ import { t } from './i18n';
 import { signature } from './layout/labels';
 import { CONF_RANK, pathOfNode, type PEdge, type PNode, type TNode, type ViewKind } from './projection';
 import { esc } from './html';
-import { fmtBytes, opsText } from '../core/runtime/runio';
+import { fmtBytes, opsText, someNames } from '../core/runtime/runio';
 import { MemberIndex } from './members';
 import type { Hit } from './scene/scene';
 import { TypeIndex, typeUsages } from './usage';
@@ -251,13 +251,13 @@ export function endpointRunSection(this: App, ep: Endpoint): string {
   html += item(t('runCalls'), String(r.calls), esc(opsText(r.ops)) + (r.errors ? ` · <span class="bad">${esc(t('runFailed', { n: r.errors }))}</span>` : ''));
   const moved = epBytesText(ep);
   if (moved) html += item('', moved);
-  if (r.procs?.length) html += item(t('runProcs'), r.procs.join(', '));
+  if (r.procs?.length) html += item(t('runProcs'), someNames(r.procs));
   html += '</ul>';
   const peers = (r.peers ?? []).map((id) => this.graph?.outside?.find((x) => x.id === id)).filter((x): x is Endpoint => !!x);
   if (peers.length) {
     html += `<h3>${esc(t('runPeers'))}</h3><ul class="lst">`;
     for (const p of peers)
-      html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(p.id)}">${esc(epLabel(p))}</a><span class="cnt">${esc(epRoleText(p))}</span><span class="args">${esc(p.run?.procs?.join(', ') ?? '')}</span></li>`;
+      html += `<li><span class="dot" style="background:var(--cc-net)"></span><a data-node="${esc(p.id)}">${esc(epLabel(p))}</a><span class="cnt">${esc(epRoleText(p))}</span><span class="args">${esc(someNames(p.run?.procs ?? []))}</span></li>`;
     html += '</ul>';
   }
   return html;

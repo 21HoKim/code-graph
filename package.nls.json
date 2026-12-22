@@ -54,7 +54,7 @@
   "cfg.composeStartTimeout": "Time allowed for image builds and the builds inside the containers, before the first traced program starts. `codeGraph.run.timeoutSeconds` counts from then.",
   "cfg.composeDocker": "The docker CLI (with Compose v2) to use.",
   "cmd.createConfig": "Create / Open .codegraph.json",
-  "cmd.splitTrace": "Open a View per Container",
+  "cmd.splitTrace": "Open a View per Process",
   "cmd.stopRun": "Stop Run and Show the Trace",
   "cmd.resumeRun": "Resume the Threads Stopped by Hooks",
   "cmd.removeHooks": "Remove All Hooks"

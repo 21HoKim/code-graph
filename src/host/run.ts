@@ -13,7 +13,7 @@ import { loadParsers } from '../core/analysis/extract';
 import type { LiveProc } from '../core/runtime/live';
 import type { Diagnostic } from '../core/analysis/model';
 import { findEntries, runAndTrace, type EntryPoint } from '../core/runtime/runner';
-import { parseTrace, savedRun, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
+import { callsByThread, parseTrace, recordedCalls, savedRun, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
 import { mergeTraces } from '../core/runtime/merge';
 import { loadCompileCommands } from '../core/verify/compiledb';
 import { ALL_FAMILIES, FAMILIES, type Family } from '../shared/langs';
@@ -166,11 +166,11 @@ function showRun(
   const failed = r.runtimeDiagnostics.length;
   const multi = !!tr.procs && tr.procs.length > 1;
   const summary = multi
-    ? vscode.l10n.t('{0}: {1} processes, {2} threads, {3} calls traced', label, tr.procs!.length, tr.threads.length, tr.spans.t.length)
-    : vscode.l10n.t('{0}: {1} threads, {2} calls traced', label, tr.threads.length, tr.spans.t.length);
-  const split = vscode.l10n.t('A view per container');
+    ? vscode.l10n.t('{0}: {1} processes, {2} threads, {3} calls traced', label, tr.procs!.length, tr.threads.length, recordedCalls(tr.spans))
+    : vscode.l10n.t('{0}: {1} threads, {2} calls traced', label, tr.threads.length, recordedCalls(tr.spans));
+  const split = vscode.l10n.t('A view per process');
   if (multi) {
-    // every container on one timeline; one circuit per container is a click away
+    // every process on one timeline; one circuit per process is a click away
     const msg = failed ? `${summary} — ${vscode.l10n.t('{0} runtime failure(s), shown in red.', failed)}` : summary;
     void (failed ? vscode.window.showWarningMessage(msg, split) : vscode.window.showInformationMessage(msg, split)).then((pick) => {
       if (pick === split) void vscode.commands.executeCommand('codeGraph.splitTrace');
@@ -193,15 +193,15 @@ function offerCompose(svc: AnalysisService, label: string, tr: RunTrace): void {
 
 /**
  * A circuit view per process (container) of the current trace, on the same clock: the user picks which from a
- * list (several at once), or `only` opens that one. Never all at once — a project can have many containers.
+ * list (several at once), or `only` opens that one. Never all at once — a run can have many.
  */
 export async function splitTraceCommand(ctx: vscode.ExtensionContext, svc: AnalysisService, only?: string): Promise<void> {
-  // while a run is followed live, its containers; otherwise those of the current trace
+  // while a run is followed live, its processes; otherwise those of the current trace
   const live = CircuitPanel.liveNow?.procs;
   const tr = svc.lastTrace?.trace;
   if ((!live || live.length < 2) && (!tr?.procs || tr.procs.length < 2)) {
     void vscode.window.showInformationMessage(
-      vscode.l10n.t('The current trace has one process. Run & Trace with Docker Compose, or load several trace files at once, to get one per container.'),
+      vscode.l10n.t('The current trace has one process. A program that starts others, a run with Docker Compose and several trace files loaded at once have a view for each.'),
     );
     return;
   }
@@ -209,8 +209,8 @@ export async function splitTraceCommand(ctx: vscode.ExtensionContext, svc: Analy
   if (!names) {
     const items = live && live.length >= 2 ? liveItems(live) : processItems(tr!);
     const picked = await vscode.window.showQuickPick(items, {
-      title: vscode.l10n.t('Open a view per container'),
-      placeHolder: vscode.l10n.t('Pick the containers to open: each gets its own circuit, replaying on the same clock'),
+      title: vscode.l10n.t('Open a view per process'),
+      placeHolder: vscode.l10n.t('Pick the processes to open: each gets its own circuit, replaying on the same clock'),
       canPickMany: true,
       matchOnDescription: true,
     });
@@ -222,7 +222,7 @@ export async function splitTraceCommand(ctx: vscode.ExtensionContext, svc: Analy
   names.forEach((name, i) => CircuitPanel.showScoped(ctx, svc, name, Math.min(vscode.ViewColumn.Nine, base + 1 + i)));
 }
 
-/** The containers of a run followed live: threads and calls so far, running or ended. */
+/** The processes of a run followed live: threads and calls so far, running or ended. */
 function liveItems(procs: LiveProc[]): (vscode.QuickPickItem & { name: string })[] {
   return procs.map((p) => ({
     name: p.name,
@@ -235,8 +235,7 @@ function liveItems(procs: LiveProc[]): (vscode.QuickPickItem & { name: string })
 
 /** One line per process of a trace: threads, calls and how it ended; the ones already open come ticked. */
 function processItems(tr: RunTrace): (vscode.QuickPickItem & { name: string })[] {
-  const callsOf = new Map<number, number>();
-  for (const th of tr.spans.th) callsOf.set(th, (callsOf.get(th) ?? 0) + 1);
+  const callsOf = callsByThread(tr.spans);
   return tr.procs!.map((p) => {
     const calls = p.threads.reduce((n, th) => n + (callsOf.get(th) ?? 0), 0);
     return {
