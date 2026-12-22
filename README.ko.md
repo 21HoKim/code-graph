@@ -194,6 +194,14 @@ Node.js와 npm이 필요합니다.
 
 ```bash
 git clone https://github.com/21HoKim/code-graph && cd code-graph
+./scripts/dev.mjs      # 의존성 설치, 빌드, 패키징, VS Code에 설치
+```
+
+Windows에서는 `node scripts/dev.mjs`로 실행합니다. 코드를 새로 받거나 고친 뒤 다시 실행하고 VS Code 창을 다시 로드하면 반영됩니다. `./scripts/dev.mjs try`는 설치 없이 빌드한 확장으로 예제를 열고, `./scripts/dev.mjs check`는 타입 검사, 린트, 테스트를 실행합니다. 나머지 옵션은 `--help`에 나옵니다.
+
+직접 실행하려면 다음과 같습니다.
+
+```bash
 npm ci                 # 의존성 설치
 npm run build          # dist/: 확장, 파싱 워커, 웹뷰, WASM 문법, 런타임 트레이서
 npm test               # 단위 테스트, 예제, 골든 스냅샷
@@ -207,7 +215,7 @@ code --install-extension code-graph-vscode-*.vsix
 
 CodeGraph는 오픈소스(MIT)이며 기여를 환영합니다. 버그 제보, 예제, 수정, 새 기능 모두 좋습니다.
 
-- 포크한 저장소의 브랜치에서 작업하고 `main`으로 풀 리퀘스트를 열어 주세요. 푸시하기 전에 `npm run typecheck && npm test`를 실행해 주세요.
+- 포크한 저장소의 브랜치에서 작업하고 `main`으로 풀 리퀘스트를 열어 주세요. 푸시하기 전에 `./scripts/dev.mjs check`를 실행해 주세요.
 - C, C++, Python 중 한 언어에 넣은 기능이나 수정은 해당되는 다른 언어에도 넣고, 넣지 않았다면 이유를 풀 리퀘스트에 적어 주세요.
 - 사용자가 알아챌 변경은 두 변경 기록([CHANGELOG.md](CHANGELOG.md), [CHANGELOG.ko.md](CHANGELOG.ko.md))에 한 줄씩 적고, 예제와 테스트에는 범용적인 예시 이름만 사용해 주세요.
 

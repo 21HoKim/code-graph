@@ -12,6 +12,15 @@ npm test
 npm run lint       # the lint (see Lint)
 ```
 
+- The same, bundled (`scripts/dev.mjs`; on Windows `node scripts/dev.mjs`), the npm packages installed first when `package-lock.json` changed:
+
+```bash
+./scripts/dev.mjs                  # build, package, install in VS Code (--editor codium: another editor)
+./scripts/dev.mjs check            # type check, lint, tests
+./scripts/dev.mjs try              # build, open an example with it, nothing installed (--folder <path>: another folder)
+./scripts/dev.mjs check install    # several steps, stopping at the first that fails
+```
+
 - Extension from source without installing (rebuild with `npm run build`, then reload that window):
 
 ```bash
@@ -43,7 +52,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
 | `examples/` | programs to try every feature on, per language: `features/<feature>/` folders with a checklist each, and a few realistic programs — see [examples/README.md](examples/README.md) | every README claim is checked in `test/examples.test.ts`; generic names only |
 | `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples; `golden.test.ts` against the snapshots in `golden/`; `ui/` the browser tests (own `package.json`, Playwright); `lint/` the cases of the lint rules (wrong on purpose, never compiled) | fixtures written to a temporary folder, with generic names |
-| `scripts/` | the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings | |
+| `scripts/` | `dev.mjs`, the everyday npm commands bundled; the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings | |
 | `schemas/` | `codegraph.schema.json`, `.codegraph.json` for the editor | keep it in step with `src/core/config.ts` (a test compares their keys) |
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
