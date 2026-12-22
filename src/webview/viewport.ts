@@ -1,13 +1,15 @@
 import { shiftPan } from './wheel';
 /** Pan / zoom / pinch for the stage. World -> screen: s = w * k + (x, y). */
-export interface ViewportEvents {
+export interface ViewportEvents<Hit extends { id: string }> {
   onChange(): void;
-  /** Tap/click without drag. target = element under the pointer. */
-  onTap(target: Element | null, ev: PointerEvent): void;
-  onDoubleTap(target: Element | null, ev: PointerEvent): void;
+  /** What is at this place of the page: two quick taps on one thing are a double tap. */
+  pick(clientX: number, clientY: number): Hit | null;
+  /** Tap/click without drag. */
+  onTap(hit: Hit | null, ev: PointerEvent): void;
+  onDoubleTap(hit: Hit | null, ev: PointerEvent): void;
 }
 
-export class Viewport {
+export class Viewport<Hit extends { id: string }> {
   x = 0;
   y = 0;
   k = 1;
@@ -17,12 +19,12 @@ export class Viewport {
   private dragStart: { x: number; y: number; vx: number; vy: number } | null = null;
   private pinch: { d: number; k: number; cx: number; cy: number; vx: number; vy: number } | null = null;
   private moved = 0;
-  private lastTap = { t: 0, target: null as Element | null };
+  private lastTap = { t: -Infinity, id: undefined as string | undefined };
   private anim = 0;
 
   constructor(
     private el: HTMLElement,
-    private ev: ViewportEvents,
+    private ev: ViewportEvents<Hit>,
   ) {
     el.addEventListener('wheel', this.onWheel, { passive: false });
     el.addEventListener('pointerdown', this.onDown);
@@ -156,15 +158,14 @@ export class Viewport {
       const wasTap = this.moved <= 4 && e.type === 'pointerup';
       this.dragStart = null;
       if (!wasTap) return;
-      const target = document.elementFromPoint(e.clientX, e.clientY);
+      const hit = this.ev.pick(e.clientX, e.clientY);
       const now = performance.now();
-      const n = target?.closest('[data-id]') ?? null;
-      if (now - this.lastTap.t < 320 && n === this.lastTap.target) {
-        this.lastTap = { t: 0, target: null };
-        this.ev.onDoubleTap(target, e);
+      if (now - this.lastTap.t < 320 && hit?.id === this.lastTap.id) {
+        this.lastTap = { t: -Infinity, id: undefined };
+        this.ev.onDoubleTap(hit, e);
       } else {
-        this.lastTap = { t: now, target: n };
-        this.ev.onTap(target, e);
+        this.lastTap = { t: now, id: hit?.id };
+        this.ev.onTap(hit, e);
       }
     } else if (this.pointers.size === 1) {
       const [p] = [...this.pointers.values()];

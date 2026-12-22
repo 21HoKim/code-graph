@@ -7,7 +7,8 @@
 import { exceptionHtml, exceptionType } from './endflag';
 import { t } from './i18n';
 import type { PNode, Projection } from './projection';
-import { esc, type PinValues } from './render';
+import { esc } from './html';
+import type { Passed, PinValues } from './scene/scene';
 import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
@@ -41,7 +42,6 @@ export function clearTraceState(this: App): void {
   this.soloThread = null;
   this.procThreads = null;
   this.replayCards = undefined;
-  this.live = [];
   this.replay.t = 0;
   this.flow.setRunning(null);
 }
@@ -129,6 +129,7 @@ export function startPlay(this: App): void {
   const first = this.trace.tr.spans.t[0];
   if (first !== undefined && this.replay.t < first) this.replay.t = Math.max(this.replay.t, first - LEAD_MS * this.rate());
   this.replay.playing = true;
+  this.scene.clearValues();
   this.replay.wall = performance.now();
   this.timeline?.setPlaying(true);
   this.replay.raf = requestAnimationFrame(this.tick);
@@ -238,7 +239,7 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
   this.flow.setRunning(running);
   // something selected: only the threads in what it lights up
   if (lit) for (const n of active.keys()) if (!lit.nodes.has(n)) active.delete(n);
-  this.renderer.setActive(active);
+  this.scene.setActive(active);
   if (!fresh) {
     this.paintLiveFocus(focused);
     return;
@@ -257,37 +258,33 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
     const th = owner.get(b) ?? owner.get(a);
     const color = th !== undefined ? threadColor(th) : pal.call;
     this.flow.pulse(edge, color, false, 600);
-    if (nb) this.renderer.blink(nb, color);
+    if (nb) this.scene.blink(nb, color);
     fired++;
   }
-  // the busiest functions of the last moment
+  // the busiest functions of the last moment, each at most about once a second
   const now = performance.now();
-  const labelled = new Set(this.live.filter((x) => now - x.born < 900).map((x) => x.node));
-  const counted = ([e, , p]: LiveUpdate['hot'][number]) =>
+  for (const [node, at] of this.counted) if (now - at >= 900) this.counted.delete(node);
+  const passed: Passed[] = [];
+  const mine = ([e, , p]: LiveUpdate['hot'][number]) =>
     procOk(p) && (solo === null || this.liveSoloPath.has(e)) && (!lit || lit.own.has(proj.repOf(e) ?? ''));
-  for (const [e, n] of u.hot.filter(counted).slice(0, 5)) {
+  for (const [e, n] of u.hot.filter(mine).slice(0, 5)) {
     const node = proj.repOf(e);
-    if (!node || labelled.has(node)) continue;
-    labelled.add(node);
+    if (!node || this.counted.has(node)) continue;
+    this.counted.set(node, now);
     const th = owner.get(e);
-    this.live.push({ node, text: `+${n.toLocaleString()}`, color: th !== undefined ? threadColor(th) : pal.call, born: now, up: true });
+    passed.push({ node, text: `+${n.toLocaleString()}`, color: th !== undefined ? threadColor(th) : pal.call, up: true });
   }
-  const life = 1500;
-  this.live = this.live.filter((x) => now - x.born < life).slice(-30);
-  this.renderer.liveLabels(
-    this.live.map((x) => ({ node: x.node, text: x.text, color: x.color, age: (now - x.born) / life, up: x.up })),
-    this.measure,
-  );
+  this.scene.showValues(passed, this.measure);
   this.paintLiveFocus(focused);
 }
 
 export function paintLiveFocus(this: App, focused: boolean): void {
   if (this.lit) return; // a selected block or wire keeps its own highlight
   if (!focused) {
-    this.renderer.highlight(null);
+    this.scene.highlight(null);
     return;
   }
-  this.renderer.highlight({ nodes: this.withAncestors(this.liveLit.nodes), edges: this.liveLit.edges });
+  this.scene.highlight({ nodes: this.withAncestors(this.liveLit.nodes), edges: this.liveLit.edges });
 }
 
 /** Nothing selected any more: a run lights up again what its thread or container choice shows. */
@@ -407,11 +404,11 @@ export function endLive(this: App): void {
   this.liveRate.clear();
   this.procThreads = null;
   this.dropProcBar();
-  this.live = [];
+  this.counted.clear();
   this.flow.setRunning(null);
-  this.renderer.setActive(new Map());
-  this.renderer.highlight(null);
-  this.renderer.liveLabels([], this.measure);
+  this.scene.setActive(new Map());
+  this.scene.highlight(null);
+  this.scene.clearValues();
   this.applyFlowMode();
   this.buildLegend();
 }
@@ -450,7 +447,7 @@ export function fire(this: App, t0: number, t1: number): void {
   if (!m || !rt) return;
   const tr = m.tr;
   const s = tr.spans;
-  const now = performance.now();
+  const passed: Passed[] = [];
   const edgeOf = (i: number): string | undefined => {
     const p = s.parent[i];
     if (p >= 0) return rt.edgeOf(s.fn[p], s.fn[i]);
@@ -478,7 +475,7 @@ export function fire(this: App, t0: number, t1: number): void {
     const callee = rt.fnNode[f];
     if (callee && !blinked.has(callee)) {
       blinked.add(callee);
-      this.renderer.blink(callee, color);
+      this.scene.blink(callee, color);
     }
     if (edge && !seen.has(edge) && seen.size < MAX_PULSES) {
       seen.add(edge);
@@ -487,7 +484,7 @@ export function fire(this: App, t0: number, t1: number): void {
     if (readable) {
       const node = rt.fnNode[f];
       const txt = argsText(tr.args[i], m.langOf(i));
-      if (node && txt) this.live.push({ node, text: txt, color, born: now });
+      if (node && txt) passed.push({ node, text: txt, color });
     }
   }
   // what went out to the outside and came in, along its wires
@@ -500,7 +497,7 @@ export function fire(this: App, t0: number, t1: number): void {
     this.flow.pulse(x.edge, color, false, 700);
     if (x.endpoint && !blinked.has(x.endpoint)) {
       blinked.add(x.endpoint);
-      this.renderer.blink(x.endpoint, color);
+      this.scene.blink(x.endpoint, color);
     }
   }
   const ends = m.endedIn(t0, t1, 600).filter((i) => this.showsThread(s.th[i]) && mine(i));
@@ -513,14 +510,15 @@ export function fire(this: App, t0: number, t1: number): void {
       const edge = p >= 0 ? rt.edgeOf(s.fn[p], s.fn[i]) : undefined;
       if (edge) this.flow.pulse(edge, ret, true, 650);
       const node = rt.fnNode[s.fn[i]];
-      if (node) this.live.push({ node, text: '⟲ ' + v, color: ret, born: now, up: true });
+      if (node) passed.push({ node, text: '⟲ ' + v, color: ret, up: true });
     }
   }
   for (const x of tr.exceptions) {
     if (x.t <= t0 || x.t > t1 || x.fn < 0) continue;
     const node = rt.fnNode[x.fn];
-    if (node && (!lit || lit.nodes.has(node))) this.live.push({ node, text: `✕ ${exceptionType(x, t)}`, color: '#ff4d5e', born: now });
+    if (node && (!lit || lit.nodes.has(node))) passed.push({ node, text: `✕ ${exceptionType(x, t)}`, color: '#ff4d5e' });
   }
+  this.scene.showValues(passed, this.measure, !this.replay.playing);
 }
 
 /** Blocks on the call stacks at the replay time glow in their thread's colour. */
@@ -549,16 +547,9 @@ export function applyReplay(this: App): void {
     }
   }
   this.flow.setRunning(running);
-  this.renderer.setActive(active);
-  this.renderer.pinValues(showStacks ? this.pinReplayValues(m, this.replay.t) : new Map());
+  this.scene.setActive(active);
+  this.scene.pinValues(showStacks ? this.pinReplayValues(m, this.replay.t) : new Map());
   this.paintReplayCards(showStacks);
-  const now = performance.now();
-  const life = 1500;
-  this.live = this.live.filter((x) => now - x.born < life).slice(-30);
-  this.renderer.liveLabels(
-    this.live.map((x) => ({ node: x.node, text: x.text, color: x.color, age: (now - x.born) / life, up: x.up })),
-    this.measure,
-  );
 }
 
 /** The container cards follow the playhead: a few times a second while playing, at once after a seek. */
@@ -597,7 +588,7 @@ export function pinReplayValues(this: App, m: TraceModel, t: number): Map<string
 export function seek(this: App, t: number): void {
   if (!this.trace) return;
   this.replay.t = Math.max(0, Math.min(this.trace.duration, t));
-  this.live = [];
+  this.scene.clearValues();
   this.applyReplay();
   this.timeline?.setTime(this.replay.t);
   this.shareReplay();
@@ -626,7 +617,7 @@ export function step(this: App, dir: 1 | -1): void {
   this.fire(tt - 1, tt);
   this.applyReplay();
   const node = this.rtmap?.fnNode[s.fn[target]];
-  if (node) this.renderer.pulseNode(node);
+  if (node) this.scene.pulse(node);
   this.status.dataset.task = '';
   const args = argsText(m.tr.args[target], m.langOf(target), 3);
   this.showNotice(`${this.fnName(s.fn[target])}${args ? ` (${args})` : ''}`, 2500);
@@ -664,14 +655,14 @@ export function setSolo(this: App, th: number | null, fromPanel = true): void {
   const ths = th !== null ? new Set([th]) : this.procThreads;
   // a selected block or wire stays lit: the thread choice then only decides whose activity the replay shows
   if (!this.lit && (!ths || !rt)) {
-    this.renderer.highlight(null);
+    this.scene.highlight(null);
     this.flow.setFocus(null);
   } else if (!this.lit && ths && rt) {
     const nodes = new Set<string>();
     const edges = new Set<string>();
     for (const [id, b] of rt.overlay.blocks) if (b.threads.some((x) => ths.has(x))) nodes.add(id);
     for (const [id, w] of rt.overlay.wires) if (w.threads.some((x) => ths.has(x))) edges.add(id);
-    this.renderer.highlight({ nodes: this.withAncestors(nodes), edges, color: th !== null ? threadColor(th) : undefined });
+    this.scene.highlight({ nodes: this.withAncestors(nodes), edges, color: th !== null ? threadColor(th) : undefined });
     this.flow.setFocus(edges);
   }
   this.applyReplay();
@@ -685,7 +676,7 @@ export function setFollow(this: App, id: string | null): void {
   const rt = this.rtmap;
   if (!id || !m || !rt) {
     this.timeline?.setMarks([]);
-    this.renderer.highlight(null);
+    this.scene.highlight(null);
     this.flow.setFocus(null);
     return;
   }
@@ -704,7 +695,7 @@ export function setFollow(this: App, id: string | null): void {
     }
     prev = f;
   }
-  this.renderer.highlight({ nodes: this.withAncestors(nodes), edges });
+  this.scene.highlight({ nodes: this.withAncestors(nodes), edges });
   this.flow.setFocus(edges);
   this.timeline?.setMarks(sights.map((x) => ({ t: s.t[x.span], th: s.th[x.span] })));
   const obj = m.tr.objects.find((o) => o.id === id);

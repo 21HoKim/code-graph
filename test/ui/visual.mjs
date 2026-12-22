@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
-import { block, openDemo, relayout, SAMPLE, steady } from './demo.mjs';
+import { clickOn, openDemo, relayout, SAMPLE, steady } from './demo.mjs';
 
 /** What is shot. Each runs on a fresh page; `run` brings the view to the state to compare. */
 export const SCENARIOS = [
@@ -27,11 +27,11 @@ export const SCENARIOS = [
     sample: SAMPLE.cpp,
     run: async (p) => {
       await level(p, 'class');
-      await relayout(p, () => block(p, 'Router').dblclick());
+      await relayout(p, () => clickOn(p, 'Router', { double: true }));
       await p.keyboard.press('Escape');
     },
   },
-  { name: 'cpp-details', sample: SAMPLE.cpp, run: (p) => block(p, 'main').click() },
+  { name: 'cpp-details', sample: SAMPLE.cpp, run: (p) => clickOn(p, 'main') },
   { name: 'cpp-legend-folded', sample: SAMPLE.cpp, run: (p) => p.click('.legend .lg-head') },
   {
     name: 'cpp-replay-middle',
@@ -46,7 +46,7 @@ export const SCENARIOS = [
     sample: SAMPLE.cpp,
     run: async (p) => {
       await level(p, 'function');
-      await block(p, 'route').click();
+      await clickOn(p, 'route');
       await p.click('.details [data-act=whatif]');
     },
   },
@@ -85,7 +85,7 @@ export const SCENARIOS = [
 
 /** Pins on a function block (P), the view zoomed in on it so its rows can be read. */
 async function pinsOn(page, name) {
-  await block(page, name).click();
+  await clickOn(page, name);
   await relayout(page, () => page.keyboard.press('p'));
   await page.keyboard.press('Escape');
   await page.evaluate((label) => {

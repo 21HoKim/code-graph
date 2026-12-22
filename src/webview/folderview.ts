@@ -9,7 +9,7 @@ import { h } from './common';
 import { graphFolders } from './folderscope';
 import { t } from './i18n';
 import { pickLevel } from './projection';
-import { esc } from './render';
+import { esc } from './html';
 import type { App } from './main';
 
 /** Folders listed in the picker at once; typing narrows the list. */

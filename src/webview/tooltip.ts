@@ -5,30 +5,29 @@
  */
 import { t } from './i18n';
 import { signature } from './layout';
-import { esc } from './render';
+import { esc } from './html';
 import { threadColor } from './traceview';
 import type { Peek } from '../core/source/peek';
 import { api, KIND_ICON } from './common';
 import type { App } from './main';
 
 export function onHover(this: App, ev: PointerEvent): void {
+  // over a panel on the circuit, not on the circuit
+  const hit = this.scene.hover((ev.target as Element).closest('.ui') ? null : ev);
   if (ev.buttons) return;
   this.lastHover = ev;
-  const target = ev.target as Element;
   // buttons and badges explain themselves; an open block's body is background
-  const quiet = !!target?.closest?.('[data-act]') || target?.classList?.contains('zb');
-  const el = quiet ? null : target?.closest?.('[data-id]');
-  if (!el || !this.proj) {
+  if (!hit || hit.act || hit.body || !this.proj) {
     this.tooltip.hidden = true;
     this.wantPeek(null);
     this.peekShown = '';
     this.tip.id = '';
     return;
   }
-  const id = el.getAttribute('data-id')!;
-  const src = this.sourceOf(id, el.hasAttribute('data-edge'));
+  const { id } = hit;
+  const src = this.sourceOf(id, hit.edge);
   let html = '';
-  if (el.hasAttribute('data-edge')) {
+  if (hit.edge) {
     const e = this.proj.edges.find((x) => x.id === id);
     if (!e) return;
     const a = this.proj.nodes.get(e.src)!.t.label;
