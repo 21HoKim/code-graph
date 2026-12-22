@@ -490,5 +490,5 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - 프로세스마다 외부 대상 2,048개(C/C++는 함수·스레드·동작·외부 대상 조합 8,192개도)를 넘으면 그 호출은 보관하지 못한 것으로만 집계
 - **외부 통신, 코드 분석**: 라이브러리 클래스의 메서드는 지역 변수, 파일의 변수, 매개변수, 클래스 멤버의 선언 타입으로 인식(타입 별칭이나 다른 클래스에서 상속한 멤버는 제외), 함수가 반환하는 값은 주소·경로가 되는 첫 반환문만 추적(문자열, 경로, 엔드포인트, 쌍, C/C++의 다른 반환 타입은 코드에 적힌 값·상수·환경 변수·인자일 때만)
 
-- 기여: 언제든 환영, [CONTRIBUTING.md](../CONTRIBUTING.md) 참고
+- 기여: 언제든 환영, [CONTRIBUTING.ko.md](../CONTRIBUTING.ko.md) 참고
 - 라이선스: MIT © 김호 (21HoKim), 서드파티 구성 요소는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)

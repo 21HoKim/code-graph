@@ -1,7 +1,153 @@
 # Contributing
 
-- Thanks for helping
-- Small on purpose — changes kept light
+[한국어](CONTRIBUTING.ko.md) · [README](README.md) · [Guide](docs/GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Examples](examples/README.md)
+
+- CodeGraph: open source under the [MIT license](LICENSE), contributions of every size welcome
+- Languages here: English or Korean, whichever you write best, in issues and pull requests
+
+| You want to | Start with |
+| --- | --- |
+| report something broken | [an issue](#issues) with the *Bug* form |
+| report a block or wire that is wrong or missing | [an issue](#issues) with the *Wrong picture* form: a few lines of code are enough |
+| suggest a feature | [an issue](#issues) with the *Idea* form; [ROADMAP](docs/ROADMAP.md) for what is already thought of |
+| correct a text or a translation | [a pull request](#your-first-pull-request) straight away |
+| fix a bug, add an example or a test | [a pull request](#your-first-pull-request) straight away; issues labelled [`good first issue`](https://github.com/21HoKim/code-graph/labels/good%20first%20issue) or [`help wanted`](https://github.com/21HoKim/code-graph/labels/help%20wanted) for something to begin with |
+| build a larger feature, change the structure | an issue first, so that the design is agreed before the work |
+| add a language | an issue first, then [ARCHITECTURE § 10](docs/ARCHITECTURE.md#10-adding-a-language) |
+
+- Further down, for when you need it: [setup](#setup), [layout of the repository](#layout), [lint](#lint), [releases](#releases), [required checks](#pull-requests), [checks that fail on purpose](#checks-that-fail-on-purpose)
+
+## Your first pull request
+
+Needs Git, Node.js 22 (the version CI uses) with npm, and VS Code to look at the result. The tests of a language whose compiler or interpreter you do not have are skipped, and CI runs them.
+
+1. Fork the repository on GitHub, then clone your fork and make a branch from `main`:
+
+   ```bash
+   git clone https://github.com/<you>/code-graph && cd code-graph
+   git switch -c fix/import-alias
+   ```
+
+2. See it run before changing anything (Windows: `node scripts/dev.mjs try`):
+
+   ```bash
+   ./scripts/dev.mjs try              # builds, opens an example in a VS Code window with your build
+   ```
+
+3. Make the change. Where to look, and what goes with it: [Contents of a pull request](#contents-of-a-pull-request)
+4. Add the test that fails without the change, and run only that one while you work:
+
+   ```bash
+   npm test -- --test-name-pattern="import alias"
+   ```
+
+5. Run every check once before you push:
+
+   ```bash
+   ./scripts/dev.mjs check            # type check, lint, tests
+   ```
+
+6. Commit, push, and open the pull request into `main`. The template asks what changed, why, and how you checked it
+
+- What happens then
+  - The checks run on the pull request; on a first contribution GitHub may wait for a maintainer to start them
+  - A red check says in its log or summary what differs: [Checks that fail on purpose](#checks-that-fail-on-purpose) for what to do about each
+  - Labels (`ui-change`, `perf-change`): set by a maintainer, so an intended change of look or speed said in the pull request is enough
+  - Not finished, or stuck: a draft pull request with your question in it
+
+## Issues
+
+- One problem or idea per issue, after a search through the [open and closed ones](https://github.com/21HoKim/code-graph/issues?q=is%3Aissue)
+- [Limitations](docs/GUIDE.md#limitations) in the guide: known gaps, with their reasons
+- **Nothing private**: issues are public. No code, names, paths, addresses or screenshots from a private project; the smallest made-up program that shows the same thing instead (`Server`, `Customer`, `f`)
+  - A graph or trace JSON holds file paths, names and recorded values: only from a made-up program
+- Title: where it happens, then what happens
+
+| Instead of | Write |
+| --- | --- |
+| `Doesn't work` | `Run & Trace: a program that reads stdin never ends` |
+| `Python bug` | `Python: no wire for a method called through a dictionary` |
+| `Improve the UI` | `Circuit view: search also by file name` |
+
+A report that can be worked on at once (made up):
+
+````markdown
+Title: C++: no wire for a call through a reference member
+
+Code (main.cpp, the whole program):
+
+```cpp
+struct Server { void start() {} };
+struct App { Server& server; void run() { server.start(); } };
+int main() { Server s; App{s}.run(); }
+```
+
+Expected: a wire `App::run` → `Server::start`
+Shown: `App::run` without any wire
+CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
+````
+
+## Contents of a pull request
+
+- One subject per pull request; a refactoring apart from a change of behaviour
+- With the change, in the same pull request
+
+| Change | Code | Test | Also |
+| --- | --- | --- | --- |
+| a block or wire found in one file | `src/core/analysis/extract/` | `test/analyzer.test.ts` | a line in the matching `examples/<language>/features/` folder and its README checklist |
+| a call resolved across files | `src/core/analysis/link/` | `test/analyzer.test.ts` | the same |
+| network and file APIs (*Outside*) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside.ts` | `test/outside.test.ts` | |
+| compile check | `src/core/verify/` | `test/preproc.test.ts`, `test/buildflags.test.ts` | |
+| Run & Trace, the tracers | `src/core/runtime/`, `runtime/` | `test/trace.test.ts`; `test/unchanged.test.ts` for a program that tracing disturbed | |
+| the circuit view | `src/webview/` | `test/projection.test.ts` and its neighbours; `test/ui/behavior.spec.ts` for what is clicked | a picture before and after |
+| words on the screen | `src/webview/i18n.ts`, `l10n/`, `package.nls*.json` | `test/strings.test.ts` (there already) | English and Korean |
+| an example | `examples/<language>/features/<feature>/` | `test/examples.test.ts` | its README checklist, the snapshot (`UPDATE_GOLDEN=1 npm test`) |
+| documents | `*.md` | `test/docs.test.ts` (there already) | the Korean file (`*.ko.md`) where there is one |
+
+- **Every language**: a feature or fix for one of C, C++ and Python is made for the others it applies to, or the pull request says why not (C++ namespaces, for example, exist only in C++)
+- **Generic names only**: examples, tests, comments, commits and messages use made-up names (`Server`, `Customer`, `f`), never code from private projects
+- **What a user notices**: a line under `## Unreleased` in both changelogs (style: [Releases](#releases)), and the guide ([English](docs/GUIDE.md), [Korean](docs/GUIDE.ko.md)) where it describes it
+- The cause fixed for every case of its kind, rather than the one case that showed it
+- New resolution rules: an example (a line in a feature folder, or a snippet in a test) plus a test assertion
+- Uncertain links: marked `guess` rather than invented; no link the analyzer cannot justify
+- Instrumenter changes: stable line numbers (probes on the line of the `{`) plus a test in `test/trace.test.ts`
+- UI strings: through `src/webview/i18n.ts` (English + Korean)
+- Korean text (UI strings, `*.ko.md`): the formal style (합니다체) throughout, short labels as nouns, the terms already used in `i18n.ts` and the Korean guide
+- Korean not your language: the English alone, said in the pull request, and a maintainer adds the Korean
+- Docs other than READMEs: bullet points ending in noun phrases, as in the changelog
+
+## Commits and titles
+
+- Branch: `fix/…`, `feat/…` or `docs/…` with a few words (`fix/import-alias`)
+- Title of a commit and of a pull request: the area, a colon, what is true now — in English, since a release without changelog entries uses the commit titles as its notes
+  - Areas: a language (`Python`), a part of the product (`Circuit view`, `Run & Trace`, `Outside`, `Heat`), or `Docs`, `Tests`, `Lint`, `CI`
+  - No issue number and no `feat:` / `fix:` prefix needed: the issue goes in the description (`Closes #123`)
+- Body of a commit: why, and what is not obvious from the diff; none for a small change
+- A commit for each step that stands on its own, tests included
+
+| Instead of | Write |
+| --- | --- |
+| `fix bug` | `Python: a call through an import alias gets its wire` |
+| `Update cpp.ts` | `C++: overloads told apart by the number of arguments` |
+| `WIP`, `review comments` | the change folded into the commit it belongs to, or a title of its own |
+
+A description that can be reviewed at once (made up):
+
+```markdown
+## What and why
+
+A Python call through an import alias (`import shop.pricing as p`, then `p.tax()`) had no wire: the alias was looked
+up only at the top of the file, not in a function's own imports. Both are read now.
+
+Closes #123
+
+## How it was checked
+
+- New test: `import alias inside a function` in `test/analyzer.test.ts`, failing without the change
+- Opened `examples/python/features/calls`: `main` → `tax` is there
+- C and C++: nothing to do, they have no import aliases; `using` declarations have their own tests
+- Not checked: Windows
+```
 
 ## Setup
 
@@ -57,7 +203,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
 | `docs/` | [GUIDE](docs/GUIDE.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [VERSIONING](docs/VERSIONING.md), [ROADMAP](docs/ROADMAP.md) (English and Korean where users read them), `images/` for the README | |
-| `.github/` | `workflows/ci.yml` (`test`, `ui`, `lint`) and `workflows/visual.yml` (`visual`), `workflows/perf.yml` (`perf`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS, on Windows and with older Pythons; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
+| `.github/` | `workflows/ci.yml` (`test`, `ui`, `lint`) and `workflows/visual.yml` (`visual`), `workflows/perf.yml` (`perf`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS, on Windows and with older Pythons; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request; `ISSUE_TEMPLATE/`, `pull_request_template.md`: the forms, in effect once on `main` | form labels in English and Korean; the languages in them kept in step with `langs.ts` by `test/docs.test.ts` |
 
 - Docker Compose tests: real containers, skipped unless `CODE_GRAPH_DOCKER_TEST=1` and Docker running (set in CI) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
 - Tests that time things (`*.timing.test.ts`: the heat checks, the tracer's speed with several threads): run by `npm test` after the others, one at a time (`scripts/test.mjs`), so the other tests are not their load
@@ -109,7 +255,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 ## Pull requests
 
-- From outside: a branch of your fork, the pull request into `main`; `npm run typecheck && npm test && npm run lint` before you push
+- From outside: a branch of your fork, the pull request into `main` ([step by step](#your-first-pull-request)); `./scripts/dev.mjs check` before you push
 - `main`: changes only through pull requests, merged only with the required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
 - Required checks
   - `test` (`ci.yml`): type check, `npm test` — unit tests, the examples, golden snapshots, Docker Compose — and packaging
@@ -138,7 +284,6 @@ gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.j
 id=$(gh api repos/21HoKim/code-graph/rulesets --jq '.[] | select(.name | startswith("main:")).id')
 gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/main.json
 ```
-
 
 ### Checks that fail on purpose
 
@@ -180,14 +325,3 @@ node test/ui/visual.mjs shoot out/visual/after.html out/visual/after
 node test/ui/visual.mjs compare out/visual/before out/visual/after out/visual/report   # → out/visual/report/index.html
 (cd test/ui && node perf.mjs ../../out/visual/before.html ../../out/visual/after.html ../../out/perf)   # perf: the same two pages
 ```
-
-### Contents
-
-- New resolution rules: an example (a line in the matching `examples/<language>/features/` folder and its README checklist, or a snippet in a test) plus a test assertion
-- Uncertain links: marked `guess` rather than invented; no link the analyzer cannot justify
-- Instrumenter changes: stable line numbers (probes on the line of the `{`) plus a test in `test/trace.test.ts`
-- UI strings: through `src/webview/i18n.ts` (English + Korean)
-- Every language: a feature or fix for one of C, C++ and Python is made for the others it applies to, or the pull request says why not (C++ namespaces, for example, exist only in C++)
-- Generic names only: examples, tests, comments and messages use made-up names (`Server`, `Customer`, `f`), never code from private projects
-- Korean text (UI strings, `*.ko.md`): the formal style (합니다체) throughout, short labels as nouns, the terms already used in `i18n.ts` and the Korean guide
-- Docs other than READMEs: bullet points ending in noun phrases, as in the changelog

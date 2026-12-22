@@ -1,0 +1,59 @@
+name: Wrong picture · 잘못된 회로도
+description: A block or wire is missing, wrong, or should not be there. / 블록이나 전선이 빠졌거나, 틀렸거나, 없어야 하는데 있습니다.
+title: '<language>: <what is wrong>'
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Korean, whichever you write best. 한국어로 작성해도 됩니다.
+
+        **Issues are public.** Please write a few lines of made-up code that show the same thing (`Server`, `Customer`, `f`), nothing from a private project.
+        **이슈는 공개됩니다.** 비공개 프로젝트의 코드 대신, 같은 문제가 보이는 짧은 예시 코드를 만들어 주세요.
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language of the code · 코드의 언어
+      multiple: true
+      options:
+        - C
+        - C++
+        - Python
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: The smallest code that shows it · 문제가 보이는 가장 짧은 코드
+      description: The whole program, with the name of each file where there are several. / 프로그램 전체를 적고, 파일이 여럿이면 파일 이름도 적어 주세요.
+      placeholder: |
+        // main.cpp
+        struct Server { void start() {} };
+        struct App { Server& server; void run() { server.start(); } };
+        int main() { Server s; App{s}.run(); }
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should be drawn · 그려져야 하는 모습
+      placeholder: A wire App::run → Server::start
+    validations:
+      required: true
+  - type: textarea
+    id: shown
+    attributes:
+      label: What is drawn · 실제로 그려진 모습
+      description: In words, or a picture of the made-up code. / 글로 적거나, 예시 코드의 화면을 첨부해 주세요.
+      placeholder: App::run without any wire
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions · 버전
+      description: CodeGraph and the editor. / CodeGraph와 에디터의 버전을 적어 주세요.
+      placeholder: CodeGraph 0.7.0, VS Code 1.105
+    validations:
+      required: true

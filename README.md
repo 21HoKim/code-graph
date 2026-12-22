@@ -217,8 +217,9 @@ code --install-extension code-graph-vscode-*.vsix
 
 CodeGraph is open source (MIT), and contributions are welcome: bug reports, examples, fixes and new features.
 
-- Work on a branch of your fork and open a pull request into `main`; run `./scripts/dev.mjs check` before you push.
+- Bugs, wrong or missing wires and ideas: [open an issue](https://github.com/21HoKim/code-graph/issues/new/choose). A few lines of made-up code are enough; please post nothing from a private project.
+- First time here? Follow the six steps of [Your first pull request](CONTRIBUTING.md#your-first-pull-request): a branch of your fork, `./scripts/dev.mjs check`, a pull request into `main`.
 - A feature or fix for one of C, C++ and Python goes to the others it applies to, or the pull request says why not.
 - User-visible changes get a line in both changelogs ([CHANGELOG.md](CHANGELOG.md), [CHANGELOG.ko.md](CHANGELOG.ko.md)); examples and tests use generic names only.
 
-Folder layout, required checks, releases and running every check locally: [CONTRIBUTING.md](CONTRIBUTING.md).
+Examples of a good issue and pull request, folder layout, required checks, releases and running every check locally: [CONTRIBUTING.md](CONTRIBUTING.md).
