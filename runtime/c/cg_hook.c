@@ -88,12 +88,6 @@ static uint64_t g_frz_raw;
 static int g_ptracer;
 #endif
 
-static uint64_t cgt_raw_now(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-
 static int cgt_released(unsigned id);
 
 /* under g_pmu: of the pauses waiting, those not let go, those of them a hook or a step made, and those let go for a step */
@@ -557,8 +551,8 @@ static int cgt_stepping(const cgt_ts *ts) { return ts->step && ts->step == g_ste
 /* The thread stops here until the viewer lets this pause go (a hold: until the process is no longer stopped), or for good
    once the process is asked to end. */
 static void cgt_pause(cgt_ts *ts, int why, const char *hook, unsigned fid, int at) {
+  if (!cgt_in_on(ts)) return;
   t_busy = 1;
-  cgt_in(ts);
   /* what it wrote so far goes out first (the call line is complete: its arguments are in) */
   cgt_close(ts);
   cgt_flush(ts);

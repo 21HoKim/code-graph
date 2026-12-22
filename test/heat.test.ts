@@ -185,6 +185,42 @@ describe('heat: measured by the runtimes', () => {
     assert.ok(nap.self > 250e6 && nap.cpu < nap.self * 0.3, `nap waits: ${nap.cpu} of ${nap.self}`);
   });
 
+  it('C: the CPU time of a thread counts to its end, however short it is', { skip: !native || process.platform !== 'linux' }, async () => {
+    const dir = tmp('c-threads');
+    fs.writeFileSync(
+      path.join(dir, 'main.c'),
+      [
+        '#include <pthread.h>',
+        '#include <stdio.h>',
+        '#include <time.h>',
+        'static volatile unsigned long sink;',
+        'static void busy(void) { for (unsigned long i = 0; i < 1000000UL; i++) sink += i; }',
+        'static void *work(void *arg) {',
+        '  struct timespec used;',
+        '  busy();',
+        '  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used);',
+        '  *(long *)arg = used.tv_nsec;',
+        '  return 0;',
+        '}',
+        'int main(void) {',
+        '  for (int i = 0; i < 8; i++) {',
+        '    pthread_t th;',
+        '    long ns = 0;',
+        '    pthread_create(&th, 0, work, &ns);',
+        '    pthread_join(th, 0);',
+        '    printf("%ld ", ns);',
+        '  }',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+    );
+    const tr = await run(dir);
+    const used = tr.output.trim().split(' ').map(Number);
+    const seen = tr.prof!.threads.filter(([th]) => th !== 1).map(([, cpu]) => cpu);
+    assert.equal(seen.length, 8);
+    used.forEach((ns, i) => assert.ok(seen[i] > ns * 0.5, `thread ${i + 2} used ${ns} ns, recorded ${seen[i]}`));
+  });
+
   it('C: a run stopped in the middle still counts the calls it was in', { skip: !native }, async () => {
     const dir = tmp('c-stop');
     fs.writeFileSync(

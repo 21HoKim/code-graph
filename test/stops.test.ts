@@ -304,7 +304,8 @@ function whole(e: Ended): Map<string, Record<string, unknown>> {
     }
     if (Array.isArray(x)) {
       const [, t, th] = x as [string, number, number];
-      assert.ok(t >= (last.get(th) ?? 0), `thread ${th} goes back in time: ${line}`);
+      const before = last.get(th) ?? 0;
+      assert.ok(t >= before, `thread ${th} goes back in time, from ${before}: ${line}`);
       last.set(th, t);
     } else {
       const r = x as Record<string, unknown>;

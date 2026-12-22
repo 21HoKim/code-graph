@@ -638,7 +638,7 @@ end
 
 **Ending the trace** (`cgt_end_begin`, `cgt_end_by`, `cgt_finish` in `cg_trace.c`; `Tracer.stop`, `Tracer.finish` in `cg_tracer.py`)
 - A stop signal lands anywhere: in the middle of a probe, with the trace's or the C library's locks held, on a thread the program left the signal to. The last records need all of that (the buffers, the calibration)
-- One thread ends the trace, the others keep out: C/C++ switches the probes off and gives those already in one up to 20 ms to leave it; Python takes the lock that every thread's next event waits for
+- One thread ends the trace, the others keep out: C/C++ switches the probes off and gives those already in one up to 100 ms to leave it (of a thread that has not, the whole lines are kept); Python takes the lock that every thread's next event waits for
 - C/C++: the thread the signal landed on ends it unless it was inside a probe (then as it leaves the probe, `cgt_take_due`); nothing after a signal or a fault allocates or frees. Python: a thread of the tracer's own does, as the interpreter runs signal handlers inside whatever the main thread was doing, and calls no hook to calibrate with from inside another
 - Then the process ends by the signal it was sent. A program that takes the signal itself keeps its handler, and the trace ends with the program
 - The runtimes' own threads (live view, hooks, the stop file) block every signal but faults, so the program's signals go to its own threads as they do untraced

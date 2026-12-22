@@ -245,11 +245,41 @@ static int g_frz;
 static uint64_t g_frz_at;
 static volatile unsigned char g_hooked[CGT_NALL];
 
-static uint64_t cgt_now(void) {
-  if (__builtin_expect(__atomic_load_n(&g_frz, __ATOMIC_ACQUIRE), 0)) return g_frz_at;
+/* the system's clock (ns), which never stands still */
+static uint64_t cgt_raw_now(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec - __atomic_load_n(&g_t0, __ATOMIC_RELAXED);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* the trace's: from its time 0, less the time the process was stopped by a hook */
+static uint64_t cgt_now(void) {
+  if (__builtin_expect(__atomic_load_n(&g_frz, __ATOMIC_ACQUIRE), 0)) return g_frz_at;
+  return cgt_raw_now() - __atomic_load_n(&g_t0, __ATOMIC_RELAXED);
+}
+
+/* A moment for another thread to get on: a tenth of a millisecond, or the shortest pause there is (nanosleep on Windows
+   counts whole milliseconds: anything less is no pause at all). So a wait is measured by the clock (cgt_raw_now), never by
+   how many such pauses it took. */
+#define CGT_MS 1000000ull
+static void cgt_moment(void) {
+#ifdef _WIN32
+  struct timespec pause = {0, 1000 * 1000};
+#else
+  struct timespec pause = {0, 100 * 1000};
+#endif
+  nanosleep(&pause, 0);
+}
+
+/* This thread goes in to record something: 0 when the trace has ended, or another thread is ending it (this one then
+   stands still, cgt_meanwhile). In first, and only then the look at g_on; the thread that ends the trace turns g_on off
+   first, and only then looks who is in (cgt_end_begin): one of the two sees the other. */
+static int cgt_in_on(cgt_ts *ts) {
+  cgt_in(ts);
+  if (__builtin_expect(g_on || ts->cal, 1)) return 1;
+  cgt_out(ts);
+  if (g_end) cgt_meanwhile();
+  return 0;
 }
 
 /* a thread's CPU time (ns) read from any thread; 0 when it cannot be read (the thread has ended) */
@@ -270,17 +300,24 @@ static void cgt_write_locked(const char *s, size_t n) {
   if (g_out && n) fwrite(s, 1, n, g_out);
 }
 
+/* the first n bytes of this thread's buffer go to the file and out of the buffer, all of it under the lock: the thread
+   that ends the trace, holding it, finds each line in the one or in the other (cgt_flush_all) */
+static void cgt_hand_over(cgt_ts *ts, size_t n) {
+  cgt_write_locked(ts->buf, n);
+  memmove(ts->buf, ts->buf + n, ts->len - n);
+  ts->len -= n;
+}
+
 static void cgt_flush(cgt_ts *ts) {
   if (!ts->len) return;
   cgt_lock();
-  cgt_write_locked(ts->buf, ts->len);
+  cgt_hand_over(ts, ts->len);
   cgt_unlock();
-  ts->len = 0;
 }
 
-/* how much of a thread's buffer is whole lines */
+/* how much of a thread's buffer is whole lines (asked by another thread too, while its own appends to it: cgt_put) */
 static size_t cgt_whole(const cgt_ts *ts) {
-  size_t n = ts->len;
+  size_t n = __atomic_load_n(&ts->len, __ATOMIC_ACQUIRE);
   while (n > 0 && ts->buf[n - 1] != '\n') n--;
   return n;
 }
@@ -288,16 +325,10 @@ static size_t cgt_whole(const cgt_ts *ts) {
 /* a full buffer: write its complete lines and keep the line being written, so that lines of two threads never
    interleave in the file (a call line stays open until its arguments are in) */
 static void cgt_flush_lines(cgt_ts *ts) {
-  size_t keep = cgt_whole(ts);
-  if (keep == 0) {
-    cgt_flush(ts); /* one line as long as the buffer: cannot happen with the current records */
-    return;
-  }
   cgt_lock();
-  cgt_write_locked(ts->buf, keep);
+  size_t n = cgt_whole(ts);
+  cgt_hand_over(ts, n ? n : ts->len); /* one line as long as the buffer: cannot happen with the current records */
   cgt_unlock();
-  memmove(ts->buf, ts->buf + keep, ts->len - keep);
-  ts->len -= keep;
 }
 
 static void cgt_put(cgt_ts *ts, const char *s, size_t n) {
@@ -305,7 +336,7 @@ static void cgt_put(cgt_ts *ts, const char *s, size_t n) {
   if (ts->len + n >= CGT_BUF) cgt_flush(ts);
   if (n >= CGT_BUF) return;
   memcpy(ts->buf + ts->len, s, n);
-  ts->len += n;
+  __atomic_store_n(&ts->len, ts->len + n, __ATOMIC_RELEASE);
 }
 
 static void cgt_putf(cgt_ts *ts, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -437,18 +468,18 @@ static void cgt_hook_thread_exit(cgt_ts *ts);
 static void cgt_thread_exit(void *p) {
   cgt_ts *ts = (cgt_ts *)p;
   if (!ts || ts->done) return;
+  if (ts->cpu_ok) cgt_sample_thread(ts); /* its last CPU time, before the clock goes with the thread (and while it is in no probe) */
   cgt_in(ts);
   cgt_hook_thread_exit(ts);
-  if (ts->cpu_ok) cgt_sample_thread(ts); /* its last CPU time, before the clock goes with the thread */
-  cgt_sched_take(ts);                    /* and its scheduler account, before its /proc entry goes */
-  if (g_on) cgt_close_frames(ts, cgt_now()); /* a thread ended in the middle of calls (pthread_exit) */
-  ts->depth = 0;
-  if (g_on) {
+  cgt_sched_take(ts); /* its scheduler account, before its /proc entry goes */
+  if (g_on) { /* else another thread ends the trace, with what this one has written and the calls it was in */
+    cgt_close_frames(ts, cgt_now()); /* a thread ended in the middle of calls (pthread_exit) */
+    ts->depth = 0;
     cgt_close(ts);
     cgt_putf(ts, "[\"e\",%llu,%d]\n", (unsigned long long)cgt_now(), ts->id);
     cgt_flush(ts);
+    ts->done = 1;
   }
-  ts->done = 1;
   cgt_out(ts);
 }
 
@@ -686,10 +717,9 @@ static void cgt_init(void) {
   if (!g_out) return;
   cgt_io_untrack(fileno(g_out));
   cgt_io_init();
-  struct timespec ts, wall;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
+  struct timespec wall;
+  g_t0 = cgt_raw_now();
   clock_gettime(CLOCK_REALTIME, &wall);
-  g_t0 = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
   char exe[128];
   cgt_exe_name(exe, sizeof exe);
   fprintf(g_out,
@@ -830,8 +860,8 @@ void cgt_enter(unsigned fid, const void *self) {
   }
   if (__builtin_expect(g_stop, 0)) cgt_hold(ts, fid, CGT_AT_ENTER); /* the process is stopped: before anything */
   uint64_t a = cgt_now();
+  if (!cgt_in_on(ts)) return;
   t_busy = 1;
-  cgt_in(ts);
   int mine = fid < CGT_NFN; /* not one of the calibration's (which do the same work, on entries of their own) */
   __atomic_add_fetch(&g_calls[fid], 1, __ATOMIC_RELAXED);
   int d = ts->depth;
@@ -947,8 +977,8 @@ void cgt_leave(unsigned fid) {
   }
   if (__builtin_expect(g_stop, 0)) cgt_hold(ts, fid, CGT_AT_LEAVE);
   uint64_t a = cgt_now();
+  if (!cgt_in_on(ts)) return;
   t_busy = 1;
-  cgt_in(ts);
   if (ts->depth > 0) ts->depth--;
   if (ts->cap > ts->depth) ts->cap = 0; /* left before its arguments were all in (an exception) */
   int d = ts->depth;
@@ -980,10 +1010,8 @@ int cgt_values(void) { return t_ts && ((g_values && t_ts->open) || cgt_keeping(t
 /* an argument: written when the call's line is open (*w), kept when a hook watches the call */
 static cgt_ts *cgt_arg_begin(const char *name, int *w) {
   cgt_ts *ts = t_ts;
-  if (!ts) return 0;
+  if (!ts || (!(g_values && ts->open) && !cgt_keeping(ts)) || !cgt_in_on(ts)) return 0;
   *w = g_values && ts->open;
-  if (!*w && !cgt_keeping(ts)) return 0;
-  cgt_in(ts);
   if (*w) {
     if (ts->open == 2) cgt_put(ts, ",", 1);
     ts->open = 2;
@@ -1445,13 +1473,14 @@ static int cgt_inside(const cgt_ts *ts) { return ts && ts != t_ts && __atomic_lo
    end (ten seconds at most, should ending the trace never come to an end). */
 static void cgt_meanwhile(void) {
   struct timespec pause = {0, 1000 * 1000};
-  for (int i = 0; i < 10000 && g_end && !t_ender; i++) nanosleep(&pause, 0);
+  for (uint64_t until = cgt_raw_now() + 10000 * CGT_MS; g_end && !t_ender && cgt_raw_now() < until;) nanosleep(&pause, 0);
 }
 
 /*
  * This thread ends the trace, as `how` (see g_end): 1 once the program's other threads record nothing any more. Those in
- * the middle of a probe finish it first; one that takes over 20 ms (it has lost its processor, or waits for a lock the
- * thread a fault landed on holds) is not waited for. 0 when there is nothing to end, or once another thread has ended it.
+ * the middle of a probe finish it first; one that takes over 100 ms (it has lost its processor, or waits for a lock the
+ * thread a fault landed on holds) is not waited for: what it was writing is left out (cgt_flush_all). 0 when there is
+ * nothing to end, or once another thread has ended it.
  */
 static int cgt_end_begin(int how) {
   int nobody = 0;
@@ -1468,43 +1497,45 @@ static int cgt_end_begin(int how) {
   g_on = 0;
   g_stop = 0; /* the threads stopped by a hook stay (cgt_pause) */
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
-  struct timespec pause = {0, 100 * 1000};
-  int inside = 1;
-  for (int tries = 0; inside && tries < 200; tries++) {
-    nanosleep(&pause, 0); /* the first time in any case: a thread that saw the trace go on may only now go into its probe */
+  int inside;
+  uint64_t until = cgt_raw_now() + 100 * CGT_MS;
+  do {
+    /* first of all: a thread that went in as g_on was turned off (cgt_in_on) is seen to be in by now */
+    cgt_moment();
     inside = 0;
     int n = cgt_threads();
     for (int i = 0; i < n && !inside; i++) inside = cgt_inside(g_threads[i]);
-  }
+  } while (inside && cgt_raw_now() < until);
   return 1;
 }
 
-/* The trace file's lock, which another thread holds for the time of a write. 0: not taken — it is this thread's own (a
-   fault in the middle of a write), or a thread's that is no more (a forked child has none of its parent's). */
+/* The trace file's lock, which another thread holds for the time of a write (on a slow disk, a while). 0: not taken — it
+   is this thread's own (a fault in the middle of a write), or a thread's that is no more (a forked child has none of its
+   parent's). */
 static int cgt_lock_soon(void) {
-  struct timespec pause = {0, 100 * 1000};
-  for (int i = 0; i < 5000 && !t_mu; i++) {
-    if (pthread_mutex_trylock(&g_mu) == 0) {
-      t_mu = 1;
-      return 1;
-    }
-    nanosleep(&pause, 0);
+  if (t_mu) return 0;
+  uint64_t until = cgt_raw_now() + 2000 * CGT_MS;
+  while (pthread_mutex_trylock(&g_mu) != 0) {
+    if (cgt_raw_now() >= until) return 0;
+    cgt_moment();
   }
-  return 0;
+  t_mu = 1;
+  return 1;
 }
 
-/* What the threads have written so far goes out (the lock is held, where it could be); of one still in the middle of a
-   probe, or that a fault landed on there, its whole lines. */
+/* What the threads have written so far goes out (the lock is held, where it could be). Of one still in the middle of a
+   probe, or that a fault landed on there, the whole lines, its state left as it is: it may yet go on with it. */
 static void cgt_flush_all(void) {
   int n = cgt_threads();
   for (int i = 0; i < n; i++) {
     cgt_ts *ts = g_threads[i];
     if (!ts || ts->done) continue;
-    if (ts->busy == 1) cgt_write_locked(ts->buf, cgt_whole(ts));
-    else {
-      cgt_write_locked(ts->buf, ts->len);
-      if (ts->open) cgt_write_locked("]]\n", 3);
+    if (__atomic_load_n(&ts->busy, __ATOMIC_ACQUIRE) == 1) {
+      cgt_write_locked(ts->buf, cgt_whole(ts));
+      continue;
     }
+    cgt_write_locked(ts->buf, ts->len);
+    if (ts->open) cgt_write_locked("]]\n", 3);
     ts->len = 0;
     ts->open = 0;
   }
