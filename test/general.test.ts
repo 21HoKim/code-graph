@@ -26,7 +26,8 @@ import { instrumentSources } from '../src/core/runtime/instrument';
 import { AnswerBook, askAll, askInRounds, columnsOf, decodeTokens, tokenKind, type LanguageOracle, type Question } from '../src/core/analysis/langserver';
 import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import { findEntries, runAndTrace, stopWay } from '../src/core/runtime/runner';
+import { stopWay } from '../src/core/runtime/program';
+import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import { mergeTraces } from '../src/core/runtime/merge';
 import { busyStretch, parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { ALL_LANGS, langsOf, type Lang, type LangOf } from '../src/shared/langs';
@@ -343,7 +344,7 @@ describe('how a run ended: one rule in every language and every way of running',
 });
 
 describe('a stop asked by file, as on Windows: the run ends as stopped, its trace whole (every language)', () => {
-  // where a program cannot be sent SIGTERM (Windows), the runtimes end it when a file appears (runner.ts StopWay)
+  // where a program cannot be sent SIGTERM (Windows), the runtimes end it when a file appears (program.ts StopWay)
   const programs: Record<Lang, { file: string; src: string[] }> = {
     c: { file: 'main.c', src: ['static volatile long n;', 'static void work(void) { for (int i = 0; i < 100000; i++) n += i; }', 'int main(void) { for (;;) work(); }'] },
     cpp: { file: 'main.cpp', src: ['static volatile long n;', 'static void work() { for (int i = 0; i < 100000; i++) n = n + i; }', 'int main() { for (;;) work(); }'] },
