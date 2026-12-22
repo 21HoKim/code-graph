@@ -877,6 +877,8 @@ end
 | `WRITTEN` | `test/langs.test.ts` | each language | a function and a member as the view writes them |
 | `TRACED` | `test/golden.test.ts` | each language | its examples whose run is the same every time |
 | `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
+| `WRITERS` | `test/programs.ts` | each language | a made-up program of any size, to count and time what the analysis does with it |
+| `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
 | `UNIT` | `test/buildflags.test.ts` | each C/C++ language | a program over a library's header, and its compiler in a build script |
 | `BUILDS` | `test/runtime-hygiene.test.ts` | each C/C++ language | its compilers, standards and strictest warnings, under which the tracer adds none (`test/hygiene/user.<ending>`) |
 

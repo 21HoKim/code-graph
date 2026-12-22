@@ -4,14 +4,15 @@
  *   npm run lint                             every check
  *   npm run lint -- --lower-baseline         after fixing old findings, lower their counts in scripts/lint/baseline.json
  *   npm run lint -- --baseline-rule <rule>   a rule new to the repository starts from what it finds (baseline.mjs)
- *   npm run lint -- --lower-work             after making the view do less, lower the counts in scripts/lint/work.json
+ *   npm run lint -- --lower-work             after making something do less, lower the counts in scripts/lint/work.json
  *
  * The checks run one after another and each is reported, also after one fails:
  *   versions    TypeScript and oxlint-tsgolint are a pair (`checkVersions`)
  *   ui types    the type check of the browser tests (test/ui/tsconfig.json; `npm run typecheck` checks the rest)
  *   oxlint      Oxlint with its type-aware rules and this repository's rules (scripts/lint/rules/), as .oxlintrc.json
  *               sets them, against the baseline (scripts/lint/baseline.mjs)
- *   work        how much the view does to lay out and draw what it shows, counted, against scripts/lint/work.json (work.mjs)
+ *   work        how much is done to read and link a program, to lay it out and to draw it, and how large the extension
+ *               is, counted, against scripts/lint/work.json (work.mjs)
  *   ruff        the Python (ruff.toml)
  *   vermin      the Python tracer and the examples run on Python 3.8, the oldest one supported
  *   shellcheck  the shell scripts
@@ -29,7 +30,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { compare, lowered, withRule } from './baseline.mjs';
-import { compareWork, loweredWork } from './work.mjs';
+import { compareWork, loweredWork, sizesOf } from './work.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BASELINE = path.join(ROOT, 'scripts', 'lint', 'baseline.json');
@@ -222,13 +223,25 @@ function checkOxlint() {
   return grown.length || shrunk.length ? 'fail' : 'pass';
 }
 
-/** What test/work.ts counts now: `{ picture: { what was done: count } }`. */
+/** Everything counted, as it is now: `{ of: { what was done: count } }`. */
 async function countWork() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-work-'));
+  const dist = path.join(dir, 'dist');
   try {
-    const outfile = path.join(dir, 'work.cjs');
-    await esbuild.build({ absWorkingDir: ROOT, entryPoints: ['test/work.ts'], outfile, bundle: true, platform: 'node', format: 'cjs', target: 'es2022', logLevel: 'warning' });
-    return await createRequire(import.meta.url)(outfile).work();
+    const node = async (...argv) => {
+      const { status, output } = await runAsync(process.execPath, argv);
+      if (status !== 0) throw new Error(`node ${argv.join(' ')}\n${output}`);
+      return output;
+    };
+    const alias = { 'web-tree-sitter': './node_modules/web-tree-sitter/web-tree-sitter.cjs' };
+    const entryPoints = ['test/work.ts', 'test/host-work.ts'];
+    await Promise.all([
+      node('scripts/build.mjs', '--production', '--out', dist),
+      esbuild.build({ absWorkingDir: ROOT, entryPoints, outdir: dir, outExtension: { '.js': '.cjs' }, alias, bundle: true, platform: 'node', format: 'cjs', target: 'es2022', logLevel: 'warning' }),
+    ]);
+    const host = node('--no-opt', 'scripts/lint/steps.mjs', path.join(dir, 'host-work.cjs'), path.join(dist, 'wasm'));
+    const view = createRequire(import.meta.url)(path.join(dir, 'work.cjs')).work();
+    return { ...view, ...JSON.parse(await host), 'the extension, in kilobytes': sizesOf(dist) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -244,12 +257,12 @@ async function checkWork() {
   const { grown, shrunk, fresh } = compareWork(now, json);
   const list = (rows, first) => {
     if (rows.length) console.log(first);
-    for (const r of rows) console.log(`  ${r.picture}: ${r.what}  ${r.kept ?? 'not in the file'} → ${r.count ?? 'not counted any more'}`);
+    for (const r of rows) console.log(`  ${r.of}: ${r.what}  ${r.kept ?? 'not in the file'} → ${r.count ?? 'not counted any more'}`);
   };
-  console.log(`${Object.values(now).reduce((n, counts) => n + Object.keys(counts).length, 0)} counts of ${Object.keys(now).length} pictures`);
-  list(grown, 'The view does more than it did. Draw what changed instead of what there is; if it has to be, raise the count in scripts/lint/work.json and say why in the pull request (scripts/lint/work.mjs):');
+  console.log(`${Object.values(now).reduce((n, counts) => n + Object.keys(counts).length, 0)} counts of ${Object.keys(now).length} programs, pictures and builds`);
+  list(grown, 'More than the file has. Do what changed calls for instead of what there is; if it has to be, raise the count in scripts/lint/work.json and say why in the pull request (scripts/lint/work.mjs):');
   list([...shrunk, ...fresh], 'Less than the file counts, or counted for the first time: write it down with `npm run lint -- --lower-work`.');
-  for (const r of grown) annotate('scripts/lint/work.json', 1, 1, 'work', `${r.picture}: ${r.what} ${r.kept} → ${r.count}`);
+  for (const r of grown) annotate('scripts/lint/work.json', 1, 1, 'work', `${r.of}: ${r.what} ${r.kept} → ${r.count}`);
   return grown.length || shrunk.length || fresh.length ? 'fail' : 'pass';
 }
 
