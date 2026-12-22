@@ -15,7 +15,7 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { controlText, evalCondition, newHookId, parseCondition, pct, placeHooks, unpct, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession, runningTimer, type Pause, type PauseState } from '../src/core/runtime/pauses';
-import { findEntries, runAndTrace, type RunResult } from '../src/core/runtime/runner';
+import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
 import { runEndpoints } from '../src/core/runtime/runio';
 import type { ArgVal } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
@@ -275,17 +275,14 @@ const argText = (p: Pause, name: string): string | undefined => p.args?.find((a)
 
 /**
  * Runs the program with hooks and a script of what to do at each stop (by its order): the pauses seen, in order,
- * and the run's result.
+ * and the run's result. `threads`: how many stop each time.
  */
 async function runWith(
   name: string,
   lang: { file: string; text: string },
   hooks: (g: CodeGraph) => Hook[],
   act: (s: PauseSession, st: PauseState, nth: number) => void,
-  timeoutMs = 30000,
-  threads = 2,
-  finish?: AbortSignal,
-  values = true,
+  { threads = 2, ...extra }: { threads?: number } & Partial<RunInput> = {},
 ): Promise<{ seen: Pause[][]; all: Pause[]; r: RunResult; g: CodeGraph }> {
   const { dir, g, session, files } = await analyzed(name, lang.file, lang.text);
   const seen: Pause[][] = [];
@@ -320,12 +317,12 @@ async function runWith(
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: tmp(`${name}-run`),
     parsers: () => loadParsers(WASM),
-    timeoutMs,
+    timeoutMs: 30000,
     maxEvents: 200000,
-    values,
+    values: true,
     live: () => undefined,
     pauses,
-    finish,
+    ...extra,
   });
   assert.ok(r.ok, `${lang.file} ran: ${r.notes.join('; ')}\n${r.output}`);
   return { seen, all: [...all.values()], r, g };
@@ -385,10 +382,7 @@ for (const L of LANGS) {
         L,
         (g) => [{ id: 'h1', fn: fnId(g, 'work'), when: 'n >= 7 && name has "7"' }],
         (s) => s.resume(),
-        30000,
-        2,
-        undefined,
-        false,
+        { values: false },
       );
       assert.match(r.output, /sum 151/);
       assert.equal(seen.length, 1);
@@ -416,23 +410,36 @@ for (const L of LANGS) {
       assert.match(argText(hook, 'name') ?? '', /other/);
     });
 
-    it('a stop while it is stopped ends it and keeps its trace', async () => {
-      const stop = new AbortController();
-      const t0 = Date.now();
-      const { seen, r } = await runWith(
-        `stop-${L.lang}`,
-        L,
-        (g) => [{ id: 'h', fn: fnId(g, 'work') }],
-        () => stop.abort(),
-        30000,
-        2,
-        stop.signal,
-      );
-      assert.equal(seen.length, 1);
-      assert.ok(Date.now() - t0 < 15000);
-      assert.equal(r.trace!.exit.stopped, true, JSON.stringify(r.trace!.exit));
-      assert.ok(r.trace!.spans.t.length > 0);
-    });
+    for (const stopBy of ['signal', 'file'] as const) {
+      it(`a stop (by ${stopBy}) while it is stopped ends it there, its trace whole`, { skip: stopBy === 'signal' && process.platform === 'win32' && 'no signal to send' }, async () => {
+        const stop = new AbortController();
+        const stopped = { from: 0, to: 0 };
+        const { seen, r, g } = await runWith(
+          `stop-${stopBy}-${L.lang}`,
+          L,
+          (g) => [{ id: 'h', fn: fnId(g, 'work') }],
+          () => {
+            stopped.from = Date.now();
+            setTimeout(() => {
+              stopped.to = Date.now();
+              stop.abort();
+            }, 600);
+          },
+          { finish: stop.signal, stopBy },
+        );
+        const ended = Date.now();
+        assert.equal(seen.length, 1);
+        assert.ok(ended - stopped.to < 15000);
+        const tr = r.trace!;
+        assert.equal(tr.exit.stopped, true, JSON.stringify(tr.exit));
+        assert.equal(tr.exit.stopSignal, 'SIGTERM', `ended by the runtime, not killed: ${JSON.stringify(tr.exit)}`);
+        const ran = new Set(tr.calls.filter(([, n]) => n > 0).map(([f]) => tr.fns[f].id));
+        assert.ok(ran.has(fnId(g, 'work')), 'the call it stopped at is in the trace');
+        assert.ok(!ran.has(fnId(g, 'helper')), 'nothing after it ran');
+        assert.ok(tr.durationNs / 1e6 < stopped.to - stopped.from, `the time stopped is in no call's time: ${tr.durationNs / 1e6} ms`);
+        assert.ok(tr.prof?.cal, 'what tracing costs a call was measured');
+      });
+    }
 
     it('the time limit waits while the program is stopped', async () => {
       const { seen, r } = await runWith(
@@ -440,7 +447,7 @@ for (const L of LANGS) {
         L,
         (g) => [{ id: 'h', fn: fnId(g, 'other') }],
         (s) => setTimeout(() => s.resume(), 2500),
-        2000,
+        { timeoutMs: 2000 },
       );
       assert.equal(seen.length, 1);
       assert.ok(!r.notes.some((n) => /stopped after/.test(n)), r.notes.join('; '));
@@ -491,8 +498,7 @@ for (const L of LANGS) {
         prog,
         (g) => CONDITIONS.map((when, i) => ({ id: `c${i}`, fn: fnId(g, `probe${i}`), when })),
         (s) => s.resume(),
-        30000,
-        1,
+        { threads: 1 },
       );
       const tr = r.trace!;
       const want: string[] = [];
@@ -550,7 +556,29 @@ for (const D of DEBUGGERS) {
   }
 }
 
-describe('hooks: placing and the time limit', () => {
+describe('hooks: the control file, placing and the time limit', () => {
+  it('tells the programs what it could not write the first time', async () => {
+    // on Windows a file cannot be replaced while a program has it open, as the runtimes do every 50 ms to read it
+    const dir = tmp('control');
+    const control = path.join(dir, 'control');
+    const g = { files: [], entities: [], relations: [] } as unknown as CodeGraph;
+    const s = new PauseSession({ graph: g, hooks: [], onChange: () => undefined, intervalMs: 5 });
+    s.begin(dir);
+    try {
+      assert.match(fs.readFileSync(control, 'utf8'), /^cgc 1 1\n(.*\n)*run 0\n/);
+      fs.rmSync(control);
+      fs.mkdirSync(control); // nothing can take its place now
+      s.resume();
+      s.tick();
+      fs.rmdirSync(control);
+      for (let i = 0; i < 400 && !fs.existsSync(control); i++) await new Promise((done) => setTimeout(done, 5));
+      assert.match(fs.readFileSync(control, 'utf8'), /^cgc 1 2\n(.*\n)*run 1\n/, 'the resume reached it');
+    } finally {
+      s.end();
+    }
+    assert.ok(!fs.existsSync(control), 'gone with the run');
+  });
+
   it('places C/C++ hooks by function ids, Python ones by where the function is', async () => {
     const { g } = await analyzed('place', 'prog.py', PY_PROGRAM);
     const work = fnId(g, 'work');
