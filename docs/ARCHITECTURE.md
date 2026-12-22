@@ -312,9 +312,12 @@
   - Containers with more than 60 children packed (`rectpacking`)
   - Wires as one-bend elbows between block borders (0.7 s for the same view), around the blocks in the way (`route.ts`)
     - A grid of the blocks answers which blocks a segment passes; the elbow kept when it passes none
-    - Otherwise the first path passing none: the turn moved next to either end, the other orientation, then a detour along a free row (or column) beside both ends, moved on past the blocks in its way; when every one passes some block, the one passing the fewest
+    - Otherwise the first path passing none: the turn moved next to either end, the other orientation, then the shortest detour along a free row (or column) below or above both ends, moved on past the blocks in its way; when every one passes some block, the one passing the fewest
     - Wires passing a block: 81% → 4% of the wires of Redis at file level, 83% → 22% of Django's; about 0.1–0.35 s more for 10,000 wires
     - Those still passing one: drawn again by a grid search over the lines along the blocks' sides (`searchAround`); blocks inside a block the wire goes around left out of the grid, the steps through a block marked once per search
+- **Detours** (`layout.ts` `clearWires`), both wirings: a wire going more than `OVERSHOOT_MAX` (40 px) past the box its two ends span, or longer than 1.25 × the distance between its blocks + 150 px, drawn again the shortest clear way when that is shorter by 40 px or more; the farthest round first, each once per layout
+  - Limit per layout counted in search steps (`REDRAW_LIMIT`), not in time: the same code is the same picture on any machine
+  - The synthetic large sample: how far wires go past their ends down by about 95 % from the file level to the function level, layout up to about 0.4 s longer
 - **Wire tracks** (`tracks.ts`), both wirings, every level and language
   - Every straight stretch of a wire moved across its direction to a track: `WIRE_GAP` (6 px) from the wires beside it and from the blocks it passes, as near as it can stay to where it was drawn
     - The stretches and the block edges beside them ordered across the direction; neighbours kept apart by separation constraints found by a sweep, placed by weighted least squares (Dwyer, Marriott and Stuckey, "Fast Node Overlap Removal", 2005, `satisfy`)
