@@ -6,19 +6,17 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import { holdingEnds, OVERSHOOT_MAX, overshoot, runLayout, wireObstacles, type Box, type Measure, type Pt } from '../src/webview/layout';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
-import { Obstacles, routeAround, searchAround } from '../src/webview/route';
+import { drawWire, Obstacles, searchAround, taut, wireEnds } from '../src/webview/route';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const measure: Measure = (s) => s.length * 6.5;
 
 const box = (x: number, y: number, w = 40, h = 20): Box => ({ x, y, w, h });
-/** The plain elbow (layout.ts `elbow`, flowing right): out of the side, one turn halfway. */
-const elbow = (a: Box, b: Box): Pt[] => {
-  const s = { x: a.x + a.w, y: a.y + a.h / 2 };
-  const e = { x: b.x, y: b.y + b.h / 2 };
-  const mx = (s.x + e.x) / 2;
-  return s.y === e.y ? [s, e] : [s, { x: mx, y: s.y }, { x: mx, y: e.y }, e];
+/** The wire from `a` to `b` in a picture flowing right, none of the blocks its own. */
+const wire = (a: Box, b: Box, ob: Obstacles): Pt[] => {
+  const { from, to } = wireEnds(a, b, 'RIGHT');
+  return drawWire(from, to, ob, none);
 };
 const none = new Set<string>();
 
@@ -44,20 +42,46 @@ describe('wires around blocks: what a segment passes', () => {
 });
 
 describe('wires around blocks: the path taken', () => {
-  it('nothing in the way: the plain elbow, unchanged', () => {
+  it('nothing in the way: out of the right side, the turn next to the block, along the row of the other', () => {
     const a = box(0, 0);
     const b = box(200, 100);
-    const first = elbow(a, b);
-    assert.equal(routeAround(a, b, first, new Obstacles([['a', a], ['b', b], ['far', box(500, 500)]]), new Set(['a', 'b'])), first);
+    assert.deepEqual(wire(a, b, new Obstacles([['a', a], ['b', b], ['far', box(500, 500)]])), [{ x: 40, y: 10 }, { x: 48, y: 10 }, { x: 48, y: 110 }, { x: 200, y: 110 }]);
+  });
+
+  it('level with the other block: straight', () => {
+    const a = box(0, 0);
+    const b = box(200, 0);
+    assert.deepEqual(wire(a, b, new Obstacles([['a', a], ['b', b]])), [{ x: 40, y: 10 }, { x: 200, y: 10 }]);
+  });
+
+  it('to a block behind: still out of the right side and into the left, past neither of the two', () => {
+    for (const y of [0, 5, 100]) {
+      const a = box(300, 0);
+      const b = box(0, y);
+      const ob = new Obstacles([['a', a], ['b', b]]);
+      const r = wire(a, b, ob);
+      assert.deepEqual([r[0], r.at(-1)], [{ x: 340, y: 10 }, { x: 0, y: y + 10 }]);
+      assert.ok(r[1].x > 340 && r.at(-2)!.x < 0, JSON.stringify(r));
+      assert.equal(ob.crossings(r, none), 0, JSON.stringify(r));
+    }
+  });
+
+  it('a picture flowing down: the same shapes turned a quarter', () => {
+    const turned = (q: Box): Box => ({ x: q.y, y: q.x, w: q.h, h: q.w });
+    for (const [a, b] of [[box(0, 0), box(200, 100)], [box(300, 0), box(0, 100)]]) {
+      const { from, to } = wireEnds(turned(a), turned(b), 'DOWN');
+      const down = drawWire(from, to, new Obstacles([['a', turned(a)], ['b', turned(b)]]), none);
+      assert.deepEqual(down.map((q) => ({ x: q.y, y: q.x })), wire(a, b, new Obstacles([['a', a], ['b', b]])));
+    }
   });
 
   it('a block where the wire would turn: the turn moved next to an end', () => {
     const a = box(0, 0);
     const b = box(200, 100);
-    const mid = box(110, 20, 20, 60); // on the elbow's vertical at x = 120
+    const mid = box(44, 40, 20, 40); // beside a, where the wire would turn
     const ob = new Obstacles([['a', a], ['b', b], ['m', mid]]);
-    const r = routeAround(a, b, elbow(a, b), ob, new Set(['a', 'b']));
-    assert.equal(ob.crossings(r, new Set(['a', 'b'])), 0, JSON.stringify(r));
+    const r = wire(a, b, ob);
+    assert.equal(ob.crossings(r, none), 0, JSON.stringify(r));
     assert.ok(r.length <= 4, 'still one turn');
   });
 
@@ -65,10 +89,10 @@ describe('wires around blocks: the path taken', () => {
     const a = box(0, 100);
     const b = box(400, 100);
     const ob = new Obstacles([['a', a], ['b', b], ...[0, 1, 2, 3].map((i): [string, Box] => [`m${i}`, box(80 + i * 70, 95, 50, 30)])]);
-    const r = routeAround(a, b, elbow(a, b), ob, new Set(['a', 'b']));
-    assert.equal(ob.crossings(r, new Set(['a', 'b'])), 0, JSON.stringify(r));
-    assert.deepEqual(r[0], { x: 40, y: 110 }, 'leaves a where the elbow did');
-    assert.deepEqual(r.at(-1), { x: 400, y: 110 }, 'enters b where the elbow did');
+    const r = wire(a, b, ob);
+    assert.equal(ob.crossings(r, none), 0, JSON.stringify(r));
+    assert.deepEqual(r[0], { x: 40, y: 110 }, 'out of the right side of a');
+    assert.deepEqual(r.at(-1), { x: 400, y: 110 }, 'into the left side of b');
     assert.ok(r.every((p, i) => !i || p.x === r[i - 1].x || p.y === r[i - 1].y), 'square turns only');
   });
 
@@ -80,8 +104,8 @@ describe('wires around blocks: the path taken', () => {
     const below = box(120, 160, 140, 40);
     const above = box(120, 20, 140, 40);
     const ob = new Obstacles([['a', a], ['b', b], ['w', wall], ['lo', below], ['hi', above]]);
-    const r = routeAround(a, b, elbow(a, b), ob, new Set(['a', 'b']));
-    assert.equal(ob.crossings(r, new Set(['a', 'b'])), 0, JSON.stringify(r));
+    const r = wire(a, b, ob);
+    assert.equal(ob.crossings(r, none), 0, JSON.stringify(r));
   });
 
   it('a wall reaching far down and only a little up: round its near end, not its far one', () => {
@@ -91,8 +115,8 @@ describe('wires around blocks: the path taken', () => {
       // its top just above the wires' row, its bottom far below (or the other way round)
       const wall = up ? box(180, 60, 40, 900) : box(180, -800, 40, 900);
       const ob = new Obstacles([['a', a], ['b', b], ['w', wall]]);
-      const r = routeAround(a, b, elbow(a, b), ob, new Set(['a', 'b']));
-      assert.equal(ob.crossings(r, new Set(['a', 'b'])), 0, JSON.stringify(r));
+      const r = wire(a, b, ob);
+      assert.equal(ob.crossings(r, none), 0, JSON.stringify(r));
       assert.ok(overshoot(r) < 60, `${up ? 'over' : 'under'} the wall: ${JSON.stringify(r)}`);
     }
   });
@@ -104,46 +128,72 @@ describe('wires around blocks: the path taken', () => {
     for (let i = 0; i < 12; i++) ring.push([`t${i}`, box(i * 50, 0, 50, 60)], [`d${i}`, box(i * 50, 160, 50, 60)]);
     ring.push(['l', box(0, 60, 60, 100)], ['r', box(560, 60, 60, 100)], ['m', box(250, 60, 30, 100)]);
     const ob = new Obstacles([['a', a], ['b', b], ...ring]);
-    const first = elbow(a, b);
-    const r = routeAround(a, b, first, ob, new Set(['a', 'b']));
-    assert.ok(ob.crossings(r, new Set(['a', 'b'])) <= ob.crossings(first, new Set(['a', 'b'])));
+    const r = wire(a, b, ob);
+    const straight = [r[0], r.at(-1)!];
+    assert.ok(ob.crossings(r, none) <= ob.crossings(straight, none));
   });
 });
 
-describe('wires around blocks: a compact layout (every language)', () => {
-  for (const example of ['c/features', 'cpp/features', 'python/features']) {
-    it(`${example}: wires pass far fewer blocks than plain elbows would`, async () => {
-      const dir = path.join(ROOT, 'examples', example);
-      const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
-      const p = project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
-      const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', 'fast');
-      const ob = new Obstacles([...l.boxes].filter(([id]) => !p.nodes.get(id)?.container));
-      let now = 0;
-      let plain = 0;
-      for (const e of p.edges) {
-        const a = l.boxes.get(e.src);
-        const b = l.boxes.get(e.dst);
-        if (!a || !b) continue;
-        const ends = new Set([e.src, e.dst]);
-        now += ob.crossings(l.routes.get(e.id)!, ends);
-        plain += ob.crossings(elbowOf(a, b), ends);
-      }
-      assert.ok(p.edges.length > 20, 'a view with wires');
-      assert.ok(plain > 0, 'plain elbows would pass blocks');
-      assert.ok(now <= plain / 3, `${now} blocks passed, ${plain} with plain elbows`);
-    });
-  }
+/** The function level of an example, or another one, as the view opens it. */
+async function levelOf(example: string, level: 'class' | 'function') {
+  const dir = path.join(ROOT, 'examples', example);
+  const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
+  return project(buildTree(g, 'files'), g, { level, expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
+}
+
+describe('one wire pattern, however the blocks were placed (every language)', () => {
+  for (const example of ['c/features', 'cpp/features', 'python/features'])
+    for (const level of ['class', 'function'] as const)
+      it(`${example}, ${level} level: out on the side the signal flows to, in on the other, through no block`, async () => {
+        const p = await levelOf(example, level);
+        assert.ok(p.edges.length > 5, 'a view with wires');
+        for (const placement of ['whole', 'compact'] as const)
+          for (const [style, dir] of [['circuit', 'RIGHT'], ['circuit', 'DOWN'], ['network', 'DOWN']] as const) {
+            const l = await runLayout(new ELK(), p, style, dir, measure, () => '', placement);
+            const ob = wireObstacles(p, l.boxes);
+            for (const e of p.edges) {
+              const says = `${placement}, ${style} ${dir}: ${e.id}`;
+              const pts = l.routes.get(e.id)!;
+              // a wire coming in from outside the program is that of one going out, turned
+              const back = !!p.nodes.get(e.src)!.t.outside && !p.nodes.get(e.dst)!.t.outside;
+              const [first, last] = back ? [pts.at(-1)!, pts[0]] : [pts[0], pts.at(-1)!];
+              const a = l.boxes.get(back ? e.dst : e.src)!;
+              const b = l.boxes.get(back ? e.src : e.dst)!;
+              const [out, into] = dir === 'RIGHT' ? [first.x - (a.x + a.w), last.x - b.x] : [first.y - (a.y + a.h), last.y - b.y];
+              assert.ok(Math.abs(out) < 0.5 && Math.abs(into) < 0.5, `${says} leaves or comes in on another side: ${JSON.stringify({ pts, a, b })}`);
+              assert.equal(ob.crossings(pts, holdingEnds(p, e, dir)), 0, `${says} passes a block`);
+              if (style === 'circuit') for (let k = 1; k < pts.length; k++) assert.ok(Math.abs(pts[k].x - pts[k - 1].x) < 0.01 || Math.abs(pts[k].y - pts[k - 1].y) < 0.01, `${says}: square turns only`);
+            }
+          }
+      });
+});
+
+describe('a wire pulled taut (the network style)', () => {
+  it('straight when nothing is in the way, else by the corners it needs', () => {
+    const pts = [{ x: 0, y: 0 }, { x: 0, y: 10 }, { x: 100, y: 10 }, { x: 100, y: 100 }];
+    assert.deepEqual(taut(pts, new Obstacles([]), none), [pts[0], pts[3]]);
+    const ob = new Obstacles([['m', box(10, 20, 80, 70)]]);
+    const r = taut(pts, ob, none);
+    assert.deepEqual(r, [pts[0], pts[2], pts[3]]);
+    assert.equal(ob.crossings(r, none), 0);
+  });
+
+  it('a slanted stretch passes a block only when it goes through it, not when its corners are near', () => {
+    const ob = new Obstacles([['m', box(60, 0, 40, 40)]]);
+    assert.equal(ob.crossings([{ x: 0, y: 0 }, { x: 100, y: 100 }], none), 0);
+    assert.equal(ob.crossings([{ x: 0, y: 0 }, { x: 100, y: 30 }], none), 1);
+  });
 });
 
 describe('wires around blocks: no wire goes far round when a shorter clear way exists (every language)', () => {
   for (const example of ['c/features', 'cpp/features', 'python/features']) {
-    it(`${example}: class and function levels, the full and the compact wiring`, async () => {
+    it(`${example}: class and function levels, both placements`, async () => {
       const dir = path.join(ROOT, 'examples', example);
       const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
       for (const level of ['class', 'function'] as const)
-        for (const routing of ['full', 'fast'] as const) {
+        for (const placement of ['whole', 'compact'] as const) {
           const p = project(buildTree(g, 'files'), g, { level, expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
-          const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', routing);
+          const l = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', placement);
           const ob = wireObstacles(p, l.boxes);
           const extent = { x: -100, y: -100, w: l.width + 200, h: l.height + 200 };
           for (const e of p.edges) {
@@ -151,9 +201,10 @@ describe('wires around blocks: no wire goes far round when a shorter clear way e
             const a = l.boxes.get(e.src);
             const b = l.boxes.get(e.dst);
             if (!pts || !a || !b || overshoot(pts) <= OVERSHOOT_MAX) continue;
-            const best = searchAround(a, b, ob, holdingEnds(p, e), extent);
+            const { from, to } = wireEnds(a, b, 'RIGHT');
+            const best = searchAround(from, to, ob, holdingEnds(p, e, 'RIGHT'), extent);
             // a wire on its own track keeps a few wire gaps from the shortest line (tracks.ts)
-            if (best) assert.ok(length(pts) <= length(best) + 80, `${level}, ${routing}: ${e.id} is ${Math.round(length(pts))} long, a clear way ${Math.round(length(best))}`);
+            if (best) assert.ok(length(pts) <= length(best) + 80, `${level}, ${placement}: ${e.id} is ${Math.round(length(pts))} long, a clear way ${Math.round(length(best))}`);
           }
         }
     });
@@ -178,15 +229,28 @@ describe('wires around blocks: the shortest way when no simple shape passes', ()
       ['w1', box(200, -400, 40, 600)],
       ['w2', box(200, 260, 40, 400)],
     ]);
-    const ends = new Set(['a', 'b']);
+    const { from, to } = wireEnds(a, b, 'RIGHT');
     const extent = { x: -50, y: -450, w: 550, h: 1150 };
-    const path = searchAround(a, b, ob, ends, extent)!;
+    const path = searchAround(from, to, ob, none, extent)!;
     assert.ok(path, 'a way found');
-    assert.equal(ob.crossings(path, ends), 0, 'it passes no block');
+    assert.equal(ob.crossings(path, none), 0, 'it passes no block');
     assert.deepEqual(path[0], { x: 40, y: 110 }, 'out of the right side of a');
     assert.deepEqual(path[path.length - 1], { x: 400, y: 110 }, 'into the left side of b');
     assert.ok(path.some((p) => p.y > 200 && p.y < 260), 'through the gap');
     for (let k = 1; k < path.length; k++) assert.ok(path[k].x === path[k - 1].x || path[k].y === path[k - 1].y, 'orthogonal');
+  });
+
+  it('comes in square to the side, never along it', () => {
+    // a block between, so that a line of the search grid runs along the top of the block it comes into
+    const a = box(0, 200);
+    const b = box(300, 0);
+    const ob = new Obstacles([['a', a], ['b', b], ['m', box(150, 8, 40, 300)]]);
+    const { from, to } = wireEnds(a, b, 'DOWN');
+    const path = searchAround(from, to, ob, none, { x: -100, y: -100, w: 700, h: 600 })!;
+    const [turn, end] = path.slice(-2);
+    assert.deepEqual(end, { x: 320, y: 0 });
+    assert.ok(turn.x === end.x && turn.y < end.y, JSON.stringify(path));
+    assert.ok(path[1].x === path[0].x && path[1].y > path[0].y, JSON.stringify(path));
   });
 
   it('undefined when the blocks leave no way at all', () => {
@@ -197,7 +261,8 @@ describe('wires around blocks: the shortest way when no simple shape passes', ()
       ['b', b],
       ['w', box(200, -1000, 40, 2000)],
     ]);
-    assert.equal(searchAround(a, b, ob, new Set(['a', 'b']), { x: -10, y: -100, w: 500, h: 200 }), undefined);
+    const { from, to } = wireEnds(a, b, 'RIGHT');
+    assert.equal(searchAround(from, to, ob, none, { x: -10, y: -100, w: 500, h: 200 }), undefined);
   });
 });
 
@@ -213,28 +278,12 @@ describe('a run does not move the circuit (every language)', () => {
       const joined = new Set(p.edges.flatMap((e) => [e.src + '>' + e.dst, e.dst + '>' + e.src]));
       const [src, dst] = fns.flatMap((x) => fns.map((y) => [x, y])).find(([x, y]) => x !== y && !joined.has(x + '>' + y))!;
       const ran = { ...p, edges: [...p.edges, { id: 'rt', kind: 'call' as const, src, dst, count: 9, conf: 'exact' as const, rels: [{ id: 'rt:0', kind: 'call' as const, from: src, to: dst, conf: 'exact' as const, count: 9, via: 'runtime' }], lca: null, returns: false }] };
-      for (const routing of ['full', 'fast'] as const) {
-        const code = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', routing);
-        const run = await runLayout(new ELK(), ran, 'circuit', 'RIGHT', measure, () => '', routing);
-        assert.deepEqual([...run.boxes], [...code.boxes], `${routing}: every block in the same place`);
-        assert.ok((run.routes.get('rt')?.length ?? 0) >= 2, `${routing}: the run's wire drawn`);
+      for (const placement of ['whole', 'compact'] as const) {
+        const code = await runLayout(new ELK(), p, 'circuit', 'RIGHT', measure, () => '', placement);
+        const run = await runLayout(new ELK(), ran, 'circuit', 'RIGHT', measure, () => '', placement);
+        assert.deepEqual([...run.boxes], [...code.boxes], `${placement}: every block in the same place`);
+        assert.ok((run.routes.get('rt')?.length ?? 0) >= 2, `${placement}: the run's wire drawn`);
       }
     });
   }
 });
-
-/** layout.ts `elbow` for a picture flowing right: the orientation by where the other block stands. */
-function elbowOf(a: Box, b: Box): Pt[] {
-  const ca = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
-  const cb = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
-  if (Math.abs(cb.x - ca.x) >= Math.abs(cb.y - ca.y) * 0.6) {
-    const s = { x: cb.x >= ca.x ? a.x + a.w : a.x, y: ca.y };
-    const e = { x: cb.x >= ca.x ? b.x : b.x + b.w, y: cb.y };
-    const mx = (s.x + e.x) / 2;
-    return [s, { x: mx, y: s.y }, { x: mx, y: e.y }, e];
-  }
-  const s = { x: ca.x, y: cb.y >= ca.y ? a.y + a.h : a.y };
-  const e = { x: cb.x, y: cb.y >= ca.y ? b.y : b.y + b.h };
-  const my = (s.y + e.y) / 2;
-  return [s, { x: s.x, y: my }, { x: e.x, y: my }, e];
-}

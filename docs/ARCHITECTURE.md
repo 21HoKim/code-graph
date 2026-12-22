@@ -302,23 +302,20 @@
 
 ## 4. Layout and rendering
 
-- ELK `layered` with `hierarchyHandling: INCLUDE_CHILDREN`
-  - Wires routed across nesting levels, edges in their lowest common container
-  - Coordinates in root space (`json.shapeCoords/edgeCoords: ROOT`)
-- Full routing limit: ≤ 140 wires and ≤ 160 blocks
-  - Beyond: sprawl (blocks ≈ 2 % of the drawing), cost explosion (Redis at file level, 908 blocks / 4,893 wires: 32 s)
-- **Compact layout** for larger views (3–5× denser, "compact wiring" in the status bar)
-  - Each container laid out on its own (`SEPARATE_CHILDREN`, low thoroughness, Brandes-Köpf placement)
-  - Containers with more than 60 children packed (`rectpacking`)
-  - Wires as one-bend elbows between block borders (0.7 s for the same view), around the blocks in the way (`route.ts`)
-    - A grid of the blocks answers which blocks a segment passes; the elbow kept when it passes none
-    - Otherwise the first path passing none: the turn moved next to either end, the other orientation, then the shortest detour along a free row (or column) below or above both ends, moved on past the blocks in its way; when every one passes some block, the one passing the fewest
-    - Wires passing a block: 81% → 4% of the wires of Redis at file level, 83% → 22% of Django's; about 0.1–0.35 s more for 10,000 wires
-    - Those still passing one: drawn again by a grid search over the lines along the blocks' sides (`searchAround`); blocks inside a block the wire goes around left out of the grid, the steps through a block marked once per search
-- **Detours** (`layout.ts` `clearWires`), both wirings: a wire going more than `OVERSHOOT_MAX` (40 px) past the box its two ends span, or longer than 1.25 × the distance between its blocks + 150 px, drawn again the shortest clear way when that is shorter by 40 px or more; the farthest round first, each once per layout
+- ELK places the blocks (`layered`, coordinates in root space: `json.shapeCoords`); the wires are drawn by the view (`route.ts`), none taken from ELK
+- Placement: in one go while small (`hierarchyHandling: INCLUDE_CHILDREN`, ≤ 140 wires and ≤ 160 blocks), one container at a time beyond (**compact placement**, 3–5× denser)
+  - In one go beyond that: sprawl (blocks ≈ 2 % of the drawing), cost explosion (about 1,000 blocks: 40 s, against 1 s)
+  - Compact: each container laid out on its own (`SEPARATE_CHILDREN`, low thoroughness, Brandes-Köpf placement), containers with more than 60 children packed (`rectpacking`)
+- **One wire pattern** (`route.ts` `drawWire`), whatever the size of the view, the level and the language: no limit past which wires are drawn another way
+  - Out of a block on the side the signal flows to, into the other on the side it flows from (right and left; bottom and top on a tall screen); a wire from outside the program: that of one going out, turned
+  - The turn next to the block it leaves, then along the row of the block it comes into: the wires of one block share a trunk, and those into one block its row
+  - A block in the way: the turn next to the other block, then the shortest way along a free row past them, then a grid search over the lines along the blocks' sides (`searchAround`)
+  - A grid of the blocks answers which blocks a segment passes; the two ends count as blocks too, so no wire runs across its own block
+  - Title bars of the containers holding its ends: kept clear flowing right, passed under flowing down (a wire comes in from above)
+- **Detours** (`layout.ts` `clearWires`): a wire going more than `OVERSHOOT_MAX` (40 px) past the box its two ends span, or longer than 1.25 × the distance between its blocks + 150 px, drawn again the shortest clear way when that is shorter by 40 px or more; the farthest round first, each once per layout
   - Limit per layout counted in search steps (`REDRAW_LIMIT`), not in time: the same code is the same picture on any machine
   - The synthetic large sample: how far wires go past their ends down by about 95 % from the file level to the function level, layout up to about 0.4 s longer
-- **Wire tracks** (`tracks.ts`), both wirings, every level and language
+- **Wire tracks** (`tracks.ts`), every level, size and language
   - Every straight stretch of a wire moved across its direction to a track: `WIRE_GAP` (6 px) from the wires beside it and from the blocks it passes, as near as it can stay to where it was drawn
     - The stretches and the block edges beside them ordered across the direction; neighbours kept apart by separation constraints found by a sweep, placed by weighted least squares (Dwyer, Marriott and Stuckey, "Fast Node Overlap Removal", 2005, `satisfy`)
     - A wire's end slides along its block's side; a pin's row stays
@@ -329,8 +326,8 @@
   - Above 6,000 blocks: refused, with a hint to focus or pick a coarser level
 - Styles
   - Circuit: orthogonal routing (RIGHT on wide screens, DOWN on tall ones)
-  - Network: polylines drawn as Catmull-Rom curves
-  - Hierarchical layout failure: per-container layout with straight wires
+  - Network: the same wires pulled taut (`taut`: corners a wire can do without left out), bent wide at the rest
+  - Placement in one go failed: the compact placement
 - ELK in a web worker created from a blob (no workers from resource URLs in VS Code webviews)
 - The same picture asked again (a save that changes nothing on screen, the same level redrawn): ELK's last result for the same input reused, read again from text so that nothing done with one result reaches the next (`layoutOnce`)
 - SVG
@@ -353,7 +350,7 @@
   - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
   - `bindArgs`: arguments bound to the callee's parameters by position, Python keywords by name; nothing after an unpacked argument
   - `pinGeometry`: the block's size and where each pin sits, given to the layout
-  - Layout: ELK ports with fixed positions (`elk.portConstraints: FIXED_POS`) — calls come in at the title, each wire leaves from the row of its first call; drawn as elbows from the same points in the compact layout
+  - Layout: ELK ports with fixed positions (`elk.portConstraints: FIXED_POS`) — calls come in at the title, each wire leaves from the row of its first call; the wires drawn from the same points in either placement
   - Replay: the arguments of the function's last call begun at that moment, the value returned once it has (`TraceModel.lastCallOf`)
 - Flow layer: one `<canvas>` above the SVG (pointer-events: none)
   - Each wire sampled into a polyline with cumulative lengths

@@ -1,6 +1,6 @@
 // A large C++ project made up for the browser tests and the speed check (test/ui): many folders, files, classes and
 // calls between them, the same every time (a fixed seed). The samples in examples/ are small on purpose; this one is
-// big enough for the compact wiring and for a view whose every pan has a lot to move.
+// big enough for the compact placement and for a view whose every pan has a lot to move.
 //
 //   node scripts/synthetic-project.mjs <dir> [folders] [files per folder]
 import fs from 'node:fs';
