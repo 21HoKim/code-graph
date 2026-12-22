@@ -320,7 +320,7 @@ function shortages(items: readonly Item[], cons: readonly Constraint[]): Shortag
   const ins: Constraint[][] = items.map(() => []);
   for (const c of cons) ins[c.r].push(c);
   const low = new Float64Array(items.length);
-  const from: (Origin | undefined)[] = new Array(items.length);
+  const from = new Array<Origin | undefined>(items.length);
   const out: Shortage[] = [];
   for (const i of order(items)) {
     const it = items[i];
@@ -427,8 +427,8 @@ function moveTo(d: Dir, it: Item, to: number, routes: Map<string, Pt[]>, wires: 
 export interface Hooks {
   /** Draws again the wires a cut left broken (their routes are deleted). */
   redraw(ids: ReadonlySet<string>): void;
-  /** How many blocks a route passes through, apart from those holding its ends. */
-  crossings?(id: string, pts: readonly Pt[]): number;
+  /** How many blocks a route passes through, apart from those holding its ends (a plain function, kept apart). */
+  crossings?: (id: string, pts: readonly Pt[]) => number;
   /** Blocks moved: whatever was worked out from where they stood (`crossings`) is to be worked out again. */
   moved?(): void;
 }

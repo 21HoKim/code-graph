@@ -234,7 +234,7 @@ class OutsideFinder {
     // connections it accepts share
     for (const s of this.sites) {
       const k = s.b.role === 'accept' && s.b.on ? this.key(s.b.on, s) : undefined;
-      if (k && this.sockets.has(k) && !this.sockEnds.get(k)?.size) this.ends(k, s, 'server', this.sockProto.get(k));
+      if (k && this.sockets.has(k) && !this.sockEnds.get(k)?.size) this.ends(k, 'server', this.sockProto.get(k));
     }
     // an accepted connection: the listening socket's endpoint
     for (let round = 0; round < 4; round++) {
@@ -260,13 +260,13 @@ class OutsideFinder {
       }
       if (b.method && !this.sockets.has(sock)) continue;
       if (b.role === 'route') {
-        for (const ep of this.ends(sock, s, 'server', b.proto ?? 'http')) this.wire(s, ep, 'in', b.url?.value);
+        for (const ep of this.ends(sock, 'server', b.proto ?? 'http')) this.wire(s, ep, 'in', b.url?.value);
         continue;
       }
       if (this.made.has(s)) continue; // wired to the endpoint of its own address above
       const dir = OUT_ROLES.has(b.role) ? 'out' : 'in';
       const role = b.role === 'listen' || b.role === 'accept' ? 'server' : 'client';
-      for (const ep of this.ends(sock, s, role, this.sockProto.get(sock))) this.wire(s, ep, dir);
+      for (const ep of this.ends(sock, role, this.sockProto.get(sock))) this.wire(s, ep, dir);
     }
     // handlers serving what comes in: `start_server(handle, …)`, `TCPServer(…, Handler)`
     for (const s of this.sites) {
@@ -322,7 +322,7 @@ class OutsideFinder {
     const dir = s.b.role === 'write' || s.b.role === 'send' ? 'out' : 'in';
     const known = this.sockEnds.get(handle);
     if (known?.size) for (const ep of known) this.wire(s, ep, dir);
-    else if (this.sockets.has(handle)) for (const ep of this.ends(handle, s, 'client', this.sockProto.get(handle))) this.wire(s, ep, dir);
+    else if (this.sockets.has(handle)) for (const ep of this.ends(handle, 'client', this.sockProto.get(handle))) this.wire(s, ep, dir);
   }
 
   private tie(sock: string, ep: string): boolean {
@@ -434,12 +434,11 @@ class OutsideFinder {
   }
 
   /** A socket's endpoints, or one decided at run time when the code never ties it to an address. */
-  private ends(sock: string, s: Site, role: Endpoint['role'], proto: NetProto | undefined): string[] {
+  private ends(sock: string, role: Endpoint['role'], proto: NetProto | undefined): string[] {
     const known = this.sockEnds.get(sock);
     if (known?.size) return [...known];
     const ep = this.endpoint(role, proto, undefined, undefined, undefined, sock);
     this.tie(sock, ep.id);
-    void s;
     return [ep.id];
   }
 
@@ -851,7 +850,7 @@ function joinParts(values: string[], join: AddrExpr['join']): string {
   if (join === 'add' && values.length && values.every((v) => /^-?\d+$/.test(v))) return String(values.reduce((a, v) => a + Number(v), 0));
   if (join !== 'path') return values.join('');
   let out = '';
-  for (const v of values) out = v.startsWith('/') || !out ? v : `${out.replace(/\/+$/, '')}/${v.replace(/^\/+/, '')}`;
+  for (const v of values) out = v.startsWith('/') || !out ? v : `${out.replace(/(?<!\/)\/+$/, '')}/${v.replace(/^\/+/, '')}`;
   return out;
 }
 

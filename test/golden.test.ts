@@ -52,7 +52,7 @@ const fileOf = (kind: 'analysis' | 'trace', dir: string) => path.join(GOLDEN, ki
 
 /** JSON with sorted keys, so the text does not depend on the order fields were set in. */
 function stable(v: unknown): string {
-  return JSON.stringify(v, (_k, x) =>
+  return JSON.stringify(v, (_k, x: unknown) =>
     x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, (x as Record<string, unknown>)[k]])) : x,
   );
 }

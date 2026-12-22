@@ -255,7 +255,7 @@ export function elemCppType(raw: string): string | undefined {
  */
 export function formatPieces(fmt: string, style: 'printf' | 'brace'): ({ lit: string } | { arg: number | string })[] {
   const out: ({ lit: string } | { arg: number | string })[] = [];
-  const re = style === 'printf' ? /%(?:%|[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t)?[diouxXeEfFgGcsp])/g : /\{\{|\}\}|\{([^{}]*)\}/g;
+  const re = style === 'printf' ? /%(?:%|[-+ #0]*(?:\*|[1-9]\d*)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t)?[diouxXeEfFgGcsp])/g : /\{\{|\}\}|\{([^{}]*)\}/g;
   let next = 0;
   let at = 0;
   const lit = (t: string) => {
@@ -270,7 +270,10 @@ export function formatPieces(fmt: string, style: 'printf' | 'brace'): ({ lit: st
     if (m[0] === '%%') lit('%');
     else if (m[0] === '{{') lit('{');
     else if (m[0] === '}}') lit('}');
-    else if (style === 'printf') out.push({ arg: next++ });
+    else if (style === 'printf') {
+      next += m[0].split('*').length - 1; // a `*` width or precision takes an argument of its own, before the value
+      out.push({ arg: next++ });
+    }
     else {
       const field = (m[1] ?? '').split(/[:!]/)[0].trim();
       out.push({ arg: field === '' ? next++ : /^\d+$/.test(field) ? Number(field) : field });

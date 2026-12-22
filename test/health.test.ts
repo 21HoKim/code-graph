@@ -17,7 +17,7 @@ async function analyze(name: string): Promise<{ g: CodeGraph; dir: string; sessi
   return { g, dir, session };
 }
 
-async function verify(name: string, g: CodeGraph, dir: string, session: AnalysisSession) {
+async function verify(g: CodeGraph, dir: string, session: AnalysisSession) {
   return verifyWorkspace({
     root: dir,
     files: walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel, lang: g.files.find((x) => x.path === f.rel)!.lang })),
@@ -61,7 +61,7 @@ describe('broken C++ sample', () => {
   before(async () => {
     const a = await analyze('cpp/features/problems');
     g = a.g;
-    const v = tc.cxx ? await verify('cpp/features/problems', g, a.dir, a.session) : undefined;
+    const v = tc.cxx ? await verify(g, a.dir, a.session) : undefined;
     diags = attachDiagnostics(g, [...(g.diagnostics ?? []), ...(v?.diagnostics ?? [])]);
   });
 
@@ -98,7 +98,7 @@ describe('broken Python sample', () => {
   before(async () => {
     const a = await analyze('python/features/problems');
     g = a.g;
-    const v = tc.python ? await verify('python/features/problems', g, a.dir, a.session) : undefined;
+    const v = tc.python ? await verify(g, a.dir, a.session) : undefined;
     // the interpreter's verdict replaces tree-sitter's coarse one
     const stat = (g.diagnostics ?? []).filter((d) => !(v?.pyChecked && d.source === 'syntax'));
     diags = attachDiagnostics(g, [...stat, ...(v?.diagnostics ?? [])]);

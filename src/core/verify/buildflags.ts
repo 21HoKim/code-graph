@@ -186,8 +186,8 @@ const PKG_NAME = /^[A-Za-z0-9_.+-]+$/;
 export function packagesIn(text: string): string[] {
   const out = new Set<string>();
   const add = (w: string) => {
-    const name = w.replace(/^["']|["']$/g, '').replace(/[<>=!].*$/, '');
-    if (name && PKG_NAME.test(name) && !name.startsWith('-') && !/^\$/.test(name)) out.add(name);
+    const name = w.replace(/^["']|["']$/g, '').replace(/[<>=!].*/s, '');
+    if (name && PKG_NAME.test(name) && !name.startsWith('-') && !name.startsWith('$')) out.add(name);
   };
   for (const m of text.matchAll(/\bpkg-?conf(?:ig)?\b([^\n`)"';|&]*)/g)) {
     const words = m[1].trim().split(/\s+/);
@@ -311,7 +311,7 @@ export interface MissingHeader {
   line: number;
 }
 
-const GCC_MISSING = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:\d+:)?\s+fatal error:\s+(.+?): No such file or directory$/;
+const GCC_MISSING = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:\d+:)?\s+fatal error:\s+(\S.*?): No such file or directory$/;
 const CLANG_MISSING = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:\d+:)?\s+fatal error:\s+'(.+?)' file not found$/;
 
 /** The headers a compile's output says it could not find (gcc and clang wording). */
@@ -327,7 +327,7 @@ export function missingHeaders(output: string, cwd: string): MissingHeader[] {
 
 /** Whether a diagnostic message is a header that was not found. */
 export function isMissingHeaderMessage(message: string): boolean {
-  return /: No such file or directory$/.test(message) || /^'.+' file not found$/.test(message);
+  return message.endsWith(': No such file or directory') || /^'.+' file not found$/.test(message);
 }
 
 const searchDirs = new Map<string, string[]>();
@@ -345,7 +345,7 @@ function compilerSearchDirs(compiler: string, lang: 'c' | 'c++'): string[] {
     const end = text.indexOf('End of search list.');
     if (start >= 0 && end > start)
       for (const l of text.slice(start, end).split(/\r?\n/).slice(1)) {
-        const d = l.trim().replace(/\s+\(framework directory\)$/, '');
+        const d = l.trim().replace(/(?<!\s)\s+\(framework directory\)$/, '');
         if (d) dirs.push(path.normalize(d));
       }
   } catch {

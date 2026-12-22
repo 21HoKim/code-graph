@@ -17,6 +17,7 @@ import {
   type ComposeRunInput,
   type SourceFile,
 } from '../src/core/docker/compose';
+import type { ProjectConfig } from '../src/core/config';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { LiveUpdate } from '../src/core/runtime/live';
 import { instrumentSources } from '../src/core/runtime/instrument';
@@ -24,7 +25,7 @@ import { mirrorWorkspace } from '../src/core/runtime/mirror';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
-import { PROBE_FUNCTIONS, writeCodegraphDir } from '../src/core/runtime/shims';
+import { MOUNT, PROBE_FUNCTIONS, ccShim, pyShim, runScript, setupScript, writeCodegraphDir } from '../src/core/runtime/shims';
 import { parseTrace, type IoRow, type RunTrace } from '../src/core/runtime/trace';
 import { PauseSession, type Pause } from '../src/core/runtime/pauses';
 import { mergeTraces } from '../src/core/runtime/merge';
@@ -43,6 +44,7 @@ const python = ['python3', 'python'].find((p) => has(p, ['-c', 'import sys; asse
 /** The shims are POSIX shell scripts: Linux containers run them, and `run.build` where there is a POSIX shell. */
 const shims = process.platform !== 'win32';
 const NO_SHIMS = 'the shims are POSIX shell scripts';
+const shellcheck = has('shellcheck', ['--version']);
 /** The C++ compiler finds this header (the network sample needs OpenSSL's). */
 const hasHeader = (h: string) => !!tc.cxx && spawnSync(tc.cxx, ['-fsyntax-only', '-x', 'c++', '-'], { input: `#include <${h}>\n`, stdio: ['pipe', 'ignore', 'ignore'] }).status === 0;
 
@@ -54,7 +56,7 @@ async function analyze(dir: string) {
 }
 
 const sourcesOf = (dir: string): SourceFile[] =>
-  walk(dir).files.map((f) => ({ rel: f.rel, lang: /\.py$/.test(f.rel) ? 'python' : /\.c$/.test(f.rel) ? 'c' : 'cpp' }));
+  walk(dir).files.map((f) => ({ rel: f.rel, lang: f.rel.endsWith('.py') ? 'python' : f.rel.endsWith('.c') ? 'c' : 'cpp' }));
 
 const project: ComposeProject = {
   name: 'pair',
@@ -113,6 +115,29 @@ describe('Compose: plan', () => {
     assert.deepEqual(tools.env, { CXX: 'g++' });
     assert.deepEqual(skipped.map((s) => s.name).sort(), ['conf', 'db']);
     assert.match(skipped.find((s) => s.name === 'db')!.why, /sourcePath/);
+  });
+
+  it('keeps services named like built-in object properties, in the plan and in the override', () => {
+    // as `docker compose config` and `.codegraph.json` hand them over: parsed JSON
+    const names = ['__proto__', 'constructor', 'toString'];
+    const service = JSON.stringify({ command: ['./node-b'], volumes: [{ type: 'bind', source: PAIR, target: '/app' }] });
+    const odd = JSON.parse(`{"name":"pair","services":{${names.map((n) => `${JSON.stringify(n)}:${service}`).join(',')}}}`) as ComposeProject;
+    const config = JSON.parse('{"sourcePath":{"other":"/work"},"build":{"other":"make"},"env":{"other":{"CXX":"g++"}}}') as ProjectConfig['compose'];
+    const { plans, skipped } = planServices(odd, PAIR, { sources: sourcesOf(PAIR), config });
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(
+      plans.map((p) => [p.name, p.mounts, p.prebuild, p.env]),
+      names.map((n) => [n, [{ rel: '', target: '/app' }], undefined, undefined]),
+      'no setting is read from an object’s built-in properties',
+    );
+    const ov = JSON.parse(JSON.stringify(composeOverride(plans, { mirror: '/mirror', codegraph: '/cg', maxEvents: 10, values: false }))) as {
+      services: Record<string, { environment: Record<string, string> }>;
+    };
+    assert.deepEqual(Object.keys(ov.services), names);
+    assert.deepEqual(
+      Object.entries(ov.services).map(([n, s]) => [n, s.environment.CODE_GRAPH_SERVICE]),
+      names.map((n) => [n, n]),
+    );
   });
 
   it('combines entrypoint and command the way Docker does', () => {
@@ -370,13 +395,67 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
       const traces = fs.readdirSync(path.join(cg, 'trace', svc)).filter((f) => f.endsWith('.jsonl'));
       assert.equal(traces.length, 1, `${svc}: one trace (${traces.join(', ')})`);
       const text = fs.readFileSync(path.join(cg, 'trace', svc, traces[0]), 'utf8');
-      const head = JSON.parse(text.slice(0, text.indexOf('\n')));
+      const head = JSON.parse(text.slice(0, text.indexOf('\n'))) as { root: string };
       const tr = parseTrace(text, g, { mapFile: containerPaths(head.root, [{ rel: '', target: work }]) });
       const ran = new Set(tr.spans.fn.map((f) => tr.fns[f]?.id ?? ''));
       for (const fn of ['Runner.start', 'SensorSource.read', 'detect_spikes']) assert.ok([...ran].some((id) => id.endsWith(fn)), `${svc}: ${fn} ran`);
       assert.ok(tr.threads.length >= 3, `${svc}: the pump and worker threads`);
     }
     assert.deepEqual(fs.readdirSync(path.join(cg, 'trace', 'other')), [], 'no trace for Python that never ran workspace code');
+  });
+
+  it('hands Python each option and argument as given: spaces, commas, wildcards, quotes', { skip: !python }, () => {
+    const dir = tmp('pyargs');
+    const work = path.join(dir, 'work');
+    fs.mkdirSync(work);
+    fs.writeFileSync(path.join(work, 'main.py'), 'import json\nimport sys\n\n\ndef main():\n    print(json.dumps([sys.argv[1:], sys.warnoptions, sys.flags.dev_mode]))\n\n\nmain()\n');
+    const cg = path.join(dir, 'codegraph');
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    const r = spawnSync(path.join(cg, 'bin', 'cg-run'), [python!, '-X', 'dev', '-W', 'ignore:a message, with spaces', 'main.py', 'one arg', '*', "it's"], {
+      cwd: work,
+      env: {
+        ...process.env,
+        CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims'),
+        CODE_GRAPH_TRACE: path.join(cg, 'trace', 'svc', '{host}-{pid}.jsonl'),
+        CODE_GRAPH_PY_ROOTS: work,
+        CODE_GRAPH_SERVICE: 'svc',
+      },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const [args, warnings, dev] = JSON.parse(r.stdout.trim().split('\n').pop()!) as [string[], string[], boolean];
+    assert.deepEqual(args, ['one arg', '*', "it's"]);
+    assert.ok(warnings.includes('ignore:a message, with spaces'), JSON.stringify(warnings));
+    assert.equal(dev, true);
+    assert.equal(fs.readdirSync(path.join(cg, 'trace', 'svc')).filter((f) => f.endsWith('.jsonl')).length, 1, 'traced');
+  });
+
+  it('works from a folder whose path holds spaces and quotes, as VS Code’s own storage on macOS (Application Support)', { skip: !tc.cc && 'no C compiler' }, () => {
+    const dir = path.join(tmp('spaces'), 'Application Support', "it's here");
+    fs.mkdirSync(dir, { recursive: true });
+    // what the instrumenter writes into a function
+    fs.writeFileSync(path.join(dir, 'main.c'), 'int twice(int n) { cgt_enter(0, 0); cgt_leave(0); return 2 * n; }\nint main(void) { return twice(2) == 4 ? 0 : 1; }\n');
+    const cg = path.join(dir, 'codegraph');
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['local'], cg);
+    const env: NodeJS.ProcessEnv = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(cg, 'shims'), CODE_GRAPH_SERVICE: 'local' };
+    const b = spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', 'cc -o app main.c'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(b.status, 0, b.stderr);
+    assert.ok(fs.existsSync(path.join(cg, 'trace', 'local', '.compiled')), `compiled through the shim:\n${b.stderr}`);
+    const trace = path.join(dir, 'run.jsonl');
+    const r = spawnSync(path.join(dir, 'app'), [], { env: { ...env, CODE_GRAPH_TRACE: trace }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.statSync(trace).size > 0, 'linked with the tracer, which wrote the trace');
+  });
+
+  it('every script reads as POSIX sh to ShellCheck, seen at the mount or at a folder of the host with spaces', { skip: !shellcheck && 'ShellCheck is not installed (python -m pip install -r scripts/lint/requirements.txt)' }, () => {
+    // the image's own /bin/sh runs them (dash, BusyBox ash, bash …), and the host's for run.build
+    for (const base of [MOUNT, '/Users/me/Library/Application Support/Code/User/workspaceStorage/0a1b/run/codegraph']) {
+      for (const [name, text] of [['cg-cc', ccShim(12, base)], ['cg-py', pyShim(base)], ['cg-setup', setupScript(base)], ['cg-run', runScript(base)]]) {
+        const r = spawnSync('shellcheck', ['--shell=sh', '--format=gcc', '-'], { input: text, encoding: 'utf8' });
+        assert.equal(r.status, 0, `${name} at ${base}:\n${r.stdout}${r.stderr}`);
+      }
+    }
   });
 });
 
@@ -730,7 +809,7 @@ if __name__ == "__main__":
         }),
       );
     const dc = (...args: string[]) => spawnSync('docker', ['compose', '-p', pname, '-f', file, ...args], { cwd: dir, encoding: 'utf8' });
-    const states = () => Object.fromEntries(dc('ps', '-a', '--format', '{{.Service}} {{.State}}').stdout.trim().split('\n').filter(Boolean).map((l) => l.split(' ')));
+    const states = () => Object.fromEntries(dc('ps', '-a', '--format', '{{.Service}} {{.State}}').stdout.trim().split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]));
     try {
       compose();
       assert.equal(dc('up', '-d').status, 0);

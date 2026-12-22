@@ -174,7 +174,8 @@ function gatherRest(t: ViewTree): void {
     for (const c of rest) t.nodes.get(c)!.parent = id;
     return [...list.filter((c) => !rest.has(c)), id];
   };
-  for (const n of [...t.nodes.values()]) if (n.kind === 'dir' && !n.rest && n.partial !== 'skipped') n.children = gather(n, n.children);
+  // the `rest` folders gather() adds while this runs are visited too, and left alone (`n.rest`)
+  for (const n of t.nodes.values()) if (n.kind === 'dir' && !n.rest && n.partial !== 'skipped') n.children = gather(n, n.children);
   t.roots = gather(null, t.roots);
 }
 
@@ -423,7 +424,7 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
 /** Merge single-child chains of the same kind: src/ -> net/ becomes "src/net". */
 function compact(t: ViewTree, kind: ViewKind, sep: string): void {
   const remap = new Map<string, string>();
-  for (const id of [...t.nodes.keys()]) {
+  for (const id of t.nodes.keys()) {
     const n = t.nodes.get(id);
     if (!n || n.kind !== kind || n.children.length !== 1) continue;
     const c = t.nodes.get(n.children[0])!;
@@ -631,7 +632,7 @@ export function project(tree: ViewTree, g: CodeGraph, o: ProjectOptions): Projec
 
   let roots = [...tree.roots];
   const keepOnly = (keep: Set<string>) => {
-    for (const id of [...nodes.keys()]) if (!keep.has(id)) nodes.delete(id);
+    for (const id of nodes.keys()) if (!keep.has(id)) nodes.delete(id);
     for (const n of nodes.values()) n.children = n.children.filter((c) => nodes.has(c));
     roots = roots.filter((r) => nodes.has(r));
     edges = edges.filter((e) => nodes.has(e.src) && nodes.has(e.dst));

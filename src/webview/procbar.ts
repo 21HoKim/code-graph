@@ -27,7 +27,8 @@ export interface ProcBarHost {
   onSelect(selected: ReadonlySet<string>): void;
   /** Open one container in a view of its own (absent where there is no host, e.g. the demo page). */
   onOpen?(name: string): void;
-  t(key: string, vars?: Record<string, string | number>): string;
+  /** Text in the view's language (a plain function: the cards keep it apart from the host). */
+  t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
 /**
@@ -112,7 +113,7 @@ export class ProcBar {
       el.querySelector('.pb-spark')!.innerHTML = sparkPath(c.spark, c.at);
     }
     // a container that is gone is no longer selected
-    for (const s of [...this.sel]) if (!names.has(s)) this.sel.delete(s);
+    for (const s of this.sel) if (!names.has(s)) this.sel.delete(s);
     this.paintSelection();
   }
 

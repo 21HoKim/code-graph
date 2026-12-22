@@ -131,7 +131,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   let cmd: string;
   let args: string[];
   let runDir: string | undefined;
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(o.env ?? {}) };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...o.env };
   env.CODE_GRAPH_IO = o.io === false ? '0' : '1';
 
   if (o.entry.kind === 'python') {
@@ -551,7 +551,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
   if (ioNote) notes.push(ioNote);
   const baseFlags = [...rtFlags, ...userLinkFlags];
   let guessed: string[] = [];
-  let guesses: LibraryGuess[] = [];
+  const guesses: LibraryGuess[] = [];
   const notInstalled = new Set<string>();
   for (let attempt = 0; attempt < 8; attempt++) {
     const linkArgs = [...objects.values(), ...rtObjs, '-o', exe, ...baseFlags, ...guessed];
@@ -588,9 +588,9 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     const fresh = guessLibraries(external).filter((g) => !guesses.some((x) => x.label === g.label));
     const more = libraryFlags(fresh, [...baseFlags, ...guessed]);
     if (more.length && attempt < 7) {
-      guesses = [...guesses, ...fresh];
+      guesses.push(...fresh);
       const dirs = libraryDirFlags(more.filter((f) => f.startsWith('-l')).map((f) => f.slice(2)), [...baseFlags, ...guessed]);
-      guessed = [...guessed, ...dirs, ...more];
+      guessed.push(...dirs, ...more);
       o.log?.(`link: ${missing.length} undefined symbols look like ${fresh.map((g) => g.label).join(', ')} — retrying with ${[...dirs, ...more].join(' ')}`);
       continue;
     }
@@ -650,7 +650,7 @@ function symbolName(s: string): string {
   return s
     .replace(/^(non-virtual thunk to|typeinfo for|vtable for|VTT for|construction vtable for)\s+/, '')
     .replace(/\[abi:[^\]]*\]/g, '')
-    .replace(/\(.*$/, '')
+    .replace(/\(.*/s, '')
     .trim();
 }
 

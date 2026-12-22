@@ -105,7 +105,7 @@ typedef std::basic_streambuf<char> cgt_sb;
   extern "C" R sym P __attribute__((weak, visibility("default")));                                                     \
   extern "C" R sym P {                                                                                                 \
     static void *slot;                                                                                                 \
-    typedef R(*fn_t) P;                                                                                                \
+    typedef R(*fn_t) P; /* NOLINT(bugprone-macro-parentheses): a parameter list */                                     \
     fn_t f = reinterpret_cast<fn_t>(cgt_io::real(&slot, #sym));                                                        \
     cgt_io::call cgt_call_(in, s);                                                                                     \
     return f A;                                                                                                        \

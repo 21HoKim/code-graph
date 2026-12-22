@@ -110,7 +110,7 @@ export function serviceEnv(text: string, file: string, dir: string, root: string
 
 /** `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `$VAR` from the project's `.env`; `$$` is a dollar sign. */
 function interpolate(s: string, vars: ReadonlyMap<string, string>): string {
-  return s.replace(/\$(\$|\{([A-Za-z_]\w*)(?:(:?[-?+])([^}]*))?\}|([A-Za-z_]\w*))/g, (all, dollar: string, name?: string, op?: string, word?: string, bare?: string) => {
+  return s.replace(/\$(\$|\{([A-Za-z_]\w*)(?:(:?[-?+])([^}]*))?\}|([A-Za-z_]\w*))/g, (_match, dollar: string, name?: string, op?: string, word?: string, bare?: string) => {
     if (dollar === '$') return '$';
     const v = vars.get(name ?? bare ?? '');
     if (bare) return v ?? '';
@@ -131,12 +131,12 @@ function readEnvFile(file: string): { key: string; value: string; line: number }
   }
   const out: { key: string; value: string; line: number }[] = [];
   text.split(/\r?\n/).forEach((raw, i) => {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=\s*(.*?)\s*$/.exec(raw);
+    const m = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=/.exec(raw);
     if (!m) return;
-    let v = m[2];
+    let v = raw.slice(m[0].length).trim();
     const q = /^(["'])(.*)\1$/.exec(v);
     if (q) v = q[2];
-    else v = v.replace(/\s+#.*$/, '');
+    else v = v.replace(/(?<!\s)\s+#.*/s, '');
     out.push({ key: m[1], value: v, line: i + 1 });
   });
   return out;
@@ -149,6 +149,9 @@ type YValue = string | number | boolean | null | YValue[] | YMap;
 interface YMap {
   [key: string]: YValue;
 }
+
+/** A mapping's key as text: a scalar as written; a list or a map as a key (YAML has them, Compose not) is none. */
+const keyText = (k: YValue): string | undefined => (k !== null && typeof k === 'object' ? undefined : String(k));
 
 interface Line {
   indent: number;
@@ -241,8 +244,11 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
           i++;
           v = item(',}');
         }
-        map[String(k)] = v;
-        at.set(String(k), cur);
+        const key = keyText(k);
+        if (key !== undefined) {
+          map[key] = v;
+          at.set(key, cur);
+        }
         ws();
         if (s[i] === ',') i++;
       }
@@ -294,16 +300,16 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
     while (pos < lines.length && lines[pos].indent === indent && !lines[pos].text.startsWith('- ')) {
       const l = lines[pos];
       cur = l.no;
-      const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^:]+?)\s*:(?:\s+(.*))?$/.exec(l.text);
+      const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^:\s](?:[^:]*[^:\s])?)\s*:(?:\s+(\S.*|))?$/.exec(l.text);
       pos++;
       if (!m) continue;
-      const key = String(scalar(m[1]));
+      const key = keyText(scalar(m[1]));
       let rest = (m[2] ?? '').trim();
       let anchor: string | undefined;
-      const a = /^&([\w.-]+)\s*(.*)$/.exec(rest);
+      const a = /^&([\w.-]+)/.exec(rest);
       if (a) {
         anchor = a[1];
-        rest = a[2];
+        rest = rest.slice(a[0].length).trimStart();
       }
       let v: YValue;
       if (/^[|>][+-]?\d*$/.test(rest)) {
@@ -326,6 +332,7 @@ export function parseYaml(text: string): { value: YValue; lines: WeakMap<object,
         }
         continue;
       }
+      if (key === undefined) continue;
       out[key] = v;
       at.set(key, l.no);
     }

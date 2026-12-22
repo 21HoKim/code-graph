@@ -9,6 +9,7 @@
 npm ci
 npm run build      # or `npm run watch`
 npm test
+npm run lint       # the lint (see Lint)
 ```
 
 - Extension from source without installing (rebuild with `npm run build`, then reload that window):
@@ -41,17 +42,42 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 | `src/extension.ts`, `src/cli.ts` | entry points of the extension and of `code-graph` on the command line | |
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
 | `examples/` | programs to try every feature on, per language: `features/<feature>/` folders with a checklist each, and a few realistic programs — see [examples/README.md](examples/README.md) | every README claim is checked in `test/examples.test.ts`; generic names only |
-| `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples; `golden.test.ts` against the snapshots in `golden/`; `ui/` the browser tests (own `package.json`, Playwright) | fixtures written to a temporary folder, with generic names |
-| `scripts/` | the build (esbuild), the demo page, the release version and notes | |
+| `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples; `golden.test.ts` against the snapshots in `golden/`; `ui/` the browser tests (own `package.json`, Playwright); `lint/` the cases of the lint rules (wrong on purpose, never compiled) | fixtures written to a temporary folder, with generic names |
+| `scripts/` | the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings | |
 | `schemas/` | `codegraph.schema.json`, `.codegraph.json` for the editor | keep it in step with `src/core/config.ts` (a test compares their keys) |
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
 | `docs/` | [GUIDE](docs/GUIDE.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [VERSIONING](docs/VERSIONING.md), [ROADMAP](docs/ROADMAP.md) (English and Korean where users read them), `images/` for the README | |
-| `.github/` | `workflows/ci.yml` (`test`, `ui`) and `workflows/visual.yml` (`visual`), `workflows/perf.yml` (`perf`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS and Windows; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
+| `.github/` | `workflows/ci.yml` (`test`, `ui`, `lint`) and `workflows/visual.yml` (`visual`), `workflows/perf.yml` (`perf`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS and Windows; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request | |
 
 - Docker Compose tests: real containers, skipped unless `CODE_GRAPH_DOCKER_TEST=1` and Docker running (set in CI) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
 - Tests that time things (`*.timing.test.ts`, the heat checks): run by `npm test` after the others, one at a time (`scripts/test.mjs`), so the other tests are not their load
 - README GIFs: recorded from code-server with Playwright (drawn cursor, segments cut with ffmpeg, compressed with gifsicle)
+
+## Lint
+
+- `npm run lint`: every lint check, as the `lint` job in CI runs them (`scripts/lint/run.mjs`) — defects only, never style
+  - Oxlint (`.oxlintrc.json`): its type-aware rules (TypeScript's types through oxlint-tsgolint) and this repository's rules in `scripts/lint/rules/`, one file each, its header saying the defect it prevents and how to fix what it reports
+  - The browser tests' types (`test/ui/tsconfig.json`, after `npm ci` in `test/ui`); `npm run typecheck` checks the rest
+  - Ruff (`ruff.toml`) and vermin on the Python tracer, which runs on Python 3.8 and later; ShellCheck on the shell scripts (those Run & Trace writes, `src/core/runtime/shims.ts`, in `npm test`: `test/compose.test.ts`)
+  - actionlint and zizmor on the workflows: every action pinned to the commit of its tag, the tag in a comment (`uses: actions/checkout@<commit> # v7`), so a moved tag cannot run other code in a release; no credentials kept after a checkout, except where a step pushes
+    - To update an action: `gh api repos/actions/checkout/commits/v7 --jq .sha` says the commit its tag names now; the same commit in every workflow, in one change
+  - clang-tidy (`runtime/c/.clang-tidy`) on the C and C++ tracer runtime, on Linux, where its every part builds; the runtime's warnings with strict flags and `-Werror`, by every compiler found, in `npm test` (`test/runtime-hygiene.test.ts`)
+  - The Python-side tools at the versions CI uses: `python -m pip install -r scripts/lint/requirements.txt` (clang-tidy too); a tool not installed skipped with a note (a failure in CI)
+- TypeScript and oxlint-tsgolint updated together: tsgolint reads the types with a TypeScript of its own, `7.0.2009` made for TypeScript `7.0.2` (checked first by `npm run lint`)
+- A finding the rule is wrong about: excused on its line, with the reason
+  - TypeScript, JavaScript: `// oxlint-disable-next-line <rule> -- <reason>`; an excuse no longer needed fails
+  - Python: `# noqa: <code> - <reason>`; a line that runs only on a newer Python, after a version check: `# novermin - <reason>`
+  - C, C++: `// NOLINT(<check>): <reason>`, in a macro `/* NOLINT(<check>): <reason> */`
+  - Workflows: `# zizmor: ignore[<audit>] <reason>`
+- A rule wrong about many lines: changed or turned off, never excused line by line
+- Old findings (`scripts/lint/baseline.json`): counted per rule and file until fixed
+  - More than counted: a failure, the findings of that rule in that file shown
+  - Fewer: a failure too, until the count comes down — `npm run lint -- --lower-baseline` (it only lowers)
+  - A new rule that finds old code: `npm run lint -- --baseline-rule <rule>`, once, in the pull request that turns it on
+- A new rule of the repository: a file in `scripts/lint/rules/`, its line in `scripts/lint/plugin.mjs` and in `.oxlintrc.json`, its cases in `test/lint/<rule>.ts` (a line to report ending in `// reported`, checked by `test/lint-rules.test.ts`)
+- `npx oxlint --fix`: Oxlint's safe fixes, the diff read before committing (a fix can drop a comment)
+- In the editor: the Oxc extension reads the same `.oxlintrc.json`, if you want it
 
 ## Releases
 
@@ -71,10 +97,11 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 
 ## Pull requests
 
-- From outside: a branch of your fork, the pull request into `main`; `npm run typecheck && npm test` before you push
-- `main`: changes only through pull requests, merged only with the three required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
+- From outside: a branch of your fork, the pull request into `main`; `npm run typecheck && npm test && npm run lint` before you push
+- `main`: changes only through pull requests, merged only with the required checks passed (ruleset `.github/rulesets/main.json`) — no direct push, no force push
 - Required checks
   - `test` (`ci.yml`): type check, `npm test` — unit tests, the examples, golden snapshots, Docker Compose — and packaging
+  - `lint` (`ci.yml`): `npm run lint` (see Lint)
   - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/*.spec.ts`)
     - `behavior.spec.ts`: levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
     - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample, with the full and the compact wiring (no wire round the picture, wires side by side 6 px apart or more, never on one line); work the view skips (a picture seen before not laid out again, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block; a zoom of a large view keeping up with the wheel (wires drawn in the forms that cost little, a redraw holding the view back under 0.6 s); the picture zoomed out the same one, only smaller
@@ -83,6 +110,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
 - Also run, not required: `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
 - Branch up to date with `main` before merging (strict checks): **Update branch** on the pull request, then the checks again
 - Merge method: a merge commit or a rebase to keep each commit, squash for a single change
+- Another required check: in `.github/rulesets/main.json` and in `checks` of `.github/scripts/changelog-pr.sh`, which reports the checks on a release's changelog pull request (`test/workflows.test.ts` compares the two), then the ruleset applied again (below)
 - Repository settings behind it, once by an admin, after `ci.yml`, `visual.yml` and `perf.yml` are on `main` (a required check has to exist before it can be required)
 
 ```bash
@@ -90,6 +118,13 @@ gh api -X PUT repos/21HoKim/code-graph/actions/permissions/workflow -F can_appro
 gh label create ui-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how the circuit view looks"
 gh label create perf-change -R 21HoKim/code-graph --color FBCA04 --description "Intended change in how quick the circuit view is"
 gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.json                          # the protection of main
+```
+
+- After a change to `main.json` is on `main`, an admin applies it to the ruleset that is there (a second `POST` would add another one)
+
+```bash
+id=$(gh api repos/21HoKim/code-graph/rulesets --jq '.[] | select(.name | startswith("main:")).id')
+gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/main.json
 ```
 
 
@@ -107,6 +142,10 @@ gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.j
   - Over its limit (the wheel zoom of a large view): no label lifts it; the circuit has to be drawn at less cost
 - Behavior changed (`ui`)
   - The test in `test/ui/` updated with the change, in the same pull request — a test removed only with the feature it checks
+- A lint finding (`lint`)
+  - The failure: each finding with its rule and how to fix it, also as a note on the line of the pull request
+  - Meant: the code fixed; where the rule is wrong about the line, excused there with the reason (see Lint)
+  - Old findings fixed: `npm run lint -- --lower-baseline`, the lowered `scripts/lint/baseline.json` committed with the fix
 
 ### Running the checks locally
 
@@ -114,6 +153,7 @@ gh api -X POST repos/21HoKim/code-graph/rulesets --input .github/rulesets/main.j
 
 ```bash
 npm run typecheck && npm test        # test (Docker Compose part: CODE_GRAPH_DOCKER_TEST=1)
+npm run lint                         # lint (python -m pip install -r scripts/lint/requirements.txt once)
 UPDATE_GOLDEN=1 npm test             # test/golden/ rewritten after an intended change
 
 npm run demo                         # out/demo.html — the page the browser tests open

@@ -63,7 +63,7 @@ export class ParsePool {
     }
     const chunks: ParseJob[][] = [];
     for (let i = 0; i < jobs.length; i += CHUNK) chunks.push(jobs.slice(i, i + CHUNK));
-    const results: FileFacts[][] = new Array(chunks.length);
+    const results = new Array<FileFacts[]>(chunks.length);
     let next = 0;
     let done = 0;
     const runSlot = async (slot: Slot): Promise<void> => {

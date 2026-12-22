@@ -106,7 +106,7 @@ async function level(page, l) {
 async function shoot(file, dir) {
   fs.mkdirSync(dir, { recursive: true });
   const browser = await chromium.launch();
-  const manifest = {};
+  const manifest = Object.create(null); // scenario name → result, written as manifest.json
   try {
     for (const s of SCENARIOS) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, reducedMotion: 'reduce' });

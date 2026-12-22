@@ -116,17 +116,19 @@ class VsCodeOracle implements LanguageOracle {
 
   constructor(private host: RefineHost) {}
 
+  /** Reads the files not read yet, side by side, without holding up the extension host: `lineText` answers from them. */
+  async load(files: Iterable<string>): Promise<void> {
+    const todo = [...new Set(files)].filter((f) => !this.lines.has(f));
+    const texts = await Promise.all(
+      todo.map(async (f) => {
+        const abs = this.host.abs(f);
+        return abs ? fs.promises.readFile(abs, 'utf8').then((t) => t.split(/\r?\n/), () => undefined) : undefined;
+      }),
+    );
+    todo.forEach((f, i) => this.lines.set(f, texts[i]));
+  }
+
   lineText(file: string, line: number): string | undefined {
-    if (!this.lines.has(file)) {
-      const abs = this.host.abs(file);
-      let text: string[] | undefined;
-      try {
-        text = abs ? fs.readFileSync(abs, 'utf8').split(/\r?\n/) : undefined;
-      } catch {
-        text = undefined;
-      }
-      this.lines.set(file, text);
-    }
     return this.lines.get(file)?.[line - 1];
   }
 

@@ -902,6 +902,23 @@ describe('compose files read without Docker', () => {
       ['constructor toString=1', 'constructor __proto__=2'],
     );
   });
+
+  it('an env file line with a long run of spaces and a carriage return in its value: read at once, its variable kept', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-envfile-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'app.env'), `NAME=${' '.repeat(3000)}first\rsecond\nPORT=7000 # the default\n`);
+      const started = performance.now();
+      const vars = serviceEnv(['services:', '  app:', '    env_file: app.env'].join('\n'), 'compose.yaml', dir, dir, new Map());
+      // the time grew with the cube of the line's length: about 4 s for this line, minutes for a longer one
+      assert.ok(performance.now() - started < 1000, `read in ${Math.round(performance.now() - started)} ms`);
+      assert.deepEqual(
+        vars.map((v) => `${v.key}=${JSON.stringify(v.value)} @${v.line}`),
+        ['NAME="first\\rsecond" @1', 'PORT="7000" @2'],
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('outside: on the circuit', () => {
@@ -970,7 +987,7 @@ describe('outside: names that are also built-in object properties', () => {
 });
 
 describe('outside: addresses and paths built or handed over (every language)', () => {
-  it('C/C++: a path built from parts, an endpoint passed as a value, a temporary object’s constructor arguments', async () => {
+  it('C/C++: a path built from parts (a `*` width taking an argument), an endpoint passed as a value, a temporary object’s constructor arguments', async () => {
     const g = await analyze({
       'paths.cpp': [
         '#include <boost/asio.hpp>',
@@ -990,6 +1007,7 @@ describe('outside: addresses and paths built or handed over (every language)', (
         'void conf() { fs::path p = fs::path(ROOT) / "conf" / "app.toml"; std::ifstream in(p); }',
         'void cache() { const char *h = std::getenv("CACHE_DIR"); std::string p = h ? h : "/tmp/cache"; p += "/blob.bin"; std::ofstream out(p); }',
         'void log(int day) { char p[256]; snprintf(p, sizeof p, "%s/day-%d.log", LOGS, day); FILE *f = fopen(p, "a"); }',
+        'void part(int n) { char p[256]; snprintf(p, sizeof p, "%s/part-%0*d.dat", LOGS, 4, n); FILE *f = fopen(p, "w"); }',
         'void spool() { char p[256]; strcpy(p, LOGS); strcat(p, "/spool"); FILE *f = fopen(p, "w"); }',
         'void user(const std::string &name) { std::ofstream out(std::string("/home/") + name + "/.cfg"); }',
         'void users() { user("ada"); }',
@@ -1016,6 +1034,7 @@ describe('outside: addresses and paths built or handed over (every language)', (
       'dial → 10.0.0.5:7000 (connect)',
       'direct → 10.0.0.5:7000 (connect)',
       'log → /var/log/app/day-{day}.log (fopen)',
+      'part → /var/log/app/part-{n}.dat (fopen)',
       'spool → /var/log/app/spool (fopen)',
       'user → /home/ada/.cfg (std::ofstream)',
     ]);
@@ -1027,6 +1046,7 @@ describe('outside: addresses and paths built or handed over (every language)', (
       'file w /home/ada/.cfg known',
       'file w /tmp/cache/blob.bin likely',
       'file w /var/log/app/day-{day}.log unknown',
+      'file w /var/log/app/part-{n}.dat unknown',
       'file w /var/log/app/spool known',
       'server tcp *:8080 known',
     ]);
@@ -1048,6 +1068,7 @@ describe('outside: addresses and paths built or handed over (every language)', (
         '    p += "/blob.bin"',
         '    open(p, "w")',
         'def log(day): open(f"{LOGS}/day-{day}.log", "a")',
+        'def part(n): open("%s/part-%0*d.dat" % (LOGS, 4, n), "w")',
         'def spool(): open(os.path.join(LOGS, "spool"), "w")',
         'def user(name): open("/home/" + name + "/.cfg", "w")',
         'def users(): user("ada")',
@@ -1072,6 +1093,7 @@ describe('outside: addresses and paths built or handed over (every language)', (
       'paths.dial → 10.0.0.5:7000 (socket.create_connection)',
       'paths.direct → 10.0.0.5:7000 (socket.create_connection)',
       'paths.log → /var/log/app/day-{day}.log (open)',
+      'paths.part → /var/log/app/part-{n}.dat (open)',
       'paths.spool → /var/log/app/spool (open)',
       'paths.user → /home/ada/.cfg (open)',
     ]);
@@ -1083,6 +1105,7 @@ describe('outside: addresses and paths built or handed over (every language)', (
       'file w /home/ada/.cfg known',
       'file w /tmp/cache/blob.bin likely',
       'file w /var/log/app/day-{day}.log unknown',
+      'file w /var/log/app/part-{n}.dat unknown',
       'file w /var/log/app/spool known',
       'server tcp *:8080 known',
     ]);

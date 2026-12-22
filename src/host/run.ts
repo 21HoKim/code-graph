@@ -18,7 +18,7 @@ import { mergeTraces } from '../core/runtime/merge';
 import { loadCompileCommands } from '../core/verify/verify';
 import { endPauses, startPauses } from './hooks';
 import { CircuitPanel } from './panel';
-import { options, type Options } from './project';
+import { hasConfigFile, options, type Options } from './project';
 import type { AnalysisService } from './service';
 
 let running: AbortController | undefined;
@@ -35,7 +35,7 @@ function begin(): { ctl: AbortController; fin: AbortController } {
   return { ctl, fin };
 }
 
-function done(ctl: AbortController, panel: CircuitPanel): void {
+function done(ctl: AbortController): void {
   CircuitPanel.endLive();
   if (running !== ctl) return;
   running = undefined;
@@ -62,7 +62,7 @@ function setTrace(svc: AnalysisService, trace: RunTrace | undefined, notes: stri
 
 /** After a run CodeGraph could not set up by itself: offer `.codegraph.json` (create or open) and the log. */
 async function offerConfig(root: string, message: string, also?: { label: string; command: string }): Promise<void> {
-  const exists = fs.existsSync(path.join(root, CONFIG_FILE));
+  const exists = await hasConfigFile(root);
   const act = exists ? vscode.l10n.t('Open {0}', CONFIG_FILE) : vscode.l10n.t('Create {0}', CONFIG_FILE);
   const out = vscode.l10n.t('Show output');
   const pick = await vscode.window.showWarningMessage(message, ...(also ? [also.label] : []), act, out);
@@ -109,11 +109,11 @@ async function pickTarget(ctx: vscode.ExtensionContext, svc: AnalysisService, en
   const last = ctx.workspaceState.get<string>('codeGraph.lastTarget');
   const rel = (d: string) => path.relative(svc.root, d).split(path.sep).join('/') || '.';
   const items = mine.map((t) => {
-    const defines = [...new Set(t.units.flatMap((u) => u.args.filter((a) => /^-D/.test(a))))];
+    const defines = [...new Set(t.units.flatMap((u) => u.args.filter((a) => a.startsWith('-D'))))];
     return {
       label: t.name,
       description: `${t.from} · ${rel(t.dir)}`,
-      detail: [...defines, ...t.linkFlags.filter((f) => /^-l/.test(f))].join(' ') || undefined,
+      detail: [...defines, ...t.linkFlags.filter((f) => f.startsWith('-l'))].join(' ') || undefined,
       target: t,
     };
   });
@@ -348,7 +348,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   } finally {
     pauses.end();
     endPauses(pauses);
-    done(ctl, panel);
+    done(ctl);
   }
 }
 
@@ -436,7 +436,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
   } finally {
     pauses.end();
     endPauses(pauses);
-    done(ctl, panel);
+    done(ctl);
   }
 }
 

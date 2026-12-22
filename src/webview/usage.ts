@@ -131,7 +131,13 @@ export class TypeIndex {
     if (seen) return seen;
     seen = new Set();
     const todo = [file];
-    while (todo.length) for (const n of this.includes.get(todo.pop()!) ?? []) if (!seen.has(n)) (seen.add(n), todo.push(n));
+    while (todo.length) {
+      for (const n of this.includes.get(todo.pop()!) ?? []) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        todo.push(n);
+      }
+    }
     this.closures.set(file, seen);
     return seen;
   }

@@ -140,6 +140,7 @@ const LOGO = `<svg viewBox="0 0 16 16"><rect x="1" y="1" width="5" height="5" rx
 
 // ---------------------------------------------------------------------------
 
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging -- the methods in other files: Object.assign at the end of this file, typed from those files
 export class App {
   state: UIState;
   settings?: ViewSettings;
@@ -271,7 +272,7 @@ export class App {
 
   constructor() {
     const saved = api.getState() as Partial<UIState> | undefined;
-    this.state = { ...DEFAULT_STATE, ...(saved ?? {}) };
+    this.state = { ...DEFAULT_STATE, ...saved };
     if (!this.state.netSeen) {
       if (!this.state.kinds.includes('net')) this.state.kinds = [...this.state.kinds, 'net'];
       this.state.netSeen = true;
@@ -638,7 +639,8 @@ export class App {
         return `${t('fns', { n: tn.fnCount })} · ${t('lines', { n: tn.file?.lines ?? 0 })}`;
       case 'class':
         return t('methods', { n: tn.fnCount });
-      default:
+      case 'namespace':
+      case 'function':
         return t('fns', { n: tn.fnCount });
     }
   };
@@ -969,7 +971,7 @@ export class App {
       if (e.key === 'ArrowDown') active = Math.min(hits.length - 1, active + 1);
       else if (e.key === 'ArrowUp') active = Math.max(0, active - 1);
       else if (e.key === 'Enter' && hits[active]) {
-        this.reveal(hits[active].id);
+        void this.reveal(hits[active].id);
         results.hidden = true;
         input.blur();
         return;
@@ -985,7 +987,7 @@ export class App {
     results.onmousedown = (e) => {
       const r = (e.target as Element).closest('[data-i]');
       if (!r) return;
-      this.reveal(hits[Number(r.getAttribute('data-i'))].id);
+      void this.reveal(hits[Number(r.getAttribute('data-i'))].id);
       results.hidden = true;
     };
     tb.append(search);
@@ -1439,6 +1441,7 @@ export class App {
 type Methods<M> = { [K in keyof M]: M[K] extends (this: App, ...args: infer A) => infer R ? (...args: A) => R : never };
 
 // The App's larger areas live in their own files; their functions become App methods here.
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging -- the methods Object.assign below adds
 export interface App
   extends Methods<typeof details>,
     Methods<typeof replay>,

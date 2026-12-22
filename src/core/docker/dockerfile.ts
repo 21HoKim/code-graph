@@ -66,7 +66,7 @@ export function parseDockerfile(text: string): Instruction[] {
       while (i + 1 < lines.length && lines[i + 1].trim() !== end) i++;
       if (i + 1 < lines.length) i++;
     }
-    const m = /^\s*(\w+)\s*(.*)$/s.exec(text);
+    const m = /^\s*(\w+)(.*)/s.exec(text);
     if (m) out.push({ keyword: m[1].toUpperCase(), args: m[2].trim(), first, last: i });
   }
   return out;
@@ -153,7 +153,7 @@ export function analyzeDockerfile(text: string, contextDir?: string): Dockerfile
     if (!c) continue;
     contextCopies++;
     sawCopy.set(stage, true);
-    const intoDir = c.srcs.length > 1 || /\/$/.test(c.dest);
+    const intoDir = c.srcs.length > 1 || c.dest.endsWith('/');
     const dest = path.posix.resolve(workdir, c.dest.includes('$') ? '.' : c.dest);
     for (const s of c.srcs) {
       if (s.includes('$')) continue;

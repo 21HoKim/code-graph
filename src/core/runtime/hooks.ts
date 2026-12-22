@@ -20,6 +20,7 @@
  */
 import type { CodeGraph, Entity } from '../analysis/model';
 import type { ArgVal, TraceFn } from './trace';
+import { lookup, table } from '../../shared/table';
 
 export interface Hook {
   /** Letters, digits, `-` and `_` (it travels in the control file). */
@@ -44,11 +45,12 @@ export type ParsedCondition = { rpn: string[]; names: string[] } | { error: Cond
 
 type Tok = { k: 'num' | 'str' | 'id' | 'op' | '(' | ')' | 'end'; v: string; at: number };
 
-const WORD_OPS: Record<string, string> = { and: '&&', or: '||', not: '!', has: 'has', contains: 'has', in: 'in' };
-const LITERALS: Record<string, string> = {
+// tables of the condition's own words: what the user writes may be any name (`constructor` is a variable too)
+const WORD_OPS = table({ and: '&&', or: '||', not: '!', has: 'has', contains: 'has', in: 'in' });
+const LITERALS = table({
   true: 'b:1', True: 'b:1', false: 'b:0', False: 'b:0',
   null: 'nil', NULL: 'nil', nullptr: 'nil', nil: 'nil', None: 'nil',
-};
+});
 const LEN_NAMES = new Set(['len', 'size', 'strlen', 'length']);
 const COMPARE = new Set(['==', '!=', '<', '<=', '>', '>=', 'has', 'in']);
 
@@ -94,7 +96,7 @@ function lex(src: string): Tok[] | { error: ConditionError; at: number } {
     const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i));
     if (id) {
       i += id[0].length;
-      const op = WORD_OPS[id[0]];
+      const op = lookup(WORD_OPS, id[0]);
       out.push(op ? { k: 'op', v: op, at } : { k: 'id', v: id[0], at });
       continue;
     }
@@ -126,8 +128,13 @@ export function parseCondition(src: string): ParsedCondition {
   let p = 0;
   const rpn: string[] = [];
   const names = new Set<string>();
-  class Fail {
-    constructor(readonly error: ConditionError, readonly at: number) {}
+  class Fail extends Error {
+    constructor(
+      readonly error: ConditionError,
+      readonly at: number,
+    ) {
+      super(error);
+    }
   }
   const peek = () => toks[p];
   const take = () => toks[p++];
@@ -184,10 +191,13 @@ export function parseCondition(src: string): ParsedCondition {
       or();
       expect(')');
       rpn.push('len');
-    } else if (t.k === 'id' && LITERALS[t.v]) rpn.push(LITERALS[t.v]);
-    else if (t.k === 'id') {
-      rpn.push('a:' + t.v);
-      names.add(t.v);
+    } else if (t.k === 'id') {
+      const literal = lookup(LITERALS, t.v);
+      if (literal) rpn.push(literal);
+      else {
+        rpn.push('a:' + t.v);
+        names.add(t.v);
+      }
     } else throw new Fail(t.k === 'end' ? 'unclosed' : 'unexpected', t.at);
   };
   try {
@@ -268,7 +278,8 @@ function valOf(a: ArgVal | undefined): V {
       return { t: 'c', x: size ?? 0, s: '' };
     case 'n':
       return { t: 'n', x: 0, s: '' };
-    default:
+    case 'o':
+    default: // a kind a newer runtime writes reads as an object
       return text.startsWith('0x') ? { t: 'p', x: parseInt(text, 16), s: '' } : { t: 'o', x: 0, s: '' };
   }
 }

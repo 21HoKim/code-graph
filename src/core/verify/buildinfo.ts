@@ -52,7 +52,7 @@ const COMPILER = /^(.*-)?(g\+\+|gcc|cc|c\+\+|clang|clang\+\+|icpx|icx)(-\d+(\.\d
 const WRAPPERS = new Set(['ccache', 'sccache', 'distcc', 'icecc']);
 /** A tool by its file name, without Windows' `.exe`: `C:\\mingw64\\bin\\ar.exe` is `ar`. */
 const toolOf = (cmd: string | undefined): string => path.basename(cmd ?? '').replace(/\.exe$/i, '');
-const isArchiver = (tool: string): boolean => tool === 'ar' || /-ar$/.test(tool);
+const isArchiver = (tool: string): boolean => tool === 'ar' || tool.endsWith('-ar');
 /** Options followed by a separate value. */
 const WITH_VALUE = new Set(['-o', '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros', '-D', '-U', '-x', '-MF', '-MT', '-MQ', '-L', '-l', '-Xlinker', '-T', '-isysroot', '-arch', '-target', '-framework', '-Xclang']);
 
@@ -618,7 +618,7 @@ export function guessLibraries(symbols: string[]): LibraryGuess[] {
     if (!rule) continue;
     const g = by.get(rule.label) ?? by.set(rule.label, { label: rule.label, libs: rule.libs, flags: rule.flags ?? [], symbols: [], count: 0 }).get(rule.label)!;
     g.count++;
-    if (g.symbols.length < 3) g.symbols.push(name.replace(/\(.*$/, ''));
+    if (g.symbols.length < 3) g.symbols.push(name.replace(/\(.*/s, ''));
   }
   return [...by.values()].sort((a, b) => b.count - a.count);
 }
@@ -665,19 +665,23 @@ export function libraryDirs(flags: string[], origin?: string): string[] {
     else if (f.startsWith('-L')) one(f.slice(2));
     else if (f === '-Xlinker') {
       const v = flags[++i] ?? '';
-      if (pending) (add(v), (pending = false));
-      else if (v === '-rpath' || v === '-R') pending = true;
+      if (pending) {
+        add(v);
+        pending = false;
+      } else if (v === '-rpath' || v === '-R') pending = true;
       else if (/^--?rpath=/.test(v)) add(v.slice(v.indexOf('=') + 1));
     } else if (f.startsWith('-Wl,')) {
       const parts = f.slice(4).split(',');
       for (let j = 0; j < parts.length; j++) {
         const x = parts[j];
-        if (pending) (add(x), (pending = false));
-        else if (x === '-rpath' || x === '--rpath' || x === '-R') {
+        if (pending) {
+          add(x);
+          pending = false;
+        } else if (x === '-rpath' || x === '--rpath' || x === '-R') {
           if (j + 1 < parts.length) add(parts[++j]);
           else pending = true;
         } else if (/^--?rpath=/.test(x)) add(x.slice(x.indexOf('=') + 1));
-        else if (/^-R\//.test(x)) add(x.slice(2));
+        else if (x.startsWith('-R/')) add(x.slice(2));
       }
     }
   }
