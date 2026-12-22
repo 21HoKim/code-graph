@@ -4,7 +4,7 @@
  * Methods of the view's `App` (main.ts), installed on its prototype: `this` is the App.
  */
 import { endingOf } from '../core/runtime/ending';
-import { endingFlag } from './endflag';
+import { endingFlag, exceptionHtml } from './endflag';
 import { t } from './i18n';
 import { esc, pctText } from './render';
 import { fmtNs, threadColor } from './traceview';
@@ -264,7 +264,7 @@ export function showTraceSummary(this: App): void {
       const where = x.fn >= 0 ? `<a data-entity="${esc(tr.fns[x.fn]?.id ?? '')}">${esc(this.fnName(x.fn))}</a>` : esc(x.file ?? '');
       const path = (x.frames ?? []).map(([f]) => this.fnName(f).split(/::|\./).pop()).join(' → ');
       html +=
-        `<li><span class="dot" style="background:var(--cc-broken)"></span><span><b>${esc(x.type)}</b>: ${esc(x.msg)}</span><span class="cnt"><a data-span-t="${x.t}">${fmtNs(x.t)}</a></span>` +
+        `<li><span class="dot" style="background:var(--cc-broken)"></span><span>${exceptionHtml(x, t)}</span><span class="cnt"><a data-span-t="${x.t}">${fmtNs(x.t)}</a></span>` +
         `<span class="args">${where}${path ? ' · ' + esc(path) : ''}</span></li>`;
     }
     html += '</ul>';

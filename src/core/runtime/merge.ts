@@ -104,8 +104,9 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
   parts.forEach((p, pi) => {
     for (const [f, n] of p.trace.calls) calls.set(F(pi, f), (calls.get(F(pi, f)) ?? 0) + n);
   });
-  const crashed = parts.find((p) => endingOf(p.trace.exit).kind === 'crash');
-  const failed = parts.find((p) => endingOf(p.trace.exit).kind === 'failed');
+  const endings = parts.map((p) => ({ name: p.name, exit: p.trace.exit, ending: endingOf(p.trace.exit) }));
+  const crashed = endings.find((e) => e.ending.kind === 'crash');
+  const failed = endings.find((e) => e.ending.kind === 'failed');
   const trace: RunTrace = {
     schema: 1,
     lang: parts.some((p) => p.trace.lang === 'cpp') ? 'cpp' : (parts[0]?.trace.lang ?? 'cpp'),
@@ -113,11 +114,11 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
     started: o.started ?? parts[0]?.trace.started ?? new Date().toISOString(),
     durationNs: Math.max(0, ...parts.map((p, pi) => p.trace.durationNs + offset[pi])),
     exit: {
-      code: failed?.trace.exit.code ?? (parts.every((p) => p.trace.exit.code === 0) ? 0 : null),
-      crash: crashed ? `${crashed.name}: ${crashed.trace.exit.crash}` : undefined,
+      code: failed?.exit.code ?? (parts.every((p) => p.trace.exit.code === 0) ? 0 : null),
+      crash: crashed ? `${crashed.name}: ${crashed.ending.detail}` : undefined,
       timedOut: parts.some((p) => p.trace.exit.timedOut),
       stopped: parts.some((p) => p.trace.exit.stopped) || undefined,
-      signal: crashed?.trace.exit.signal,
+      signal: failed?.exit.signal,
     },
     truncated: parts.some((p) => p.trace.truncated),
     events: parts.reduce((n, p) => n + p.trace.events, 0),

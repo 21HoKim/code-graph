@@ -20,14 +20,15 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { busyHostPorts, conflictsWith, publishedPorts, type ComposeProject } from '../src/core/docker/compose';
-import { endedByStop, endingOf, exitSignal, isStopSignal, signalName } from '../src/core/runtime/ending';
+import { endedByStop, endingOf, exitSignal, FAULT_SIGNALS, isStopSignal, signalName, STOP_SIGNALS, type Ending } from '../src/core/runtime/ending';
 import { loadParsers } from '../src/core/analysis/extract';
 import { instrumentSources } from '../src/core/runtime/instrument';
 import { AnswerBook, askAll, askInRounds, columnsOf, decodeTokens, tokenKind, type LanguageOracle, type Question } from '../src/core/analysis/langserver';
 import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, stopWay } from '../src/core/runtime/runner';
-import { busyStretch, parseTrace } from '../src/core/runtime/trace';
+import { mergeTraces } from '../src/core/runtime/merge';
+import { busyStretch, parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
 import { lookup, table } from '../src/shared/table';
 
@@ -155,6 +156,57 @@ describe('how a run ended: one rule in every language and every way of running',
     assert.equal(k({ code: 137 }), 'failed', 'killed without being stopped: a failure');
     assert.ok(endedByStop({ code: null, signal: 'SIGTERM', stopped: true }));
     assert.equal(endingOf({ code: 143, stopped: true }).byYou, true);
+    assert.deepEqual(endingOf({ code: 1, crash: 'ValueError' }), { kind: 'crash', detail: 'ValueError' }, 'an uncaught exception');
+    assert.equal(k({ code: 1, crash: 'node-a: Term' }), 'crash', "an exception's name is no signal");
+  });
+
+  it('a signal that ended the program, whether its runner saw it or a container wrote it as its exit code', () => {
+    const crash = (detail: string): Ending => ({ kind: 'crash', detail });
+    const failed = (detail: string): Ending => ({ kind: 'failed', detail, bySignal: true });
+    // signal, its exit code in a container, how the run ended; ... when CodeGraph had stopped it
+    const cases: [string, number, Ending, Ending?][] = [
+      ['SIGSEGV', 139, crash('SIGSEGV')],
+      ['SIGABRT', 134, crash('SIGABRT')],
+      ['SIGFPE', 136, crash('SIGFPE')],
+      ['SIGPIPE', 141, failed('SIGPIPE')],
+      ['SIGKILL', 137, failed('SIGKILL'), { kind: 'stopped', byYou: true }],
+      ['SIGTERM', 143, { kind: 'stopped' }, { kind: 'stopped', byYou: true }],
+    ];
+    for (const [signal, code, ending, stopped = ending] of cases) {
+      assert.deepEqual(endingOf({ code: null, signal }), ending, signal);
+      assert.deepEqual(endingOf({ code }), ending, String(code));
+      assert.deepEqual(endingOf({ code: null, signal, stopped: true }), stopped, `${signal}, stopped`);
+      assert.deepEqual(endingOf({ code, stopped: true }), stopped, `${code}, stopped`);
+    }
+    assert.deepEqual(endingOf({ code: 139, stopSignal: 'SIGTERM' }), crash('SIGSEGV'), 'a service that has a stop signal, and was not stopped by it');
+    assert.deepEqual(endingOf({ code: null, signal: 'SIGINFO' }), failed('SIGINFO'), 'a signal Linux does not have');
+  });
+
+  it('... and the codes Windows writes for them, read as signed or not', () => {
+    for (const [code, detail] of [[0xc0000005, 'SIGSEGV'], [0xc00000fd, 'SIGSEGV'], [0xc0000094, 'SIGFPE'], [0xc000001d, 'SIGILL'], [0xc0000374, 'SIGABRT']] as const) {
+      assert.deepEqual(endingOf({ code }), { kind: 'crash', detail });
+      assert.deepEqual(endingOf({ code: code | 0 }), { kind: 'crash', detail });
+    }
+    assert.equal(endingOf({ code: 0xc000013a }).kind, 'stopped', 'Ctrl+C');
+    assert.deepEqual(endingOf({ code: 0xc0000135 }), { kind: 'failed', detail: String(0xc0000135) }, 'a library that is missing: no signal');
+  });
+
+  it('the runtimes handle the signals named here', () => {
+    const read = (f: string) => fs.readFileSync(path.join(ROOT, 'runtime', f), 'utf8');
+    const names = (list: string | undefined) => [...new Set(list?.match(/\bSIG[A-Z]+\b/g))].sort();
+    assert.deepEqual(names(/int sigs\[\] = \{(.*?)\n {2}\};/s.exec(read('c/cg_trace.c'))?.[1]), [...STOP_SIGNALS, ...FAULT_SIGNALS].sort());
+    assert.deepEqual(names(/^STOP_SIGNALS = \((.*?)\)$/m.exec(read('python/cg_tracer.py'))?.[1]), [...STOP_SIGNALS].sort());
+  });
+
+  it('a run of several processes ends as the one that ended worst, told the same', () => {
+    const g: CodeGraph = { schema: 1, root: 'x', generatedAt: '', files: [], entities: [], relations: [], stats: {} as CodeGraph['stats'] };
+    const run = (exit: RunTrace['exit']) => parseTrace('{"k":"h","lang":"cpp"}', g, { exit });
+    const ending = (...exits: RunTrace['exit'][]) => endingOf(mergeTraces(exits.map((exit, i) => ({ name: 'abc'[i], trace: run(exit) })), g, { command: 'all' }).exit);
+    assert.deepEqual(ending({ code: 0 }, { code: 0 }), { kind: 'ok' });
+    assert.deepEqual(ending({ code: 0 }, { code: 3 }), { kind: 'failed', detail: '3' });
+    assert.deepEqual(ending({ code: 0 }, { code: null, signal: 'SIGKILL' }), { kind: 'failed', detail: 'SIGKILL', bySignal: true });
+    assert.deepEqual(ending({ code: 0 }, { code: 3 }, { code: 139 }), { kind: 'crash', detail: 'c: SIGSEGV' });
+    assert.deepEqual(ending({ code: 0 }, { code: null, signal: 'SIGSEGV', stopped: true }), { kind: 'crash', detail: 'b: SIGSEGV' });
   });
 
   it('a stop signal a runtime recorded ends no span in red (C/C++ record and Python end record alike)', () => {
@@ -177,33 +229,95 @@ describe('how a run ended: one rule in every language and every way of running',
     const py = parseTrace(['{"k":"h","lang":"python"}', '{"k":"end","t":60,"exit":129,"stopped":"SIGHUP"}'].join('\n'), g);
     assert.equal(py.exit.stopSignal, 'SIGHUP');
     assert.equal(endingOf(py.exit).kind, 'stopped');
+    // on SIGINT Python raises an exception of its own, which leaves every function on its way
+    const interrupted = ['{"k":"h","lang":"python"}', '["c",10,1,0,null,[]]', '["x",50,1,0,"KeyboardInterrupt","",3]'];
+    const int = parseTrace([...interrupted, '{"k":"end","t":60,"exit":130,"stopped":"SIGINT"}'].join('\n'), g);
+    assert.equal(int.exceptions.length, 0);
+    assert.equal(endingOf(int.exit).kind, 'stopped');
+    assert.equal(parseTrace([...interrupted, '{"k":"end","t":60,"exit":0}'].join('\n'), g).exceptions.length, 1, 'one the program caught, and went on');
+  });
+
+  it('a process of a container that is not its main one ends as its runtime says, where it knows', () => {
+    const g: CodeGraph = { schema: 1, root: 'x', generatedAt: '', files: [], entities: [], relations: [], stats: {} as CodeGraph['stats'] };
+    const ending = (end: string, exit: RunTrace['exit'] = { code: null }) => endingOf(parseTrace(`{"k":"h","lang":"python"}\n${end}`, g, { exit }).exit);
+    assert.deepEqual(ending('{"k":"end","t":60,"exit":3}'), { kind: 'failed', detail: '3' });
+    assert.deepEqual(ending('{"k":"end","t":60,"exit":1,"crash":"ValueError"}'), { kind: 'crash', detail: 'ValueError' });
+    assert.deepEqual(ending(''), { kind: 'unknown' });
+    assert.deepEqual(ending('{"k":"end","t":60,"exit":0}', { code: null, signal: 'SIGSEGV' }), { kind: 'crash', detail: 'SIGSEGV' }, 'a fault after the trace had ended');
   });
 
   // the runtimes: a program that is sent a stop signal ends as stopped, the same in C, C++ and Python; a service's own
-  // stop signal (CODE_GRAPH_STOP_SIGNAL, from Compose's stop_signal) too
+  // stop signal (CODE_GRAPH_STOP_SIGNAL, from Compose's stop_signal) too. One that ends otherwise is told so, whether a
+  // runtime saw it (an error no one caught) or not (a fault in code that calls none, a kill)
   const programs = {
-    c: { file: 'main.c', src: ['#include <signal.h>', '#include <unistd.h>', 'static void work(int s) { raise(s); }', 'int main(int argc, char **argv) { work(argc > 1 ? SIGUSR1 : SIGHUP); return 0; }'] },
-    cpp: { file: 'main.cpp', src: ['#include <csignal>', 'static void work(int s) { std::raise(s); }', 'int main(int argc, char **argv) { work(argc > 1 ? SIGUSR1 : SIGHUP); return 0; }'] },
-    python: { file: 'main.py', src: ['import os, signal, sys', 'def work(s):', '    os.kill(os.getpid(), s)', 'if __name__ == "__main__":', '    work(signal.SIGUSR1 if len(sys.argv) > 1 else signal.SIGHUP)'] },
+    c: {
+      file: 'main.c',
+      error: 'SIGABRT',
+      src: [
+        '#include <signal.h>',
+        '#include <stdlib.h>',
+        '#include <string.h>',
+        'static int is(const char *a, const char *b) { return strcmp(a, b) == 0; }',
+        'static void work(const char *how) {',
+        '  if (is(how, "hup")) raise(SIGHUP);',
+        '  if (is(how, "usr1")) raise(SIGUSR1);',
+        '  if (is(how, "kill")) raise(SIGKILL);',
+        '  if (is(how, "fault")) { signal(SIGSEGV, SIG_DFL); raise(SIGSEGV); }',
+        '  if (is(how, "error")) abort();',
+        '}',
+        'int main(int argc, char **argv) { work(argv[argc - 1]); return 0; }',
+      ],
+    },
+    cpp: {
+      file: 'main.cpp',
+      error: 'SIGABRT',
+      src: [
+        '#include <csignal>',
+        '#include <stdexcept>',
+        '#include <string>',
+        'static void work(const std::string &how) {',
+        '  if (how == "hup") std::raise(SIGHUP);',
+        '  if (how == "usr1") std::raise(SIGUSR1);',
+        '  if (how == "kill") std::raise(SIGKILL);',
+        '  if (how == "fault") { std::signal(SIGSEGV, SIG_DFL); std::raise(SIGSEGV); }',
+        '  if (how == "error") throw std::runtime_error("bad value");',
+        '}',
+        'int main(int argc, char **argv) { work(argv[argc - 1]); return 0; }',
+      ],
+    },
+    python: {
+      file: 'main.py',
+      error: 'ValueError',
+      src: [
+        'import os, signal, sys',
+        'def work(how):',
+        '    if how == "error":',
+        '        raise ValueError("bad value")',
+        '    os.kill(os.getpid(), getattr(signal, "SIG" + {"fault": "segv"}.get(how, how).upper()))',
+        'if __name__ == "__main__":',
+        '    work(sys.argv[1])',
+      ],
+    },
   };
   for (const [lang, p] of Object.entries(programs)) {
     const can = lang === 'python' ? !!tc.python : lang === 'c' ? !!tc.cc : !!tc.cxx;
-    it(`${lang}: SIGHUP, and a service's own stop signal, end the run as stopped`, { skip: !can || process.platform !== 'linux' }, async () => {
+    it(`${lang}: a stop signal, a service's own, a fault, a kill, an error no one caught`, { skip: !can || process.platform !== 'linux' }, async () => {
       const dir = project({ [p.file]: p.src });
       const { g, session } = await open(dir);
-      const run = async (args: string[], env?: Record<string, string>) => {
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-stop-')); // built once
+      const run = async (how: string, env?: Record<string, string>) => {
         const r = await runAndTrace({
           root: dir,
           graph: g,
           files: walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel, lang: lang as 'c' | 'cpp' | 'python' })),
           entry: findEntries(g)[0],
-          args,
+          args: [how],
           toolchain: tc,
           includePaths: session.includePaths,
           buildFlags: [],
           linkFlags: [],
           runtimeDir: path.join(ROOT, 'runtime'),
-          workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cg-stop-')),
+          workDir,
           parsers: () => loadParsers(WASM),
           timeoutMs: 20000,
           maxEvents: 10000,
@@ -211,14 +325,17 @@ describe('how a run ended: one rule in every language and every way of running',
           env,
         });
         assert.ok(r.trace, r.notes.join('\n'));
-        return r.trace!;
+        return r.trace;
       };
-      const hup = await run([]);
-      assert.equal(endingOf(hup.exit).kind, 'stopped', JSON.stringify(hup.exit));
+      const hup = await run('hup');
+      assert.deepEqual(endingOf(hup.exit), { kind: 'stopped' }, JSON.stringify(hup.exit));
       assert.equal(hup.exceptions.length, 0, 'no red span');
-      const own = await run(['usr1'], { CODE_GRAPH_STOP_SIGNAL: 'SIGUSR1' });
-      assert.equal(endingOf(own.exit).kind, 'stopped', JSON.stringify(own.exit));
+      const own = await run('usr1', { CODE_GRAPH_STOP_SIGNAL: 'SIGUSR1' });
+      assert.deepEqual(endingOf(own.exit), { kind: 'stopped' }, JSON.stringify(own.exit));
       assert.equal(own.exit.stopSignal, 'SIGUSR1');
+      assert.deepEqual(endingOf((await run('fault')).exit), { kind: 'crash', detail: 'SIGSEGV' });
+      assert.deepEqual(endingOf((await run('kill')).exit), { kind: 'failed', detail: 'SIGKILL', bySignal: true });
+      assert.deepEqual(endingOf((await run('error')).exit), { kind: 'crash', detail: p.error });
     });
   }
 });

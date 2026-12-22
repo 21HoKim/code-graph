@@ -39,6 +39,7 @@ import { compileCommandsOf, readBuildTargets, targetsFor } from './core/verify/b
 import { readChanges } from './core/analysis/changes';
 import { findComposeFiles, runComposeTrace } from './core/docker/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
+import { endingOf, type Ending } from './core/runtime/ending';
 import { ioSummary } from './core/runtime/runio';
 import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/runtime/heat';
 import { computeImpact, impactChain, impactCounts } from './core/analysis/impact';
@@ -140,6 +141,24 @@ async function main(): Promise<void> {
   }
   else console.log(json);
   process.exitCode = exitCode;
+}
+
+/** How a run ended, in words. */
+function endingText(end: Ending): string {
+  switch (end.kind) {
+    case 'crash':
+      return `crashed (${end.detail})`;
+    case 'failed':
+      return end.bySignal ? `ended by ${end.detail}` : `exit ${end.detail}`;
+    case 'stopped':
+      return 'stopped';
+    case 'timedOut':
+      return 'stopped at the time limit';
+    case 'ok':
+      return 'exit 0';
+    case 'unknown':
+      return 'ended';
+  }
 }
 
 /** Source files `trace` and `impact` analyze: the first 5,000 found, said so when there are more. */
@@ -279,7 +298,7 @@ async function traceMain(argv: string[]): Promise<void> {
   if (r.trace) {
     const tr = r.trace;
     console.error(
-      `${label}: exit ${tr.exit.code ?? tr.exit.signal ?? '?'}${tr.exit.crash ? ` (${tr.exit.crash})` : ''}${tr.procs ? ` · ${tr.procs.length} processes` : ''} · ${tr.threads.length} threads · ${tr.spans.t.length} calls · ` +
+      `${label}: ${endingText(endingOf(tr.exit))}${tr.procs ? ` · ${tr.procs.length} processes` : ''} · ${tr.threads.length} threads · ${tr.spans.t.length} calls · ` +
         `${tr.objects.length} shared objects · ${(tr.durationNs / 1e6).toFixed(1)} ms traced · ${Date.now() - t0} ms total`,
     );
     // where the time went: the functions taking 1% of the run or more, by self time

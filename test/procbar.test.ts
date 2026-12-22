@@ -71,6 +71,24 @@ describe('container cards in a replay', () => {
     assert.deepEqual([b.calls, b.state, b.threads], [2, 'bad', 1]);
   });
 
+  it('says how each ended in the words of the run\'s own flag, and no more than is known', () => {
+    const words = (exit: RunTrace['exit']) => {
+      const tr = run();
+      tr.procs![0].exit = exit;
+      const [card] = new ReplayCards(tr, new TraceModel(tr), (k, v) => (v ? `${k} ${JSON.stringify(v)}` : k)).at(0, true);
+      return [card.state, card.status];
+    };
+    assert.deepEqual(words({ code: 0 }), ['ok', 'exitOk']);
+    assert.deepEqual(words({ code: 3 }), ['bad', 'exitCode {"n":"3"}']);
+    assert.deepEqual(words({ code: null, crash: 'ValueError' }), ['bad', '✕ ValueError']);
+    assert.deepEqual(words({ code: 139 }), ['bad', '✕ SIGSEGV']);
+    assert.deepEqual(words({ code: 137 }), ['bad', 'endedBy {"sig":"SIGKILL"}']);
+    assert.deepEqual(words({ code: null, signal: 'SIGKILL' }), ['bad', 'endedBy {"sig":"SIGKILL"}']);
+    assert.deepEqual(words({ code: 143 }), ['stop', 'stopped'], 'by someone else, not at the time limit');
+    assert.deepEqual(words({ code: null, timedOut: true }), ['stop', 'timedOut']);
+    assert.deepEqual(words({ code: null }), ['ok', 'procEnded'], 'not known: it ended, no more');
+  });
+
   it('at the playhead: calls so far, threads alive, running until its last call ended', () => {
     const c = cards();
     const [a, b] = c.at(2.3e9, false);
