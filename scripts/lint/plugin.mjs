@@ -2,7 +2,7 @@
  * This repository's own lint rules, an Oxlint JS plugin (.oxlintrc.json `jsPlugins`). Each rule is one file in
  * rules/, its header saying the defect it prevents, where the rule comes from, how to fix what it reports, and a
  * wrong and a right example. A new rule: a file in rules/, a line here, a line in .oxlintrc.json `rules`, and its
- * cases in test/lint-rules.test.ts.
+ * cases in test/lint/<rule>.ts, which test/lint-rules.test.ts checks.
  */
 import langBranch from './rules/lang-branch.mjs';
 import nameTable from './rules/name-table.mjs';
