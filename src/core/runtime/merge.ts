@@ -5,15 +5,25 @@
  */
 import { endingOf } from './ending';
 import type { CodeGraph } from '../analysis/model';
-import { collectObjects, objectLabeler, type Val, type ArgVal, type TraceFn, type TraceThread, type TraceProcess, type IoEndpoint, type IoRow, type RunIo, type Spans, type RunTrace } from './trace';
+import { collectObjects, objectLabeler, recordedCalls, type Val, type ArgVal, type TraceFn, type TraceThread, type TraceProcess, type IoEndpoint, type IoRow, type RunIo, type Spans, type RunTrace } from './trace';
+
+/** One process of several that ran together. */
+export interface ProcessPart {
+  name: string;
+  trace: RunTrace;
+  /** Started by another of them: how it ended is said of it alone, not of the whole run. */
+  started?: boolean;
+  /** What it ran on (`TraceProcess.machine`); by its name when not given. */
+  machine?: string;
+}
 
 /**
  * One trace from the traces of several processes that ran at the same time (the containers of a
- * Compose project, a client and its server): one function table, threads numbered across all
- * processes and named after their process, calls on a common clock, object identities kept apart
- * per process (the same address in two processes is not the same object).
+ * Compose project, a client and its server, a program and those it started): one function table, threads
+ * numbered across all processes and named after their process, calls on a common clock, object identities
+ * kept apart per process (the same address in two processes is not the same object).
  */
-export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeGraph, o: { command: string; output?: string; started?: string }): RunTrace {
+export function mergeTraces(input: ProcessPart[], g: CodeGraph, o: { command: string; output?: string; started?: string }): RunTrace {
   const anchor = (tr: RunTrace) => tr.clock?.mono;
   // the process that started first comes first (a server before its clients)
   const start = (tr: RunTrace) => tr.clock?.mono ?? tr.clock?.wall;
@@ -26,18 +36,18 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
   // one function table: C/C++ parts share the instrumenter's, Python parts number their own
   const fns: TraceFn[] = [];
   const fnKey = new Map<string, number>();
-  const fnMap = parts.map((p) =>
-    p.trace.fns.map((f) => {
-      const k = `${f.id}|${f.name}|${f.file ?? ''}|${f.line ?? ''}`;
-      let i = fnKey.get(k);
-      if (i === undefined) {
-        i = fns.length;
-        fns.push({ ...f });
-        fnKey.set(k, i);
-      }
-      return i;
-    }),
-  );
+  const tables = new Map<TraceFn[], number[]>();
+  const place = (f: TraceFn): number => {
+    const k = `${f.id}|${f.name}|${f.file ?? ''}|${f.line ?? ''}`;
+    let i = fnKey.get(k);
+    if (i === undefined) {
+      i = fns.length;
+      fns.push({ ...f });
+      fnKey.set(k, i);
+    }
+    return i;
+  };
+  const fnMap = parts.map(({ trace }) => tables.get(trace.fns) ?? tables.set(trace.fns, trace.fns.map(place)).get(trace.fns)!);
   const F = (p: number, f: number) => (f >= 0 ? (fnMap[p][f] ?? -1) : f);
 
   // threads, numbered across processes
@@ -64,7 +74,15 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
         proc: pi,
       });
     }
-    procs.push({ name: p.name, lang: p.trace.lang, pid: p.trace.pid, exit: p.trace.exit, threads: ids, ...(p.trace.io?.ips ? { ips: p.trace.io.ips } : {}) });
+    procs.push({
+      name: p.name,
+      machine: p.machine ?? machineOf(p.name),
+      lang: p.trace.lang,
+      pid: p.trace.pid,
+      exit: p.trace.exit,
+      threads: ids,
+      ...(p.trace.io?.ips ? { ips: p.trace.io.ips } : {}),
+    });
   });
   const TH = (p: number, th: number) => thMap[p].get(th) ?? th;
   const ident = (p: number, id: string | null | undefined) => (id && id !== '0x0' && id !== '(nil)' && parts.length > 1 ? `${parts[p].name}/${id}` : id);
@@ -79,6 +97,8 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
   const spanMap = parts.map((p) => new Int32Array(p.trace.spans.t.length));
   order.forEach(([pi, i], k) => (spanMap[pi][i] = k));
   const spans: Spans = { t: [], end: [], th: [], fn: [], parent: [], depth: [] };
+  const inherited = parts.flatMap((p, pi) => (p.trace.spans.inherited ?? []).map((i) => spanMap[pi][i]));
+  if (inherited.length) spans.inherited = inherited.sort((a, b) => a - b);
   const args: Record<number, ArgVal[]> = {};
   const rets: Record<number, Val> = {};
   const selfs: Record<number, string> = {};
@@ -104,7 +124,9 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
   parts.forEach((p, pi) => {
     for (const [f, n] of p.trace.calls) calls.set(F(pi, f), (calls.get(F(pi, f)) ?? 0) + n);
   });
-  const endings = parts.map((p) => ({ name: p.name, exit: p.trace.exit, ending: endingOf(p.trace.exit) }));
+  // the run ended as the programs it was started with did
+  const own = parts.some((p) => !p.started) ? parts.filter((p) => !p.started) : parts;
+  const endings = own.map((p) => ({ name: p.name, exit: p.trace.exit, ending: endingOf(p.trace.exit) }));
   const crashed = endings.find((e) => e.ending.kind === 'crash');
   const failed = endings.find((e) => e.ending.kind === 'failed');
   const trace: RunTrace = {
@@ -114,11 +136,15 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
     started: o.started ?? parts[0]?.trace.started ?? new Date().toISOString(),
     durationNs: Math.max(0, ...parts.map((p, pi) => p.trace.durationNs + offset[pi])),
     exit: {
-      code: failed?.exit.code ?? (parts.every((p) => p.trace.exit.code === 0) ? 0 : null),
+      ...(endings.length === 1
+        ? endings[0].exit
+        : {
+            code: failed?.exit.code ?? (endings.every((e) => e.exit.code === 0) ? 0 : null),
+            timedOut: endings.some((e) => e.exit.timedOut),
+            stopped: endings.some((e) => e.exit.stopped) || undefined,
+            signal: failed?.exit.signal,
+          }),
       crash: crashed ? `${crashed.name}: ${crashed.ending.detail}` : undefined,
-      timedOut: parts.some((p) => p.trace.exit.timedOut),
-      stopped: parts.some((p) => p.trace.exit.stopped) || undefined,
-      signal: failed?.exit.signal,
     },
     truncated: parts.some((p) => p.trace.truncated),
     events: parts.reduce((n, p) => n + p.trace.events, 0),
@@ -164,6 +190,9 @@ export function mergeTraces(input: { name: string; trace: RunTrace }[], g: CodeG
   return trace;
 }
 
+/** The container a process ran in, by its name in a Compose run: `api/server#12` → `api` (replicas `api-1`, `api-2` stay apart). */
+export const machineOf = (name: string): string => name.split('/')[0];
+
 /** The "io" of several processes as one: endpoints marked with their process, rows on the merged tables and clock. */
 function mergeIo(parts: (RunIo | undefined)[], F: (p: number, f: number) => number, TH: (p: number, th: number) => number, offset: number[]): RunIo | undefined {
   if (!parts.some((x) => x)) return undefined;
@@ -180,6 +209,9 @@ function mergeIo(parts: (RunIo | undefined)[], F: (p: number, f: number) => numb
   });
   return { eps, rows, lost };
 }
+
+/** Whether a run's processes ran on other machines than this one: the containers of a Compose project. */
+export const inContainers = (tr: RunTrace | undefined): boolean => !!tr?.procs?.some((p) => p.machine !== '');
 
 /**
  * One process of a trace of several (a container of a Compose run, one file of several loaded): its
@@ -211,6 +243,8 @@ export function processTrace(tr: RunTrace, name: string, g: CodeGraph): RunTrace
     if (tr.rets[i]) rets[k] = tr.rets[i];
     if (tr.selfs[i]) selfs[k] = tr.selfs[i];
   }
+  const inherited = (tr.spans.inherited ?? []).map((i) => spanMap.get(i)).filter((i) => i !== undefined);
+  if (inherited.length) spans.inherited = inherited;
   const edges = tr.edges.filter((e) => mine.has(e[2]));
   const calls = new Map<number, number>();
   for (const [, callee, , n] of edges) calls.set(callee, (calls.get(callee) ?? 0) + n);
@@ -233,7 +267,7 @@ export function processTrace(tr: RunTrace, name: string, g: CodeGraph): RunTrace
     calls: [...calls],
     edges,
     stacks: tr.stacks?.filter((st) => mine.has(st.th)),
-    events: spans.t.length * 2,
+    events: recordedCalls(spans) * 2,
     objects: [],
     procs: undefined,
     prof: tr.prof

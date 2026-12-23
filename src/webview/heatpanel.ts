@@ -9,15 +9,10 @@ import { t } from './i18n';
 import { esc } from './html';
 import { pctText } from './scene/picture';
 import { fmtNs, threadColor } from './traceview';
-import type { RunTrace } from '../core/runtime/trace';
-import { HEAT_LEVELS, calleesOf, callersOf, heatValue, hotPaths, ranking, waitOf, type FnHeat, type HeatMetric } from '../core/runtime/heat';
+import { callsByThread, recordedCalls } from '../core/runtime/trace';
+import { HEAT_LEVELS, averageOf, calleesOf, callersOf, heatValue, hotPaths, ranking, waitOf, type FnHeat, type HeatMetric } from '../core/runtime/heat';
 import { api } from './common';
 import type { App } from './main';
-
-/** Thread of every recorded call. */
-function s_th(tr: RunTrace): number[] {
-  return tr.spans.th;
-}
 
 export function heatMetric(this: App): HeatMetric {
   const m = this.state.heatMetric ?? 'self';
@@ -87,7 +82,7 @@ export function heatRow(this: App, fh: FnHeat, m: HeatMetric, top: number): stri
   const id = this.trace?.tr.fns[fh.fn]?.id;
   const name = id ? `<a data-entity="${esc(id)}">${esc(this.fnName(fh.fn))}</a>` : `<span>${esc(this.fnName(fh.fn))}</span>`;
   const detail = [
-    this.callsText(fh.calls, fh.calls ? (m === 'total' ? fh.total : fh.self) / fh.calls : 0),
+    this.callsText(fh.calls, averageOf(fh, m)),
     split && m === 'self' ? `${t('cpuShort')} ${pctText(fh.cpu / Math.max(1, fh.self))} · ${t('waitShort')} ${pctText(1 - fh.cpu / Math.max(1, fh.self))}` : '',
   ]
     .filter(Boolean)
@@ -219,12 +214,12 @@ export function showTraceSummary(this: App): void {
   let html = `<h2><span class="pill" style="--k:var(--cc-call)">◉</span>${esc(t('runTitle'))}<button class="close">✕</button></h2>`;
   html += `<div class="qn">${esc(tr.command)}</div><div class="row">`;
   html += endingFlag(endingOf(ex), t);
-  html += `<span class="flag">${fmtNs(tr.durationNs)}</span><span class="flag">${esc(t('callsN', { n: tr.spans.t.length }))}</span></div>`;
+  html += `<span class="flag">${fmtNs(tr.durationNs)}</span><span class="flag">${esc(t('callsN', { n: recordedCalls(tr.spans) }))}</span></div>`;
   if (this.settings?.host !== false) {
     const split = tr.procs && tr.procs.length > 1 ? `<button class="btn" data-act="split" title="${esc(t('splitHint'))}">⧉ ${esc(t('split'))}</button>` : '';
     html += `<div class="row"><button class="btn" data-act="rerun">▶ ${esc(t('runAgain'))}</button>${split}</div>`;
   }
-  // processes (containers of a Compose run): how each ended, which threads are theirs
+  // processes: how each ended, which threads are theirs
   if (tr.procs && tr.procs.length > 1) {
     html += `<h3>▣ ${esc(t('processes'))} (${tr.procs.length})</h3><ul class="lst">`;
     for (const p of tr.procs) {
@@ -243,8 +238,7 @@ export function showTraceSummary(this: App): void {
   const kids = new Map<number, number[]>();
   for (const th of tr.threads) if (th.parent !== undefined) (kids.get(th.parent) ?? kids.set(th.parent, []).get(th.parent)!).push(th.id);
   const roots = tr.threads.filter((th) => th.parent === undefined || !tr.threads.some((x) => x.id === th.parent));
-  const callsOf = new Map<number, number>();
-  for (const th of s_th(tr)) callsOf.set(th, (callsOf.get(th) ?? 0) + 1);
+  const callsOf = callsByThread(tr.spans);
   const row = (id: number, depth: number): string => {
     const th = tr.threads.find((x) => x.id === id)!;
     const entry = th.entry !== undefined ? this.fnName(th.entry) : '';
@@ -292,7 +286,7 @@ export function showTraceSummary(this: App): void {
   this.details.hidden = false;
   this.wireDetails(null);
   this.panelShown('run');
-  this.details.querySelector<HTMLElement>('[data-act=rerun]')?.addEventListener('click', () => api.postMessage({ type: 'runTrace', compose: !!tr.procs || !!this.traceScope }));
+  this.details.querySelector<HTMLElement>('[data-act=rerun]')?.addEventListener('click', () => api.postMessage({ type: 'runTrace', again: true }));
   this.details.querySelector<HTMLElement>('[data-act=split]')?.addEventListener('click', () => api.postMessage({ type: 'splitTrace' }));
   for (const a of this.details.querySelectorAll<HTMLElement>('[data-proc]')) a.onclick = () => api.postMessage({ type: 'splitTrace', proc: a.dataset.proc });
   for (const a of this.details.querySelectorAll<HTMLElement>('[data-span-t]')) a.onclick = () => this.seek(Number(a.dataset.spanT));

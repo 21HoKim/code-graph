@@ -54,7 +54,7 @@
   "cfg.composeStartTimeout": "첫 추적 프로그램이 시작되기 전까지 이미지 빌드와 컨테이너 안 빌드에 허용하는 시간입니다. `codeGraph.run.timeoutSeconds`는 그때부터 셉니다.",
   "cfg.composeDocker": "사용할 docker CLI(Compose v2 포함)입니다.",
   "cmd.createConfig": ".codegraph.json 만들기 / 열기",
-  "cmd.splitTrace": "컨테이너별로 회로도 열기",
+  "cmd.splitTrace": "프로세스별로 회로도 열기",
   "cmd.stopRun": "실행 멈추고 추적 보기",
   "cmd.resumeRun": "훅에서 멈춘 스레드 계속 실행",
   "cmd.removeHooks": "모든 훅 삭제"

@@ -37,9 +37,10 @@ import type { Parsers } from '../analysis/extract';
 import { instrumentSources } from '../runtime/instrument';
 import { mirrorWorkspace } from '../runtime/mirror';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
-import { MOUNT, ownIoFunctions, writeCodegraphDir } from '../runtime/shims';
-import { parseTrace, traceDiagnostics, type RunTrace } from '../runtime/trace';
-import { mergeTraces } from '../runtime/merge';
+import { MOUNT, ownStandIns, writeCodegraphDir } from '../runtime/shims';
+import { traceDiagnostics, type RunTrace } from '../runtime/trace';
+import { mergeTraces, type ProcessPart } from '../runtime/merge';
+import { findProcesses, processNames, readProcesses, traceFiles, type TraceHeader } from '../runtime/processes';
 import { run } from '../exec';
 import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
 import { ALL_FAMILIES, FAMILIES, languageNames, ofFamily, type Family } from '../../shared/langs';
@@ -448,7 +449,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,
   );
-  writeCodegraphDir(cgDir, o.runtimeDir, inst.fns.length, plans.map((p) => p.name), MOUNT, ownIoFunctions(o.graph));
+  writeCodegraphDir(cgDir, o.runtimeDir, inst.fns.length, plans.map((p) => p.name), MOUNT, ownStandIns(o.graph));
 
   // 4. images built from the workspace: rebuilt from the copy, shims in their Dockerfile
   const dockerfiles = new Map<string, string>();
@@ -529,7 +530,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   const started = new Date().toISOString();
   let firstTrace = 0;
   let stopping: Promise<unknown> | undefined;
-  let stopAsked = 0;
+  let stopAsked: number | undefined;
   let timedOut = false;
   let stoppedByYou = false;
   // `up` itself goes once the project was asked to stop and still runs two minutes later
@@ -540,15 +541,20 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     stopAsked = Date.now();
     stopping = run(docker, [...files, 'stop', '-t', '5'], { cwd, timeoutMs: 90_000 });
   };
+  /** The trace files a service's programs have made by now. */
+  const tracesOf = (service: string) => traceFiles(path.join(cgDir, 'trace', service));
   // hooks: the programs read the control file (each container sees it at /codegraph/control)
   if (o.pauses) {
     o.pauses.setFunctions(inst.fns);
-    o.pauses.begin(path.join(cgDir, 'control'), (hello) => {
-      const p = plans.find((x) => x.name === hello.svc);
-      return p && typeof hello.root === 'string' ? containerPaths(hello.root, p.roots) : undefined;
+    o.pauses.begin(path.join(cgDir, 'control'), {
+      mapFile: (hello) => {
+        const p = plans.find((x) => x.name === hello.svc);
+        return p && typeof hello.root === 'string' ? containerPaths(hello.root, p.roots) : undefined;
+      },
+      several: (service) => service !== undefined && tracesOf(service).length > 1,
     });
   }
-  const tracesNow = () => plans.reduce((n, p) => n + safeList(path.join(cgDir, 'trace', p.name)).filter((f) => f.endsWith('.jsonl')).length, 0);
+  const tracesNow = () => plans.reduce((n, p) => n + tracesOf(p.name).length, 0);
   const t0 = Date.now();
   let checking = false;
   let seenUp = false;
@@ -590,14 +596,12 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
         graph: o.graph,
         sources: () =>
           plans.flatMap((p) =>
-            safeList(path.join(cgDir, 'trace', p.name))
-              .filter((f) => /\.jsonl(\.\d+)?$/.test(f))
-              .map((f) => ({
-                file: path.join(cgDir, 'trace', p.name, f),
-                proc: p.name,
-                fns: inst.fns,
-                mapFile: (h: Record<string, unknown>) => (typeof h.root === 'string' ? containerPaths(h.root, p.roots) : undefined),
-              })),
+            tracesOf(p.name).map((file) => ({
+              file,
+              proc: p.name,
+              fns: inst.fns,
+              mapFile: (h: TraceHeader) => (typeof h.root === 'string' ? containerPaths(h.root, p.roots) : undefined),
+            })),
           ),
         onUpdate: o.live,
       })
@@ -618,10 +622,10 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
 
   // 8. how each container ended, the logs of services that never ran a traced program; then down
   const services = await serviceStates(docker, files, cwd);
-  const traceFiles = new Map(plans.map((p) => [p.name, safeList(path.join(cgDir, 'trace', p.name)).filter((f) => /\.jsonl(\.\d+)?$/.test(f))]));
+  const written = new Map(plans.map((p) => [p.name, tracesOf(p.name)]));
   const logsOf = new Map<string, string>();
   for (const p of plans) {
-    if (traceFiles.get(p.name)!.length) continue;
+    if (written.get(p.name)!.length) continue;
     const r = await run(docker, [...files, 'logs', '--no-color', '--no-log-prefix', p.name], { cwd, timeoutMs: 30_000 });
     logsOf.set(p.name, r.stdout + r.stderr);
   }
@@ -646,35 +650,39 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
 
   // 9. traces → one timeline; processes named after their container
   o.onStage?.('trace');
-  const parts: { name: string; trace: RunTrace }[] = [];
+  const parts: ProcessPart[] = [];
   for (const p of plans) {
-    const dir = path.join(cgDir, 'trace', p.name);
     const mine = services.filter((s) => s.name === p.name);
-    const loaded: { trace: RunTrace; host: string }[] = [];
-    for (const f of traceFiles.get(p.name)!) {
-      const text = fs.readFileSync(path.join(dir, f), 'utf8');
-      const header = headerOf(text);
-      const mapFile = typeof header?.root === 'string' ? containerPaths(header.root, p.roots) : undefined;
-      // files the program used: workspace paths where the container sees the workspace
-      const mapPath = containerPaths('/', p.roots);
-      const tr = parseTrace(text, o.graph, { fns: inst.fns, command: p.name, started, exit: { code: null, timedOut, stopped: stoppedByYou || undefined }, mapFile, mapPath });
-      if (!tr.spans.t.length) continue; // e.g. a Python helper that never touched workspace code
-      loaded.push({ trace: tr, host: /^(.*)-\d+\.jsonl/.exec(f)?.[1] ?? '' });
+    const byContainer = new Map<string, string[]>();
+    for (const file of written.get(p.name)!) {
+      const host = /^(.*)-\d+\.jsonl/.exec(path.basename(file))?.[1] ?? '';
+      (byContainer.get(host) ?? byContainer.set(host, []).get(host)!).push(file);
     }
-    const byContainer = new Map<string, { trace: RunTrace; host: string }[]>();
-    for (const l of loaded) (byContainer.get(l.host) ?? byContainer.set(l.host, []).get(l.host)!).push(l);
-    for (const [host, list] of byContainer) {
+    // files the programs used: workspace paths where the container sees the workspace
+    const mapPath = containerPaths('/', p.roots);
+    for (const [host, theirs] of byContainer) {
+      const list = readProcesses(findProcesses(theirs), o.graph, ({ header }) => ({
+        fns: inst.fns,
+        command: p.name,
+        started,
+        exit: { code: null, timedOut, stopped: stoppedByYou || undefined },
+        stoppedAt: stopAsked,
+        mapFile: typeof header?.root === 'string' ? containerPaths(header.root, p.roots) : undefined,
+        mapPath,
+      })).filter((l) => l.trace.spans.t.length > 0); // others: e.g. a Python helper that never touched workspace code
       const c = mine.find((s) => (s.id && host && s.id.startsWith(host)) || s.container === host) ?? (mine.length === 1 ? mine[0] : undefined);
       const label = mine.length > 1 && c?.container ? c.container.replace(new RegExp(`^${escapeRe(pname)}[-_]`), '') : p.name;
-      for (const l of list) {
+      const names = processNames(label, list.map((l) => l.header));
+      const first = list.findLast((l) => l.trace.pid === 1);
+      list.forEach((l, i) => {
         // the container's exit code is its main process's: PID 1, or its only traced program; one that stands for the
         // stop docker stop made (its stop signal, the SIGKILL after it) is that stop, not a failure (core/runtime/ending.ts)
-        if (c && (l.trace.pid === 1 || list.length === 1)) {
+        if (c && (l === first || list.length === 1)) {
           const exit = { ...l.trace.exit, code: c.exit, ...(c.stopSignal ? { stopSignal: signalName(c.stopSignal) ?? c.stopSignal } : {}) };
           l.trace.exit = { ...exit, code: (timedOut || stoppedByYou) && endedByStop(exit) ? null : c.exit };
         }
-        parts.push({ name: list.length > 1 ? `${label}/${l.trace.exe ?? l.trace.lang ?? 'pid'}#${l.trace.pid ?? '?'}` : label, trace: l.trace });
-      }
+        parts.push({ name: names[i], trace: l.trace, started: first ? l !== first : l.started, machine: label });
+      });
     }
   }
   for (const s of services) s.traces = parts.filter((x) => x.name === s.name || x.name.startsWith(s.name + '/')).length;
@@ -712,16 +720,6 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-function headerOf(text: string): Record<string, unknown> | undefined {
-  try {
-    const first = text.slice(0, text.indexOf('\n') >>> 0 || undefined);
-    const h = JSON.parse(first) as Record<string, unknown>;
-    return h && h.k === 'h' ? h : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Python traces record paths relative to their root (a container path, `/` for several): back to the workspace. */
 export function containerPaths(root: string, roots: ServicePlan['roots']): (f: string) => string {
@@ -940,14 +938,6 @@ async function serviceStates(docker: string, files: string[], cwd: string): Prom
     }
   }
   return out;
-}
-
-function safeList(dir: string): string[] {
-  try {
-    return fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
 }
 
 /** Runs a command, passing every output line on as it comes; keeps the tail of the output. */

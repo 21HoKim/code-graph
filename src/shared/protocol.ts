@@ -102,7 +102,8 @@ export type WebviewMessage =
   | { type: 'analyzePath'; path: string }
   | { type: 'exportGraph' }
   | { type: 'verify' }
-  | { type: 'runTrace'; compose?: boolean }
+  /** `again`: as the run shown was, with Docker Compose or here. */
+  | { type: 'runTrace'; again?: boolean }
   | { type: 'loadTrace' }
   | { type: 'clearTrace' }
   /** Open a view per process (container) of the trace, or of the one named. */

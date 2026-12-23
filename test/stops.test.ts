@@ -248,7 +248,7 @@ async function traceable(s: Sample, src: string[], args: string[] = []): Promise
   return (out, env) => spawn(exe, args, { env: { ...process.env, CODE_GRAPH_TRACE: out, CODE_GRAPH_MAX_EVENTS: events, ...env } });
 }
 
-/** What Run & Trace gives a program it has asked to end, before it kills it (runner.ts runProgram). */
+/** What Run & Trace gives a program it has asked to end, before it kills it (program.ts runProgram). */
 const GRACE_MS = 2500;
 
 interface Ended {

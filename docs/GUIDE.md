@@ -232,6 +232,11 @@
   - After Stop: everything recorded kept, replay right away
 - **How a run ended**, the same for C, C++ and Python, on this machine or in a container: **crashed** (a fault such as `SIGSEGV`, an uncaught exception), **failed** (an exit code other than 0, or a signal that is neither a fault nor a stop, such as `SIGKILL` when memory runs out), **stopped** (■ Stop, a cancel, `SIGTERM` / `SIGINT` / `SIGHUP`, a service's `stop_signal`), **timed out**, or ended normally
   - Long runs: first `run.maxEvents` calls in detail in the replay, the whole run in the live view
+- **Every process of the program**, the same for C, C++ and Python (Linux, macOS): one made by `fork` has a trace of its own, on the same timeline
+  - It goes on in the calls it was made in; these are its parent's, and are counted once
+  - Its trace is whole however it ends: `exit`, `_exit`, `quick_exit`, a stop, or another program in its place (`exec`)
+  - Several processes: a card each, their threads as lanes, **⧉ A view per process**, as for the containers of a [Compose run](#docker-compose)
+  - One that goes on in the background (a daemon) is part of the run, which lasts until it has ended too, or until ■ Stop; a stop reaches every process of the run
 - **Replay**
   - Thread swimlanes with play, scrub and step
   - Speed: 1× is real time (a 300 s run plays in 300 s); a run shorter than 10 s starts slowed down so its replay lasts at least 10 s (0.5× … 0.0001×)
@@ -296,17 +301,17 @@
   - A project already running: a running program cannot be traced in place (its probes are compiled in, the tracer starts with it), so after asking, its containers are recreated with tracing and, when the trace is done, started again as they were (the services the trace started removed, the others keep their containers)
   - Containers of another project, or started by hand, holding a container name or host port the project needs (port ranges included), or a program on this machine listening on one of those ports: said before anything is built, with what to stop
   - A service's own `stop_signal`: a stop like `SIGTERM`, not a crash
-- **Container cards**: one card per container on the right of the circuit, live and in the replay, when there are several
+- **Process cards**: one card per process on the right of the circuit, live and in the replay, when there are several; named after its container (`api`, or `api/server#12` where several ran in it)
   - Contents: running or how it ended, calls per second over the last second (live), calls and threads, activity line
   - Replay: the same at the playhead (calls so far, threads alive, calls per second around that moment, a mark on the activity line); the whole run before it starts
-  - Click: only that container (others' code dimmed, only its threads in the lanes)
+  - Click: only that process (others' code dimmed, only its threads in the lanes)
   - Ctrl (⌘) + click: add or remove / click the only one shown: all again
   - ⧉: own view, also while live
   - Choice carried over from the live view into the replay
-- **One circuit per container**: **⧉ A view per container** (toolbar, run summary) or *CodeGraph: Open a View per Container*
-  - Container list (threads, calls, how each ended); ticked ones opened beside the circuit, one view each
-  - Each view: only that container's threads, calls and data; one shared clock, playing together
-  - Container name in the run summary: just that one
+- **One circuit per process**: **⧉ A view per process** (toolbar, run summary) or *CodeGraph: Open a View per Process*
+  - Process list (threads, calls, how each ended); ticked ones opened beside the circuit, one view each
+  - Each view: only that process's threads, calls and data; one shared clock, playing together
+  - A process's name in the run summary: just that one
   - One Compose run traces them all, no VS Code attached to each container
   - Trace files written elsewhere (one per machine or container): **Load Trace File…** with several selected → one timeline
 
@@ -392,7 +397,7 @@
 | `CodeGraph: Change Impact` | what changed against a git version, and what it reaches (toolbar **Δ Changes**) |
 | `CodeGraph: Run & Trace` | build, run and replay (toolbar **▶ Run**) |
 | `CodeGraph: Run & Trace with Docker Compose` | the compose project with its services traced in their containers |
-| `CodeGraph: Open a View per Container` | containers of the current trace picked; one circuit each, side by side, playing together |
+| `CodeGraph: Open a View per Process` | processes of the current trace picked; one circuit each, side by side, playing together |
 | `CodeGraph: Stop Run and Show the Trace` | end of the run in progress (the live bar's **■ Stop**), replay of what it recorded |
 | `CodeGraph: Resume the Threads Stopped by Hooks` | every thread a hook stopped goes on (the stop bar's **▶ Resume**) |
 | `CodeGraph: Remove All Hooks` | the workspace's hooks removed |
@@ -429,6 +434,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 
 - `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence; the hottest functions after the summary, the full profile in the JSON (`prof`)
   - Then the files and sockets the run used, busiest first (`talked to:`); their calls and bytes per function in the JSON (`io`); `--no-io`: not recorded
+  - Ctrl+C stops the program as ■ Stop does, and what it recorded is kept; once more ends everything at once
 - `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
 - `--only PATH` (repeatable): those folders or files analyzed with the headers and modules they include or import, every other file by its path (`partial` in the JSON); over `--max-files` (5,000 by default) without `--only`: the paths only, and a hint
 
@@ -471,11 +477,13 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Shared libraries the build makes of the workspace's code: their probes call the tracer in the program that loads them, so they are traced in a traced program only (on Linux weak references, on macOS left by the linker to be found when loaded)
   - C/C++ return values not recorded for return types the code does not spell out (`auto`, `decltype(auto)`, a template parameter), for `return {…};`, and in C for structs returned by value
   - Python before 3.12: which exception ended a call is told only when no one catches it (the interpreter does not say)
-  - How a C/C++ process of a container ended is known for the container's main process only (Python: for every process)
+  - Processes: the first 1,000 of a run on this machine. How one ended is not known when it became another program or was killed (`SIGKILL`: its last calls are missing too), nor, for a C/C++ child that returns from `main` or calls `exit`, on macOS and with musl (Alpine)
+  - Programs that the traced one starts (`exec`, `posix_spawn`, `subprocess`): traced when they are built with the probes themselves (this program again, the others of a `run.build`; under Docker Compose every program of the workspace)
+  - A C/C++ program linked statically: a child that becomes another program keeps its trace without an end
 - **Hooks**
   - A thread in a system call (a read, a sleep, a lock) or in code not traced (a library) goes on until it next reaches a traced call or return
   - Several processes stop within about 50 ms of each other (each reads the hooks every 50 ms); containers not traced keep running
-  - C/C++: strings compared on their first 255 bytes; a child made by `fork` without `exec` does not stop (Python children do)
+  - C/C++: strings compared on their first 255 bytes
   - `has` / `in`: text only; `len`: text and containers (Python; C++ standard containers)
   - Debugger: C/C++ on this machine only (not in containers, not Python); a process held by the debugger reads no hooks until it continues; the C/C++ extension on Windows finds `gdb` on the `PATH` (`miDebuggerPath` otherwise)
 - **Docker Compose**

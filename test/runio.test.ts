@@ -16,7 +16,7 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
 import { ioCaptureNote } from '../src/core/runtime/runners/cc';
 import { ioMoves, ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
-import { IO_FUNCTIONS, IO_STREAM_FUNCTIONS, dynamicList, ownIoFunctions, writeCodegraphDir } from '../src/core/runtime/shims';
+import { IO_FUNCTIONS, IO_STREAM_FUNCTIONS, dynamicList, ownStandIns, writeCodegraphDir } from '../src/core/runtime/shims';
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
@@ -331,8 +331,8 @@ describe('what traced programs export', () => {
         { id: 'py:m.open', kind: 'function', name: 'open', qname: 'm.open', lang: 'python', def: { file: 'm.py', line: 1, endLine: 2 } },
       ],
     };
-    assert.deepEqual(ownIoFunctions(g), ['dup2', 'getline']);
-    const list = dynamicList(ownIoFunctions(g));
+    assert.deepEqual(ownStandIns(g), ['dup2', 'getline']);
+    const list = dynamicList(ownStandIns(g));
     assert.ok(!/\bgetline;/.test(list) && /\bgetdelim;/.test(list) && /\bsend;/.test(list) && list.startsWith('{ cgt_*; pthread_create; thrd_create;'));
   });
 

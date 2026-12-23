@@ -35,6 +35,8 @@ export class TraceModel {
   readonly byEnd: number[];
   readonly byThread = new Map<number, number[]>();
   readonly stats: FnStat[];
+  /** Spans that are no calls of their process (`Spans.inherited`). */
+  private readonly inherited: ReadonlySet<number>;
   private objIndex?: Map<string, Sighting[]>;
   private io?: { graph: CodeGraph; times: IoTimes };
   private threadLang: (th: number) => Lang | undefined;
@@ -42,6 +44,7 @@ export class TraceModel {
   constructor(readonly tr: RunTrace) {
     this.threadLang = langOfThread(tr);
     const s = tr.spans;
+    this.inherited = new Set(s.inherited);
     this.byEnd = s.t.map((_, i) => i).sort((a, b) => s.end[a] - s.end[b]);
     for (let i = 0; i < s.t.length; i++) (this.byThread.get(s.th[i]) ?? this.byThread.set(s.th[i], []).get(s.th[i])!).push(i);
     const stats: FnStat[] = tr.fns.map(() => ({ n: 0, ns: 0, threads: [] }));
@@ -49,7 +52,7 @@ export class TraceModel {
     for (let i = 0; i < s.t.length; i++) {
       const f = s.fn[i];
       if (f < 0) continue;
-      stats[f].n++;
+      if (!this.inherited.has(i)) stats[f].n++;
       // inclusive time without double counting recursion
       let rec = false;
       for (let p = s.parent[i]; p >= 0; p = s.parent[p])
@@ -92,7 +95,7 @@ export class TraceModel {
     const t = this.tr.spans.t;
     let i = upper(t.length, (k) => t[k] <= a);
     const out: number[] = [];
-    for (; i < t.length && t[i] <= b && out.length < max; i++) out.push(i);
+    for (; i < t.length && t[i] <= b && out.length < max; i++) if (!this.inherited.has(i)) out.push(i);
     return out;
   }
 
@@ -154,7 +157,7 @@ export class TraceModel {
   recentCalls(f: number, max = 8): number[] {
     const out: number[] = [];
     const fn = this.tr.spans.fn;
-    for (let i = fn.length - 1; i >= 0 && out.length < max; i--) if (fn[i] === f) out.push(i);
+    for (let i = fn.length - 1; i >= 0 && out.length < max; i--) if (fn[i] === f && !this.inherited.has(i)) out.push(i);
     return out.reverse();
   }
 
@@ -165,7 +168,7 @@ export class TraceModel {
     const s = this.tr.spans;
     if (!this.byFn) {
       const by: number[][] = this.tr.fns.map(() => []);
-      for (let i = 0; i < s.t.length; i++) if (s.fn[i] >= 0) by[s.fn[i]]?.push(i);
+      for (let i = 0; i < s.t.length; i++) if (s.fn[i] >= 0 && !this.inherited.has(i)) by[s.fn[i]]?.push(i);
       this.byFn = by;
     }
     const list = this.byFn[f] ?? [];
