@@ -73,7 +73,7 @@ export class Ahead {
   private sheet(s: UIState, opened?: string): NamedSheet | undefined {
     const { app } = this;
     if (!app.tree || !app.graph) return undefined;
-    const { proj } = app.projected(app.tree, app.graph, s, opened);
+    const { proj } = app.views.of(app.tree, app.graph, s, opened);
     return overLimit(proj) ? undefined : app.sheet(proj, s.level).named;
   }
 

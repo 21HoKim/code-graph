@@ -35,7 +35,7 @@ type Pt = { x: number; y: number };
 interface AppLike {
   stage: HTMLElement;
   scene: Scene;
-  layout: { boxes: Map<string, Box>; columns: Map<string, number>; routes: Map<string, Pt[]>; width: number; height: number };
+  layout: { boxes: Map<string, Box>; columns: Map<string, number>; lines: { ids: string[]; first: Uint32Array; points: Float64Array }; width: number; height: number };
   proj: { nodes: Map<string, { container: boolean; parent: string | null; t: { entity?: { id: string }; children: string[] } }>; edges: { id: string; kind: string; src: string; dst: string }[] };
   vp: { x: number; y: number; k: number; set(x: number, y: number, k: number): void };
   trace?: { tr: { spans: { t: number[] } } };
@@ -219,7 +219,9 @@ test.describe('wiring at every level of every sample', () => {
   const check = (page: Page) =>
     page.evaluate(() => {
       const g = (window as unknown as { codeGraph: AppLike }).codeGraph;
-      const { boxes, routes } = g.layout;
+      const { boxes, lines } = g.layout;
+      const corners = (i: number) => Array.from(lines.points.subarray(2 * lines.first[i], 2 * lines.first[i + 1]));
+      const routes = new Map<string, Pt[]>(lines.ids.map((id, i) => [id, corners(i).flatMap((x, k, all) => (k % 2 ? [] : [{ x, y: all[k + 1] }]))]));
       const through: string[] = [];
       const holding = (id: string, into: Set<string>) => {
         for (let c: string | null = id; c; c = g.proj.nodes.get(c)?.parent ?? null) into.add(c);

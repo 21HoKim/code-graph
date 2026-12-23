@@ -13,6 +13,7 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { runLayout } from '../src/webview/layout/layout';
 import { ALL_KINDS, buildTree, OUTSIDE, project } from '../src/webview/projection';
+import { routesOf } from './made-up';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -926,12 +927,13 @@ describe('outside: on the circuit', () => {
     const g = await new AnalysisSession(dir, new ParsePool(WASM, undefined, 0)).analyze(walk(dir).files);
     const p = project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
     const l = runLayout(p, { style: 'circuit', dir: 'RIGHT', measure: (s) => s.length * 7, counts: () => '' });
+    const routes = routesOf(l);
     const out = l.boxes.get(OUTSIDE)!;
     for (const [id, b] of l.boxes) if (!p.nodes.get(id)?.t.outside) assert.ok(b.x + b.w <= out.x, `${id} left of the Outside`);
     const net = p.edges.filter((e) => e.kind === 'net');
     assert.ok(net.some((e) => p.nodes.get(e.src)?.t.endpoint), 'some wires come in from an endpoint');
     for (const e of net) {
-      const pts = l.routes.get(e.id)!;
+      const pts = routes.get(e.id)!;
       assert.ok(Math.max(...pts.map((q) => q.x)) <= out.x + out.w, `${e.id} not routed around the circuit`);
       // drawn from its source to its target: the first point on the source's box, the last on the target's
       const on = (q: { x: number; y: number }, id: string) => {

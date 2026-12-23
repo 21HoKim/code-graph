@@ -14,7 +14,7 @@
  * shares can add up to more than 100%. Heat levels are fixed shares (HEAT_LEVELS), not relative to the hottest
  * function: the same colour means the same share in every run, and a run with no bottleneck shows no heat.
  */
-import type { RunTrace } from './trace';
+import { outermost, type RunTrace } from './trace';
 
 export type HeatMetric = 'self' | 'total' | 'cpu';
 
@@ -73,9 +73,9 @@ export function buildHeat(tr: RunTrace): HeatModel | undefined {
   const inherit = (r: FnHeat, self: number, total: number) => {
     r.inherited = { self: (r.inherited?.self ?? 0) + self, total: (r.inherited?.total ?? 0) + total };
   };
-  const edges = new Map<string, HeatEdge>();
+  const edges = new Map<number, HeatEdge>();
   const edge = (from: number, to: number) => {
-    const k = `${from}|${to}`;
+    const k = (from + 1) * tr.fns.length + to;
     return edges.get(k) ?? edges.set(k, { from, to, calls: 0, time: 0 }).get(k)!;
   };
   const p = tr.prof;
@@ -131,6 +131,7 @@ function fromSpans(
 ): void {
   const s = tr.spans;
   const inherited = new Set(s.inherited);
+  const outer = outermost(s);
   const kids = new Float64Array(s.t.length);
   for (let i = 0; i < s.t.length; i++) {
     const p = s.parent[i];
@@ -145,15 +146,9 @@ function fromSpans(
     const self = Math.max(0, d - kids[i]);
     r.self += self;
     r.cpu = -1;
-    let outer = true;
-    for (let p = s.parent[i]; p >= 0; p = s.parent[p])
-      if (s.fn[p] === f) {
-        outer = false;
-        break;
-      }
-    if (outer) r.total += d;
+    if (outer[i]) r.total += d;
     if (inherited.has(i)) {
-      inherit(r, self, outer ? d : 0);
+      inherit(r, self, outer[i] ? d : 0);
       continue;
     }
     r.calls++;

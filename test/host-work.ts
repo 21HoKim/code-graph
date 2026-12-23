@@ -16,16 +16,20 @@ import { exchangesOf } from '../src/core/runtime/ioflow';
 import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { diffGraph } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
+import { currentsOf } from '../src/webview/currents';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
 import { ROWS, TimeScale } from '../src/webview/lanes';
-import { wire } from '../src/webview/layout/layout';
+import { layOut, wire } from '../src/webview/layout/layout';
+import { Layouts } from '../src/webview/layout/layouts';
 import { Placing } from '../src/webview/layout/place';
 import type { Places } from '../src/webview/layout/places';
-import { RUN_ONLY } from '../src/webview/layout/sheet';
+import { RUN_ONLY, sheetOf } from '../src/webview/layout/sheet';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
+import { pictureOf } from '../src/webview/scene/picture';
 import { atOnce } from '../src/webview/slices';
 import { augmentGraph, RuntimeMap, TraceModel } from '../src/webview/traceview';
-import { madeUp, shown as sheetFor } from './made-up';
+import { Views } from '../src/webview/views';
+import { madeUp, measure, shown as sheetFor } from './made-up';
 import { programIn } from './programs';
 
 /** Something to count: `what` is done with `of`. */
@@ -38,6 +42,7 @@ export interface Task {
 const MODULES = [10, 120];
 const CALLS = 20_000;
 const MESSAGES = [2_000, 24_000];
+const DEPTHS = [1_000, 10_000];
 /** Of one thread, in its lane. */
 const LANE_CALLS = [10_000, 200_000];
 
@@ -86,6 +91,10 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
     const io = exchanged(n);
     yield { of: `${n} messages of 20 connections`, what: 'thousand steps to find who received them', run: () => exchangesOf(io, { of: [0, 1], links: [{ client: 0, server: 1 }] }) };
   }
+  for (const calls of DEPTHS) {
+    const run = deep(calls);
+    yield { of: `a run ${calls} calls deep`, what: 'thousand steps to show it', run: () => [new TraceModel(run), buildHeat(run)] };
+  }
   yield* pictures();
   yield* lanes();
 }
@@ -105,17 +114,38 @@ function exchanged(n: number): RunIo {
   return { eps: [{ ...at, role: 'client' }, { ...at, role: 'server' }], rows: [], conns, flow, lost: 0 };
 }
 
-/** A picture laid out: the blocks, then the wires, all of the code, and with some among them that only a run found. */
+/**
+ * A picture laid out: the blocks, then the wires, all of the code, and with some among them that only a run found. And
+ * what the page does meanwhile, where every step holds up whatever moves: all but the laying out.
+ */
 function* pictures(): Generator<Task> {
   for (const folders of [1, 12]) {
-    const { sheet } = sheetFor(madeUp({ folders, files: 10, methods: 6 }), 'function').named;
+    const graph = madeUp({ folders, files: 10, methods: 6 });
+    const { sheet } = sheetFor(graph, 'function').named;
     const of = `a picture of ${sheet.parent.length} blocks, ${sheet.src.length} wires`;
     let places!: Places;
     yield { of, what: 'thousand steps to place its blocks', run: () => (places = atOnce(new Placing(sheet).place())) };
     const draw = (way = sheet.way) => () => atOnce(wire({ ...sheet, way }, places));
     yield { of, what: 'thousand steps to draw its wires', run: draw() };
     yield { of, what: 'thousand steps when a run found a tenth of them', run: draw(sheet.way.map((w, e) => (e % 10 ? w : RUN_ONLY))) };
+    const laid = atOnce(layOut(sheet));
+    const [tree, views, layouts] = [buildTree(graph, 'files'), new Views(), new Layouts(async (hear) => (m) => m.t === 'lay' && hear({ id: m.id, laid }))];
+    const look = { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' } as const;
+    const show = async () => {
+      const { proj } = views.of(tree, graph, { level: 'function', expand: [], collapse: [], kinds: [...ALL_KINDS], minConf: 'guess', focus: null });
+      const layout = await layouts.get(sheetOf(proj, look));
+      return currentsOf(proj, pictureOf({ proj, layout, ...look }));
+    };
+    yield { of, what: 'thousand steps of the page to show it', run: show };
+    yield { of, what: 'thousand steps of the page to show it again', run: show };
   }
+}
+
+/** Calls inside calls, every one of another function: what is worked out of them grows with their number, not with their depth. */
+function deep(calls: number): RunTrace {
+  const events = [{ k: 'h', schema: 'code-graph-trace/1', lang: 'c', clock: 'ns', pid: 1 }, ...Array.from({ length: calls }, (_, i) => ['c', i, 1, i, null, []])];
+  const fns = Array.from({ length: calls }, (_, i): TraceFn => ({ id: '', name: `f${i}` }));
+  return parseTrace(events.map((e) => JSON.stringify(e)).join('\n'), madeUp({ folders: 1, files: 1, methods: 1 }), { fns });
 }
 
 /** A thread's swimlane, 1600 px wide on a screen of two pixels a px: the calls of a recorded run, the samples of a live one. */

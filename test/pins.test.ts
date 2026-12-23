@@ -15,6 +15,7 @@ import type { Measure } from '../src/webview/layout/labels';
 import { runLayout } from '../src/webview/layout/layout';
 import { MAX_PIN_ROWS, bindArgs, blockPins, pinGeometry, rowText, typeClass, type PinLookup } from '../src/webview/pins';
 import { ALL_KINDS, buildTree, project, type Projection } from '../src/webview/projection';
+import { routesOf } from './made-up';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -182,17 +183,18 @@ describe('pins: wires leave from their rows', () => {
       const pins = blockPins(n, p, lookup(g))!;
       const geo = pinGeometry(pins, n, measure);
       const l = runLayout(p, { style: 'circuit', dir, measure, counts: () => '', pins: new Map([[n.id, geo]]) });
+      const routes = routesOf(l);
       const b = l.boxes.get(n.id)!;
       assert.equal(b.w, geo.w);
       assert.equal(b.h, geo.h);
       for (const [edge, y] of geo.ports) {
-        const pts = l.routes.get(edge)!;
+        const pts = routes.get(edge)!;
         assert.ok(Math.abs(pts[0].x - (b.x + b.w)) <= 1.5 && Math.abs(pts[0].y - (b.y + y)) <= 1.5, `${edge} leaves at its row: ${JSON.stringify(pts[0])}`);
       }
       const incoming = p.edges.filter((e) => e.dst === n.id);
       assert.ok(incoming.length, 'process_frame is called');
       for (const e of incoming) {
-        const q = l.routes.get(e.id)!.at(-1)!;
+        const q = routes.get(e.id)!.at(-1)!;
         assert.ok(Math.abs(q.x - b.x) <= 1.5 && Math.abs(q.y - (b.y + geo.entryY)) <= 1.5, `${e.id} comes in at the title: ${JSON.stringify(q)}`);
       }
     });

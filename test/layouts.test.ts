@@ -10,7 +10,7 @@ import type { LayoutResult } from '../src/webview/layout/model';
 import { LayoutQueue, type Answer, type Ask } from '../src/webview/layout/queue';
 import type { NamedSheet, Sheet } from '../src/webview/layout/sheet';
 import { atOnce } from '../src/webview/slices';
-import { madeUp, shown, type Shape, type Showing } from './made-up';
+import { madeUp, routesOf, shown, type Shape, type Showing } from './made-up';
 
 const SMALL: Shape = { folders: 2, files: 4, methods: 4 };
 const LARGE: Shape = { folders: 8, files: 15, methods: 6 };
@@ -18,7 +18,7 @@ const LARGE: Shape = { folders: 8, files: 15, methods: 6 };
 /** The sheet of a made-up program's functions, the files in `collapse` closed: a new one each time, the same from the same arguments. */
 const sheet = (shape: Shape, collapse: string[] = [], options: Showing = {}): NamedSheet => shown(madeUp(shape), 'function', { collapse, ...options }).named;
 const file = (folder: number, i: number) => `f:src/part${folder}/Unit${folder}_${i}.cpp`;
-const placesOf = (l: LayoutResult) => ({ boxes: [...l.boxes], routes: [...l.routes], width: l.width, height: l.height });
+const placesOf = (l: LayoutResult) => ({ boxes: [...l.boxes], routes: [...routesOf(l)], width: l.width, height: l.height });
 
 /** Lays out here, giving way between the slices as the worker does. */
 const here: Maker = async (hear) => {
@@ -40,12 +40,11 @@ const laid = (s: Sheet) => atOnce(layOut(s));
 const told = () => new Promise((done) => setImmediate(done));
 
 describe('layouts kept on the page', () => {
-  it('a picture seen before is there at once, the same as laid out anew; each result is its own', async () => {
+  it('a picture seen before is there at once, the same as laid out anew; the boxes of each result are its own', async () => {
     const layouts = new Layouts(here);
     const first = await layouts.get(sheet(SMALL));
     const was = structuredClone(placesOf(first));
     // what is done with one result does not reach the next
-    for (const r of first.routes.values()) r.reverse();
     for (const b of first.boxes.values()) b.x += 1000;
     const again = layouts.get(sheet(SMALL));
     assert.ok(!(again instanceof Promise), 'nothing to wait for');
@@ -73,8 +72,8 @@ describe('layouts kept on the page', () => {
       files: [...graph.files, { id: 'f:found.cpp', path: 'found.cpp', lang: 'cpp', lines: 1 }],
       relations: [...graph.relations, { ...graph.relations[0], id: 'found', to: graph.relations.at(-1)!.to, via: 'runtime' }],
     };
-    const { boxes, routes } = await layouts.get(shown(found, 'function', { collapse, aside: new Set(['f:found.cpp']) }).named);
-    assert.equal(routes.size, still.routes.size + 1);
+    const { boxes, lines } = await layouts.get(shown(found, 'function', { collapse, aside: new Set(['f:found.cpp']) }).named);
+    assert.equal(lines.ids.length, still.lines.ids.length + 1);
     assert.ok(boxes.delete('f:found.cpp'));
     assert.deepEqual(boxes, still.boxes);
   });
@@ -106,6 +105,21 @@ describe('layouts kept on the page', () => {
     assert.deepEqual(asks, []);
     answer({ id: 3, laid: laid(other.sheet) });
     assert.ok((await waited).boxes.size > 0);
+  });
+
+  it('the same sheets named again and again are not laid out again; one given up is, when it is likely again', async () => {
+    const { maker, told: asks, answer } = silent();
+    const layouts = new Layouts(maker);
+    const [level, block] = [sheet(SMALL), sheet(SMALL, [file(0, 1)])];
+    for (let i = 0; i < 3; i++) layouts.ahead([level, block]);
+    await told();
+    answer({ id: 1, laid: laid(level.sheet) });
+    assert.ok(!(layouts.get(level) instanceof Promise));
+    assert.equal(layouts.asked, 2);
+    layouts.ahead([level]);
+    layouts.ahead([level, block]);
+    await told();
+    assert.deepEqual(asks.map((m) => [m.t, m.id]).slice(-3), [['drop', 2], ['lay', 3], ['first', 3]]);
   });
 
   it('one that failed says why, and is tried again when asked for again', async () => {

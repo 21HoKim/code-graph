@@ -104,6 +104,9 @@
   - A picture seen before is there in the turn it is asked for: a block closed and opened again, a level come back to (700 blocks, function level: 700 → 17 ms; 2,900 blocks: 1,420 → 87 ms)
   - What may be asked for next is laid out ahead while the view rests: the other levels, and the block the pointer is on, opened or closed
   - A block opened or closed in a large view: the largest folder of 2,900 blocks closed 2.2 → 0.85 s for the first time, then at once
+- Circuit view: what stays with the page when the view changes, while everything that moves waits for it, 2 to 7 times shorter (a program of 2,900 blocks and a run of 100,000 calls: 44–62 → 7–11 ms a change)
+  - What a level or an opened block shows, and the run on it, worked out once and kept
+  - A run opened: the page held half as long (100,000 calls: 240 → 130 ms), and no longer for seconds where calls are thousands deep (20,000: 2.9 s → 12 ms)
 - Circuit view: the blocks placed by CodeGraph itself, no longer by a general graph library, each container in the shape of the screen instead of one long strip. The whole of a view is smaller, so its blocks and texts are larger when all of it is in view, and its wires shorter; wires cross about as often as before
   - The whole of LevelDB in view: twice as large at its file level, 1.6 times at its function level, with wires 26% and 39% shorter; a view of 90 files with 1,524 wires four times as large
   - Placed and wired in less time: a program of 60 functions 170 → 22 ms, LevelDB's function level (2,300 blocks) 1.4 → 0.6 s, Django's (3,000 blocks) 1.6 → 0.3 s
@@ -193,6 +196,7 @@
 - Run & Trace of C++: a method defined outside its class whose declaration CodeGraph does not see was taken for one with a `this`; if it was `static`, its file was built without tracing
 - Change impact, C and C++: `static` functions with overloads, and names defined in several files, showed as removed and added when their file was only renamed
 - Live view: a thread running an overloaded function was called after its parameters (`string)`) instead of the function
+- Focus: a container counted calls and problems of functions that are not in the picture, depending on what had been shown before; now the blocks that are left show what they show in the whole picture
 - Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
 - Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen
 - Run & Trace: a program stopped at an unlucky moment (**■ Stop**, the time limit, a `SIGTERM`) crashed, hung until it was killed, or left a trace without its last calls and its end, as the stop had landed while the tracer was recording a call. Now one thread ends the trace once the others are out of its way: the run ends at once, whatever it was doing, with everything recorded (C, C++, Python)

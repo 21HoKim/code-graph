@@ -8,8 +8,9 @@
  * is visible or the panel is hidden.
  */
 import type { RelationKind } from '../core/analysis/model';
+import { CUT, DASHED, DEAD, RETURNS, type Currents } from './currents';
 import { newSurface, type Ctx, type Surface } from './scene/surface';
-import { BREAK_AT } from './scene/wire';
+import { BREAK_AT, lineOf } from './scene/wire';
 
 export type FlowMode = 'all' | 'focus' | 'off';
 
@@ -18,7 +19,7 @@ const nextFrame: (cb: (now: number) => void) => number =
   typeof requestAnimationFrame === 'function' ? (cb) => requestAnimationFrame(cb) : (cb) => setTimeout(() => cb(performance.now()), 16) as unknown as number;
 const cancelFrame: (id: number) => void = typeof cancelAnimationFrame === 'function' ? (id) => cancelAnimationFrame(id) : (id) => clearTimeout(id);
 
-export interface FlowPath {
+interface FlowPath {
   id: string;
   kind: RelationKind;
   pts: Float32Array; // x0,y0,x1,y1,…
@@ -69,34 +70,41 @@ const MIN_LOAD_SCALE = 0.1;
 /** ambient (not highlighted) wires carry sparser, dimmer charges */
 const AMBIENT = 2.4;
 
-/** A wire for the charges; `pts`: its line, x y of each point (scene/wire.ts `lineOf`). */
-export function makePath(
-  id: string,
-  kind: RelationKind,
-  pts: Float32Array,
-  weight: number,
-  returns: boolean,
-  dashed: boolean,
-  state: 'ok' | 'cut' | 'dead' = 'ok',
-): FlowPath {
+/** Wire `i` for the charges: its line measured. */
+function pathOf(c: Currents, i: number): FlowPath {
+  const id = c.ids[i];
+  const traits = c.traits[i];
+  const pts = lineOf(c, i, c.style);
   const n = pts.length / 2;
   const cum = new Float32Array(n);
   let minx = Infinity;
   let miny = Infinity;
   let maxx = -Infinity;
   let maxy = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const x = pts[i * 2];
-    const y = pts[i * 2 + 1];
-    if (i) cum[i] = cum[i - 1] + Math.hypot(x - pts[i * 2 - 2], y - pts[i * 2 - 1]);
+  for (let k = 0; k < n; k++) {
+    const x = pts[k * 2];
+    const y = pts[k * 2 + 1];
+    if (k) cum[k] = cum[k - 1] + Math.hypot(x - pts[k * 2 - 2], y - pts[k * 2 - 1]);
     minx = Math.min(minx, x);
     miny = Math.min(miny, y);
     maxx = Math.max(maxx, x);
     maxy = Math.max(maxy, y);
   }
   let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return { id, kind, pts, cum, len: cum[n - 1] ?? 0, weight, returns, dashed, bbox: [minx, miny, maxx, maxy], phase: (h % 1000) / 1000, state };
+  for (let q = 0; q < id.length; q++) h = (h * 31 + id.charCodeAt(q)) >>> 0;
+  return {
+    id,
+    kind: c.kinds[c.kind[i]],
+    pts,
+    cum,
+    len: cum[n - 1] ?? 0,
+    weight: c.weight[i],
+    returns: !!(traits & RETURNS),
+    dashed: !!(traits & DASHED),
+    bbox: [minx, miny, maxx, maxy],
+    phase: (h % 1000) / 1000,
+    state: traits & CUT ? 'cut' : traits & DEAD ? 'dead' : 'ok',
+  };
 }
 
 /** Draws the charges on one canvas; told what to draw by flow.ts, on the page or in a worker. */
@@ -151,9 +159,9 @@ export class FlowEngine {
     this.sprites.clear();
   }
 
-  setPaths(paths: FlowPath[]): void {
-    this.paths = paths;
-    this.byId = new Map(paths.map((p) => [p.id, p]));
+  setWires(wires: Currents): void {
+    this.paths = wires.ids.map((_, i) => pathOf(wires, i));
+    this.byId = new Map(this.paths.map((p) => [p.id, p]));
     this.kick();
   }
 
@@ -471,7 +479,7 @@ function withAlpha(color: string, a: number): string {
 
 /** What the page tells the engine (flow.ts), in a worker or not; `pixels` and `frames` are answered. */
 export type FlowMessage =
-  | { t: 'paths'; paths: FlowPath[] }
+  | { t: 'wires'; wires: Currents }
   | { t: 'covers'; covers: Float32Array }
   | { t: 'focus'; ids: string[] | null }
   | { t: 'mode'; mode: FlowMode }
@@ -488,8 +496,8 @@ export type FlowMessage =
 /** Applies a message to an engine; the answer to one that asks (`pixels`, `frames`). */
 export function handle(engine: FlowEngine, m: FlowMessage): unknown {
   switch (m.t) {
-    case 'paths':
-      engine.setPaths(m.paths);
+    case 'wires':
+      engine.setWires(m.wires);
       return undefined;
     case 'covers':
       engine.setCovers(m.covers);

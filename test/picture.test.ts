@@ -13,7 +13,7 @@ import { coversOf, pctText, pictureOf, type Picture } from '../src/webview/scene
 import type { Prepared } from '../src/webview/scene/prepared';
 import { valueOf, Values } from '../src/webview/scene/values';
 import { arrowOf, BEND, bendAt, lineOf, pointOn, WIRE_MAX, WIRE_MIN, wireWidth, type Wires } from '../src/webview/scene/wire';
-import { drawn, madeUp, measure, type Drawn } from './made-up';
+import { drawn, madeUp, measure, routesOf, type Drawn } from './made-up';
 
 let small: Drawn;
 let large: Drawn;
@@ -40,10 +40,11 @@ describe('the picture', () => {
           const { x, y, w, h } = layout.boxes.get(id)!;
           assert.deepEqual(boxOf(boxes, i), { x: Math.fround(x), y: Math.fround(y), w: Math.fround(w), h: Math.fround(h) }, id);
         });
-      assert.deepEqual(new Set(pic.wires.ids), new Set(layout.routes.keys()));
+      const routes = routesOf(layout);
+      assert.deepEqual(pic.wires.ids, [...routes.keys()]);
       pic.wires.ids.forEach((id, i) => {
         const points = [...pic.wires.points.subarray(pic.wires.start[i] * 2, pic.wires.start[i + 1] * 2)];
-        assert.deepEqual(points, layout.routes.get(id)!.flatMap((p) => [Math.fround(p.x), Math.fround(p.y)]), id);
+        assert.deepEqual(points, routes.get(id)!.flatMap((p) => [Math.fround(p.x), Math.fround(p.y)]), id);
       });
     }
   });

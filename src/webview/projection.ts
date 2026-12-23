@@ -53,6 +53,9 @@ export interface TNode {
   /** Number of function nodes in this subtree (self included). */
   fnCount: number;
   depth: number;
+  /** Its place in `ViewTree.walk`, and the place after the last node inside it. */
+  place: number;
+  end: number;
 }
 
 export interface ViewTree {
@@ -63,6 +66,8 @@ export interface ViewTree {
   entityNode: Map<string, string>;
   /** file id ('f:path') -> tree node */
   fileNode: Map<string, string>;
+  /** The nodes in the order of a walk through the tree: what a node holds comes right after it. */
+  walk: TNode[];
 }
 
 const fileTag = (path: string): string => fileKind(path)?.tag ?? '';
@@ -75,18 +80,23 @@ function entityTag(e: Entity): string {
   return e.sub === 'method' ? 'm' : 'fn';
 }
 
+/** A node before the tree is whole: what `finalize` works out is not there yet. */
+type NewNode = Omit<TNode, 'fnCount' | 'depth' | 'place' | 'end'>;
+const UNPLACED = { fnCount: 0, depth: 0, place: 0, end: 0 };
+
 function newTree(mode: GroupMode): ViewTree {
-  return { mode, nodes: new Map(), roots: [], entityNode: new Map(), fileNode: new Map() };
+  return { mode, nodes: new Map(), roots: [], entityNode: new Map(), fileNode: new Map(), walk: [] };
 }
 
-function addNode(t: ViewTree, n: TNode): TNode {
+function addNode(t: ViewTree, made: NewNode): TNode {
+  const n: TNode = { ...made, ...UNPLACED };
   t.nodes.set(n.id, n);
   if (n.parent) t.nodes.get(n.parent)!.children.push(n.id);
   else t.roots.push(n.id);
   return n;
 }
 
-function entityViewNode(id: string, e: Entity, parent: string | null): TNode {
+function entityViewNode(id: string, e: Entity, parent: string | null): NewNode {
   return {
     id,
     kind: e.kind === 'namespace' ? 'namespace' : e.kind,
@@ -96,8 +106,6 @@ function entityViewNode(id: string, e: Entity, parent: string | null): TNode {
     children: [],
     entity: e,
     loc: e.def ?? e.decl,
-    fnCount: 0,
-    depth: 0,
   };
 }
 
@@ -130,9 +138,9 @@ const WIDEST_ADDRESS = '255.255.255.255:65535';
  */
 function addOutside(t: ViewTree, g: CodeGraph): void {
   if (!g.outside?.length) return;
-  addNode(t, { id: OUTSIDE, kind: 'file', label: 'Outside', tag: 'net', parent: null, children: [], fnCount: 0, depth: 0, outside: true });
+  addNode(t, { id: OUTSIDE, kind: 'file', label: 'Outside', tag: 'net', parent: null, children: [], outside: true });
   for (const ep of g.outside) {
-    addNode(t, { id: ep.id, kind: 'namespace', label: ep.run?.label ?? ep.label, ...(ep.label.includes('?') && ep.label.length < WIDEST_ADDRESS.length ? { widest: WIDEST_ADDRESS } : {}), tag: ep.role === 'file' ? 'file' : (ep.proto ?? 'net'), parent: OUTSIDE, children: [], fnCount: 0, depth: 0, outside: true, endpoint: ep });
+    addNode(t, { id: ep.id, kind: 'namespace', label: ep.run?.label ?? ep.label, ...(ep.label.includes('?') && ep.label.length < WIDEST_ADDRESS.length ? { widest: WIDEST_ADDRESS } : {}), tag: ep.role === 'file' ? 'file' : (ep.proto ?? 'net'), parent: OUTSIDE, children: [], outside: true, endpoint: ep });
     t.entityNode.set(ep.id, ep.id);
   }
 }
@@ -167,7 +175,7 @@ function gatherRest(t: ViewTree): void {
     const rest = new Set(list.filter((id) => t.nodes.get(id)!.partial === 'skipped'));
     if (rest.size < 2 || rest.size === list.length) return list;
     const id = 'rest:' + (parent ? parent.id.slice(2) : '');
-    t.nodes.set(id, { id, kind: 'dir', label: '', tag: 'dir', parent: parent?.id ?? null, children: [...rest], fnCount: 0, depth: 0, partial: 'skipped', rest: true });
+    t.nodes.set(id, { id, kind: 'dir', label: '', tag: 'dir', parent: parent?.id ?? null, children: [...rest], partial: 'skipped', rest: true, ...UNPLACED });
     for (const c of rest) t.nodes.get(c)!.parent = id;
     return [...list.filter((c) => !rest.has(c)), id];
   };
@@ -263,8 +271,6 @@ function buildFilesTree(g: CodeGraph, pair: boolean): ViewTree {
         children: [],
         file: f,
         loc: { file: f.path, line: 1, endLine: f.lines },
-        fnCount: 0,
-        depth: 0,
       });
       t.fileNode.set(f.id, id);
       continue;
@@ -272,7 +278,7 @@ function buildFilesTree(g: CodeGraph, pair: boolean): ViewTree {
     for (let i = 0; i < parts.length - 1; i++) {
       const id = 'd:' + parts.slice(0, i + 1).join('/');
       if (!t.nodes.has(id)) {
-        addNode(t, { id, kind: 'dir', label: parts[i], tag: 'dir', parent, children: [], fnCount: 0, depth: 0 });
+        addNode(t, { id, kind: 'dir', label: parts[i], tag: 'dir', parent, children: [] });
       }
       parent = id;
     }
@@ -286,8 +292,6 @@ function buildFilesTree(g: CodeGraph, pair: boolean): ViewTree {
       children: [],
       file: f,
       loc: { file: f.path, line: 1, endLine: f.lines },
-      fnCount: 0,
-      depth: 0,
     });
     t.fileNode.set(f.id, id);
   }
@@ -357,7 +361,7 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
   };
   const globalNodeFor = (lang: Lang): string => {
     const id = 'g:' + familyOf(lang);
-    if (!t.nodes.has(id)) addNode(t, { id, kind: 'namespace', label: '(global)', tag: 'ns', parent: null, children: [], fnCount: 0, depth: 0 });
+    if (!t.nodes.has(id)) addNode(t, { id, kind: 'namespace', label: '(global)', tag: 'ns', parent: null, children: [] });
     return id;
   };
   const fileNodeFor = (path: string): string => {
@@ -367,7 +371,7 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
     let parent: string | null = null;
     for (let i = 0; i < parts.length - 1; i++) {
       const did = 'd:' + parts.slice(0, i + 1).join('/');
-      if (!t.nodes.has(did)) addNode(t, { id: did, kind: 'dir', label: parts[i], tag: 'dir', parent, children: [], fnCount: 0, depth: 0 });
+      if (!t.nodes.has(did)) addNode(t, { id: did, kind: 'dir', label: parts[i], tag: 'dir', parent, children: [] });
       parent = did;
     }
     const f = fileOf.get(path);
@@ -380,8 +384,6 @@ function buildSymbolsTree(g: CodeGraph): ViewTree {
       children: [],
       file: f,
       loc: { file: path, line: 1, endLine: f?.lines ?? 1 },
-      fnCount: 0,
-      depth: 0,
     });
     t.fileNode.set('f:' + path, id);
     return id;
@@ -443,6 +445,7 @@ function finalize(t: ViewTree): void {
   const walk = (id: string, depth: number): number => {
     const n = t.nodes.get(id)!;
     n.depth = depth;
+    n.place = t.walk.push(n) - 1;
     n.children.sort((a, b) => {
       const A = t.nodes.get(a)!;
       const B = t.nodes.get(b)!;
@@ -451,6 +454,7 @@ function finalize(t: ViewTree): void {
     let c = n.kind === 'function' ? 1 : 0;
     for (const ch of n.children) c += walk(ch, depth + 1);
     n.fnCount = c;
+    n.end = t.walk.length;
     return c;
   };
   t.roots.sort((a, b) => rank(t.nodes.get(a)!) - rank(t.nodes.get(b)!) || t.nodes.get(a)!.label.localeCompare(t.nodes.get(b)!.label));
@@ -504,7 +508,14 @@ export interface Projection {
   leaves: number;
   /** Visible block that stands for an entity id or file id ('f:…'), if any. */
   repOf(id: string): string | undefined;
+  /** The same as a number, for `wire`; -1: none does. */
+  numberOf(id: string): number;
+  /** The wire from one block to another, both by number: of a kind, or else the one a call goes along (`CALLS_FIRST`). */
+  wire(from: number, to: number, kind?: RelationKind): PEdge | undefined;
 }
+
+/** Along which of the wires between two blocks a call goes: its own, else one that starts a thread, else one that makes an object, else any. */
+const CALLS_FIRST: RelationKind[] = [...new Set<RelationKind>(['call', 'spawn', 'instantiate', ...ALL_KINDS])];
 
 /**
  * Levels that exist in this code base: Namespace only with namespaces, Class only with types that have methods
@@ -564,69 +575,94 @@ export function isExpanded(tree: ViewTree, n: TNode, o: Pick<ProjectOptions, 'le
   return false;
 }
 
+/** The relations of a graph that have both ends in a tree: the places there of the nodes that stand for them, and whether a call gives something back. */
+interface Ends {
+  of: CodeGraph;
+  relations: Relation[];
+  from: Int32Array;
+  to: Int32Array;
+  returns: Uint8Array;
+}
+
+const endsCache = new WeakMap<ViewTree, Ends>();
+
+/** The tree node that stands for an entity or a file ('f:…'). */
+function nodeOf(tree: ViewTree, id: string): TNode | undefined {
+  const node = id.startsWith('f:') ? tree.fileNode.get(id) : tree.entityNode.get(id);
+  return node === undefined ? undefined : tree.nodes.get(node);
+}
+
+/** Worked out once for a tree and a graph: every level and every block opened or closed asks for the same. */
+function endsIn(tree: ViewTree, g: CodeGraph): Ends {
+  const known = endsCache.get(tree);
+  if (known?.of === g) return known;
+  const givesBack = new Set(g.entities.filter((e) => e.returns && !/^(void|None|-> None)$/.test(e.returns.trim())).map((e) => e.id));
+  const relations: Relation[] = [];
+  const [from, to, returns]: number[][] = [[], [], []];
+  for (const r of g.relations) {
+    const a = nodeOf(tree, r.from);
+    const b = nodeOf(tree, r.to);
+    if (!a || !b) continue;
+    relations.push(r);
+    from.push(a.place);
+    to.push(b.place);
+    returns.push(Number(r.kind === 'call' && givesBack.has(r.to)));
+  }
+  const ends: Ends = { of: g, relations, from: Int32Array.from(from), to: Int32Array.from(to), returns: Uint8Array.from(returns) };
+  endsCache.set(tree, ends);
+  return ends;
+}
+
 export function project(tree: ViewTree, g: CodeGraph, o: ProjectOptions): Projection {
   const nodes = new Map<string, PNode>();
-  const visit = (id: string, parent: string | null) => {
-    const t = tree.nodes.get(id)!;
+  const shown: PNode[] = [];
+  /** By place in the tree the number of the shown node that stands for what is there, and by that number the one around it (-1: none). */
+  const stands = new Int32Array(tree.walk.length);
+  const around: number[] = [];
+  for (let i = 0; i < tree.walk.length; ) {
+    const t = tree.walk[i];
     const container = isExpanded(tree, t, o);
-    const p: PNode = { id, t, container, parent, children: [], internal: 0, degIn: 0, degOut: 0 };
-    nodes.set(id, p);
-    if (container) {
-      for (const c of t.children) {
-        visit(c, id);
-        p.children.push(c);
-      }
-    }
-  };
-  for (const r of tree.roots) visit(r, null);
+    const v = shown.push({ id: t.id, t, container, parent: t.parent, children: container ? [...t.children] : [], internal: 0, degIn: 0, degOut: 0 }) - 1;
+    nodes.set(t.id, shown[v]);
+    around.push(t.parent === null ? -1 : stands[tree.nodes.get(t.parent)!.place]);
+    const next = container ? i + 1 : t.end;
+    stands.fill(v, i, next);
+    i = next;
+  }
+  /** Whether shown node `a` is `b`, or holds it. */
+  const holds = (a: number, b: number) => shown[a].t.place <= shown[b].t.place && shown[b].t.place < shown[a].t.end;
 
-  const repCache = new Map<string, string | undefined>();
-  const rep = (id: string): string | undefined => {
-    if (nodes.has(id)) return id;
-    if (repCache.has(id)) return repCache.get(id);
-    let cur: string | null | undefined = id;
-    while (cur && !nodes.has(cur)) cur = tree.nodes.get(cur)?.parent;
-    repCache.set(id, cur ?? undefined);
-    return cur ?? undefined;
-  };
-  const isAncestor = (a: string, b: string) => {
-    for (let c = nodes.get(b)?.parent ?? null; c; c = nodes.get(c)?.parent ?? null) if (c === a) return true;
-    return false;
-  };
-  const endpoint = (id: string) => (id.startsWith('f:') ? tree.fileNode.get(id) : tree.entityNode.get(id));
-  const entities = new Map(g.entities.map((e) => [e.id, e]));
-
-  const agg = new Map<string, PEdge>();
+  const { relations, from, to, returns } = endsIn(tree, g);
   const minRank = CONF_RANK[o.minConf];
-  for (const r of g.relations) {
+  let edges: PEdge[] = [];
+  const known = new Map<number, PEdge>();
+  const keyOf = (a: number, b: number, kind: RelationKind) => (a * shown.length + b) * CALLS_FIRST.length + CALLS_FIRST.indexOf(kind);
+  for (let k = 0; k < relations.length; k++) {
+    const r = relations[k];
     if (!o.kinds.has(r.kind) || CONF_RANK[r.conf] < minRank) continue;
-    const a = endpoint(r.from);
-    const b = endpoint(r.to);
-    if (!a || !b) continue;
-    const ra = rep(a);
-    const rb = rep(b);
-    if (!ra || !rb) continue;
-    if (ra === rb || isAncestor(ra, rb) || isAncestor(rb, ra)) {
-      nodes.get(ra === rb ? ra : isAncestor(ra, rb) ? ra : rb)!.internal += r.count;
+    const a = stands[from[k]];
+    const b = stands[to[k]];
+    if (holds(a, b) || holds(b, a)) {
+      shown[holds(a, b) ? a : b].internal += r.count;
       continue;
     }
     const structural = r.kind === 'include' || r.kind === 'import';
-    if (structural && (nodes.get(ra)!.container || nodes.get(rb)!.container)) continue;
-    const key = ra + '\u0000' + rb + '\u0000' + r.kind;
-    let e = agg.get(key);
+    if (structural && (shown[a].container || shown[b].container)) continue;
+    const key = keyOf(a, b, r.kind);
+    let e = known.get(key);
     if (!e) {
-      e = { id: 'e' + agg.size, kind: r.kind, src: ra, dst: rb, count: 0, conf: r.conf, rels: [], lca: null, returns: false };
-      agg.set(key, e);
+      // the innermost container around both ends
+      let c = around[a];
+      while (c >= 0 && !holds(c, b)) c = around[c];
+      e = { id: 'e' + edges.length, kind: r.kind, src: shown[a].id, dst: shown[b].id, count: 0, conf: r.conf, rels: [], lca: c < 0 ? null : shown[c].id, returns: false };
+      known.set(key, e);
+      edges.push(e);
     }
     e.count += r.count;
     e.rels.push(r);
     if (CONF_RANK[r.conf] > CONF_RANK[e.conf]) e.conf = r.conf;
-    if (r.kind === 'call') {
-      const ret = entities.get(r.to)?.returns;
-      if (ret && !/^(void|None|-> None)$/.test(ret.trim())) e.returns = true;
-    }
+    if (returns[k]) e.returns = true;
   }
-  let edges = [...agg.values()];
 
   let roots = [...tree.roots];
   const keepOnly = (keep: Set<string>) => {
@@ -642,8 +678,9 @@ export function project(tree: ViewTree, g: CodeGraph, o: ProjectOptions): Projec
   };
 
   if (o.focus) {
-    const start = rep(o.focus.id) ?? (nodes.has(o.focus.id) ? o.focus.id : undefined);
-    if (start) {
+    const at = tree.nodes.get(o.focus.id)?.place;
+    if (at !== undefined) {
+      const start = shown[stands[at]].id;
       const adj = new Map<string, string[]>();
       const link = (a: string, b: string) => (adj.get(a) ?? adj.set(a, []).get(a)!).push(b);
       for (const e of edges) {
@@ -686,26 +723,42 @@ export function project(tree: ViewTree, g: CodeGraph, o: ProjectOptions): Projec
     keepOnly(withAncestors(leaves));
   }
 
-  // the innermost container around both ends of each edge
-  const chain = (id: string) => {
-    const out: string[] = [];
-    for (let c = nodes.get(id)?.parent ?? null; c; c = nodes.get(c)?.parent ?? null) out.push(c);
-    return out;
-  };
   for (const e of edges) {
-    const a = new Set(chain(e.src));
-    e.lca = chain(e.dst).find((c) => a.has(c)) ?? null;
     nodes.get(e.src)!.degOut += e.count;
     nodes.get(e.dst)!.degIn += e.count;
   }
   let leaves = 0;
   for (const n of nodes.values()) if (!n.container) leaves++;
-  const repOf = (id: string): string | undefined => {
-    const t = endpoint(id);
-    const r = t ? rep(t) : undefined;
-    return r && nodes.has(r) ? r : undefined;
+  const numberOf = (id: string): number => {
+    const t = nodeOf(tree, id);
+    if (!t) return -1;
+    const v = stands[t.place];
+    // (what is out of focus has none)
+    return nodes.has(shown[v].id) ? v : -1;
   };
-  return { nodes, roots, edges, leaves, repOf };
+  const repOf = (id: string): string | undefined => shown[numberOf(id)]?.id;
+  /** Per pair of blocks the first of its wires in `CALLS_FIRST`: made when a run asks for them. */
+  let first: Map<number, PEdge> | undefined;
+  const wire = (a: number, b: number, kind?: RelationKind): PEdge | undefined => {
+    if (kind) return known.get(keyOf(a, b, kind));
+    if (!first) {
+      first = new Map();
+      for (const [key, e] of known) {
+        const pair = Math.floor(key / CALLS_FIRST.length);
+        const other = first.get(pair);
+        if (!other || CALLS_FIRST.indexOf(e.kind) < CALLS_FIRST.indexOf(other.kind)) first.set(pair, e);
+      }
+    }
+    return first.get(a * shown.length + b);
+  };
+  return { nodes, roots, edges, leaves, repOf, numberOf, wire };
+}
+
+/** The wire along which something goes from one entity to another (`Projection.wire`); none inside a block. */
+export function wireBetween(p: Projection, from: string, to: string, kind?: RelationKind): PEdge | undefined {
+  const a = p.numberOf(from);
+  const b = p.numberOf(to);
+  return a < 0 || b < 0 || a === b ? undefined : p.wire(a, b, kind);
 }
 
 /**

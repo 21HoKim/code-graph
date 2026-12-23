@@ -19,12 +19,20 @@ export interface Box {
   h: number;
 }
 
+/** Lines of wires, by id: line i goes through the points from `first[i]` to before `first[i + 1]`; the x and y of point k are at 2 * k. */
+export interface Lines {
+  ids: readonly string[];
+  first: Uint32Array;
+  points: Float64Array;
+}
+
 /** Where every block and wire of a projection is. */
 export interface LayoutResult {
   boxes: Map<string, Box>;
   /** Which column of its container each block stands in, counted the way the signal flows; one that no wire goes to is in none. */
   columns: Map<string, number>;
-  routes: Map<string, Pt[]>;
+  /** The wires', in the order of the projection's; those of a layout that is kept, for all who ask for it: not to be written to. */
+  lines: Lines;
   width: number;
   height: number;
   /** How long the view waited for it (ms): not at all for one laid out before or ahead. */

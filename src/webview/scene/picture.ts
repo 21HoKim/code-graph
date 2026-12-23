@@ -81,7 +81,7 @@ export interface Block {
   sub: string;
   badges: Badge[];
   /** the threads that ran it: a stripe of each one's colour along its bottom edge */
-  threads: number[];
+  threads: readonly number[];
   /** a hot block: the share of its time on the CPU, a bar along its top edge */
   cpu?: number;
   pins?: Pins;
@@ -163,15 +163,31 @@ export function pctText(share: number): string {
   return p >= 9.95 ? `${Math.round(p)}%` : p >= 0.995 ? `${p.toFixed(1)}%` : `${p.toFixed(p >= 0.0995 ? 1 : 2)}%`;
 }
 
+/** The looks that begin with the same fields: by the next field and its value; `no`: the number of the look that ends here. */
+interface Begun {
+  next: Map<unknown, Begun>[];
+  no: number;
+}
+
 /** A table of looks: each combination once, by number. */
 class Looks<T extends object> {
   readonly list: T[] = [];
-  private byKey = new Map<string, number>();
+  private readonly none: Begun = { next: [], no: -1 };
+  /** The fields met so far, by number. */
+  private readonly fields = new Map<string, number>();
+
   add(look: T): number {
-    const key = JSON.stringify(look);
-    let i = this.byKey.get(key);
-    if (i === undefined) this.byKey.set(key, (i = this.list.push(look) - 1));
-    return i;
+    let begun = this.none;
+    for (const name in look) {
+      let field = this.fields.get(name);
+      if (field === undefined) this.fields.set(name, (field = this.fields.size));
+      const values = (begun.next[field] ??= new Map());
+      let then = values.get(look[name]);
+      if (!then) values.set(look[name], (then = { next: [], no: -1 }));
+      begun = then;
+    }
+    if (begun.no < 0) begun.no = this.list.push(look) - 1;
+    return begun.no;
   }
 }
 
@@ -224,48 +240,45 @@ export function pictureOf(input: PictureInput): Picture {
 
 function wiresOf(input: PictureInput, looks: Looks<WireLook>): Wires {
   const { proj, layout, runtime, overlay, heat } = input;
+  const { ids, first, points } = layout.lines;
   // how much went along each wire: its calls in the run (bytes for a wire to the outside), else its call sites
-  const amount = (e: PEdge): { v: number; bytes: boolean } => {
-    const rw = runtime?.wires.get(e.id);
-    return rw ? (rw.bytes ? { v: rw.bytes, bytes: true } : { v: rw.n, bytes: false }) : { v: e.count, bytes: false };
-  };
   let topCalls = 0;
   let topBytes = 0;
-  const drawn: PEdge[] = [];
-  let points = 0;
+  const drawn: { e: PEdge; line: number; ran: ReturnType<RuntimeOverlay['wires']['get']>; amount: number }[] = [];
+  let count = 0;
+  let line = 0;
   for (const e of proj.edges) {
-    const a = amount(e);
-    if (a.bytes) topBytes = Math.max(topBytes, a.v);
-    else topCalls = Math.max(topCalls, a.v);
-    const pts = layout.routes.get(e.id);
-    if (!pts || pts.length < 2) continue;
-    drawn.push(e);
-    points += pts.length;
+    const ran = runtime?.wires.get(e.id);
+    const amount = ran ? ran.bytes || ran.n : e.count;
+    if (ran?.bytes) topBytes = Math.max(topBytes, amount);
+    else topCalls = Math.max(topCalls, amount);
+    if (ids[line] !== e.id) continue;
+    const length = first[line + 1] - first[line];
+    if (length > 1) {
+      drawn.push({ e, line, ran, amount });
+      count += length;
+    }
+    line++;
   }
   const out: Wires = {
-    ids: drawn.map((e) => e.id),
+    ids: drawn.map((d) => d.e.id),
     look: new Uint16Array(drawn.length),
     width: new Float32Array(drawn.length),
     start: new Uint32Array(drawn.length + 1),
-    points: new Float32Array(points * 2),
+    points: new Float32Array(count * 2),
   };
   let at = 0;
-  drawn.forEach((e, i) => {
+  drawn.forEach(({ e, line: l, ran, amount }, i) => {
     out.start[i] = at;
-    for (const p of layout.routes.get(e.id)!) {
-      out.points[at * 2] = p.x;
-      out.points[at * 2 + 1] = p.y;
-      at++;
-    }
+    out.points.set(points.subarray(2 * first[l], 2 * first[l + 1]), 2 * at);
+    at += first[l + 1] - first[l];
     // as thick as what went along it, against the most on any wire in view: the same range with or without a run
-    const a = amount(e);
-    out.width[i] = wireWidth(a.v, a.bytes ? topBytes : topCalls);
-    const rw = runtime?.wires.get(e.id);
+    out.width[i] = wireWidth(amount, ran?.bytes ? topBytes : topCalls);
     const look: WireLook = { kind: e.kind };
     if (e.conf === 'guess') look.guess = true;
     const st = overlay?.wires.get(e.id);
     if (st) look.state = st;
-    if (runtime) look.run = rw ? (rw.observed ? 'observed' : 'ran') : 'cold';
+    if (runtime) look.run = ran ? (ran.observed ? 'observed' : 'ran') : 'cold';
     const hw = heat?.wires.get(e.id);
     if (hw?.level) look.heat = hw.level;
     out.look[i] = looks.add(look);
