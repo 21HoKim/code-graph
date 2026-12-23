@@ -892,11 +892,11 @@ end
 | `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
 | `WRITERS` | `test/programs.ts` | each language | a made-up program of any size, to count and time what the analysis does with it |
 | `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
-| `THREADS` | `test/trace.test.ts` | each language | a program whose threads run at the same time, one after another and past its end |
 | `MESSAGES` | `test/programs.ts` | each language | the same for a message sent and received |
 | `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |
 | `FORKING` | `test/ioflow.test.ts` | each language | a server that forks and goes on with one connection in its child |
 | `ANYWHERE` | `test/ioflow.test.ts` | each language | whether its sockets are recorded on other systems than Linux |
+| `THREADS` | `test/trace.test.ts` | each language | a program whose threads run at the same time, one after another and past its end |
 | `UNIT` | `test/buildflags.test.ts` | each C/C++ language | a program over a library's header, and its compiler in a build script |
 | `BUILDS` | `test/runtime-hygiene.test.ts` | each C/C++ language | its compilers, standards and strictest warnings, under which the tracer adds none (`test/hygiene/user.<ending>`) |
 
