@@ -12,7 +12,7 @@
  * (functions and classes) or `OBJECT_API` (methods of what a function returns) in net-python-apis.ts, with no code of
  * its own.
  */
-import type { Node } from 'web-tree-sitter';
+import type { SyntaxNode as Node } from '../../source/syntaxtree';
 import type { AddrExpr, RawBoundary, RawConstant, RawEntity, RawPass, RawReturn, SockRef } from '../model';
 import { clip, formatPieces, lineOf, lookup, named } from './common';
 import { type Api, openMode, flagsMode, FN_API, FILE_COPY, HANDLE_WRAP, OBJECT_API, PATH_METHODS, PATH_TYPES, METHOD_API, ROUTE_METHODS, CONFIG_GETTER, CONVERT, PATH_JOIN } from './net-python-apis';

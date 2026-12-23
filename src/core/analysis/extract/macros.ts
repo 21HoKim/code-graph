@@ -776,11 +776,12 @@ function namesInParentheses(root: Node, text: string): Node[] {
 }
 
 const BEFORE_ACCESS = /[\w)]\s+(?:public|protected|private)\s*:/;
+const ACCESS_LABEL = /\b(?:public|protected|private)(?=\s*:)/g;
 
 /** `Q_OBJECT  public:  Shape(Shape *parent);`: no error when what follows can be the size of a bit field that is named `public`. */
 function accessReadAsMembers(root: Node, text: string): Node[] {
   if (!BEFORE_ACCESS.test(text)) return [];
-  return root.descendantsOfType('field_identifier').filter((n): n is Node => ACCESS.has(n?.text ?? '') && n?.parent?.type === 'field_declaration');
+  return Array.from(text.matchAll(ACCESS_LABEL), (m) => root.descendantForIndex(m.index, m.index + m[0].length)).filter((n): n is Node => n?.type === 'field_identifier' && n.parent?.type === 'field_declaration');
 }
 
 const macros = (words: Words): NewerSyntax => ({

@@ -1,4 +1,4 @@
-import type { Node } from 'web-tree-sitter';
+import type { SyntaxNode as Node } from '../../source/syntaxtree';
 import type { AddrExpr, RawAccess } from '../model';
 import { libraryPattern } from './cppnames';
 
@@ -157,9 +157,8 @@ export class KeyRegistry {
   }
 }
 
-export function named(n: Node | null | undefined): Node[] {
-  if (!n) return [];
-  return n.namedChildren.filter((c): c is Node => !!c);
+export function named(n: Node | null | undefined): readonly Node[] {
+  return n?.namedChildren ?? [];
 }
 
 /** Names that are almost always library containers/primitives; a unique workspace

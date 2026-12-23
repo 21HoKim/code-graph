@@ -12,7 +12,7 @@
  * rest of the extraction is untouched. A library is added as a row of `LIB_FN` (functions) or `LIB_CLASSES` (classes:
  * what constructing one and calling its methods do) in net-cpp-apis.ts, with no code of its own.
  */
-import type { Node } from 'web-tree-sitter';
+import type { SyntaxNode as Node } from '../../source/syntaxtree';
 import type { AddrExpr, BoundaryRole, NetProto, RawBoundary, RawConstant, RawEntity, RawObjectCall, RawPass, RawReturn, SockRef } from '../model';
 import { clip, formatPieces, informative, lineOf, lookup, named } from './common';
 import { SOCKET_API, ADDR_API, CONVERT, ASIO_ADDRESS, FILE_OPEN, HANDLE_IO, ASIO_FN, ASIO_SCOPE, ASIO_ONLY, HANDLE_METHOD, type LibCall, LIB_FN, SSH_OPTION, FILE_COPY, libBoundary, libClass, libMethod, mayBeLibMethod, ASIO_SOCKET, ASIO_RESOLVER, ASIO_QUERY, ASIO_ENDPOINT, FILE_STREAM, ASIO_FILE, cppHandleType, fopenMode, flagsMode, CONFIG_GETTER, wellKnown, STD_STREAMS } from './net-cpp-apis';

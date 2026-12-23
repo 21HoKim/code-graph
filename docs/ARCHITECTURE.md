@@ -65,6 +65,7 @@
 | `docker/composeenv.ts` | the environment Compose gives each service (`environment:`, `env_file:`, `.env`), read without Docker |
 | `docker/dockerfile.ts` | where a Dockerfile copies and builds workspace files; the traced Dockerfile |
 | **source/** | *source text for the panels and the hover preview* |
+| `source/syntaxtree.ts` | the syntax tree of a file as the extractors and the instrumenter walk it: tree-sitter's nodes, each made once and keeping what it was asked, so that going over a file again costs next to nothing |
 | `source/lexical.ts` | comments, text literals and the code between them, for every language and without a parser (`LEXIS`): what the next file, the comparison of code with an older version of it, `newer-syntax.ts` and `macros.ts` read text by |
 | `source/snippets.ts` | the details panel's code: the whole statement a call sits in, every `return` of a function |
 | `source/peek.ts` | the hover preview's lines: the comment above a definition, its header and the start of its body, or the line of a call |

@@ -1,7 +1,7 @@
 /**
  * Python fact extractor (tree-sitter-python).
  */
-import type { Node } from 'web-tree-sitter';
+import type { SyntaxNode as Node } from '../../source/syntaxtree';
 import type { Param, RawAccess, RawCall, RawEntity, RawImport, ScopeKind } from '../model';
 import { AccessLog, KeyRegistry, argTexts, clip, colOf, endLineOf, intoOf, lineOf, named, ownReturns, sameNode, table, type IntoRules, type ReturnRules } from './common';
 
@@ -201,7 +201,7 @@ class PyExtractor {
   /** Names bound by `import a as b` (b → a) and `from m import X as Y` (Y → X): what an API name was imported as. */
   private importedAs = new Map<string, string>();
 
-  block(nodes: Node[], scope: Scope, f: FnCtx, depth: number): void {
+  block(nodes: readonly Node[], scope: Scope, f: FnCtx, depth: number): void {
     for (const n of nodes) this.visit(n, scope, f, depth);
   }
 
@@ -489,7 +489,7 @@ class PyExtractor {
       if (consumed.has(a)) continue;
       if (a.type === 'keyword_argument') {
         const v = a.childForFieldName('value');
-        if (v && !consumed.has(v)) this.visit(v, scope, f, depth + 1);
+        if (v) this.visit(v, scope, f, depth + 1);
       } else this.visit(a, scope, f, depth + 1);
     }
   }

@@ -4,7 +4,7 @@
  */
 import * as path from 'path';
 import { Language, Parser } from 'web-tree-sitter';
-import type { Node } from 'web-tree-sitter';
+import { rootOf, type SyntaxNode as Node } from '../../source/syntaxtree';
 import { languageOf, type Lang } from '../../../shared/langs';
 import type { FileFacts } from '../model';
 import { hashText } from './common';
@@ -97,18 +97,19 @@ export async function extractFile(parsers: Parsers, relPath: string, text: strin
 function readInto(base: FileFacts, parser: Parser, text: string): FileFacts {
   const t0 = Date.now();
   // syntax the grammar has no rule for is read as the language reads it (see newer-syntax.ts)
-  const tree = parseNewer(parser, base.lang, text)?.tree;
-  if (!tree) {
+  const read = parseNewer(parser, base.lang, text);
+  if (!read) {
     base.error = 'parse failed';
     return base;
   }
   try {
-    if (tree.rootNode.hasError) base.syntaxErrors = syntaxIssues(tree.rootNode, text);
+    const root = rootOf(read.tree, read.text);
+    if (root.hasError) base.syntaxErrors = syntaxIssues(root, text);
     const reader = READERS[base.lang];
-    Object.assign(base, reader.facts(tree.rootNode));
-    Object.assign(base, filled(reader.edge(tree.rootNode, base.entities)));
+    Object.assign(base, reader.facts(root));
+    Object.assign(base, filled(reader.edge(root, base.entities)));
   } finally {
-    tree.delete(); // free WASM memory
+    read.tree.delete(); // free WASM memory
   }
   base.parseMs = Date.now() - t0;
   return base;

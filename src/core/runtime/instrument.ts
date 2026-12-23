@@ -26,7 +26,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import type { Node } from 'web-tree-sitter';
+import { rootOf, type SyntaxNode as Node } from '../source/syntaxtree';
 import { ofFamily, roleOf, type LangOf } from '../../shared/langs';
 import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
@@ -95,8 +95,8 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
     const edits: Edit[] = [];
     if (parsed) {
       const { tree, text: read } = parsed;
-      for (const fd of tree.rootNode.descendantsOfType('function_definition')) {
-        if (!fd || insideFunction(fd)) continue;
+      for (const fd of rootOf(tree, read).descendantsOfType('function_definition')) {
+        if (insideFunction(fd)) continue;
         const line = fd.startPosition.row + 1;
         const body = fd.childForFieldName('body');
         if (!body || body.type !== 'compound_statement') {
