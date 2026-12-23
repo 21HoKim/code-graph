@@ -1,153 +1,170 @@
 /**
- * Workspace analysis service: file discovery through VS Code, parsing on
- * worker threads, per-file cache, debounced incremental updates.
+ * The workspace as the extension has it. Its files are found through VS Code and given, with the settings, to the
+ * workspace's own thread (core/workspace/), which reads and links them, compiles them and keeps what came of it; here
+ * is what is asked of it for the views, and what only the editor knows.
  */
-import * as path from 'path';
 import * as vscode from 'vscode';
-import { AnalysisSession, DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, sourceFiles, statAll, type FileRef, type SourceFile } from '../core/analysis/analyze';
-import { readChanges } from '../core/analysis/changes';
+import { DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, type SourceFile } from '../core/analysis/analyze';
 import type { ChangeSet } from '../core/analysis/impact';
 import type { CodeGraph, Diagnostic } from '../core/analysis/model';
 import { addPath, isUnder } from '../core/analysis/partial';
-import { ParsePool, defaultWorkerCount } from '../core/analysis/pool';
-import { compileCommandsOf, readBuildTargets, type BuildTarget } from '../core/verify/buildinfo';
-import { loadCompileCommands } from '../core/verify/compiledb';
-import { checkedText, detectToolchain, verifyWorkspace, type Toolchain } from '../core/verify/verify';
+import { defaultWorkerCount } from '../core/analysis/pool';
 import type { RunTrace } from '../core/runtime/trace';
-import { fileKind, roleOf, SOURCE_ENDINGS } from '../shared/langs';
-import type { VerifyInfo } from '../shared/protocol';
-import { AnswerBook } from '../core/analysis/langserver';
-import { FIRST_ROUND_MS, LanguageServers, type RefineHost } from './langserver';
+import type { Checked } from '../core/verify/checks';
+import type { Toolchain } from '../core/verify/verify';
+import type { Analysis, Build, CheckSettings, Progress, ToolSettings, WorkspaceCalls } from '../core/workspace/api';
+import { Folders } from '../core/workspace/folders';
+import { RemoteWorkspace } from '../core/workspace/remote';
+import { receiveGraph, type GraphSent, type NumberedGraph } from '../shared/graphpatch';
+import { fileKind, SOURCE_ENDINGS } from '../shared/langs';
+import { LanguageServers } from './langserver';
 
 /** Every source file, for the file search here and the watcher in extension.ts. */
 export const SOURCE_GLOB = `**/*.{${SOURCE_ENDINGS.join(',')}}`;
 /** Workspace state: the folders analyzed while the workspace has more source files than `codeGraph.maxFiles`. */
 const PATHS_KEY = 'codeGraph.analyzedPaths';
-/** What language servers said, kept for the next session: `{ root, answers }` (AnswerBook.toJSON). */
-const ANSWERS_KEY = 'codeGraph.languageServer.answers';
 
-export interface AnalysisEvents {
-  onProgress(done: number, total: number): void;
-}
-
-export class AnalysisService implements vscode.Disposable, RefineHost {
-  private pool: ParsePool;
-  private session?: AnalysisSession;
-  private absOf = new Map<string, string>();
-  private relOf = new Map<string, string>();
-  private running?: Promise<CodeGraph>;
-  /** `running`, then the first round of the language servers' answers (`analyze`). */
-  private shown?: Promise<CodeGraph>;
-  private rerun = false;
-  /** Every source file found in the workspace, and those analyzed (all of them unless it has more than the limit). */
-  private listed: FileRef[] = [];
-  private entries: FileRef[] = [];
+export class AnalysisService implements vscode.Disposable {
+  private readonly remote: RemoteWorkspace;
+  private folders = foldersNow();
+  /** Every source file by its path in the graph, analyzed or not, as they were found last; and whether there may be others. */
+  private files: ReadonlySet<string> = new Set();
+  private found: Promise<ReadonlySet<string>> = Promise.resolve(this.files);
+  private stale = true;
+  /** Files changed since the last analysis began. */
+  behind = false;
+  /** The files the workspace was given last. */
+  private given?: ReadonlySet<string>;
   /** Folders and files analyzed in a workspace over the limit, the one added last at the end (core/analysis/partial.ts). */
   private paths: string[];
   /** A file to show at the next analysis: in a workspace over the limit, analyzed with its folder if not yet. */
   private wanted?: string;
-  private unitDiags = new Map<string, Diagnostic[]>();
-  private toolchain?: { key: string; tc: Toolchain };
-  graph?: CodeGraph;
-  /** Latest compile-check result (merged over all units). */
-  verified?: { diagnostics: Diagnostic[]; info: VerifyInfo };
+  private anew = false;
+  private reading?: Promise<Analysis>;
+  private whole?: NumberedGraph;
+  /** What the last analysis found; none yet, or the workspace's thread has ended since. */
+  analysis?: Analysis;
+  /** Latest compile-check result (of all files, those checked again and the others). */
+  verified?: Checked;
   /** Latest runtime trace (survives closing the panel). */
   lastTrace?: { trace: RunTrace; notes: string[] };
-  readonly log: vscode.OutputChannel;
-  /** The user's language servers, asked what the analysis guessed (host/langserver.ts). */
-  readonly servers: LanguageServers;
-  private readonly noAnswers = new AnswerBook();
+  readonly log = vscode.window.createOutputChannel('CodeGraph');
+  private readonly servers: LanguageServers;
+  private readonly refined = new vscode.EventEmitter<void>();
+  /** Language servers said more about the workspace: there is a newer graph. */
+  readonly onDidRefine = this.refined.event;
 
-  constructor(private ctx: vscode.ExtensionContext) {
+  constructor(private readonly ctx: vscode.ExtensionContext) {
     this.paths = ctx.workspaceState.get<string[]>(PATHS_KEY, []);
-    this.log = vscode.window.createOutputChannel('CodeGraph');
-    const cfg = vscode.workspace.getConfiguration('codeGraph');
-    const dist = vscode.Uri.joinPath(ctx.extensionUri, 'dist');
-    this.pool = new ParsePool(
-      vscode.Uri.joinPath(dist, 'wasm').fsPath,
-      vscode.Uri.joinPath(dist, 'parseWorker.js').fsPath,
-      defaultWorkerCount(cfg.get<number>('analysis.workers', 0)),
+    const servers = (this.servers = new LanguageServers(ctx, this));
+    const dist = (...file: string[]) => vscode.Uri.joinPath(ctx.extensionUri, 'dist', ...file).fsPath;
+    this.remote = new RemoteWorkspace(
+      {
+        tokenTypes: servers.tokenTypes,
+        definition: servers.definition,
+        refined: async (a) => {
+          this.analysis = a;
+          this.refined.fire();
+        },
+        log: async (line) => this.log.appendLine(line),
+      },
+      dist('workspace.js'),
+      { wasmDir: dist('wasm'), parseWorker: dist('parseWorker.js'), workers: defaultWorkerCount(settings().get<number>('analysis.workers', 0)), storage: ctx.storageUri?.fsPath },
+      (why) => {
+        this.log.appendLine(`the workspace's thread ended: ${why.message}`);
+        this.analysis = undefined;
+        this.given = undefined;
+      },
     );
-    this.servers = new LanguageServers(ctx, this);
+    ctx.subscriptions.push(
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        this.folders = foldersNow();
+        this.filesChanged();
+      }),
+    );
   }
 
-  /** What language servers said about the guesses of the current session. */
-  get answers(): AnswerBook {
-    return this.session?.answers ?? this.noAnswers;
-  }
-
-  /** Resolves when the analysis under way, with the servers' first answers, is over (at once when none is). */
-  async settled(): Promise<void> {
-    await (this.shown ?? this.running)?.catch(() => undefined);
-  }
-
-  /** New answers from a language server: kept for the next session, for the files that will not have changed. */
-  keepAnswers(): void {
-    const s = this.session;
-    if (s) void this.ctx.workspaceState.update(ANSWERS_KEY, { root: s.root, answers: s.answers.toJSON() });
-  }
-
-  /** The workspace linked again (with the language servers' answers so far); undefined while an analysis runs. */
-  relink(): CodeGraph | undefined {
-    if (this.running || !this.session) return undefined;
-    const g = this.session.link();
-    this.graph = g;
-    return g;
+  private get workspace(): WorkspaceCalls {
+    return this.remote.calls;
   }
 
   dispose(): void {
-    this.servers.dispose();
-    this.pool.dispose();
+    this.remote.dispose();
+    this.refined.dispose();
     this.log.dispose();
   }
 
-  /** Workspace-relative path used inside the graph (prefixed with folder name in multi-root workspaces). */
+  // ---------------------------------------------------------------- files
+
+  /** A file's path in the graph; undefined outside the workspace. */
   rel(uri: vscode.Uri): string | undefined {
-    return this.relOf.get(uri.fsPath) ?? this.computeRel(uri);
+    return uri.scheme === 'file' ? this.folders.rel(uri.fsPath) : undefined;
   }
 
+  /** Where a source file of the workspace is on disk; undefined for any other path. */
   abs(rel: string): string | undefined {
-    return this.absOf.get(rel);
-  }
-
-  private computeRel(uri: vscode.Uri): string | undefined {
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
-    if (!folder) return undefined;
-    const r = path.relative(folder.uri.fsPath, uri.fsPath).split(path.sep).join('/');
-    return (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? `${folder.name}/${r}` : r;
+    return this.files.has(rel) ? this.folders.abs(rel) : undefined;
   }
 
   isSupported(uri: vscode.Uri): boolean {
     return uri.scheme === 'file' && !!fileKind(uri.fsPath);
   }
 
-  invalidate(): void {
-    this.session?.invalidate();
-  }
-
   get root(): string {
-    return this.session?.root ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+    return this.folders.root;
   }
 
-  get includePaths(): string[] {
-    return this.session?.includePaths ?? [];
+  /** Files were added or removed, or others are left out now: they are looked for again when they are next needed. */
+  filesChanged(): void {
+    this.stale = true;
+    this.behind = true;
   }
 
-  /** Source files found under a workspace path in the last analysis. */
+  /** A file was saved: one that is not known yet is new. */
+  saved(rel: string): void {
+    this.behind = true;
+    if (!this.files.has(rel)) this.filesChanged();
+  }
+
+  /** The path of every source file on disk, `codeGraph.exclude` left out, analyzed or not. */
+  sourcePaths(): Promise<ReadonlySet<string>> {
+    if (this.stale) {
+      this.stale = false;
+      const found = (this.found = this.find());
+      found.then(
+        (files) => {
+          if (this.found === found) this.files = files;
+        },
+        () => this.filesChanged(),
+      );
+    }
+    return this.found;
+  }
+
+  private async find(): Promise<ReadonlySet<string>> {
+    const exclude = settings().get<string[]>('exclude', DEFAULT_EXCLUDE_DIRS.map((d) => `**/${d}/**`));
+    const uris = await vscode.workspace.findFiles(SOURCE_GLOB, exclude.length ? `{${exclude.join(',')}}` : null, LIST_LIMIT);
+    if (uris.length >= LIST_LIMIT) this.log.appendLine(`more than ${LIST_LIMIT} source files: the others are left out`);
+    return new Set(uris.flatMap((u) => this.rel(u) ?? []));
+  }
+
+  /** Source files found under a workspace path. */
   filesUnder(rel: string): number {
     let n = 0;
-    for (const f of this.listed) if (isUnder(f.rel, rel)) n++;
+    for (const f of this.files) if (isUnder(f, rel)) n++;
     return n;
   }
 
+  // ---------------------------------------------------------------- analysis
+
   /** How many source files are analyzed at once (`codeGraph.maxFiles`); a workspace with more is analyzed in part. */
   get maxFiles(): number {
-    return Math.max(1, vscode.workspace.getConfiguration('codeGraph').get<number>('maxFiles', 3000));
+    return Math.max(1, settings().get<number>('maxFiles', 3000));
   }
 
   /** Whether the last analysis covered only part of the workspace (more source files than `codeGraph.maxFiles`). */
   get partial(): boolean {
-    return !!this.graph?.partial;
+    return !!this.analysis?.partial;
   }
 
   /**
@@ -169,123 +186,109 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
     void this.ctx.workspaceState.update(PATHS_KEY, paths);
   }
 
-  /** Source files of the last analysis with their language. */
-  sourceFiles(): SourceFile[] {
-    return sourceFiles(this.entries, this.graph);
-  }
-
-  private buildInfo?: Promise<{ targets: BuildTarget[]; from?: BuildTarget['from']; error?: string }>;
-
-  /** The project's own programs (make dry run / CMake link files), cached until a build file changes. */
-  buildTargets(): Promise<{ targets: BuildTarget[]; from?: BuildTarget['from']; error?: string }> {
-    if (!vscode.workspace.isTrusted) return Promise.resolve({ targets: [] }); // make -n runs the makefile
-    this.buildInfo ??= readBuildTargets(this.root, { compileCommands: loadCompileCommands(this.root) }).then(
-      (r) => {
-        if (r.targets.length) this.log.appendLine(`build: ${r.from} — ${r.targets.map((t) => t.name).join(', ')}`);
-        if (r.error) this.log.appendLine(`build: make -n: ${r.error}`);
-        return r;
-      },
-      (e: unknown) => {
-        this.log.appendLine(`build: ${String((e as Error)?.message ?? e)}`);
-        return { targets: [] };
-      },
-    );
-    return this.buildInfo;
-  }
-
-  invalidateBuildInfo(): void {
-    this.buildInfo = undefined;
-  }
-
-  toolchainFor(): Toolchain {
-    const c = vscode.workspace.getConfiguration('codeGraph.verify');
-    const pref = { cc: c.get<string>('cc', '') || undefined, cxx: c.get<string>('cxx', '') || undefined, python: c.get<string>('python', '') || undefined };
-    const key = JSON.stringify(pref);
-    if (this.toolchain?.key !== key) {
-      const tc = detectToolchain(pref);
-      this.toolchain = { key, tc };
-      this.log.appendLine(`toolchain: cc=${tc.cc ?? '-'} (${tc.ccKind ?? '?'}), c++=${tc.cxx ?? '-'} (${tc.cxxKind ?? '?'}), python=${tc.python ?? '-'}`);
-    }
-    return this.toolchain.tc;
+  /** The next analysis looks for every file and reads it, whether it changed or not. */
+  invalidate(): void {
+    this.anew = true;
+    this.filesChanged();
   }
 
   /**
-   * Compile-check the workspace (or only `units`) with the real toolchain. Keeps per-unit results so a
-   * save re-checks just the affected translation units.
+   * Analyze the workspace: what changed since the last time is read. It comes with what language servers say at once,
+   * so that it is shown once as it will stay; what they say later is told (`onDidRefine`). Of several asked for at the
+   * same time the last one counts, and all get it.
    */
-  async verify(opts: { units?: string[]; signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {}): Promise<{ diagnostics: Diagnostic[]; info: VerifyInfo }> {
-    const cfg = vscode.workspace.getConfiguration('codeGraph.verify');
-    const all = this.sourceFiles();
-    const wanted = opts.units ? new Set(opts.units) : undefined;
-    const files = wanted ? all.filter((f) => wanted.has(f.rel)) : all;
-    const root = this.root;
-    // the project's flags: compile_commands.json, else what its makefile passes (defines like -DNODE_A, -I…)
-    let compileCommands = cfg.get<boolean>('useCompileCommands', true) ? loadCompileCommands(root) : undefined;
-    if (!compileCommands && cfg.get<boolean>('useCompileCommands', true)) {
-      const bt = await this.buildTargets();
-      if (bt.targets.length) compileCommands = compileCommandsOf(bt.targets);
-    }
-    const r = await verifyWorkspace({
-      root,
-      files,
-      includePaths: this.includePaths,
-      toolchain: this.toolchainFor(),
-      compileCommands,
-      extraFlags: cfg.get<string[]>('extraFlags', []),
-      timeoutMs: Math.max(5, cfg.get<number>('timeoutSeconds', 60)) * 1000,
-      onProgress: opts.onProgress,
-      signal: opts.signal,
-      relOf: (abs) => this.relOf.get(abs) ?? this.computeRel(vscode.Uri.file(abs)),
-    });
-    if (opts.signal?.aborted) throw new Error('cancelled');
-    const live = new Set(all.map((f) => f.rel));
-    if (!wanted) this.unitDiags.clear();
-    for (const f of files) this.unitDiags.delete(f.rel);
-    for (const [u, d] of r.units) this.unitDiags.set(u, d);
-    for (const u of this.unitDiags.keys()) if (!live.has(u)) this.unitDiags.delete(u);
-    const seen = new Set<string>();
-    const diagnostics: Diagnostic[] = [];
-    for (const list of this.unitDiags.values())
-      for (const d of list) {
-        const k = `${d.file}:${d.line}:${d.col ?? 0}:${d.severity}:${d.message}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          diagnostics.push(d);
-        }
-      }
-    const prev = this.verified?.info;
-    const info: VerifyInfo = wanted && prev
-      ? { checked: { ...r.checked, ...prev.checked }, notes: r.notes.length ? r.notes : prev.notes, ms: r.ms }
-      : { checked: r.checked, notes: r.notes, ms: r.ms };
-    this.verified = { diagnostics, info };
-    const errs = diagnostics.filter((d) => d.severity === 'error').length;
-    this.log.appendLine(
-      `verify${wanted ? ` (${files.length} units)` : ''}: ${checkedText(r.checked)} — ${errs} errors, ${diagnostics.length - errs} warnings in ${r.ms} ms`,
+  analyze(onProgress?: (p: Progress) => void): Promise<Analysis> {
+    this.reading = this.read(onProgress);
+    return this.reading;
+  }
+
+  private async read(onProgress?: (p: Progress) => void): Promise<Analysis> {
+    this.behind = false;
+    const files = await this.sourcePaths();
+    const { wanted: also, anew, given } = this;
+    this.wanted = undefined;
+    this.anew = false;
+    this.given = files;
+    const a = await this.workspace.analyze(
+      {
+        folders: [...this.folders.list],
+        files: files === given ? undefined : [...files],
+        includePaths: settings().get<string[]>('cpp.includePaths', []),
+        maxFiles: this.maxFiles,
+        paths: this.paths,
+        also,
+        anew,
+        servers: this.servers.families,
+      },
+      { news: onProgress },
     );
-    for (const n of r.notes) this.log.appendLine('  note: ' + n);
+    this.analysis = a;
+    this.whole = undefined;
+    // what no longer fits, or is gone, is forgotten
+    if (a.partial) this.setPaths(a.partial.paths);
+    this.servers.notices(a);
+    return a;
+  }
+
+  /** The analysis under way, or the last one, or else one now. */
+  async analyzed(): Promise<Analysis> {
+    await this.reading?.catch(() => undefined);
+    return this.analysis ?? this.analyze();
+  }
+
+  /** The newest graph, for a view that holds the one with this number (or none). */
+  graph(held: number | undefined): Promise<GraphSent> {
+    return this.workspace.graph(held);
+  }
+
+  /** The newest graph itself, for the runs and traces worked out here. */
+  async wholeGraph(): Promise<CodeGraph> {
+    const { seq } = await this.analyzed();
+    if (this.whole?.seq !== seq) {
+      const sent = await this.graph(undefined);
+      this.whole = { seq: sent.seq, graph: receiveGraph(sent)! };
+    }
+    return this.whole.graph;
+  }
+
+  /** Whether a file's code was analyzed, not its path alone (a workspace over the limit). */
+  async isRead(rel: string): Promise<boolean> {
+    return !this.partial || this.workspace.isRead(rel);
+  }
+
+  /** The source files that can be checked and run. */
+  sourceFiles(): Promise<SourceFile[]> {
+    return this.workspace.sources();
+  }
+
+  exportTo(file: string): Promise<void> {
+    return this.workspace.exportTo(file);
+  }
+
+  // ---------------------------------------------------------------- compiling
+
+  /** The project's own programs (make dry run / CMake link files), as its build files are now. */
+  async buildTargets(): Promise<Build> {
+    return vscode.workspace.isTrusted ? this.workspace.build() : { targets: [] }; // make -n runs the makefile
+  }
+
+  invalidateBuildInfo(): void {
+    if (this.analysis) void this.workspace.buildChanged();
+  }
+
+  toolchain(): Promise<Toolchain> {
+    return this.workspace.toolchain(toolSettings());
+  }
+
+  /** Compile-check the workspace (or only `units`) with the real toolchain. */
+  async verify({ units, signal, onProgress }: { units?: string[]; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<Checked> {
+    this.verified = await this.workspace.check({ units, settings: checkSettings() }, { signal, news: onProgress });
     return this.verified;
   }
 
-  /** Translation units / Python files to re-check after `changed` files were saved (headers → every TU including them). */
-  unitsAffectedBy(changed: string[]): string[] {
-    const g = this.graph;
-    const out = new Set<string>();
-    const includers = new Map<string, string[]>();
-    for (const r of g?.relations ?? []) {
-      if (r.kind !== 'include' || !r.from.startsWith('f:') || !r.to.startsWith('f:')) continue;
-      const to = r.to.slice(2);
-      (includers.get(to) ?? includers.set(to, []).get(to)!).push(r.from.slice(2));
-    }
-    const seen = new Set<string>();
-    const stack = [...changed];
-    while (stack.length) {
-      const f = stack.pop()!;
-      if (seen.has(f)) continue;
-      seen.add(f);
-      if (roleOf(f) === 'source') out.add(f);
-      for (const by of includers.get(f) ?? []) stack.push(by);
-    }
-    return [...out];
+  /** The source files to check again after these were saved: themselves, and those that include them. */
+  affectedBy(saved: string[]): Promise<string[]> {
+    return this.workspace.affectedBy(saved);
   }
 
   /** Errors that VS Code's language servers (C/C++, Pylance, clangd…) report for workspace sources. */
@@ -311,30 +314,12 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
     return out;
   }
 
-  /**
-   * What changed against a git version in every workspace folder that is in a git work tree (folders that are not
-   * are skipped; none at all: an error saying why).
-   */
+  // ---------------------------------------------------------------- git
+
+  /** What changed against a git version in every workspace folder that is in a git work tree. */
   async changes(base: string | undefined, mergeBase: boolean): Promise<ChangeSet> {
-    const graph = this.graph ?? (await this.analyze());
-    const session = this.session!;
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const many = folders.length > 1;
-    const out: ChangeSet = { base: base ?? 'HEAD', label: base ?? 'HEAD', files: [], changes: [] };
-    let first: Error | undefined;
-    for (const f of folders.length ? folders : [{ uri: vscode.Uri.file(this.root), name: '' }]) {
-      try {
-        const cs = await readChanges({ root: f.uri.fsPath, prefix: many ? `${f.name}/` : '', session, pool: this.pool, graph, base, mergeBase });
-        out.label = cs.label;
-        out.files.push(...cs.files);
-        out.changes.push(...cs.changes);
-      } catch (e) {
-        first ??= e as Error;
-        this.log.appendLine(`change impact: ${f.name || f.uri.fsPath}: ${(e as Error).message}`);
-      }
-    }
-    if (first && !out.files.length && !out.changes.length) throw first;
-    return out;
+    await this.analyzed();
+    return this.workspace.changes({ base, mergeBase });
   }
 
   /** The checked-out branch ('' when detached or not in git). */
@@ -353,112 +338,28 @@ export class AnalysisService implements vscode.Disposable, RefineHost {
     const rank = (r: string) => (/^(origin\/)?(main|master)$/.test(r) ? 0 : /^(origin\/)?(dev|develop|development)$/.test(r) ? 1 : r.includes('/') ? 3 : 2);
     return refs.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   }
+}
 
-  /**
-   * Analyze (or re-analyze) the workspace. Concurrent calls coalesce. The graph comes with the language servers'
-   * first answers when they come in time (FIRST_ROUND_MS), so that it is shown once as it will stay; answers that
-   * come later are sent as a refined graph (LanguageServers.onDidRefine).
-   */
-  analyze(events?: AnalysisEvents): Promise<CodeGraph> {
-    if (this.running) {
-      this.rerun = true;
-      return this.shown ?? this.running;
-    }
-    this.running = (async () => {
-      try {
-        let g: CodeGraph;
-        do {
-          this.rerun = false;
-          g = await this.run(events);
-        } while (this.rerun);
-        this.graph = g;
-        return g;
-      } finally {
-        this.running = undefined;
-      }
-    })();
-    // refined where a language server can tell: what it says at once is in the graph shown, the rest follows
-    const shown = (this.shown = this.running.then(async (g) => (await this.servers.refine(g, FIRST_ROUND_MS)) ?? g));
-    void shown.finally(() => {
-      if (this.shown === shown) this.shown = undefined;
-    }).catch(() => undefined);
-    return shown;
-  }
+const settings = () => vscode.workspace.getConfiguration('codeGraph');
 
-  /** Every source file of the workspace, `codeGraph.exclude` left out (found, not analyzed). */
-  private findSources(): Thenable<vscode.Uri[]> {
-    const exclude = vscode.workspace.getConfiguration('codeGraph').get<string[]>('exclude', DEFAULT_EXCLUDE_DIRS.map((d) => `**/${d}/**`));
-    return vscode.workspace.findFiles(SOURCE_GLOB, exclude.length ? `{${exclude.join(',')}}` : null, LIST_LIMIT);
-  }
+function toolSettings(): ToolSettings {
+  const c = settings();
+  const command = (key: string) => c.get<string>(key, '') || undefined;
+  return { cc: command('verify.cc'), cxx: command('verify.cxx'), python: command('verify.python') };
+}
 
-  /** Workspace paths of every source file on disk now, analyzed or not (the sidebar's folder list). */
-  async sourcePaths(): Promise<string[]> {
-    const out: string[] = [];
-    for (const u of await this.findSources()) {
-      const rel = u.scheme === 'file' ? this.computeRel(u) : undefined;
-      if (rel) out.push(rel);
-    }
-    return out;
-  }
+function checkSettings(): CheckSettings {
+  const c = settings();
+  return {
+    tools: toolSettings(),
+    asBuilt: c.get<boolean>('verify.useCompileCommands', true),
+    extraFlags: c.get<string[]>('verify.extraFlags', []),
+    timeoutMs: Math.max(5, c.get<number>('verify.timeoutSeconds', 60)) * 1000,
+  };
+}
 
-  private async run(events?: AnalysisEvents): Promise<CodeGraph> {
-    const t0 = Date.now();
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const root = folders[0]?.uri.fsPath ?? process.cwd();
-    const cfg = vscode.workspace.getConfiguration('codeGraph');
-    const max = this.maxFiles;
-    // every source file, so that a workspace over the limit can be shown whole (most of it by path) and analyzed in part
-    const uris = await this.findSources();
-    const listed: FileRef[] = [];
-    this.absOf.clear();
-    this.relOf.clear();
-    for (const u of uris) {
-      const rel = u.scheme === 'file' ? this.computeRel(u) : undefined;
-      if (!rel) continue;
-      listed.push({ abs: u.fsPath, rel });
-      this.absOf.set(rel, u.fsPath);
-      this.relOf.set(u.fsPath, rel);
-    }
-    listed.sort((a, b) => a.rel.localeCompare(b.rel));
-    this.listed = listed;
-    if (!this.session || this.session.root !== root) {
-      const extra = cfg.get<string[]>('cpp.includePaths', []);
-      this.session = new AnalysisSession(root, this.pool);
-      // what the servers said in an earlier session, about files that have not changed since (AnswerBook.read)
-      const kept = this.ctx.workspaceState.get<{ root?: string; answers?: unknown }>(ANSWERS_KEY);
-      if (kept?.root === root && cfg.get<boolean>('languageServer.enabled', true)) this.session.answers.restore(kept.answers);
-      if (extra.length) this.session.includePaths = [...new Set([...this.session.includePaths, ...extra])];
-    }
-    const progress = (d: number, t: number) => events?.onProgress(d, t);
-    let g: CodeGraph;
-    const want = this.wanted;
-    this.wanted = undefined;
-    if (listed.length > max) {
-      if (want !== undefined && !this.paths.some((p) => isUnder(want, p)) && listed.some((f) => f.rel === want)) {
-        const dir = want.includes('/') ? want.slice(0, want.lastIndexOf('/')) : '';
-        this.addAnalyzedPath(dir && this.filesUnder(dir) <= max ? dir : want);
-      }
-      g = await this.session.analyzePartial(listed, this.paths, max, progress);
-      const part = g.partial!;
-      // what no longer fits, or is gone, is forgotten
-      this.setPaths(part.paths);
-      const notRead = new Set(g.files.filter((f) => f.partial).map((f) => f.path));
-      this.entries = listed.filter((f) => !notRead.has(f.rel));
-      this.log.appendLine(
-        `${part.total} source files, more than codeGraph.maxFiles (${max}): analyzed ${part.analyzed} under ${part.paths.join(', ') || '(nothing yet)'} ` +
-          `and ${part.dependencies} they include or import${part.dropped?.length ? `; left out: ${part.dropped.join(', ')}` : ''}`,
-      );
-    } else {
-      const entries = await statAll(listed);
-      this.entries = entries;
-      g = await this.session.analyze(entries, progress);
-    }
-    const s = g.stats;
-    this.log.appendLine(
-      `[${new Date().toLocaleTimeString()}] ${s.files} files${uris.length >= LIST_LIMIT ? ' (listing stopped at its limit)' : ''}, ${s.functions} functions, ` +
-        `${s.relations} relations, ${s.resolvedCalls}/${s.callSites} calls resolved — parse ${s.parseMs} ms cpu, link ${s.linkMs} ms, total ${Date.now() - t0} ms`,
-    );
-    for (const w of g.warnings ?? []) this.log.appendLine('  warn: ' + w);
-    return g;
-  }
+/** The folders opened: in a workspace of several, each file's path begins with its folder's name. */
+function foldersNow(): Folders {
+  const open = vscode.workspace.workspaceFolders ?? [];
+  return new Folders(open.map((f) => ({ abs: f.uri.fsPath, prefix: open.length > 1 ? `${f.name}/` : '' })));
 }

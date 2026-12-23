@@ -1,9 +1,8 @@
 /**
  * CodeGraph — VS Code extension entry point.
  */
-import * as fs from 'fs';
 import * as vscode from 'vscode';
-import { CircuitPanel, VIEW_TYPE, verifyMode, viewSettings } from './host/panel';
+import { CircuitPanel, VIEW_TYPE, verifyMode } from './host/panel';
 import { COMPOSE_FILES } from './core/docker/compose';
 import { CONFIG_FILE } from './core/config';
 import { createConfigCommand, options } from './host/project';
@@ -16,14 +15,16 @@ import { EDITOR_LANGUAGES } from './shared/langs';
 
 let service: AnalysisService | undefined;
 
+/** How long the view waits after a save (all files saved together are one change), and after files came or went. */
+const SAVED_MS = 50;
+const SETTLED_MS = 400;
+
 export function activate(ctx: vscode.ExtensionContext): void {
   const svc = (service = new AnalysisService(ctx));
   ctx.subscriptions.push(svc);
   initHooks(ctx);
   // a graph linked again with a language server's answers replaces the one shown
-  ctx.subscriptions.push(
-    svc.servers.onDidRefine((g) => CircuitPanel.current?.post({ type: 'graph', graph: g, settings: viewSettings(), reason: 'update' })),
-  );
+  ctx.subscriptions.push(svc.onDidRefine(() => void CircuitPanel.current?.postGraph('update')));
 
   const activeRel = (uri?: vscode.Uri): string | undefined => {
     const u = uri ?? vscode.window.activeTextEditor?.document.uri;
@@ -79,14 +80,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('codeGraph.loadTrace', () => loadTraceCommand(ctx, svc)),
     vscode.commands.registerCommand('codeGraph.clearTrace', () => clearTraceCommand(svc)),
     vscode.commands.registerCommand('codeGraph.exportGraph', async () => {
-      const g = svc.graph ?? (await svc.analyze());
+      await svc.analyzed();
       const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
       const target = await vscode.window.showSaveDialog({
         defaultUri: folder ? vscode.Uri.joinPath(folder, 'code-graph.graph.json') : undefined,
         filters: { JSON: ['json'] },
       });
       if (!target) return;
-      await fs.promises.writeFile(target.fsPath, JSON.stringify(g, null, 2));
+      await svc.exportTo(target.fsPath);
       void vscode.window.showInformationMessage(vscode.l10n.t('CodeGraph: graph exported to {0}', target.fsPath));
     }),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
@@ -97,28 +98,43 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.window.registerWebviewViewProvider(HOME_VIEW, home),
   );
 
-  // incremental updates: re-link after saves / file creation / deletion
+  // the view follows the files: a save at once, files that come and go when they have settled (a branch checked out)
   let timer: NodeJS.Timeout | undefined;
-  const schedule = (uri: vscode.Uri) => {
-    if (!svc.isSupported(uri) || !CircuitPanel.current) return;
-    const rel = svc.rel(uri);
-    if (rel) CircuitPanel.current.noteSaved(rel);
+  const refreshIn = (ms: number) => {
     clearTimeout(timer);
-    timer = setTimeout(() => void CircuitPanel.current?.refresh('update'), 400);
+    timer = setTimeout(() => void CircuitPanel.current?.refresh('update'), ms);
   };
-  // a source file added or removed can add or remove a folder of the sidebar's list
+  const saved = (uri: vscode.Uri) => {
+    const rel = svc.isSupported(uri) ? svc.rel(uri) : undefined;
+    if (rel === undefined) return;
+    svc.saved(rel);
+    CircuitPanel.current?.noteSaved(rel);
+    refreshIn(SAVED_MS);
+  };
   const listed = (uri: vscode.Uri) => {
-    if (svc.isSupported(uri)) home.foldersChanged();
-    schedule(uri);
+    if (!svc.isSupported(uri)) return;
+    svc.filesChanged();
+    // it can add or remove a folder of the sidebar's list
+    home.foldersChanged();
+    const rel = svc.rel(uri);
+    if (rel !== undefined) CircuitPanel.current?.noteSaved(rel);
+    refreshIn(SETTLED_MS);
   };
   const watcher = vscode.workspace.createFileSystemWatcher(SOURCE_GLOB);
   ctx.subscriptions.push(
     watcher,
     watcher.onDidCreate(listed),
     watcher.onDidDelete(listed),
-    vscode.workspace.onDidSaveTextDocument((d) => schedule(d.uri)),
+    vscode.workspace.onDidSaveTextDocument((d) => saved(d.uri)),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      home.foldersChanged();
+      refreshIn(SETTLED_MS);
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('codeGraph.exclude')) home.foldersChanged();
+      if (e.affectsConfiguration('codeGraph.exclude')) {
+        svc.filesChanged();
+        home.foldersChanged();
+      }
       if (!e.affectsConfiguration('codeGraph') || !CircuitPanel.current) return;
       if (e.affectsConfiguration('codeGraph.exclude') || e.affectsConfiguration('codeGraph.maxFiles') || e.affectsConfiguration('codeGraph.cpp')) {
         void CircuitPanel.current.refresh('update', true);
@@ -126,9 +142,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         CircuitPanel.current.postEditorDiagnostics();
       } else if (e.affectsConfiguration('codeGraph.verify')) {
         if (verifyMode() !== 'manual') void CircuitPanel.current.verify();
-      } else if (svc.graph) {
-        CircuitPanel.current.post({ type: 'graph', graph: svc.graph, settings: viewSettings(), reason: 'update' });
-      }
+      } else if (svc.analysis) void CircuitPanel.current.postGraph('update');
     }),
   );
 
@@ -178,8 +192,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }),
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
       const p = CircuitPanel.current;
-      if (!p || !svc.graph) return;
-      p.post({ type: 'graph', graph: svc.graph, settings: viewSettings(), reason: 'update' });
+      if (!p || !svc.analysis) return;
+      void p.postGraph('update');
       if (verifyMode() !== 'manual') void p.verify();
     }),
   );

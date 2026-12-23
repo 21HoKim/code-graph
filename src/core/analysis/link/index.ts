@@ -14,6 +14,7 @@
  */
 import { familyOf, LANGS, type Family } from '../../../shared/langs';
 import { push } from '../../../shared/table';
+import { callName } from '../langserver';
 import type { CallSite, CodeGraph, Endpoint, Entity, FileFacts, Lang, RawCall, RelationKind } from '../model';
 import { findOutside } from '../outside';
 import { CcRules } from './cc';
@@ -167,10 +168,7 @@ class Linker {
         // several definitions of what it found (two programs of one workspace each define `send`): one was picked
         const twin = !told && !!t && this.hasTwin(t.to);
         if (twin && t.conf === 'exact') t.conf = 'likely';
-        if (!told && (t ? t.conf === 'guess' || twin : this.has(c.name))) {
-          const name = c.qualifier?.length && c.form === 'qualified' ? [...c.qualifier, c.name].join(LANGS[f.lang].separator) : c.name;
-          d.ask({ ask: 'target', lang: f.lang, file: f.path, line: c.line, name });
-        }
+        if (told || (t ? t.conf === 'guess' || twin : this.has(c.name))) d.ask({ ask: 'target', lang: f.lang, file: f.path, line: c.line, name: callName(c, f.lang) });
         if (!t) {
           this.unresolved++;
           const problem = rules.undeclared?.(c, f);
@@ -197,7 +195,7 @@ class Linker {
 
   /** The function or class a language server says the call goes to: the one defined or declared where it says. */
   private toldTarget(f: FileFacts, c: RawCall): Target | undefined {
-    const loc = this.d.opts.answers?.targetAt(f.path, c.line, c.name);
+    const loc = this.d.opts.answers?.targetAt(f.path, c.line, callName(c, f.lang));
     if (!loc) return undefined;
     if (!this.byFileLoc) {
       this.byFileLoc = new Map();

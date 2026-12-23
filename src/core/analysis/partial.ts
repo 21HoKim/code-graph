@@ -33,6 +33,13 @@ export function addPath(paths: readonly string[], p: string): string[] {
   return [...paths.filter((x) => !isUnder(x, q)), q];
 }
 
+/** `paths` with `file` among what they hold: its folder is added when its files fit under `limit`, else the file alone. */
+export function pathsWith(paths: readonly string[], file: string, all: readonly { rel: string }[], limit: number): readonly string[] {
+  if (paths.some((p) => isUnder(file, p)) || !all.some((f) => f.rel === file)) return paths;
+  const dir = file.slice(0, Math.max(0, file.lastIndexOf('/')));
+  return addPath(paths, dir && all.filter((f) => isUnder(f.rel, dir)).length <= limit ? dir : file);
+}
+
 export interface PartialPlan<T> {
   /** Files under the paths kept. */
   files: T[];

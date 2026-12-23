@@ -162,7 +162,7 @@ export interface CodeGraph {
   warnings?: string[];
   /** Set when only part of the workspace was analyzed (more source files than the limit). */
   partial?: PartialInfo;
-  /** What the linker had to guess, for a language server to answer (core/analysis/langserver.ts). */
+  /** What a language server could tell more exactly than the linker did (core/analysis/langserver.ts). */
   questions?: Question[];
 }
 

@@ -180,7 +180,7 @@ export class AnalysisSession {
   }
 
   link(): CodeGraph {
-    return link([...this.facts(), ...(this.partial?.pathOnly ?? [])], this.linkOptions());
+    return this.linkWith(new Map());
   }
 
   private linkOptions(): LinkOptions {
@@ -198,11 +198,8 @@ export class AnalysisSession {
   private async parse(entries: FileEntry[], onProgress?: Progress): Promise<number> {
     const todo = entries.filter((e) => !fresh(this.cache.get(e.rel), e));
     const parsed = await this.pool.parse(todo, onProgress);
-    parsed.forEach((facts, i) => {
-      this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts });
-      // a file read again may have changed: what a server said about it holds only if it has not
-      this.answers.read(todo[i].rel, facts.hash);
-    });
+    this.answers.read(parsed.map((now) => ({ now, before: this.cache.get(now.path)?.facts })));
+    parsed.forEach((facts, i) => this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts }));
     return todo.length;
   }
 
@@ -222,10 +219,10 @@ export class AnalysisSession {
    * its facts there, or to null when the file does not exist there. Paths only in `replace` are added.
    */
   linkWith(replace: ReadonlyMap<string, FileFacts | null>): CodeGraph {
-    const facts = [...this.cache.entries()].filter(([rel]) => !replace.has(rel)).map(([, c]) => c.facts);
+    const facts = [...this.facts(), ...(this.partial?.pathOnly ?? [])].filter((f) => !replace.has(f.path));
     for (const f of replace.values()) if (f) facts.push(f);
-    for (const f of this.partial?.pathOnly ?? []) if (!replace.has(f.path)) facts.push(f);
-    return link(facts, this.linkOptions());
+    // by their paths, so that the graph is the same in whatever order the files were found, read or made
+    return link(facts.sort((a, b) => (a.path < b.path ? -1 : 1)), this.linkOptions());
   }
 
   invalidate(rel?: string): void {

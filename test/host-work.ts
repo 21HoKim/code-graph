@@ -14,7 +14,7 @@ import type { CodeGraph, FileFacts } from '../src/core/analysis/model';
 import { buildHeat } from '../src/core/runtime/heat';
 import { exchangesOf } from '../src/core/runtime/ioflow';
 import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
-import { diffGraph } from '../src/shared/graphpatch';
+import { receiveGraph, sendGraph } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { currentsOf } from '../src/webview/currents';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
@@ -65,13 +65,15 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
       yield { of, what: 'thousand steps to read them', run: async () => (facts = await read(files)) };
       let graph!: CodeGraph;
       yield { of, what: 'thousand steps to link them', run: () => (graph = link(facts, { root: 'made-up' })) };
+      yield { of, what: 'thousand steps to give the view their graph', run: () => receiveGraph(sendGraph({ seq: 1, graph })) };
       const [saved] = files.slice(-1);
       yield {
         of,
         what: 'thousand steps when one is saved',
         run: async () => {
           const now = await extractFile(parsers, saved.rel, `${saved.text}\n`);
-          diffGraph(graph, link([...facts.slice(0, -1), now], { root: 'made-up' }), 1);
+          const held = { seq: 1, graph };
+          receiveGraph(sendGraph({ seq: 2, graph: link([...facts.slice(0, -1), now], { root: 'made-up' }) }, held), held);
         },
       };
       const { text, fns } = recorded(lang, graph);

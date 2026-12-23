@@ -228,6 +228,33 @@ const ALIKE: Readonly<Record<Lang, (i: number) => SourceFile[]>> = {
 /** Small programs side by side that have nothing to do with each other but every name, as exercises are. */
 export const programsAlikeIn = (lang: Lang, count: number): SourceFile[] => Array.from({ length: count }, (_, i) => ALIKE[lang](i)).flat();
 
+/** A program with a call that can only be guessed, and what it calls, as a language server would say. */
+export interface Guessed {
+  /** The lines of each file. */
+  files: Record<string, string[]>;
+  call: { file: string; line: number };
+  to: { file: string; line: number; qname: string };
+}
+
+/** Two classes have the method that is called, and nothing says which of them it is; or two programs the function. */
+export const GUESSED: Readonly<Record<Lang, Guessed>> = {
+  c: {
+    files: { 'a.c': ['int send(void);', 'void go(void) { send(); }'], 'one.c': ['int send(void) { return 1; }'], 'two.c': ['int send(void) { return 2; }'] },
+    call: { file: 'a.c', line: 2 },
+    to: { file: 'two.c', line: 1, qname: 'send' },
+  },
+  cpp: {
+    files: { 'a.cpp': ['struct A { void send() {} };', 'struct B { void send() {} };', 'void go(auto& w) { w.send(); }'] },
+    call: { file: 'a.cpp', line: 3 },
+    to: { file: 'a.cpp', line: 2, qname: 'B::send' },
+  },
+  python: {
+    files: { 'a.py': ['class A:', '    def send(self): pass', 'class B:', '    def send(self): pass', 'def go(w):', '    w.send()'] },
+    call: { file: 'a.py', line: 6 },
+    to: { file: 'a.py', line: 4, qname: 'a.B.send' },
+  },
+};
+
 /**
  * A program that calls a function `calls` times over and says how long that took (`took 123`, in ns), the quickest of
  * ten times: what a call costs it, whatever else the machine did meanwhile.

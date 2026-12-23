@@ -172,10 +172,12 @@ export class CcRules implements FamilyRules {
   isCall(caller: Entity, c: RawCall, f: FileFacts): boolean | 'unsure' {
     if (!c.maybeTypes?.length) return true;
     const cls = this.d.enclosingClass(caller);
+    const ask = (name: string) => this.d.ask({ ask: 'kind', lang: f.lang, file: f.path, line: c.line, name });
     const unknown: string[] = [];
     for (const name of c.maybeTypes) {
       const parts = name.split('::');
       const told = this.d.opts.answers?.kindAt(f.path, name);
+      if (told) ask(name);
       if (told === 'value') return true;
       if (told === 'type') continue;
       const last = parts[parts.length - 1];
@@ -186,7 +188,7 @@ export class CcRules implements FamilyRules {
       if (this.findClass(name, this.scopesOf(caller), f, cls) || this.declaredNames().types.has(last)) continue;
       unknown.push(name);
     }
-    for (const name of unknown) this.d.ask({ ask: 'kind', lang: f.lang, file: f.path, line: c.line, name });
+    unknown.forEach(ask);
     return unknown.length ? 'unsure' : false;
   }
 

@@ -1,4 +1,4 @@
-// Build: extension host (node/cjs), parse worker, CLI, webview (browser/iife) + WASM assets.
+// Build: extension host (node/cjs), the workspace's thread, parse worker, CLI, webview (browser/iife) + WASM assets.
 //   node scripts/build.mjs [--production] [--watch] [--tests] [--out DIR]      DIR: instead of dist
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
@@ -52,6 +52,7 @@ const inlineWorker = {
 };
 const builds = [
   { ...common, ...node, entryPoints: ['src/extension.ts'], outfile: to('extension.js'), external: ['vscode'] },
+  { ...common, ...node, entryPoints: ['src/core/workspace/thread.ts'], outfile: to('workspace.js') },
   { ...common, ...node, entryPoints: ['src/core/analysis/parseWorker.ts'], outfile: to('parseWorker.js') },
   { ...common, ...node, entryPoints: ['src/cli.ts'], outfile: to('cli.js') },
   { ...common, entryPoints: { main: 'src/webview/main.ts' }, outdir: to('webview'), platform: 'browser', format: 'iife', plugins: [inlineWorker] },

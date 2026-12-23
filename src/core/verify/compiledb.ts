@@ -46,22 +46,25 @@ export function splitCommand(cmd: string): string[] {
 }
 
 /**
- * Every compile_commands.json of the workspace, in the order they count: the root, build/, out/, cmake-build-*.
- * The one place that knows where they are and how their commands split into arguments.
+ * Every compile_commands.json of the workspace, in the order they count: the root, build/, out/, cmake-build-*. The one
+ * place that knows where they are.
  */
-export function compileDatabases(root: string): CompileCommand[][] {
-  const candidates = ['compile_commands.json', 'build/compile_commands.json', 'out/compile_commands.json'];
+export function databaseFiles(root: string): string[] {
+  const folders = ['', 'build', 'out'];
   try {
-    for (const d of fs.readdirSync(root)) if (d.startsWith('cmake-build-')) candidates.push(`${d}/compile_commands.json`);
+    for (const d of fs.readdirSync(root)) if (d.startsWith('cmake-build-')) folders.push(d);
   } catch {
     /* ignore */
   }
+  return folders.map((d) => path.join(root, d, 'compile_commands.json')).filter((f) => fs.existsSync(f));
+}
+
+/** What the workspace's compile_commands.json files say, those that read: the one place that splits their commands into arguments. */
+export function compileDatabases(root: string): CompileCommand[][] {
   const out: CompileCommand[][] = [];
   // the folders as the workspace spells them (CMake may write them resolved, see core/paths.ts)
   const spell = spelledUnder(root);
-  for (const c of candidates) {
-    const p = path.join(root, c);
-    if (!fs.existsSync(p)) continue;
+  for (const p of databaseFiles(root)) {
     try {
       const db = JSON.parse(fs.readFileSync(p, 'utf8')) as { directory: string; file: string; command?: string; arguments?: string[] }[];
       out.push(

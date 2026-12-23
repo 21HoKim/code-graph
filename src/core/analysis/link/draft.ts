@@ -51,7 +51,7 @@ export class Draft {
   readonly factsByPath = new Map<string, FileFacts>();
   readonly warnings: string[] = [];
   readonly diags: Diagnostic[] = [];
-  /** What was guessed, for a language server to answer (`CodeGraph.questions`, core/analysis/langserver.ts). */
+  /** What a language server is to say (`CodeGraph.questions`, core/analysis/langserver.ts). */
   readonly questions: Question[] = [];
   /** An entity's id → what is directly inside it, by name. */
   readonly members = new Map<string, Map<string, Entity[]>>();
@@ -220,8 +220,9 @@ export class Draft {
     this.relate(kind, 'f:' + f.path, 'f:' + target, 'exact', { file: f.path, line });
   }
 
+  /** This was guessed, or is as a language server said: it is asked, unless it said so of the files as they are. */
   ask(q: Question): void {
-    if (this.questions.length < MAX_QUESTIONS * 5) this.questions.push(q);
+    if (this.questions.length < MAX_QUESTIONS * 5 && !this.opts.answers?.isDone(q)) this.questions.push(q);
   }
 }
 
