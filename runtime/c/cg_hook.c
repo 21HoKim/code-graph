@@ -77,7 +77,8 @@ typedef struct {
   unsigned id;
   int origin; /* a hook's or a step's: the others hold for it */
 } cgt_waiting;
-static cgt_waiting g_wait[CGT_MAX_THREADS];
+#define CGT_WAITING 1024
+static cgt_waiting g_wait[CGT_WAITING];
 static int g_nwait, g_wait_over; /* in the table; past it (their pauses count as never let go) */
 static unsigned g_stepgen = 1; /* a resume ends the steps of an older generation */
 static cgt_file g_ev; /* the events file (under g_pmu) */
@@ -564,7 +565,7 @@ static void cgt_pause(cgt_ts *ts, int why, const char *hook, unsigned fid, int a
   ts->step = 0;
   unsigned id = ++g_pseq;
   g_npaused++;
-  if (g_nwait < CGT_MAX_THREADS) {
+  if (g_nwait < CGT_WAITING) {
     g_wait[g_nwait].id = id;
     g_wait[g_nwait++].origin = why != CGT_WHY_HOLD;
   } else
