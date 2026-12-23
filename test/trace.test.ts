@@ -983,7 +983,7 @@ const THREADS: Readonly<Record<Lang, string[]>> = {
     '        return 0',
     '',
     'if __name__ == "__main__":',
-    '    sys.setswitchinterval(1e-5)  # one thread after another, every few calls',
+    '    sys.setswitchinterval(1e-3)  # one thread after another, every hundred calls or so (less is no wait at all on Windows)',
     '    threads = [threading.Thread(target=spin) for _ in range(4)]',
     '    for t in threads:',
     '        t.start()',
