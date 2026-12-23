@@ -1,4 +1,11 @@
 import { shiftPan } from './wheel';
+
+/** The smallest scale, where the whole picture is in view at it. A larger one is zoomed out until it is. */
+const MIN_K = 0.05;
+const MAX_K = 4;
+/** The whole picture in view: the room around it, and the largest scale. */
+const ALL = { pad: 30, k: 1.1 };
+
 /** Pan / zoom / pinch for the stage. World -> screen: s = w * k + (x, y). */
 export interface ViewportEvents<Hit extends { id: string }> {
   onChange(): void;
@@ -13,8 +20,8 @@ export class Viewport<Hit extends { id: string }> {
   x = 0;
   y = 0;
   k = 1;
-  minK = 0.05;
-  maxK = 4;
+  /** How large the picture is. */
+  world = { width: 0, height: 0 };
   private pointers = new Map<number, { x: number; y: number }>();
   private dragStart: { x: number; y: number; vx: number; vy: number } | null = null;
   private pinch: { d: number; k: number; cx: number; cy: number; vx: number; vy: number } | null = null;
@@ -37,20 +44,39 @@ export class Viewport<Hit extends { id: string }> {
   set(x: number, y: number, k: number): void {
     this.x = x;
     this.y = y;
-    this.k = Math.max(this.minK, Math.min(this.maxK, k));
+    this.k = this.within(k);
     this.ev.onChange();
   }
 
   zoomAt(px: number, py: number, factor: number): void {
-    const k = Math.max(this.minK, Math.min(this.maxK, this.k * factor));
+    const k = this.within(this.k * factor);
     const f = k / this.k;
     this.set(px - (px - this.x) * f, py - (py - this.y) * f, k);
+  }
+
+  /** A scale between the smallest and the largest. */
+  private within(k: number): number {
+    if (k >= MIN_K) return Math.min(MAX_K, k);
+    // (a view without room for a picture, such as a hidden one, says nothing)
+    const all = this.scaleFor(this.world.width, this.world.height, ALL.pad);
+    return all > 0 ? Math.max(k, Math.min(MIN_K, all)) : MIN_K;
+  }
+
+  /** The largest scale at which a part of the picture is all in view, with `pad` pixels around it. */
+  private scaleFor(width: number, height: number, pad: number): number {
+    const r = this.el.getBoundingClientRect();
+    return Math.min((r.width - pad * 2) / Math.max(width, 1), (r.height - pad * 2) / Math.max(height, 1));
+  }
+
+  /** The whole picture into view. */
+  fitAll(animate = false): void {
+    this.fit(0, 0, this.world.width, this.world.height, ALL.pad, ALL.k, animate);
   }
 
   /** Fit world rect into the element. */
   fit(wx: number, wy: number, ww: number, wh: number, pad = 40, maxK = 1.2, animate = false): void {
     const r = this.el.getBoundingClientRect();
-    const k = Math.max(this.minK, Math.min(maxK, Math.min((r.width - pad * 2) / Math.max(ww, 1), (r.height - pad * 2) / Math.max(wh, 1))));
+    const k = this.within(Math.min(maxK, this.scaleFor(ww, wh, pad)));
     const x = (r.width - ww * k) / 2 - wx * k;
     const y = (r.height - wh * k) / 2 - wy * k;
     if (animate) this.animateTo(x, y, k);
@@ -130,7 +156,7 @@ export class Viewport<Hit extends { id: string }> {
     if (this.pinch && this.pointers.size >= 2) {
       const [a, b] = [...this.pointers.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      const k = Math.max(this.minK, Math.min(this.maxK, (this.pinch.k * d) / Math.max(1, this.pinch.d)));
+      const k = this.within((this.pinch.k * d) / Math.max(1, this.pinch.d));
       const f = k / this.pinch.k;
       const cx = (a.x + b.x) / 2;
       const cy = (a.y + b.y) / 2;
