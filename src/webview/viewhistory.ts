@@ -12,7 +12,7 @@
  * leaving one of the other panels (problems, change impact, heat, the run, a data trail) is.
  */
 import type { ChangeSet } from '../core/analysis/impact';
-import type { GroupMode, ViewKind } from './projection';
+import type { GroupMode, ViewKind } from './tree';
 import type { LayoutStyle } from './layout/model';
 import { esc } from './html';
 import { t } from './i18n';

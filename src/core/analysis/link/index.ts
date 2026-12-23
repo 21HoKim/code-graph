@@ -71,7 +71,6 @@ class Linker {
 
     const entities = [...d.entities.values()];
     const { relations } = d;
-    relations.forEach((r, i) => (r.id = 'r' + i));
     return {
       schema: 1,
       root,

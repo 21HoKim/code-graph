@@ -3,21 +3,19 @@
  * what was active at time t, which calls start/end in a time window (replay), and
  * where one object travelled (data tracking).
  */
+import { endsReady, entitiesOf, entitiesReady, relationsFrom } from '../core/analysis/lookup';
 import type { CodeGraph, Relation } from '../core/analysis/model';
 import { buildHeat, type HeatModel } from '../core/runtime/heat';
 import { ioMoves, ioWires, overlayIo, type IoWire } from '../core/runtime/runio';
 import { langOfThread, outermost, receiverArg, spansByThread, type ArgVal, type RunTrace, type Val } from '../core/runtime/trace';
 import { familyTraits, LANGS, type Lang } from '../shared/langs';
+import { atOnce, onceFor } from '../shared/slices';
 import { IoTimes } from './iotimes';
 import { runOnly } from './layout/sheet';
 import { wireBetween, type PEdge, type Projection } from './projection';
 
-/** Distinct, readable on dark and light themes; thread 1 (main) gets the first. */
-const THREAD_COLORS = ['#5ce1ff', '#ff9f43', '#7ee787', '#f778ba', '#d2a8ff', '#ffd166', '#4dd4ac', '#ff7b72', '#79c0ff', '#e3b341', '#a5d6ff', '#56d364'];
-
-export function threadColor(th: number): string {
-  return THREAD_COLORS[(th - 1 + THREAD_COLORS.length) % THREAD_COLORS.length];
-}
+/** How many functions or calls are gone through before giving way (shared/slices.ts): a few tenths of a millisecond of it. */
+const STEP = 500;
 
 export interface Sighting {
   span: number;
@@ -50,7 +48,6 @@ export class TraceModel {
   private objIndex?: Map<string, Sighting[]>;
   /** What is worked out once for the graph shown: what went to the outside, and when. */
   private io?: { graph: CodeGraph; wires?: IoWire[]; times?: IoTimes };
-  private readonly maps = new WeakMap<Projection, RuntimeMap>();
   private hot?: { model: HeatModel | undefined };
   private threadLang: (th: number) => Lang | undefined;
 
@@ -120,12 +117,8 @@ export class TraceModel {
     return (this.ioOn(graph).times ??= new IoTimes(ioMoves(graph, this.tr), this.tr));
   }
 
-  /** The run on what the view shows of that graph: worked out once for each projection. */
-  on(proj: Projection, graph: CodeGraph): RuntimeMap {
-    const map = this.maps.get(proj) ?? new RuntimeMap(this, proj, graph);
-    this.maps.set(proj, map);
-    return map;
-  }
+  /** The run on what the view shows of the graph augmentGraph made of it: worked out once for each projection. */
+  readonly shownOn = onceFor((proj: Projection, graph: CodeGraph) => RuntimeMap.of(this, proj, graph));
 
   /** Calls that start in (a, b]. */
   startedIn(a: number, b: number, max = 4000): number[] {
@@ -250,38 +243,44 @@ function upper(n: number, pred: (k: number) => boolean): number {
 /**
  * Calls the program made that the static analysis did not see (virtual dispatch, callbacks,
  * function pointers, dynamic Python), and threads it started that way: added as relations so they get wires of
- * their own. What it talked to outside itself goes on the Outside block (core/runtime/runio.ts overlayIo).
+ * their own. What it talked to outside itself goes on the Outside block (core/runtime/runio.ts overlayIo). Kept for a
+ * graph with the run last laid over it.
  */
-export function augmentGraph(g: CodeGraph, tr: RunTrace): CodeGraph {
-  const kindOf = new Map(g.entities.map((e) => [e.id, e.kind]));
-  const known = new Set(g.relations.filter((r) => r.kind === 'call' || r.kind === 'spawn' || r.kind === 'instantiate').map((r) => r.from + '\u0001' + r.to));
+export const graphWithRun = onceFor(function* (g: CodeGraph, tr: RunTrace): Generator<void, CodeGraph> {
+  yield* entitiesReady(g);
+  yield* endsReady(g, 'from');
+  const entities = entitiesOf(g);
+  const outOf = relationsFrom(g);
+  const kindOf = (id: string) => entities.get(id)?.kind;
+  const known = (from: string, to: string) => outOf(from).some((r) => r.to === to && (r.kind === 'call' || r.kind === 'spawn' || r.kind === 'instantiate'));
   const extra = new Map<string, Relation>();
   for (const { from: a, to: b, n } of callsOf(tr)) {
     const from = tr.fns[a]?.id;
     const to = tr.fns[b]?.id;
     if (!from || !to || from === to) continue;
-    if (kindOf.get(to) !== 'function' || (kindOf.get(from) !== 'function' && kindOf.get(from) !== 'namespace')) continue;
+    if (kindOf(to) !== 'function' || (kindOf(from) !== 'function' && kindOf(from) !== 'namespace') || known(from, to)) continue;
     const key = from + '\u0001' + to;
-    if (known.has(key)) continue;
     const r = extra.get(key);
     if (r) r.count += n;
-    else extra.set(key, { id: `rt:${extra.size}`, kind: 'call', from, to, conf: 'exact', count: n, via: 'runtime' });
+    else extra.set(key, { kind: 'call', from, to, conf: 'exact', count: n, via: 'runtime' });
   }
   // a thread the tracer saw being started: from the function that started it to the one it runs
   for (const th of tr.threads) {
     if (th.by === undefined || th.entry === undefined) continue;
     const from = tr.fns[th.by]?.id;
     const to = tr.fns[th.entry]?.id;
-    if (!from || !to || from === to || kindOf.get(to) !== 'function') continue;
-    const key = from + '\u0001' + to;
-    if (known.has(key)) continue;
-    const k = 's' + key;
+    if (!from || !to || from === to || kindOf(to) !== 'function' || known(from, to)) continue;
+    const k = `s${from}\u0001${to}`;
     const r = extra.get(k);
     if (r) r.count++;
-    else extra.set(k, { id: `rt:${extra.size}`, kind: 'spawn', from, to, conf: 'exact', count: 1, via: 'runtime' });
+    else extra.set(k, { kind: 'spawn', from, to, conf: 'exact', count: 1, via: 'runtime' });
   }
+  yield;
   return overlayIo(extra.size ? { ...g, relations: [...g.relations, ...extra.values()] } : g, tr);
-}
+});
+
+/** The same at once. */
+export const augmentGraph = (g: CodeGraph, tr: RunTrace): CodeGraph => atOnce(graphWithRun(g, tr));
 
 export interface RuntimeOverlay {
   /** `bytes`: an endpoint's, what went through it */
@@ -300,27 +299,45 @@ interface Did {
 /** Runtime facts lifted onto a projection. */
 export class RuntimeMap {
   /** Per function of the trace the block that shows it, and that block's number in the projection (-1: none). */
-  readonly fnNode: (string | undefined)[];
+  readonly fnNode: readonly (string | undefined)[];
   private readonly at: Int32Array;
-  readonly overlay: RuntimeOverlay;
+  private did: RuntimeOverlay = { blocks: new Map(), wires: new Map() };
 
-  /** `graph`: the one augmentGraph made of the trace, for the endpoints and wires to the outside it marked */
-  constructor(
+  private constructor(
     readonly model: TraceModel,
     readonly proj: Projection,
-    private readonly graph?: CodeGraph,
+    private readonly graph: CodeGraph,
   ) {
-    const tr = model.tr;
-    this.fnNode = tr.fns.map((f) => (f.id ? proj.repOf(f.id) : undefined));
-    this.at = Int32Array.from(tr.fns, (f) => (f.id ? proj.numberOf(f.id) : -1));
+    const { fns } = model.tr;
+    this.fnNode = fns.map((f) => (f.id ? proj.repOf(f.id) : undefined));
+    this.at = Int32Array.from(fns, (f) => (f.id ? proj.numberOf(f.id) : -1));
+  }
 
+  /** `graph`: the one augmentGraph made of the trace, for the endpoints and wires to the outside it marked */
+  static *of(model: TraceModel, proj: Projection, graph: CodeGraph): Generator<void, RuntimeMap> {
+    const map = new RuntimeMap(model, proj, graph);
+    yield* map.lift();
+    return map;
+  }
+
+  get overlay(): RuntimeOverlay {
+    return this.did;
+  }
+
+  private *lift(): Generator<void> {
+    const { model, proj, graph } = this;
+    const { tr } = model;
+    let read = 0;
     const blocks = new Ran<string>();
-    model.stats.forEach((st, f) => {
+    for (const [f, st] of model.stats.entries()) {
+      if (++read % STEP === 0) yield;
       const node = this.fnNode[f];
       if (node && st.n) blocks.add(node, st);
-    });
+    }
     const wires = new Ran<PEdge>();
+    yield;
     for (const c of callsOf(tr)) {
+      if (++read % STEP === 0) yield;
       const e = this.wireOf(c.from, c.to);
       if (e) wires.add(e, c);
     }
@@ -331,7 +348,7 @@ export class RuntimeMap {
       if (e) wires.add(e, { n: 1, threads: [th.id] });
     }
     // the outside: endpoints the run used, and the bytes on the wires to them (and between processes)
-    if (graph && tr.io) {
+    if (tr.io) {
       for (const ep of graph.outside ?? []) {
         const node = ep.run ? proj.repOf(ep.id) : undefined;
         if (node && ep.run) blocks.add(node, { n: ep.run.calls, threads: [], bytes: ep.run.bytesOut + ep.run.bytesIn });
@@ -345,7 +362,7 @@ export class RuntimeMap {
         if (e) wires.add(e, w);
       }
     }
-    this.overlay = {
+    this.did = {
       blocks: blocks.sums,
       wires: new Map([...wires.sums].map(([e, ran]) => [e.id, { ...ran, observed: runOnly(e) }])),
     };
@@ -365,7 +382,7 @@ export class RuntimeMap {
 
   /** What went out and came in during (a, b]: the wires it took, with the thread that moved it and the endpoint's block. */
   ioIn(a: number, b: number, max: number): { edge: string; th: number; endpoint?: string }[] {
-    if (!this.graph || !this.model.tr.io) return [];
+    if (!this.model.tr.io) return [];
     const times = this.model.ioTimes(this.graph);
     const out: { edge: string; th: number; endpoint?: string }[] = [];
     for (const k of times.in(a, b, max)) {

@@ -13,6 +13,9 @@ import type { ChangeKind, Impact, ImpactLevel } from '../core/analysis/impact';
 import type { CodeGraph, Diagnostic } from '../core/analysis/model';
 import type { Projection } from './projection';
 
+/** How many blocks, wires or symbols are gone through before giving way (shared/slices.ts): a few tenths of a millisecond of it. */
+const STEP = 1000;
+
 export type BlockState = 'broken' | 'affected' | 'unpowered' | 'changed' | ImpactLevel;
 
 export interface BlockStatus {
@@ -45,7 +48,7 @@ type ImpactState = 'changed' | ImpactLevel;
 const STATE_ORDER: Record<ImpactState, number> = { changed: 0, cut: 1, risk: 2, behavior: 3 };
 const CHANGE_ORDER: Record<ChangeKind, number> = { removed: 0, signature: 1, added: 2, body: 3 };
 
-export function buildImpactOverlay(p: Projection, imp: Impact): Overlay {
+export function* buildImpactOverlay(p: Projection, imp: Impact): Generator<void, Overlay> {
   const blocks = new Map<string, BlockStatus & { state: ImpactState }>();
   const zones = new Map<string, ZoneStatus>();
   // a block holding several: changed before cut before risk before behavior; then the nearest, the gravest change
@@ -66,16 +69,21 @@ export function buildImpactOverlay(p: Projection, imp: Impact): Overlay {
     }
     if (!p.nodes.get(v)?.container) put(v, { state: 'changed', errors: 0, dist: 0, diags: [], change: c.kind });
   }
+  let n = 0;
   for (const [id, r] of imp.reached) {
+    if (++n % STEP === 0) yield;
     const v = p.repOf(id);
     if (v && !p.nodes.get(v)?.container) put(v, { state: r.level, errors: 0, dist: r.dist, diags: [] });
   }
   const wires = new Map<string, 'cut' | 'dead'>();
-  for (const e of p.edges) if (e.rels.some((r) => imp.cut.has(r.id))) wires.set(e.id, 'cut');
+  for (const e of p.edges) {
+    if (++n % STEP === 0) yield;
+    if (e.rels.some((r) => imp.cut.has(r))) wires.set(e.id, 'cut');
+  }
   return { blocks, zones, wires, impact: true };
 }
 
-export function buildOverlay(p: Projection, g: CodeGraph, h: Health): Overlay {
+export function* buildOverlay(p: Projection, g: CodeGraph, h: Health): Generator<void, Overlay> {
   const blocks = new Map<string, BlockStatus>();
   const zones = new Map<string, ZoneStatus>();
   /** Only the broken thing itself turns red; enclosing containers just count the errors inside them. */
@@ -104,7 +112,9 @@ export function buildOverlay(p: Projection, g: CodeGraph, h: Health): Overlay {
     } else blocks.set(v, { state: 'broken', errors: diags.length, dist: 0, diags: [...diags] });
     if (!dup) mark(v, diags.length, false);
   }
+  let n = 0;
   for (const [id, a] of h.affected) {
+    if (++n % STEP === 0) yield;
     const v = p.repOf(id);
     if (!v || p.nodes.get(v)?.container) continue;
     const st = blocks.get(v);
@@ -114,19 +124,21 @@ export function buildOverlay(p: Projection, g: CodeGraph, h: Health): Overlay {
   // a block is unpowered when every function inside it is
   const total = new Map<string, number>();
   const off = new Map<string, number>();
-  for (const e of g.entities) {
+  for (const e of h.unpowered.size ? g.entities : []) {
+    if (++n % STEP === 0) yield;
     if (e.kind !== 'function') continue;
     const v = p.repOf(e.id);
     if (!v || p.nodes.get(v)?.container) continue;
     total.set(v, (total.get(v) ?? 0) + 1);
     if (h.unpowered.has(e.id)) off.set(v, (off.get(v) ?? 0) + 1);
   }
-  for (const [v, n] of off) if (n === total.get(v) && !blocks.has(v)) blocks.set(v, { state: 'unpowered', errors: 0, dist: 0, diags: [] });
+  for (const [v, many] of off) if (many === total.get(v) && !blocks.has(v)) blocks.set(v, { state: 'unpowered', errors: 0, dist: 0, diags: [] });
 
   const wires = new Map<string, 'cut' | 'dead'>();
   for (const e of p.edges) {
-    if (e.rels.some((r) => h.cut.has(r.id))) wires.set(e.id, 'cut');
-    else if (e.rels.length && e.rels.every((r) => h.dead.has(r.id))) wires.set(e.id, 'dead');
+    if (++n % STEP === 0) yield;
+    if (e.rels.some((r) => h.cut.has(r))) wires.set(e.id, 'cut');
+    else if (e.rels.length && e.rels.every((r) => h.dead.has(r))) wires.set(e.id, 'dead');
   }
   return { blocks, zones, wires };
 }
@@ -158,7 +170,7 @@ export interface HeatOverlay {
  * then a wire gets the time of the calls it carries, so the circuit shows where time flows. Self time spent mostly
  * waiting is marked: a thread blocked in a queue is not burning the CPU.
  */
-export function buildHeatOverlay(p: Projection, model: HeatModel, metric: HeatMetric, fnNode: (string | undefined)[], edgeOf: (a: number, b: number) => string | undefined): HeatOverlay {
+export function buildHeatOverlay(p: Projection, model: HeatModel, metric: HeatMetric, fnNode: readonly (string | undefined)[], edgeOf: (a: number, b: number) => string | undefined): HeatOverlay {
   const up = (v: string) => {
     const out: string[] = [];
     for (let z: string | null = p.nodes.get(v)?.container ? v : (p.nodes.get(v)?.parent ?? null); z; z = p.nodes.get(z)?.parent ?? null) out.push(z);

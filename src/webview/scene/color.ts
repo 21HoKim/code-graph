@@ -1,4 +1,4 @@
-/** Colours of the picture: read from the page's styles, mixed as CSS mixes them, written as canvas styles. */
+/** Colours of the picture: read from the page's styles, mixed as CSS mixes them, written as canvas styles; and those of threads. */
 
 /** Red, green, blue (0–255) and alpha (0–1). */
 export type Color = readonly [number, number, number, number];
@@ -44,4 +44,12 @@ export function parseColor(s: string): Color {
   const n = parts.map((v) => (v === 'none' ? 0 : v.endsWith('%') ? parseFloat(v) / 100 : parseFloat(v)));
   const unit = m[1] === 'color' ? 255 : 1;
   return [n[0] * unit, n[1] * unit, n[2] * unit, n[3] ?? 1];
+}
+
+/** Distinct, readable on dark and light themes; thread 1 (main) gets the first. */
+const THREAD_COLORS = ['#5ce1ff', '#ff9f43', '#7ee787', '#f778ba', '#d2a8ff', '#ffd166', '#4dd4ac', '#ff7b72', '#79c0ff', '#e3b341', '#a5d6ff', '#56d364'];
+
+/** The colour of a thread, on the circuit and in every panel. */
+export function threadColor(th: number): string {
+  return THREAD_COLORS[(th - 1 + THREAD_COLORS.length) % THREAD_COLORS.length];
 }

@@ -7,8 +7,8 @@ import { endingOf, type EndingKind } from '../core/runtime/ending';
 import type { RunTrace } from '../core/runtime/trace';
 import { endingText } from './endflag';
 import type { ProcCard } from './procbar';
+import { threadColor } from './scene/color';
 import type { TraceModel } from './traceview';
-import { threadColor } from './traceview';
 
 /** Points of each card's activity line. */
 const BUCKETS = 40;

@@ -12,6 +12,7 @@ import { sendGraph, type GraphSent, type NumberedGraph } from '../../shared/grap
 import { ALL_FAMILIES, familyOf } from '../../shared/langs';
 import { AnalysisSession, sourceFiles, statAll, type FileRef, type SourceFile } from '../analysis/analyze';
 import { readChanges } from '../analysis/changes';
+import { graphJson } from '../analysis/graphfile';
 import type { ChangeSet } from '../analysis/impact';
 import { askInRounds, type LanguageOracle, type Question } from '../analysis/langserver';
 import type { CodeGraph } from '../analysis/model';
@@ -231,7 +232,7 @@ export class Workspace implements WorkspaceCalls {
 
   async exportTo(file: string): Promise<void> {
     const { now, questions } = this.last;
-    await fs.promises.writeFile(file, JSON.stringify({ ...now.graph, questions }, null, 2));
+    await fs.promises.writeFile(file, graphJson({ ...now.graph, questions: [...questions] }, 2));
   }
 
   /** In every folder that is in a git work tree; when none is, it fails with why the first is not. */

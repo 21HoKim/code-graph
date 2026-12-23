@@ -6,12 +6,12 @@
 import { AXIS_H, axisColors, drawAxis } from './axis';
 import { LaneRows, placesIn, putCalls, rowsOf, type Row } from './lanerows';
 import { END_W, firstFrom, LANE, LaneView, NAME_W, placesOf, ROW, ROWS, shortened, TimeScale, type Moment } from './lanes';
-import { parseColor } from './scene/color';
+import { parseColor, threadColor } from './scene/color';
 import { timelineWheel } from './wheel';
 import type { TraceModel } from './traceview';
 import { endingOf } from '../core/runtime/ending';
 import { endingFlag } from './endflag';
-import { fmtNs, threadColor } from './traceview';
+import { fmtNs } from './traceview';
 
 export interface TimelineHost {
   seek(t: number): void;

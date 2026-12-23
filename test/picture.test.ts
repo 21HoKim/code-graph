@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
+import { atOnce } from '../src/shared/slices';
 import { HEADER_H } from '../src/webview/layout/labels';
 import type { PEdge } from '../src/webview/projection';
 import { hookMarks, wireLabels } from '../src/webview/scene/labels';
@@ -263,7 +264,7 @@ describe('a share of the run', () => {
   it('a run and heat on the picture change how blocks look, not where they are', () => {
     const { input, pic } = small;
     const blocks = new Map([[pic.blocks[0].id, { n: 12_000, threads: [1, 2], observed: false }]]);
-    const run = pictureOf({ ...input, runtime: { blocks, wires: new Map() } as unknown as NonNullable<typeof input.runtime> });
+    const run = atOnce(pictureOf({ ...input, runtime: { blocks, wires: new Map() } as unknown as NonNullable<typeof input.runtime> }));
     assert.deepEqual(run.blockBoxes, pic.blockBoxes);
     assert.deepEqual(run.wires.points, pic.wires.points);
     assert.equal(run.blockLooks[run.blocks[0].look].run, 'ran');

@@ -6,8 +6,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { outermost, parseTrace, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
-import { ALL_KINDS, buildTree, project, type ProjectOptions, type Projection } from '../src/webview/projection';
+import { atOnce } from '../src/shared/slices';
+import { ALL_KINDS, project, type ProjectOptions, type Projection } from '../src/webview/projection';
 import { augmentGraph, TraceModel, type RuntimeMap } from '../src/webview/traceview';
+import { buildTree } from '../src/webview/tree';
 import { madeUp, numbers } from './made-up';
 
 const CODE = madeUp({ folders: 6, files: 6, methods: 4 });
@@ -105,6 +107,7 @@ describe('a run on what the view shows', () => {
     see({ collapse: new Set(['f:src/part0/Unit0_1.cpp', 'd:src/part2']) }),
     see({ level: 'file', expand: new Set(['f:src/part1/Unit1_2.cpp']) }),
   ];
+  const on = (proj: Projection) => atOnce(model.shownOn(proj, graph));
   /** What it did, as text that can be compared: by block, and by wire with the ends it goes between. */
   const told = ({ overlay }: RuntimeMap, proj: Projection) => {
     const ends = new Map(proj.edges.map((e) => [e.id, `${e.src} → ${e.dst} ${e.kind}`]));
@@ -134,23 +137,23 @@ describe('a run on what the view shows', () => {
         const e = thread.by !== undefined && thread.entry !== undefined ? wire(thread.by, thread.entry) : undefined;
         if (e) add(wires, e.id, 1, [thread.id]);
       }
-      const { overlay } = model.on(proj, graph);
+      const { overlay } = on(proj);
       const found = new Set(proj.edges.filter((e) => e.rels.every((r) => r.via === 'runtime')).map((e) => e.id));
       const calls = [...overlay.wires].filter(([id]) => proj.edges.find((e) => e.id === id)!.kind !== 'net');
       assert.deepEqual(new Map(calls), new Map([...wires].map(([id, ran]) => [id, { ...ran, observed: found.has(id) }])));
       assert.deepEqual(new Map([...overlay.blocks].filter(([id]) => !id.startsWith('net:'))), blocks);
     }
-    assert.ok(views.some((proj) => [...model.on(proj, graph).overlay.wires.values()].some((w) => w.observed)), 'some calls the code does not tell of');
+    assert.ok(views.some((proj) => [...on(proj).overlay.wires.values()].some((w) => w.observed)), 'some calls the code does not tell of');
   });
 
   it('on a focus: what the whole picture shows on the blocks and wires that are left', () => {
     for (const level of ['file', 'class', 'function'] as const) {
       const whole = see({ level });
-      const all = told(model.on(whole, graph), whole);
+      const all = told(on(whole), whole);
       for (const id of ['f:src/part1/Unit1_2.cpp', whole.repOf(FUNCTIONS[3].id)!, whole.repOf(FUNCTIONS[40].id)!]) {
         const some = see({ level, focus: { id, hops: 1 } });
         assert.ok(some.nodes.size < whole.nodes.size);
-        const left = told(model.on(some, graph), some);
+        const left = told(on(some), some);
         const ends = new Set(some.edges.map((e) => `${e.src} → ${e.dst} ${e.kind}`));
         assert.ok(left.blocks.size > 0 && left.wires.size > 0);
         assert.deepEqual(left.blocks, new Map([...all.blocks].filter(([n]) => some.nodes.has(n))));
@@ -163,7 +166,7 @@ describe('a run on what the view shows', () => {
     const server = graph.outside!.find((e) => e.run)!.id;
     const [sends, receives] = [3, 4].map((f) => FUNCTIONS[f].id);
     for (const proj of views) {
-      const map = model.on(proj, graph);
+      const map = on(proj);
       const wire = (from: string, to: string) => proj.edges.find((e) => e.kind === 'net' && e.src === proj.repOf(from) && e.dst === proj.repOf(to))!.id;
       const [out, back] = [wire(sends, server), wire(server, receives)];
       const block = map.overlay.blocks.get(proj.repOf(server)!)!;
@@ -176,7 +179,7 @@ describe('a run on what the view shows', () => {
 
   it('is worked out once for each picture', () => {
     const [one, other] = views;
-    assert.equal(model.on(one, graph), model.on(one, graph));
-    assert.notEqual(model.on(one, graph), model.on(other, graph));
+    assert.equal(on(one), on(one));
+    assert.notEqual(on(one), on(other));
   });
 });

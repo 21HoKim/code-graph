@@ -14,8 +14,9 @@ import { Obstacles, taut } from '../src/webview/layout/obstacles';
 import { resultOf, sheetOf, type Sheet } from '../src/webview/layout/sheet';
 import { GAP, NEAR } from '../src/webview/layout/ways';
 import { obstaclesOf } from '../src/webview/layout/wires';
-import { ALL_KINDS, buildTree, project, type PEdge, type Projection } from '../src/webview/projection';
-import { atOnce } from '../src/webview/slices';
+import { ALL_KINDS, project, type PEdge, type Projection } from '../src/webview/projection';
+import { buildTree } from '../src/webview/tree';
+import { atOnce } from '../src/shared/slices';
 import { routesOf } from './made-up';
 import { around, box, cheapest, costOf, inRows, lengthOf, made, OUT, passes, titleOf, TURN, wire, wired, type Blocks } from './pictures';
 
@@ -319,7 +320,7 @@ const EVERY = Object.keys(PLACED) as Placed[];
 
 /** A projection laid out, what its wires go around, and what each of them may pass into. */
 function laidOut(p: Projection, style: LayoutStyle, dir: FlowDir, placed: Placed) {
-  const named = sheetOf(p, { style, dir, measure, counts: () => '' });
+  const named = atOnce(sheetOf(p, { style, dir, measure, counts: () => '' }));
   const laid = atOnce(PLACED[placed](named.sheet));
   const ob = obstaclesOf(named.sheet, laid.boxes);
   const l = resultOf(named, laid);

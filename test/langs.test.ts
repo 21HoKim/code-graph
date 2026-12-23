@@ -18,7 +18,8 @@ import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { parseTrace, savedRun, traceDiagnostics, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { ALL_LANGS, EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, langsOf, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
 import { folderGraph } from '../src/webview/folderscope';
-import { ALL_KINDS, buildTree, project as projectView } from '../src/webview/projection';
+import { ALL_KINDS, project as projectView } from '../src/webview/projection';
+import { buildTree } from '../src/webview/tree';
 import { blockPins, type BlockPins } from '../src/webview/pins';
 import { argsText, retText, TraceModel, valText } from '../src/webview/traceview';
 

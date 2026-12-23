@@ -118,8 +118,8 @@ export interface CallSite {
   into?: string;
 }
 
+/** One of its kind from one end to the other: these three say which it is. */
 export interface Relation {
-  id: string;
   kind: RelationKind;
   /** Entity id, or file id ('f:...') for include/import. */
   from: string;

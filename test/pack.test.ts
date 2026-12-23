@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import { ALL_LANGS, LANGS } from '../src/shared/langs';
-import { pack, unpack } from '../src/shared/pack';
+import { pack, unpack, unpacked } from '../src/shared/pack';
 import { numbers } from './made-up';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -64,6 +64,16 @@ describe('data as bytes', () => {
   it('values of several kinds in one list, and what JSON has no word for', () => {
     same([1, 'one', null, [1], { one: 1 }, true, 'two', 2.5, [], [[['deep']]]]);
     same([undefined, 1, undefined, 'x']);
+  });
+
+  it('a long list is read in many slices, also inside an object', () => {
+    const value = { name: 'long', list: Array.from({ length: 10_000 }, (_, i) => ({ id: `item ${i}`, i })) };
+    const work = unpacked<typeof value>(pack(value));
+    let slices = 1;
+    let step = work.next();
+    for (; !step.done; step = work.next()) slices++;
+    assert.deepEqual(step.value, value);
+    assert.ok(slices > 20, `${slices} slices`);
   });
 
   it('read from the middle of other bytes, as from a file', () => {

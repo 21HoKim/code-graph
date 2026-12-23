@@ -38,93 +38,117 @@
   },
   "20 files of C": {
     "thousand steps to read them": 589.2,
-    "thousand steps to link them": 7.9,
-    "thousand steps to give the view their graph": 49.1,
-    "thousand steps when one is saved": 65.4,
+    "thousand steps to link them": 7.7,
+    "thousand steps to give the view their graph": 46,
+    "thousand steps when one is saved": 63.8,
+    "thousand steps that hold the page, at most": 4.6,
+    "thousand steps of the page to show them": 19.8,
+    "thousand steps of the page ahead of a click": 11.7,
+    "thousand steps of the page to show one saved": 8.8,
     "thousand steps to read a run of 20000 calls": 581,
     "thousand steps to show the run": 265.9,
     "thousand steps to show its functions": 5.8
   },
   "22 files of C, some talking to the outside": {
-    "thousand steps to link them": 10.9
+    "thousand steps to link them": 10.6
   },
   "50 programs of C, their files and functions of the same names": {
-    "thousand steps to link them": 25.1
+    "thousand steps to link them": 25
   },
   "240 files of C": {
     "thousand steps to read them": 7186.7,
-    "thousand steps to link them": 98.3,
-    "thousand steps to give the view their graph": 609.4,
-    "thousand steps when one is saved": 278.2,
+    "thousand steps to link them": 95,
+    "thousand steps to give the view their graph": 569.3,
+    "thousand steps when one is saved": 258.1,
+    "thousand steps that hold the page, at most": 7,
+    "thousand steps of the page to show them": 251.5,
+    "thousand steps of the page ahead of a click": 146.1,
+    "thousand steps of the page to show one saved": 99.1,
     "thousand steps to read a run of 20000 calls": 587.1,
     "thousand steps to show the run": 383,
-    "thousand steps to show its functions": 80.4
+    "thousand steps to show its functions": 77.7
   },
   "264 files of C, some talking to the outside": {
-    "thousand steps to link them": 135.7
+    "thousand steps to link them": 132.2
   },
   "600 programs of C, their files and functions of the same names": {
-    "thousand steps to link them": 307
+    "thousand steps to link them": 305.8
   },
   "20 files of C++": {
     "thousand steps to read them": 482.6,
-    "thousand steps to link them": 7.8,
-    "thousand steps to give the view their graph": 36.8,
-    "thousand steps when one is saved": 54.8,
+    "thousand steps to link them": 7.6,
+    "thousand steps to give the view their graph": 34.7,
+    "thousand steps when one is saved": 53.7,
+    "thousand steps that hold the page, at most": 4.5,
+    "thousand steps of the page to show them": 15.3,
+    "thousand steps of the page ahead of a click": 14.1,
+    "thousand steps of the page to show one saved": 6.7,
     "thousand steps to read a run of 20000 calls": 560.9,
     "thousand steps to show the run": 265.7,
-    "thousand steps to show its functions": 5.5
+    "thousand steps to show its functions": 5
   },
   "22 files of C++, some talking to the outside": {
-    "thousand steps to link them": 11.2
+    "thousand steps to link them": 11
   },
   "50 programs of C++, their files and functions of the same names": {
-    "thousand steps to link them": 30.5
+    "thousand steps to link them": 30.4
   },
   "240 files of C++": {
     "thousand steps to read them": 5893.4,
-    "thousand steps to link them": 96.3,
-    "thousand steps to give the view their graph": 456.4,
-    "thousand steps when one is saved": 238.1,
+    "thousand steps to link them": 94,
+    "thousand steps to give the view their graph": 429.3,
+    "thousand steps when one is saved": 224.5,
+    "thousand steps that hold the page, at most": 7.3,
+    "thousand steps of the page to show them": 192.1,
+    "thousand steps of the page ahead of a click": 183,
+    "thousand steps of the page to show one saved": 73.1,
     "thousand steps to read a run of 20000 calls": 566,
-    "thousand steps to show the run": 377.2,
-    "thousand steps to show its functions": 74.7
+    "thousand steps to show the run": 376.1,
+    "thousand steps to show its functions": 65.1
   },
   "264 files of C++, some talking to the outside": {
-    "thousand steps to link them": 139.1
+    "thousand steps to link them": 136.6
   },
   "600 programs of C++, their files and functions of the same names": {
-    "thousand steps to link them": 371.2
+    "thousand steps to link them": 370
   },
   "11 files of Python": {
     "thousand steps to read them": 446,
-    "thousand steps to link them": 5.9,
-    "thousand steps to give the view their graph": 46.8,
-    "thousand steps when one is saved": 61.5,
+    "thousand steps to link them": 5.6,
+    "thousand steps to give the view their graph": 43.8,
+    "thousand steps when one is saved": 60,
+    "thousand steps that hold the page, at most": 4.7,
+    "thousand steps of the page to show them": 19.1,
+    "thousand steps of the page ahead of a click": 16,
+    "thousand steps of the page to show one saved": 8.5,
     "thousand steps to read a run of 20000 calls": 401.6,
     "thousand steps to show the run": 267.8,
-    "thousand steps to show its functions": 6.7
+    "thousand steps to show its functions": 5.9
   },
   "12 files of Python, some talking to the outside": {
-    "thousand steps to link them": 9.3
+    "thousand steps to link them": 9
   },
   "50 programs of Python, their files and functions of the same names": {
-    "thousand steps to link them": 16.8
+    "thousand steps to link them": 16.7
   },
   "132 files of Python": {
     "thousand steps to read them": 5533.7,
-    "thousand steps to link them": 73.5,
-    "thousand steps to give the view their graph": 588.1,
-    "thousand steps when one is saved": 254.3,
+    "thousand steps to link them": 70.3,
+    "thousand steps to give the view their graph": 549.5,
+    "thousand steps when one is saved": 234.9,
+    "thousand steps that hold the page, at most": 6.5,
+    "thousand steps of the page to show them": 241.6,
+    "thousand steps of the page ahead of a click": 208.9,
+    "thousand steps of the page to show one saved": 95.2,
     "thousand steps to read a run of 20000 calls": 415.3,
-    "thousand steps to show the run": 411.1,
-    "thousand steps to show its functions": 92.5
+    "thousand steps to show the run": 407,
+    "thousand steps to show its functions": 77.8
   },
   "144 files of Python, some talking to the outside": {
-    "thousand steps to link them": 117.8
+    "thousand steps to link them": 114.4
   },
   "600 programs of Python, their files and functions of the same names": {
-    "thousand steps to link them": 204.9
+    "thousand steps to link them": 204.3
   },
   "2000 messages of 20 connections": {
     "thousand steps to find who received them": 42.6
@@ -142,14 +166,14 @@
     "thousand steps to place its blocks": 145.9,
     "thousand steps to draw its wires": 411.3,
     "thousand steps when a run found a tenth of them": 1011.8,
-    "thousand steps of the page to show it": 7.6,
+    "thousand steps of the page to show it": 8.2,
     "thousand steps of the page to show it again": 6.8
   },
   "a picture of 973 blocks, 1444 wires": {
     "thousand steps to place its blocks": 3862.6,
     "thousand steps to draw its wires": 8010.5,
     "thousand steps when a run found a tenth of them": 17254.9,
-    "thousand steps of the page to show it": 90.2,
+    "thousand steps of the page to show it": 95.8,
     "thousand steps of the page to show it again": 79.6
   },
   "a thread with 10000 calls": {
@@ -184,6 +208,6 @@
     "webview/home.js": 55.9,
     "webview/main.css": 26.5,
     "webview/main.js": 473.4,
-    "workspace.js": 369.7
+    "workspace.js": 369.5
   }
 }

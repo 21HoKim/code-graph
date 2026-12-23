@@ -3,7 +3,7 @@
  * each other, so one kind of thing is drawn on all of them before the next (all boxes, all titles, …): changing the
  * font or the colour for each block costs more than drawing.
  */
-import { threadColor } from '../traceview';
+import { threadColor } from './color';
 import type { BlockPaint } from './looks';
 import type { Act, Badge } from './picture';
 import { drawPins, type PinValues } from './pinned';

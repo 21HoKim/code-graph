@@ -233,6 +233,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
   - A new rule that finds old code: `npm run lint -- --baseline-rule <rule>`, once, in the pull request that turns it on
 - How much is done, counted (`scripts/lint/work.json`), on made-up programs, small and large
   - Before the view (`test/host-work.ts`), in every language: the steps (calls of functions, turns of loops) to read a program, link it, take in a saved file, open a run; to place the blocks of a picture and draw its wires; and to draw a thread's swimlane, of a few calls or many
+  - On the view's page (the same file), in every language: the steps to show a program, a saved file and what is worked out ahead, and the most done in one go before the page may answer (`src/shared/slices.ts`)
   - In the view (`test/work.ts`): shapes drawn and pixels copied for a still view, a pan, a zoom, the pointer, a selection, a frame of a replay, a slide
   - The extension itself: the size of every file it ships
   - More than counted: a failure — something is done for nothing, or once for everything there is instead of for what changed

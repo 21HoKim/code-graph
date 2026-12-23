@@ -8,12 +8,13 @@ import { exceptionHtml, exceptionType } from './endflag';
 import { t } from './i18n';
 import { wireBetween, type PNode } from './projection';
 import { esc } from './html';
+import { threadColor } from './scene/color';
 import type { Passed, PinValues } from './scene/scene';
 import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
 import { ReplayCards } from './replaycards';
-import { TraceModel, argsBesideSelf, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
+import { TraceModel, argsBesideSelf, argsText, augmentGraph, fmtNs, retText, valText } from './traceview';
 import type { LiveUpdate } from '../core/runtime/live';
 import { receiverArg, type RunTrace } from '../core/runtime/trace';
 import { api, readPalette, h } from './common';
@@ -87,8 +88,6 @@ export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void 
     // what the run talked to marks the Outside blocks and may add some of its own: blocks from this graph
     this.rebuildTree();
   }
-  this.typeIndex = undefined;
-  this.memberIndex = undefined;
   this.buildToolbar();
   this.buildLegend();
   // the picture keeps its place on screen: a run, its replay and the code alone show the same circuit (the wires only
@@ -164,7 +163,7 @@ export function applyLive(this: App, u: LiveUpdate): void {
       if (chip) this.setLiveSolo(Number(chip.dataset.th) === this.liveSolo ? null : Number(chip.dataset.th));
     });
     this.liveLanes = new LiveLanes({
-      nameOf: (id) => this.graph?.entities.find((e) => e.id === id)?.qname ?? id,
+      nameOf: (id) => this.entities.get(id)?.qname ?? id,
       soloThread: (th) => this.setLiveSolo(th),
       t: (k, v) => t(k as never, v),
     });

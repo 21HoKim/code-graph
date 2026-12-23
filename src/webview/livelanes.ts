@@ -5,11 +5,10 @@
  * A click on a thread's name follows that thread in the circuit.
  */
 import type { LiveUpdate } from '../core/runtime/live';
-import { threadColor } from './traceview';
 import { axisColors, axisStep, drawAxis } from './axis';
 import { LaneRows, putSamples } from './lanerows';
 import { END_W, firstFrom, LaneView, NAME_W, ROW, ROWS, shortened, TimeScale } from './lanes';
-import { parseColor } from './scene/color';
+import { parseColor, threadColor } from './scene/color';
 import { timelineWheel } from './wheel';
 
 /** Between two samples, ms, and the samples kept: 20 minutes. */

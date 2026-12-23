@@ -43,10 +43,24 @@ async function taken() {
 }
 
 const counts = new Map();
-for await (const { of, what, run } of tasks(...args)) {
+const inThousands = (steps) => Math.round(steps / 100) / 10;
+for await (const { of, what, run, held } of tasks(...args)) {
   if (!counts.has(of)) counts.set(of, new Map());
+  const counted = counts.get(of);
   await taken();
-  await run();
-  counts.get(of).set(what, Math.round((await taken()) / 100) / 10);
+  const work = await run();
+  let steps = await taken();
+  if (held) {
+    // work in slices: all of it, and the most in one of them
+    let most = 0;
+    for (let done = false; !done; ) {
+      ({ done } = work.next());
+      const slice = await taken();
+      steps += slice;
+      most = Math.max(most, slice);
+    }
+    counted.set(held, Math.max(counted.get(held) ?? 0, inThousands(most)));
+  }
+  counted.set(what, inThousands(steps));
 }
 console.log(JSON.stringify(Object.fromEntries([...counts].map(([of, done]) => [of, Object.fromEntries(done)]))));

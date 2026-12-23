@@ -41,8 +41,8 @@ function has(g: CodeGraph, kind: string, from: string, to: string): void {
 }
 
 async function members(g: CodeGraph): Promise<(cls: string, member: string) => string[]> {
-  const { MemberIndex } = await import('../src/webview/members');
-  const mi = new MemberIndex(g);
+  const { memberUses } = await import('../src/webview/members');
+  const mi = memberUses(g);
   const q = (id: string) => g.entities.find((e) => e.id === id)!.qname;
   return (cls, member) => {
     const c = g.entities.find((e) => e.kind === 'class' && e.qname === cls)!;
@@ -88,7 +88,8 @@ async function outside(lang: string): Promise<{ ends: string[]; wires: string[] 
 
 /** The pins example: a function block's input pins, output pin and rows (see webview/pins.ts), by qualified name. */
 async function pins(lang: string, qname: string): Promise<{ inputs: string[]; output?: string; rows: string[] }> {
-  const { buildTree, project, ALL_KINDS } = await import('../src/webview/projection');
+  const { project, ALL_KINDS } = await import('../src/webview/projection');
+  const { buildTree } = await import('../src/webview/tree');
   const { blockPins, inputText, rowText } = await import('../src/webview/pins');
   const { g } = await open(ex(lang, 'pins'));
   const p = project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });

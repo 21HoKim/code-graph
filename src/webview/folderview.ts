@@ -6,7 +6,7 @@
  */
 import { isUnder } from '../core/analysis/partial';
 import { h } from './common';
-import { graphFolders } from './folderscope';
+import { folderPath, graphFolders } from './folderscope';
 import { t } from './i18n';
 import { pickLevel } from './projection';
 import { esc } from './html';
@@ -20,7 +20,7 @@ const PICKER_ROWS = 200;
  * it yet is analyzed too, when it fits under the limit: the user asked to see it.
  */
 export function setFolder(this: App, p: string | null): void {
-  const folder = p ? p.replace(/(?<!\/)\/+$/, '') : null;
+  const folder = folderPath(p);
   if ((this.state.folder ?? null) === folder) return;
   this.state.folder = folder;
   this.state.focus = null;
@@ -40,6 +40,11 @@ export function setFolder(this: App, p: string | null): void {
   }
 }
 
+/** A folder was picked: shown once that is worked out. */
+export function chooseFolder(this: App, p: string | null): void {
+  this.regroup({ folder: folderPath(p) }, () => this.setFolder(p));
+}
+
 /** Is workspace path `p` drawn in the view now (always so without a folder view)? */
 export function inFolder(this: App, p: string): boolean {
   return !this.state.folder || isUnder(p, this.state.folder);
@@ -57,7 +62,7 @@ export function folderControl(this: App): HTMLElement {
   box.append(btn);
   if (this.state.folder) {
     const x = h('button', { class: 'btn', title: t('wholeWorkspace') }, '✕');
-    x.onclick = () => this.setFolder(null);
+    x.onclick = () => this.chooseFolder(null);
     box.append(x);
   }
   return box;
@@ -85,7 +90,7 @@ export function toggleFolderPicker(this: App, anchor: HTMLElement): void {
   };
   const pick = (p: string | null) => {
     close();
-    this.setFolder(p);
+    this.chooseFolder(p);
   };
   const render = () => {
     const q = input.value.trim().toLowerCase();

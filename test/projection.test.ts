@@ -4,22 +4,8 @@ import { before, describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph, RelationKind } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import {
-  ALL_KINDS,
-  ancestorsOf,
-  availableLevels,
-  buildTree,
-  foldToFit,
-  hasSymbolsMode,
-  leavesAtLevel,
-  levelWord,
-  overLimit,
-  pairSources,
-  pickLevel,
-  project,
-  type ProjectOptions,
-  type ViewKind,
-} from '../src/webview/projection';
+import { ALL_KINDS, foldToFit, leavesAtLevel, overLimit, pickLevel, project, type ProjectOptions } from '../src/webview/projection';
+import { buildTree, type ViewKind } from '../src/webview/tree';
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -36,40 +22,6 @@ before(async () => {
   [g, py, c] = await Promise.all([sample('cpp/router'), sample('python/pipeline'), sample('c/ringbuf')]);
 });
 
-describe('language-aware levels', () => {
-  it('C++ has every level', () => {
-    assert.deepEqual(availableLevels(buildTree(g, 'files'), g), ['dir', 'file', 'namespace', 'class', 'function']);
-    assert.ok(hasSymbolsMode(g));
-  });
-
-  it('Python has no namespace level and no symbols grouping', () => {
-    assert.deepEqual(availableLevels(buildTree(py, 'files'), py), ['dir', 'file', 'class', 'function']);
-    assert.equal(hasSymbolsMode(py), false);
-    const t = buildTree(py, 'symbols');
-    assert.ok(![...t.nodes.values()].some((n) => n.kind === 'namespace' && !n.outside), 'packages/modules are not namespaces');
-    assert.equal(t.nodes.get('e:py:pkg:pipeline')?.kind, 'dir');
-    assert.equal(t.nodes.get('e:py:mod:pipeline/runner.py')?.kind, 'file');
-  });
-
-  it('C has neither namespaces nor classes (structs are not a level)', () => {
-    assert.deepEqual(availableLevels(buildTree(c, 'files'), c), ['file', 'function']);
-    const t = buildTree(c, 'symbols');
-    assert.ok(![...t.nodes.values()].some((n) => n.kind === 'namespace' && !n.outside), 'no "(global)" namespace for C');
-    assert.equal(hasSymbolsMode(c), false, 'a struct is written in one file: grouping by symbols shows no more than by files');
-  });
-
-  it('folders and files are packages and modules where all the code is Python', () => {
-    const words = (graph?: CodeGraph) => (['dir', 'file', 'class'] as const).map((l) => levelWord(l, graph));
-    assert.deepEqual(words(py), ['package', 'module', 'class']);
-    for (const other of [g, c, { ...py, files: [...py.files, ...c.files] }, undefined]) assert.deepEqual(words(other), ['dir', 'file', 'class']);
-  });
-
-  it('marks Python package folders', () => {
-    const t = buildTree(py, 'files');
-    assert.equal(t.nodes.get('d:pipeline')?.tag, 'pkg');
-  });
-});
-
 const opts = (level: ViewKind, extra: Partial<ProjectOptions> = {}): ProjectOptions => ({
   level,
   expand: new Set(),
@@ -77,81 +29,6 @@ const opts = (level: ViewKind, extra: Partial<ProjectOptions> = {}): ProjectOpti
   kinds: new Set<RelationKind>(ALL_KINDS),
   minConf: 'guess',
   ...extra,
-});
-
-describe('view tree', () => {
-  it('without pairing, places out-of-line methods in a class fragment of the defining file', () => {
-    const t = buildTree(g, 'files', { pairSources: false });
-    const node = t.nodes.get(t.entityNode.get('cc:net::Router::start')!)!;
-    const cls = t.nodes.get(node.parent!)!;
-    assert.equal(cls.kind, 'class');
-    assert.equal(cls.fragment, true);
-    assert.equal(t.nodes.get(cls.parent!)!.kind, 'namespace');
-    assert.ok(cls.id.startsWith('f:src/net/router.cpp|'));
-  });
-
-  it('puts a source inside the header it implements', () => {
-    const pairs = pairSources(g);
-    assert.equal(pairs.get('src/net/router.cpp'), 'include/net/router.h');
-    assert.equal(pairs.get('src/crc/crc32.c'), 'src/crc/crc32.h');
-    assert.ok(!pairs.has('src/main.cpp'), 'main.cpp implements no header');
-    const t = buildTree(g, 'files');
-    const log = t.nodes.get('f:src/util/log.cpp')!;
-    assert.equal(log.parent, 'f:src/util/log.h', 'log.cpp keeps its own helpers inside log.h');
-    assert.ok(log.children.length);
-    // router.cpp only implements what router.h declares: no empty block, the header stands for it
-    assert.ok(!t.nodes.has('f:src/net/router.cpp'));
-    assert.equal(t.fileNode.get('f:src/net/router.cpp'), 'f:include/net/router.h');
-  });
-
-  it('keeps what the header declares at the header level, without fragments', () => {
-    const t = buildTree(g, 'files');
-    const start = t.nodes.get(t.entityNode.get('cc:net::Router::start')!)!;
-    assert.ok(start.id.startsWith('f:include/net/router.h|'), start.id);
-    assert.equal(start.loc?.file, 'src/net/router.cpp', 'opening it still goes to the body');
-    assert.ok(![...t.nodes.values()].some((n) => n.fragment && n.id.startsWith('f:include/net/router.h')));
-  });
-
-  it('calls into a paired source arrive at its header', () => {
-    const t = buildTree(g, 'files');
-    const p = project(t, g, opts('file'));
-    assert.ok(p.edges.some((e) => e.kind === 'call' && e.dst === 'f:include/net/queue.h'), 'router → queue.h');
-    assert.ok(!p.edges.some((e) => e.kind === 'include' && e.src === 'f:include/net/router.h' && e.dst === 'f:include/net/router.h'));
-  });
-
-  it('keeps class data members, with container element types', () => {
-    const router = g.entities.find((e) => e.id === 'cc:net::Router')!;
-    assert.ok(router.fields?.some((f) => f.name === 'table_' && f.type === 'RouteTable'));
-    const table = g.entities.find((e) => e.id === 'cc:net::RouteTable')!;
-    assert.ok(table.fields?.some((f) => f.name === 'routes_' && /vector<.*Route>/.test(f.type ?? '')), JSON.stringify(table.fields));
-  });
-
-  it('C: members typed as written, and the typedef name as an alias', () => {
-    const rb = c.entities.find((e) => e.kind === 'class' && e.name === 'ringbuf')!;
-    assert.deepEqual(rb.aliases, ['ringbuf_t']);
-    assert.ok(rb.fields?.some((f) => f.name === 'data' && f.type === 'int*'), JSON.stringify(rb.fields));
-    assert.equal(rb.fields?.filter((f) => f.type === 'size_t').length, 4, 'size_t cap, head, tail, count');
-  });
-
-  it('Python: every self attribute is a member, typed when the value tells', () => {
-    const runner = py.entities.find((e) => e.qname === 'pipeline.runner.Runner')!;
-    const names = runner.fields?.map((f) => f.name);
-    assert.deepEqual(names?.slice(0, 3), ['sources', 'inbox', 'aggregator']);
-    assert.equal(runner.fields?.find((f) => f.name === 'sources')?.type, 'list[Source]', 'self.sources = sources: the parameter\'s type');
-    assert.equal(runner.fields?.find((f) => f.name === 'aggregator')?.type, 'Aggregator');
-  });
-
-  it('merges a class across files in symbols mode', () => {
-    const t = buildTree(g, 'symbols');
-    const router = t.nodes.get('e:cc:net::Router')!;
-    const names = new Set(router.children.map((c) => t.nodes.get(c)!.label));
-    assert.ok(names.has('start') && names.has('rxLoop') && names.has('Router'));
-  });
-
-  it('compacts single-child folder chains', () => {
-    const t = buildTree(g, 'files');
-    assert.ok([...t.nodes.values()].some((n) => n.kind === 'dir' && n.label === 'include/net'));
-  });
 });
 
 describe('projection', () => {
@@ -165,11 +42,18 @@ describe('projection', () => {
     assert.ok(!p.edges.some((x) => x.src === x.dst));
   });
 
+  it('calls into a paired source arrive at its header', () => {
+    const t = buildTree(g, 'files');
+    const p = project(t, g, opts('file'));
+    assert.ok(p.edges.some((e) => e.kind === 'call' && e.dst === 'f:include/net/queue.h'), 'router → queue.h');
+    assert.ok(!p.edges.some((e) => e.kind === 'include' && e.src === 'f:include/net/router.h' && e.dst === 'f:include/net/router.h'));
+  });
+
   it('shows thread spawns at function level', () => {
     const t = buildTree(g, 'files');
     const p = project(t, g, opts('function'));
-    const start = t.entityNode.get('cc:net::Router::start')!;
-    const rx = t.entityNode.get('cc:net::Router::rxLoop')!;
+    const start = t.nodeFor('cc:net::Router::start')!.id;
+    const rx = t.nodeFor('cc:net::Router::rxLoop')!.id;
     assert.ok(p.edges.some((e) => e.kind === 'spawn' && e.src === start && e.dst === rx));
   });
 
@@ -230,7 +114,7 @@ describe('view limit', () => {
     assert.ok(!overLimit(proj, limit));
     for (const id of folded) assert.ok(o.collapse.has(id) && !o.expand.has(id), id);
     // the top folders are still open: what got folded is inside them
-    for (const r of proj.roots) if (t.nodes.get(r)!.kind === 'dir') assert.equal(proj.nodes.get(r)?.container, true, r);
+    for (const r of proj.roots) if (t.get(r)!.kind === 'dir') assert.equal(proj.nodes.get(r)?.container, true, r);
   });
 
   it('keeps what was just opened, and folds the rest before what is inside it', () => {
@@ -240,7 +124,7 @@ describe('view limit', () => {
     const { proj, folded } = foldToFit(t, g, o, keep, { blocks: 12, wires: 1e6 });
     assert.ok(!folded.includes(keep));
     assert.equal(proj.nodes.get(keep)?.container, true);
-    const inside = (id: string) => ancestorsOf(t, id).includes(keep);
+    const inside = (id: string) => t.around(id).includes(keep);
     const first = folded.findIndex(inside);
     assert.ok(first > 0, 'something apart from it was folded first');
     assert.ok(folded.slice(first).every(inside), 'once inside it, only inside it: nothing apart was left open');

@@ -1,7 +1,7 @@
 /**
- * What is done with a program before the view lays it out, in every language, to lay out its blocks and the wires
- * between them, and with a run to draw its swimlanes, counted in steps: calls of functions and turns of loops
- * (scripts/lint/steps.mjs), the same number on every machine.
+ * What is done with a program before the view lays it out, in every language, by the host and by the page, to lay out
+ * its blocks and the wires between them, and with a run to draw its swimlanes, counted in steps: calls of functions and
+ * turns of loops (scripts/lint/steps.mjs), the same number on every machine.
  * `npm run lint` holds each to the number in scripts/lint/work.json (scripts/lint/work.mjs), as it does what the view
  * draws (work.ts).
  *
@@ -11,12 +11,13 @@
 import { extractFile, loadParsers } from '../src/core/analysis/extract';
 import { link } from '../src/core/analysis/link';
 import type { CodeGraph, FileFacts } from '../src/core/analysis/model';
+import { entitiesReady } from '../src/core/analysis/lookup';
 import { buildHeat } from '../src/core/runtime/heat';
 import { exchangesOf } from '../src/core/runtime/ioflow';
 import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
-import { receiveGraph, sendGraph } from '../src/shared/graphpatch';
+import { healthOf } from '../src/core/verify/health';
+import { graphFrom, receiveGraph, sendGraph, type GraphSent } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
-import { currentsOf } from '../src/webview/currents';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
 import { ROWS, TimeScale } from '../src/webview/lanes';
 import { layOut, wire } from '../src/webview/layout/layout';
@@ -24,11 +25,13 @@ import { Layouts } from '../src/webview/layout/layouts';
 import { Placing } from '../src/webview/layout/place';
 import type { Places } from '../src/webview/layout/places';
 import { RUN_ONLY, sheetOf } from '../src/webview/layout/sheet';
-import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
-import { pictureOf } from '../src/webview/scene/picture';
-import { atOnce } from '../src/webview/slices';
-import { augmentGraph, RuntimeMap, TraceModel } from '../src/webview/traceview';
-import { Views } from '../src/webview/views';
+import { usesReady } from '../src/webview/members';
+import { Paintings } from '../src/webview/painting';
+import { ALL_KINDS, overLimit, project } from '../src/webview/projection';
+import { buildTree, type ViewKind, type ViewTree } from '../src/webview/tree';
+import { atOnce } from '../src/shared/slices';
+import { augmentGraph, TraceModel } from '../src/webview/traceview';
+import { Trees, Views } from '../src/webview/views';
 import { madeUp, measure, shown as sheetFor } from './made-up';
 import { programIn, programsAlikeIn, type SourceFile } from './programs';
 
@@ -37,6 +40,8 @@ export interface Task {
   of: string;
   what: string;
   run: () => unknown;
+  /** Of work that gives way every so often (src/shared/slices.ts), which `run` gives: the most it does before that, as this. */
+  held?: string;
 }
 
 const MODULES = [10, 120];
@@ -67,15 +72,24 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
       yield { of, what: 'thousand steps to link them', run: () => (graph = link(facts, { root: 'made-up' })) };
       yield { of, what: 'thousand steps to give the view their graph', run: () => receiveGraph(sendGraph({ seq: 1, graph })) };
       const [saved] = files.slice(-1);
+      const savedAs = async (text: string) => link([...facts.slice(0, -1), await extractFile(parsers, saved.rel, text)], { root: 'made-up' });
       yield {
         of,
         what: 'thousand steps when one is saved',
         run: async () => {
-          const now = await extractFile(parsers, saved.rel, `${saved.text}\n`);
           const held = { seq: 1, graph };
-          receiveGraph(sendGraph({ seq: 2, graph: link([...facts.slice(0, -1), now], { root: 'made-up' }) }, held), held);
+          receiveGraph(sendGraph({ seq: 2, graph: await savedAs(`${saved.text}\n`) }, held), held);
         },
       };
+      const page = new Page();
+      const first = { seq: 1, graph };
+      // (all it holds is a line further down)
+      const second = { seq: 2, graph: await savedAs(`\n${saved.text}`) };
+      const [whole, change] = [sendGraph(first), sendGraph(second, first)];
+      const held = 'thousand steps that hold the page, at most';
+      yield { of, what: 'thousand steps of the page to show them', held, run: () => page.show(whole) };
+      yield { of, what: 'thousand steps of the page ahead of a click', held, run: () => page.ahead() };
+      yield { of, what: 'thousand steps of the page to show one saved', held, run: () => page.show(change) };
       const { text, fns } = recorded(lang, graph);
       let run!: RunTrace;
       yield { of, what: `thousand steps to read a run of ${CALLS} calls`, run: () => (run = parseTrace(text, graph, { fns })) };
@@ -86,7 +100,7 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
           const model = new TraceModel(run);
           buildHeat(run);
           const ran = augmentGraph(graph, run);
-          return new RuntimeMap(model, shown(ran), ran);
+          return atOnce(model.shownOn(shown(ran), ran));
         },
       };
       yield { of, what: 'thousand steps to show its functions', run: () => shown(graph) };
@@ -143,12 +157,41 @@ function* pictures(): Generator<Task> {
     const [tree, views, layouts] = [buildTree(graph, 'files'), new Views(), new Layouts(async (hear) => (m) => m.t === 'lay' && hear({ id: m.id, laid }))];
     const look = { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' } as const;
     const show = async () => {
-      const { proj } = views.of(tree, graph, { level: 'function', expand: [], collapse: [], kinds: [...ALL_KINDS], minConf: 'guess', focus: null });
-      const layout = await layouts.get(sheetOf(proj, look));
-      return currentsOf(proj, pictureOf({ proj, layout, ...look }));
+      const { proj } = atOnce(views.of(tree, graph, { level: 'function', expand: [], collapse: [], kinds: [...ALL_KINDS], minConf: 'guess', focus: null }));
+      const layout = await layouts.get(atOnce(sheetOf(proj, look)));
+      return atOnce(new Paintings().of(layout, { proj, graph, lang: 'en', ...look }));
     };
     yield { of, what: 'thousand steps of the page to show it', run: show };
     yield { of, what: 'thousand steps of the page to show it again', run: show };
+  }
+}
+
+/** What the page works out of a graph it is sent (src/webview/main.ts `ready`, `toShow`), and ahead of being asked for it (ahead.ts). */
+class Page {
+  private readonly trees = new Trees();
+  private readonly views = new Views();
+  private on?: { seq: number; graph: CodeGraph; tree: ViewTree };
+
+  *show(sent: GraphSent): Generator<void> {
+    const graph = yield* graphFrom(sent, this.on);
+    if (!graph) throw new Error('a change of another graph');
+    yield* entitiesReady(graph);
+    const tree = yield* this.trees.of(graph, { mode: 'files', folder: null, pairSources: true });
+    this.on = { seq: sent.seq, graph, tree: tree! };
+    yield* healthOf(graph, graph.diagnostics ?? []);
+    yield* this.sheet('file');
+  }
+
+  *ahead(): Generator<void> {
+    const { tree, graph } = this.on!;
+    for (const level of tree.levels) if (level !== 'file') yield* this.sheet(level);
+    yield* usesReady(graph);
+  }
+
+  private *sheet(level: ViewKind): Generator<void> {
+    const { tree, graph } = this.on!;
+    const { proj } = yield* this.views.of(tree, graph, { level, expand: [], collapse: [], kinds: [...ALL_KINDS], minConf: 'guess', focus: null });
+    if (!overLimit(proj)) yield* sheetOf(proj, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' });
   }
 }
 

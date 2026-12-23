@@ -270,9 +270,11 @@ let dict: Strings = en;
 export function setLang(lang: string | undefined): void {
   dict = lang?.toLowerCase().startsWith('ko') ? ko : en;
 }
+/** The language texts are in now. */
+export const langNow = (): 'ko' | 'en' => (dict === ko ? 'ko' : 'en');
 
 /** The languages CodeGraph reads, for the texts that name them (`{langs}`). */
-export const langs = (): string => languageNames(dict === ko ? 'ko' : 'en');
+export const langs = (): string => languageNames(langNow());
 
 export function t(key: keyof Strings, vars?: Record<string, string | number>): string {
   let s = dict[key] ?? en[key] ?? key;
