@@ -16,7 +16,7 @@ import { langs, setLang, t } from './i18n';
 import type { Measure } from './layout/labels';
 import { Layouts } from './layout/layouts';
 import { startMaker } from './layout/maker';
-import type { FlowDir, LayoutResult, LayoutStyle, Placement } from './layout/model';
+import type { FlowDir, LayoutResult, LayoutStyle } from './layout/model';
 import { sheetOf, type NamedSheet } from './layout/sheet';
 import {
   ALL_KINDS,
@@ -703,7 +703,6 @@ export class App {
       dir: this.direction(),
       measure,
       counts,
-      placement: (window as unknown as { CODE_GRAPH_PLACEMENT?: Placement }).CODE_GRAPH_PLACEMENT,
       pins: new Map([...pinned].map(([id, pb]) => [id, pb.geo])),
       // top-level blocks only the run found: beside the circuit, which stays where the code alone puts it
       aside: codeIds && new Set(proj.roots.filter((r) => !codeIds.has(r))),
@@ -855,7 +854,7 @@ export class App {
     this.setChanges(null);
   }
 
-  /** Draw the current layout (no ELK run): blocks, wires, overlay, flow. */
+  /** Draw the current layout, as it was laid out: blocks, wires, overlay, flow. */
   paint(): void {
     const proj = this.proj;
     const layout = this.layout;

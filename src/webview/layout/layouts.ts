@@ -14,14 +14,14 @@ export type Maker = (hear: (a: Answer) => void) => Promise<(m: Ask) => void>;
 const KEPT_BYTES = 48_000_000;
 
 /** The lists of a sheet: two sheets are the same when these are. */
-const LISTS = ['parent', 'kind', 'w', 'h', 'entry', 'src', 'dst', 'host', 'row', 'way'] as const;
+const LISTS = ['parent', 'kind', 'w', 'h', 'entry', 'src', 'dst', 'host', 'weight', 'row', 'way'] as const;
 const bytesOf = (list: Sheet[(typeof LISTS)[number]]) => new Uint8Array(list.buffer, list.byteOffset, list.byteLength);
 
 /** The same for the same sheets, and nearly always another for others (`same` tells them apart then). */
 function markOf(s: Sheet): string {
   let hash = 0x811c9dc5;
   for (const name of LISTS) for (const b of bytesOf(s[name])) hash = Math.imul(hash ^ b, 0x01000193);
-  return `${s.style} ${s.dir} ${s.compact} ${s.parent.length} ${s.src.length} ${hash}`;
+  return `${s.style} ${s.dir} ${s.parent.length} ${s.src.length} ${hash}`;
 }
 
 function same(a: Sheet, b: Sheet): boolean {

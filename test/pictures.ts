@@ -1,11 +1,11 @@
 /**
- * Small pictures made by hand, for the tests of the wiring: blocks where the test puts them (ELK places none), the wires
- * between them, and what became of both. And what a wire costs at least, found another way (`cheapest`), to hold the
- * search to.
+ * Small pictures made by hand, for the tests of the layout: the blocks, where the test puts them for its wires or for the
+ * layout to place, the wires between them, and what became of both. And what a wire costs at least, found another way
+ * (`cheapest`), to hold the search to.
  */
 import { HEADER_H } from '../src/webview/layout/labels';
 import type { Box, FlowDir, LayoutStyle, Pt } from '../src/webview/layout/model';
-import { ASIDE, CONTAINER, RUN_ONLY, type Sheet } from '../src/webview/layout/sheet';
+import { ASIDE, AT_END, CONTAINER, RUN_ONLY, type Sheet } from '../src/webview/layout/sheet';
 import { GAP } from '../src/webview/layout/ways';
 import { holdingEnds, obstaclesOf, Wiring } from '../src/webview/layout/wires';
 import { atOnce } from '../src/webview/slices';
@@ -16,15 +16,18 @@ export interface Block extends Box {
   entry?: number;
   /** Only a run found it. */
   aside?: boolean;
+  /** What the program talks to outside itself. */
+  outside?: boolean;
 }
 export type Blocks = Record<string, Block>;
 
-/** A wire from a block to another; `row`: the pin it leaves from; `run`: only a run found it. */
+/** A wire from a block to another; `row`: the pin it leaves from; `run`: only a run found it; `weight`: how much in the code it stands for. */
 export interface Wire {
   from: string;
   to: string;
   row?: number;
   run?: boolean;
+  weight?: number;
 }
 
 export const box = (x: number, y: number, w = 40, h = 20): Box => ({ x, y, w, h });
@@ -64,19 +67,28 @@ export function sheetOfPicture(blocks: Blocks, wires: readonly Wire[], style: La
   const sheet: Sheet = {
     style,
     dir,
-    compact: false,
     parent: Int32Array.from(parent),
-    kind: Uint8Array.from(all, (b) => (b.holds ? CONTAINER : 0) | (b.aside ? ASIDE : 0)),
+    kind: Uint8Array.from(all, (b) => (b.holds ? CONTAINER : 0) | (b.aside ? ASIDE : 0) | (b.outside ? AT_END : 0)),
     w: Float64Array.from(all, (b) => b.w),
     h: Float64Array.from(all, (b) => b.h),
     entry: Float64Array.from(all, (b) => b.entry ?? NaN),
     src: Int32Array.from(wires, (w) => at(w.from)),
     dst: Int32Array.from(wires, (w) => at(w.to)),
-    host: new Int32Array(wires.length).fill(-1),
+    host: Int32Array.from(wires, (w) => holderOf(parent, at(w.from), at(w.to))),
+    weight: Uint32Array.from(wires, (w) => w.weight ?? 1),
     row: Float64Array.from(wires, (w) => w.row ?? NaN),
     way: Uint8Array.from(wires, (w) => (w.run ? RUN_ONLY : 0)),
   };
   return { sheet, names, boxes: Float64Array.from(all.flatMap((b) => [b.x, b.y, b.w, b.h])) };
+}
+
+/** The innermost container around both of two blocks; -1: none is. */
+function holderOf(parent: readonly number[], a: number, b: number): number {
+  const around = new Set<number>();
+  for (let c = parent[a]; c >= 0; c = parent[c]) around.add(c);
+  let c = parent[b];
+  while (c >= 0 && !around.has(c)) c = parent[c];
+  return c;
 }
 
 /** Draws the wires of a picture. */
@@ -94,7 +106,7 @@ export function wired(blocks: Blocks, wires: readonly Wire[], style: LayoutStyle
   };
 }
 
-/** Somewhere for every block of a sheet to stand, without ELK: what a container holds is in rows, about as many as there are blocks in one. */
+/** Somewhere for every block of a sheet to stand, whatever its wires are: what a container holds is in rows, about as many as there are blocks in one. */
 export function inRows(s: Sheet): Float64Array {
   const n = s.parent.length;
   const boxes = new Float64Array(4 * n);

@@ -3,7 +3,6 @@
  * being asked for. Whoever runs it (worker.ts, or the page where no worker can: layouts.ts) hears new asks in between.
  */
 import { layOut } from './layout';
-import type { Placer } from './place';
 import type { Laid, Sheet } from './sheet';
 
 /** What the page tells whoever lays out: another sheet, which one is waited for now, or that one is not needed any more. */
@@ -20,14 +19,13 @@ export class LayoutQueue {
   private running = false;
 
   constructor(
-    private readonly placer: Placer,
     private readonly answer: (a: Answer) => void,
     /** Goes on once whatever else is due has been seen to. */
     private readonly giveWay: (goOn: () => void) => void,
   ) {}
 
   tell(m: Ask): void {
-    if (m.t === 'lay') this.jobs.push({ id: m.id, slices: layOut(m.sheet, this.placer) });
+    if (m.t === 'lay') this.jobs.push({ id: m.id, slices: layOut(m.sheet) });
     else if (m.t === 'first') this.first = m.id;
     else this.jobs = this.jobs.filter((j) => j.id !== m.id);
     if (this.running || !this.jobs.length) return;

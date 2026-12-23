@@ -6,12 +6,10 @@ import type { CodeGraph, Entity, Relation } from '../src/core/analysis/model';
 import type { Measure } from '../src/webview/layout/labels';
 import { layOut } from '../src/webview/layout/layout';
 import type { LayoutResult } from '../src/webview/layout/model';
-import { Placer } from '../src/webview/layout/place';
 import { resultOf, sheetOf, type NamedSheet, type SheetOptions } from '../src/webview/layout/sheet';
 import { ALL_KINDS, buildTree, project, type Projection, type ViewKind } from '../src/webview/projection';
 import { pictureOf, type Picture, type PictureInput } from '../src/webview/scene/picture';
 import { atOnce } from '../src/webview/slices';
-import { elk } from './elk';
 
 /** Every letter as wide as the next: what is tested does not depend on a font. */
 export const measure: Measure = (s) => s.length * 6.5;
@@ -89,10 +87,10 @@ export interface Drawn {
   pic: Picture;
 }
 
-/** What the view draws of a program at a level, laid out here (by `placer`). */
-export function drawn(graph: CodeGraph, level: ViewKind, showing: Showing = {}, placer = new Placer(elk)): Drawn {
+/** What the view draws of a program at a level, laid out here. */
+export function drawn(graph: CodeGraph, level: ViewKind, showing: Showing = {}): Drawn {
   const { proj, named } = shown(graph, level, showing);
-  const layout = resultOf(named, atOnce(layOut(named.sheet, placer)));
+  const layout = resultOf(named, atOnce(layOut(named.sheet)));
   const input: PictureInput = { proj, layout, style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' };
   return { graph, proj, layout, input, pic: pictureOf(input) };
 }

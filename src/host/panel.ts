@@ -632,7 +632,6 @@ export class CircuitPanel implements vscode.Disposable {
     const base = vscode.Uri.joinPath(this.ctx.extensionUri, 'dist', 'webview');
     const js = w.asWebviewUri(vscode.Uri.joinPath(base, 'main.js'));
     const css = w.asWebviewUri(vscode.Uri.joinPath(base, 'main.css'));
-    const elk = w.asWebviewUri(vscode.Uri.joinPath(base, 'elk-worker.js'));
     const n = nonce();
     const csp = [
       `default-src 'none'`,
@@ -640,7 +639,6 @@ export class CircuitPanel implements vscode.Disposable {
       `style-src ${w.cspSource} 'unsafe-inline'`,
       `font-src ${w.cspSource}`,
       `script-src 'nonce-${n}' ${w.cspSource}`,
-      `connect-src ${w.cspSource}`,
       `worker-src blob:`,
     ].join('; ');
     return `<!DOCTYPE html>
@@ -652,7 +650,7 @@ export class CircuitPanel implements vscode.Disposable {
 <link rel="stylesheet" href="${css}">
 <title>CodeGraph</title>
 </head>
-<body data-elk-worker="${elk}" data-lang="${vscode.env.language}">
+<body data-lang="${vscode.env.language}">
 <div id="app"></div>
 <script nonce="${n}" src="${js}"></script>
 </body>

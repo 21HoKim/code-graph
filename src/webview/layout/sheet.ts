@@ -6,7 +6,7 @@
 import type { PEdge, PNode, Projection } from '../projection';
 import type { PinGeometry } from '../pins';
 import { FONT_HEAD, labelOf, leafSize, tagWidth, type Measure } from './labels';
-import type { Box, FlowDir, LayoutResult, LayoutStyle, Placement, Pt } from './model';
+import type { Box, FlowDir, LayoutResult, LayoutStyle, Pt } from './model';
 
 /** What a block is (`Sheet.kind`), as bits. */
 export const CONTAINER = 1;
@@ -22,8 +22,6 @@ export const INWARD = 2;
 export interface Sheet {
   style: LayoutStyle;
   dir: FlowDir;
-  /** The blocks placed one container at a time rather than in one go (place.ts). */
-  compact: boolean;
   /** Per block, a container right before what it holds: the container around it (-1: none). */
   parent: Int32Array;
   kind: Uint8Array;
@@ -36,6 +34,8 @@ export interface Sheet {
   src: Int32Array;
   dst: Int32Array;
   host: Int32Array;
+  /** Per wire how many calls, accesses and the like in the code it stands for. */
+  weight: Uint32Array;
   /** Per wire that leaves a block with pins the row it leaves from, from the top of the block; NaN for every other. */
   row: Float64Array;
   way: Uint8Array;
@@ -59,9 +59,6 @@ export interface NamedSheet {
   wires: string[];
 }
 
-/** With more wires or blocks than this, `auto` places one container at a time. */
-const WHOLE_MAX_WIRES = 140;
-const WHOLE_MAX_BLOCKS = 160;
 /** Room in an open container's title bar beside its texts, and the least height of one. */
 const HEAD_ROOM = 56;
 const CONTAINER_MIN_H = 64;
@@ -91,7 +88,6 @@ export interface SheetOptions {
   measure: Measure;
   /** what stands under a block's title */
   counts: (n: PNode) => string;
-  placement?: Placement;
   /** blocks opened with their pins (pins.ts) */
   pins?: ReadonlyMap<string, PinGeometry>;
   /** top-level blocks only a run found (`ASIDE`) */
@@ -100,7 +96,7 @@ export interface SheetOptions {
 
 /** The sheet of a projection: every text measured, every block and wire by its place. */
 export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
-  const { measure, counts, pins, aside, placement = 'auto' } = o;
+  const { measure, counts, pins, aside } = o;
   const blocks: string[] = [];
   const at = new Map<string, number>();
   const nodes: PNode[] = [];
@@ -148,20 +144,20 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
   const src = new Int32Array(m);
   const dst = new Int32Array(m);
   const host = new Int32Array(m);
+  const weight = new Uint32Array(m);
   const row = new Float64Array(m).fill(NaN);
   const way = new Uint8Array(m);
-  let placing = 0;
   edges.forEach((e, i) => {
     src[i] = at.get(e.src)!;
     dst[i] = at.get(e.dst)!;
     host[i] = e.lca === null ? -1 : (at.get(e.lca) ?? -1);
+    // (what a run found besides does not count: the blocks stand in the same places with it and without)
+    weight[i] = Math.max(1, e.rels.filter((r) => r.via !== 'runtime').length);
     row[i] = pins?.get(e.src)?.ports.get(e.id) ?? NaN;
     if (runOnly(e)) way[i] |= RUN_ONLY;
-    else placing++;
     if (inward(p, e)) way[i] |= INWARD;
   });
-  const compact = placement === 'compact' || (placement === 'auto' && (placing > WHOLE_MAX_WIRES || p.leaves > WHOLE_MAX_BLOCKS));
-  return { sheet: { style: o.style, dir: o.dir, compact, parent, kind, w, h, entry, src, dst, host, row, way }, blocks, wires: edges.map((e) => e.id) };
+  return { sheet: { style: o.style, dir: o.dir, parent, kind, w, h, entry, src, dst, host, weight, row, way }, blocks, wires: edges.map((e) => e.id) };
 }
 
 /** The places of a sheet's blocks and wires, by the ids they have in the projection; `ms`: how long they were waited for. */

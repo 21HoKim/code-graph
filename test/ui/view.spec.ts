@@ -5,8 +5,7 @@
  *   - the same circuit in the same place on screen with or without a run, live or replayed
  *   - one range of wire widths, and charges that mean the same in a live run and in its replay
  *   - wires that pass through no block but those holding their ends, do not go far round (past their two blocks), and run
- *     side by side 6 px apart or more (never on one line), at every level of every sample, with the full and the
- *     compact placement
+ *     side by side 6 px apart or more (never on one line), at every level of every sample
  *   - no work the view can skip or do later: a picture seen before is not laid out again, what may be asked for next is laid
  *     out ahead, a pan moves what is drawn, and the circuit is laid out and drawn, and its charges, off the page’s thread
  *     (without a worker, on it, and the same)
@@ -267,23 +266,18 @@ test.describe('wiring at every level of every sample', () => {
       return { through, detours, past: past / Math.max(1, routes.size), close, wires: g.proj.edges.length };
     });
 
-  for (const placement of ['auto', 'compact'] as const)
-    for (const [name, i] of Object.entries(SAMPLE)) {
-      test(`${name}, ${placement === 'compact' ? 'compact' : 'usual'} placement: no wire through a block or round the picture, wires side by side 6 px apart`, async ({ page }) => {
-        if (placement === 'compact') await page.evaluate(() => ((window as unknown as { CODE_GRAPH_PLACEMENT: string }).CODE_GRAPH_PLACEMENT = 'compact'));
-        // a sample picked again is laid out again, with the wiring asked for
-        if (i || placement === 'compact') await relayout(page, () => page.selectOption('#demo-sample', String(i ? i : SAMPLE.python)));
-        if (!i && placement === 'compact') await relayout(page, () => page.selectOption('#demo-sample', String(i)));
-        for (const l of ['dir', 'file', 'namespace', 'class', 'function']) {
-          if (!(await level(page, l))) continue;
-          const r = await check(page);
-          expect(r.through, `${name}, ${l} level: wires through blocks`).toEqual([]);
-          expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
-          expect(r.past, `${name}, ${l} level: pixels wires go past their two blocks, on average`).toBeLessThan(40);
-          expect(r.close, `${name}, ${l} level: wires side by side nearer than 6 px`).toEqual([]);
-        }
-      });
-    }
+  for (const [name, i] of Object.entries(SAMPLE))
+    test(`${name}: no wire through a block or round the picture, wires side by side 6 px apart`, async ({ page }) => {
+      if (i) await relayout(page, () => page.selectOption('#demo-sample', String(i)));
+      for (const l of ['dir', 'file', 'namespace', 'class', 'function']) {
+        if (!(await level(page, l))) continue;
+        const r = await check(page);
+        expect(r.through, `${name}, ${l} level: wires through blocks`).toEqual([]);
+        expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
+        expect(r.past, `${name}, ${l} level: pixels wires go past their two blocks, on average`).toBeLessThan(40);
+        expect(r.close, `${name}, ${l} level: wires side by side nearer than 6 px`).toEqual([]);
+      }
+    });
 });
 
 test.describe('charges of a run', () => {
@@ -646,7 +640,7 @@ test('zoomed out, the picture is the same one, only smaller: nothing left out, n
 
 test('the whole picture comes into view however large it is, by Fit and by the wheel', async ({ page }) => {
   // (at the smallest scale a small picture goes to, this one is wider than the window)
-  await page.setViewportSize({ width: 900, height: 600 });
+  await page.setViewportSize({ width: 420, height: 320 });
   await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.large)));
   await level(page, 'function');
   /** The scale, and the room beside the picture on its four sides. */
@@ -657,11 +651,12 @@ test('the whole picture comes into view however large it is, by Fit and by the w
       return { k: vp.k, room: [vp.x, vp.y, r.width - vp.x - layout.width * vp.k, r.height - vp.y - layout.height * vp.k] };
     });
   await drawAt(page, 0.2);
-  await page.click('.toolbar .btn[title="F"]');
+  await page.keyboard.press('f');
   await expect.poll(async () => Math.min(...(await shown()).room), { message: 'room beside the picture with Fit' }).toBeGreaterThan(0);
   const { k } = await shown();
+  expect(k, 'smaller than a small picture gets').toBeLessThan(0.05);
   await drawAt(page, 0.2);
-  await page.mouse.move(450, 300);
+  await page.mouse.move(210, 200);
   for (let i = 0; i < 40; i++) await page.mouse.wheel(0, 120);
   expect((await shown()).k, 'the scale the wheel goes to').toBeCloseTo(k, 6);
 });

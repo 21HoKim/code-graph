@@ -1,8 +1,9 @@
 /**
  * Where wires can run: the free lines of a picture, and where these cross. A line runs beside each side of every block,
  * GAP from it, and one more out of every place where a wire leaves a block or comes into one, each as far as nothing is
- * in its way. A line that reaches the border of its container runs on outside it. A wire goes from crossing to crossing
- * along them (nets.ts), so it passes no block, however large the picture is.
+ * in its way. Blocks above each other share the line beside them, next to the widest one (`join`). A line that reaches
+ * the border of its container runs on outside it. A wire goes from crossing to crossing along them (nets.ts), so it
+ * passes no block, however large the picture is.
  *
  * Worked out one container at a time, from the inside out: a sweep over what a container holds finds how far each line
  * in it reaches, so the lines of a picture take time in step with its blocks.
@@ -23,6 +24,8 @@ export type Axis = typeof ACROSS | typeof DOWN;
  * wire between them has one line to run on, not one beside each.
  */
 export const GAP = 9;
+/** How much further from a block the line beside it may be, for the sake of one line beside several blocks: about what a turn costs (nets.ts). */
+export const NEAR = 60;
 /** Places nearer than this are one: what adding up leaves of rounding. */
 const SAME = 0.01;
 /** Room around the whole picture for wires to go round it. */
@@ -105,8 +108,8 @@ const AT_END = 1;
 const PAST_LOW = 2;
 const PAST_HIGH = 3;
 
-/** The lines of one direction; `ends` leave their blocks along it or not (undefined: not there), `onLine` gets the piece of those that do. */
-function piecesOf(axis: Axis, room: Room, ends: readonly (End | undefined)[], onLine: Int32Array): Pieces {
+/** The lines of one direction; `wireEnds` leave their blocks along it or not (undefined: not there), `onLine` gets the piece of those that do. */
+function piecesOf(axis: Axis, room: Room, wireEnds: readonly (End | undefined)[], onLine: Int32Array): Pieces {
   const { s, boxes, there, first, held } = room;
   const n = s.parent.length;
   const other = 1 - axis;
@@ -122,13 +125,14 @@ function piecesOf(axis: Axis, room: Room, ends: readonly (End | undefined)[], on
     asked.who.push(who);
   };
   const regionOf = (i: number) => (s.parent[i] < 0 ? n : s.parent[i]);
-  ends.forEach((e, k) => {
+  wireEnds.forEach((e, k) => {
     if (!e || axisOf(e) !== axis) return;
     // just outside the block
     const along = axis ? e.p.y + e.dy * SAME : e.p.x + e.dx * SAME;
     ask(regionOf(e.block), axis ? e.p.x : e.p.y, along, AT_END, k);
   });
   const starts = Float64Array.from({ length: n }, (_, i) => boxes[4 * i + axis]);
+  const ends = starts.map((v, i) => v + boxes[4 * i + axis + 2]);
   const opens = Float64Array.from({ length: n }, (_, i) => boxes[4 * i + other]);
   const shuts = opens.map((v, i) => v + boxes[4 * i + other + 2]);
   for (const i of there) {
@@ -174,21 +178,19 @@ function piecesOf(axis: Axis, room: Room, ends: readonly (End | undefined)[], on
     const sorted = Int32Array.from(wanted.keys());
     sortBy(sorted, places);
 
+    // how far each is free, and the blocks it ends at (-1: the border)
+    const lows = new Float64Array(wanted.length);
+    const highs = new Float64Array(wanted.length);
+    const befores = new Int32Array(wanted.length);
+    const afters = new Int32Array(wanted.length);
     let o = 0;
     let z = 0;
-    const begin = out.at.length;
-    /** The first piece of the line at hand. */
-    let line = begin;
-    let lineAt = -Infinity;
-    for (const k of sorted) {
-      const q = wanted[k];
+    const free = sorted.filter((k) => {
       const at = places[k];
-      const along = asked.along[q];
-      const why = asked.why[q];
-      const who = asked.who[q];
+      const along = asked.along[wanted[k]];
       while (o < opening.length && opens[opening[o]] + EDGE < at) beside.add(rank[opening[o++]]);
       while (z < closing.length && shuts[closing[z]] - EDGE <= at) beside.remove(rank[closing[z++]]);
-      if (at < least || at > mostAt || along < from - SAME || along > to + SAME) continue;
+      if (at < least || at > mostAt || along < from - SAME || along > to + SAME) return false;
       // the blocks on either side of the place
       let r = 0;
       for (let hi = order.length; r < hi; ) {
@@ -196,12 +198,34 @@ function piecesOf(axis: Axis, room: Room, ends: readonly (End | undefined)[], on
         if (starts[order[mid]] <= along) r = mid + 1;
         else hi = mid;
       }
-      const before = beside.before(r);
-      const after = beside.after(r - 1);
-      const lo = before < 0 ? from : starts[order[before]] + boxes[4 * order[before] + axis + 2];
-      // in a block
-      if (lo > along + SAME) continue;
-      const hi = after < 0 ? to : starts[order[after]];
+      const before = (befores[k] = beside.before(r));
+      const after = (afters[k] = beside.after(r - 1));
+      lows[k] = before < 0 ? from : ends[order[before]];
+      highs[k] = after < 0 ? to : starts[order[after]];
+      // (else in a block)
+      return lows[k] <= along + SAME;
+    });
+
+    const into = new Int32Array(wanted.length).fill(-1);
+    const lined = { at: places, lo: lows, hi: highs, into };
+    const past = (k: number) => asked.at[wanted[k]] > opens[asked.who[wanted[k]]];
+    const sided = free.filter((k) => asked.why[wanted[k]] === BESIDE);
+    join(1, sided.filter(past), lined, { order: opening, at: opens, lo: starts, hi: ends }, NEAR);
+    join(-1, sided.filter((k) => !past(k)).reverse(), lined, { order: closing.slice().reverse(), at: shuts, lo: starts, hi: ends }, NEAR);
+
+    const begin = out.at.length;
+    const pieceOf = new Int32Array(wanted.length).fill(-1);
+    /** The first piece of the line at hand. */
+    let line = begin;
+    let lineAt = -Infinity;
+    for (const k of free) {
+      if (into[k] >= 0) continue;
+      const q = wanted[k];
+      const at = places[k];
+      const why = asked.why[q];
+      const who = asked.who[q];
+      const lo = lows[k];
+      const hi = highs[k];
       if (at - lineAt > SAME) {
         line = out.at.length;
         lineAt = at;
@@ -220,20 +244,22 @@ function piecesOf(axis: Axis, room: Room, ends: readonly (End | undefined)[], on
         out.main.push(false);
         // on past the border (a wire never goes up through a title bar it is to keep clear of)
         if (c >= 0) {
-          if (before < 0 && !(axis === DOWN && title)) ask(regionOf(c), at, from - SAME, PAST_LOW, piece);
-          if (after < 0) ask(regionOf(c), at, to + SAME, PAST_HIGH, piece);
+          if (befores[k] < 0 && !(axis === DOWN && title)) ask(regionOf(c), at, from - SAME, PAST_LOW, piece);
+          if (afters[k] < 0) ask(regionOf(c), at, to + SAME, PAST_HIGH, piece);
         }
       }
+      pieceOf[k] = piece;
       if (why === BESIDE || why === AT_END || taken[why === PAST_LOW ? 0 : 1].has(who)) out.main[piece] = true;
-      if (why === BESIDE) {
-        out.beside.piece.push(piece);
-        out.beside.lo.push(starts[who]);
-        out.beside.hi.push(starts[who] + boxes[4 * who + axis + 2]);
-        out.beside.side.push(asked.at[q] < opens[who] ? AFTER : BEFORE);
-      }
       if (why === AT_END) onLine[who] = piece;
       if (why === PAST_LOW) [out.low[who], out.high[piece], out.to[piece]] = [piece, who, out.to[who]];
       if (why === PAST_HIGH) [out.high[who], out.low[piece], out.from[piece]] = [piece, who, out.from[who]];
+    }
+    for (const k of sided) {
+      const who = asked.who[wanted[k]];
+      out.beside.piece.push(pieceOf[into[k] < 0 ? k : into[k]]);
+      out.beside.lo.push(starts[who]);
+      out.beside.hi.push(ends[who]);
+      out.beside.side.push(past(k) ? BEFORE : AFTER);
     }
     const pieces = Int32Array.from({ length: out.at.length - begin }, (_, k) => begin + k);
     for (const q of deepest(pieces.filter((k) => out.lo[k] <= from + SAME), (k) => out.to[k])) taken[0].add(q);
@@ -241,6 +267,69 @@ function piecesOf(axis: Axis, room: Room, ends: readonly (End | undefined)[], on
     for (let r = 0; r < order.length; r++) beside.remove(r);
   }
   return out;
+}
+
+/**
+ * Finds the lines beside blocks that another one makes needless, `into`: the line that stands for each (-1: itself). A
+ * line goes into one further from its block, on the same side of its own, if no block comes between the two: that one is
+ * free at least as far. So the blocks of a column have one line beside them, next to the widest, where the wires of them
+ * all turn, in place of one for every width, and a search has fewer ways to look at.
+ *
+ * `lines`: all beside blocks on the same side of these, in order away from them, which is the `way` their places go;
+ * `walls`: the blocks in the order the sides that face the lines come, `at` those sides; `near`: how far two lines may be
+ * from each other to be one.
+ */
+function join(
+  way: 1 | -1,
+  lines: Int32Array,
+  { at, lo, hi, into }: { at: Float64Array; lo: Float64Array; hi: Float64Array; into: Int32Array },
+  walls: { order: Int32Array; at: Float64Array; lo: Float64Array; hi: Float64Array },
+  near: number,
+): void {
+  /** The lines nothing has come after yet, in order along them, none beside another; and where the first line that went into each is. */
+  const open: number[] = [];
+  const since: number[] = [];
+  /** The first open line that ends after a place. */
+  const firstPast = (place: number): number => {
+    let i = 0;
+    for (let end = open.length; i < end; ) {
+      const mid = (i + end) >> 1;
+      if (hi[open[mid]] <= place) i = mid + 1;
+      else end = mid;
+    }
+    return i;
+  };
+  const upTo = (i: number, place: number): number => {
+    let j = i;
+    while (j < open.length && lo[open[j]] < place) j++;
+    return j;
+  };
+  let w = 0;
+  for (const k of lines) {
+    for (; w < walls.order.length && way * walls.at[walls.order[w]] < way * at[k]; w++) {
+      const b = walls.order[w];
+      const i = firstPast(walls.lo[b]);
+      const j = upTo(i, walls.hi[b]);
+      if (j === i) continue;
+      open.splice(i, j - i);
+      since.splice(i, j - i);
+    }
+    const i = firstPast(lo[k]);
+    const j = upTo(i, hi[k]);
+    let begun = at[k];
+    for (let q = i; q < j; q++) {
+      if (way * (at[k] - since[q]) > near) continue;
+      into[open[q]] = k;
+      if (way * (begun - since[q]) > 0) begun = since[q];
+    }
+    open.splice(i, j - i, k);
+    since.splice(i, j - i, begun);
+  }
+  // (one that stands for others may itself have gone into another)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const by = into[lines[i]];
+    if (by >= 0 && into[by] >= 0) into[lines[i]] = into[by];
+  }
 }
 
 /**

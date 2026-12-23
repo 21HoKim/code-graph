@@ -182,8 +182,7 @@ node dist/cli.js examples/python/pipeline -o out/graph.json        # analyzer on
 node dist/cli.js examples/cpp/features/problems --verify -o out/broken.json  # + compile check
 node dist/cli.js trace examples/cpp/router -o out/run.json        # Run & Trace
 npm run demo                                                      # out/demo.html — the webview with sample data and traces
-# small hostable page that loads ELK from a CDN instead of inlining it:
-ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.mjs out/site/index.html en out/cpp-router.json:C++
+node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.json:Router   # the same page with analyses of your own
 ```
 
 ## Layout
@@ -233,8 +232,8 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - Fewer: a failure too, until the count comes down — `npm run lint -- --lower-baseline` (it only lowers)
   - A new rule that finds old code: `npm run lint -- --baseline-rule <rule>`, once, in the pull request that turns it on
 - How much is done, counted (`scripts/lint/work.json`), on made-up programs, small and large
-  - Before the view (`test/host-work.ts`), in every language: the steps (calls of functions, turns of loops) to read a program, link it, take in a saved file, open a run; and to draw a thread's swimlane, of a few calls or many
-  - In the view (`test/work.ts`): what is laid out for a picture and for a block opened in it; shapes drawn and pixels copied for a still view, a pan, a zoom, the pointer, a selection, a frame of a replay, a slide
+  - Before the view (`test/host-work.ts`), in every language: the steps (calls of functions, turns of loops) to read a program, link it, take in a saved file, open a run; to place the blocks of a picture and draw its wires; and to draw a thread's swimlane, of a few calls or many
+  - In the view (`test/work.ts`): shapes drawn and pixels copied for a still view, a pan, a zoom, the pointer, a selection, a frame of a replay, a slide
   - The extension itself: the size of every file it ships
   - More than counted: a failure — something is done for nothing, or once for everything there is instead of for what changed
   - Less: a failure too, until the count comes down with it — `npm run lint -- --lower-work` (it only lowers)
@@ -270,7 +269,7 @@ ELK_CDN=https://cdn.jsdelivr.net/npm/elkjs@0.12.1/lib/ node scripts/build-demo.m
   - `lint` (`ci.yml`): `npm run lint` (see Lint)
   - `ui` (`ci.yml`): the circuit view in a browser (`test/ui/*.spec.ts`)
     - `behavior.spec.ts`: levels, opening and closing blocks, details, search, class members, problems, legend, timeline (wheel, scrollbar, seeking, speeds), a workspace over the file limit, the view limit
-    - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample, with the usual and the compact placement (no wire round the picture, wires side by side 6 px apart or more, never on one line); work the view skips (a picture seen before not laid out again, a pan moving what is drawn, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block; what is drawn shown on whole pixels, in the frame after the hand moved, on a scaled display too; a large view keeping up (the page never held back for 0.1 s); the picture zoomed out the same one, only smaller; the same picture without a worker
+    - `view.spec.ts`: the same picture with or without a run, live or replayed (blocks in place, the view not moving, one range of wire widths, charges along the call stacks); wiring at every level of every sample (no wire round the picture, wires side by side 6 px apart or more, never on one line); work the view skips (a picture seen before not laid out again, a pan moving what is drawn, charges drawn in a worker and flowing during a pan or zoom, or without a worker not redrawn during one); wires through no block but those holding their ends; the code alone drawing nothing; replay values covering no block; what is drawn shown on whole pixels, in the frame after the hand moved, on a scaled display too; a large view keeping up (the page never held back for 0.1 s); the picture zoomed out the same one, only smaller; the same picture without a worker
   - `visual` (`visual.yml`): screenshots of the view on the base branch and on the pull request, same data and browser, compared pixel by pixel
   - `perf` (`perf.yml`): the view's speed on the base branch and on the pull request, same data, browser and machine, taking turns (`test/ui/perf.mjs`): the main thread's busy share while idle, hovered, panned, zoomed and replaying, the time to pick levels and open blocks, how late a large view follows a drag, a wheel zoom and a click, the timeline of a long run and the lanes of a live one; in the same way, in every language, the time to analyze a workspace and what a call and a message cost a traced program (`test/host-perf.mjs`); slower than the base past the tolerance fails
 - Also run, not required: `Platforms` (`platforms.yml`), `npm test` on macOS and Windows with the runner's own compilers, Python and debuggers, and on Linux with Python 3.8 and 3.11 — what a system cannot do skipped by the tests themselves, with the reason, and the failures listed on the run's page
