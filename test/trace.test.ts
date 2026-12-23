@@ -15,6 +15,8 @@ import { selectUnits } from '../src/core/runtime/runners/cc';
 import { parseTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
+import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
+import { noToolchain, sourceName } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -830,6 +832,214 @@ describe('Run & Trace (functions whose head a parser does not know)', { skip: !n
     assert.deepEqual(await run('main.cpp', lines), expected);
     assert.deepEqual(await run('main.cpp', lines, ['-DWIDE']), expected, 'built with the branches that were not read');
   });
+});
+
+/**
+ * Threads at the same time, one after another and still there at the end.
+ * - Four threads, all at once, call one function `CROWD` times each, and each of the functions `WIDE` once. What such a
+ *   thread keeps for itself alone (thread-local) is cleaned up as it ends, by a function of the program's: `bye`.
+ * - `RELAY` threads, one after another, call one function once each. The program says how much memory (kB) it has before
+ *   and after them (0: the system does not tell).
+ * - One more is in the middle of a call (`stay`) when the program ends.
+ */
+const CROWD = 20_000;
+const RELAY = 2_000;
+const WIDE = Array.from({ length: 1200 }, (_, i) => `wide${i}`);
+const THREADS: Readonly<Record<Lang, string[]>> = {
+  c: [
+    '#include <pthread.h>',
+    '#include <stdio.h>',
+    'static pthread_key_t own;',
+    'static pthread_mutex_t shut = PTHREAD_MUTEX_INITIALIZER;',
+    'static int inside;',
+    'static int leaf(int n) { return n + 1; }',
+    'static void bye(void *kept) { (void)kept; }',
+    'static void once(void) {}',
+    ...WIDE.map((fn) => `static void ${fn}(void) {}`),
+    'static void *spin(void *arg) {',
+    '  pthread_setspecific(own, &own);',
+    `  for (int i = 0; i < ${CROWD}; i++) leaf(i);`,
+    ...WIDE.map((fn) => `  ${fn}();`),
+    '  return arg;',
+    '}',
+    'static void *brief(void *arg) {',
+    '  once();',
+    '  return arg;',
+    '}',
+    'static void *stay(void *arg) {',
+    '  __atomic_store_n(&inside, 1, __ATOMIC_RELEASE);',
+    '  pthread_mutex_lock(&shut);',
+    '  return arg;',
+    '}',
+    'static long memory(void) {',
+    '  char line[256];',
+    '  long kb = 0;',
+    '  FILE *f = fopen("/proc/self/status", "r");',
+    '  while (f && fgets(line, sizeof line, f)) sscanf(line, "VmRSS: %ld", &kb);',
+    '  if (f) fclose(f);',
+    '  return kb;',
+    '}',
+    'int main(void) {',
+    '  pthread_t th[4];',
+    '  pthread_key_create(&own, bye);',
+    '  for (int i = 0; i < 4; i++) pthread_create(&th[i], 0, spin, 0);',
+    '  for (int i = 0; i < 4; i++) pthread_join(th[i], 0);',
+    '  long before = memory();',
+    `  for (int i = 0; i < ${RELAY}; i++) {`,
+    '    pthread_create(&th[0], 0, brief, 0);',
+    '    pthread_join(th[0], 0);',
+    '  }',
+    '  printf("memory %ld %ld\\n", before, memory());',
+    '  pthread_mutex_lock(&shut);',
+    '  pthread_create(&th[0], 0, stay, 0);',
+    '  while (!__atomic_load_n(&inside, __ATOMIC_ACQUIRE)) {}',
+    '  return 0;',
+    '}',
+  ],
+  cpp: [
+    '#include <atomic>',
+    '#include <cstdio>',
+    '#include <fstream>',
+    '#include <mutex>',
+    '#include <string>',
+    '#include <thread>',
+    '#include <vector>',
+    'static std::mutex shut;',
+    'static std::atomic<bool> inside{false};',
+    'static int leaf(int n) { return n + 1; }',
+    'static void bye() {}',
+    'static void once() {}',
+    ...WIDE.map((fn) => `static void ${fn}() {}`),
+    'struct Kept {',
+    '  int n = 0;',
+    '  ~Kept() { bye(); }',
+    '};',
+    'thread_local Kept own;',
+    'static void spin() {',
+    '  own.n++;',
+    `  for (int i = 0; i < ${CROWD}; i++) leaf(i);`,
+    ...WIDE.map((fn) => `  ${fn}();`),
+    '}',
+    'static void brief() { once(); }',
+    'static void stay() {',
+    '  inside = true;',
+    '  shut.lock();',
+    '}',
+    'static long memory() {',
+    '  long kb = 0;',
+    '  std::ifstream status("/proc/self/status");',
+    '  for (std::string line; std::getline(status, line);) std::sscanf(line.c_str(), "VmRSS: %ld", &kb);',
+    '  return kb;',
+    '}',
+    'int main() {',
+    '  std::vector<std::thread> all;',
+    '  for (int i = 0; i < 4; i++) all.emplace_back(spin);',
+    '  for (auto &th : all) th.join();',
+    '  long before = memory();',
+    `  for (int i = 0; i < ${RELAY}; i++) std::thread(brief).join();`,
+    '  std::printf("memory %ld %ld\\n", before, memory());',
+    '  shut.lock();',
+    '  std::thread(stay).detach();',
+    '  while (!inside) {}',
+    '}',
+  ],
+  python: [
+    'import sys',
+    'import threading',
+    '',
+    'own = threading.local()',
+    'inside = threading.Event()',
+    '',
+    'def leaf(n):',
+    '    return n + 1',
+    '',
+    'def bye():',
+    '    pass',
+    '',
+    'def once():',
+    '    pass',
+    '',
+    ...WIDE.flatMap((fn) => [`def ${fn}():`, '    pass', '']),
+    'class Kept:',
+    '    def __del__(self):',
+    '        bye()',
+    '',
+    'def spin():',
+    '    own.kept = Kept()',
+    `    for i in range(${CROWD}):`,
+    '        leaf(i)',
+    ...WIDE.map((fn) => `    ${fn}()`),
+    '',
+    'def brief():',
+    '    once()',
+    '',
+    'def stay():',
+    '    inside.set()',
+    '    threading.Event().wait()',
+    '',
+    'def memory():',
+    '    try:',
+    '        with open("/proc/self/status") as status:',
+    '            return next(int(line.split()[1]) for line in status if line.startswith("VmRSS"))',
+    '    except OSError:',
+    '        return 0',
+    '',
+    'if __name__ == "__main__":',
+    '    sys.setswitchinterval(1e-3)  # one thread after another, every hundred calls or so (less is no wait at all on Windows)',
+    '    threads = [threading.Thread(target=spin) for _ in range(4)]',
+    '    for t in threads:',
+    '        t.start()',
+    '    for t in threads:',
+    '        t.join()',
+    '    before = memory()',
+    `    for _ in range(${RELAY}):`,
+    '        t = threading.Thread(target=brief)',
+    '        t.start()',
+    '        t.join()',
+    '    print("memory", before, memory())',
+    '    threading.Thread(target=stay, daemon=True).start()',
+    '    inside.wait()',
+  ],
+};
+
+describe('Run & Trace (threads: at the same time, one after another, still there at the end)', () => {
+  for (const lang of ALL_LANGS)
+    for (const [how, maxEvents] of [
+      ['kept', 1_000_000],
+      ['only counted, past the events kept', 1000],
+    ] as const)
+      it(`${LANGS[lang].name}: every call is there, ${how}; an ended thread leaves nothing in memory`, { skip: noToolchain(lang) }, async () => {
+        const dir = tmp(`threads-${lang}`);
+        fs.writeFileSync(path.join(dir, sourceName('main', lang)), THREADS[lang].join('\n'));
+        const { r } = await trace(dir, undefined, [], { maxEvents });
+        const tr = r.trace!;
+        for (const [name, threads, each] of [
+          ['spin', 4, 1],
+          ['leaf', 4, CROWD],
+          ['bye', 4, 1],
+          ['once', RELAY, 1],
+          ['stay', 1, 1],
+        ] as const) {
+          const fn = tr.fns.findIndex((f) => f.name === name);
+          const all = threads * each;
+          assert.deepEqual(tr.edges.filter(([, to]) => to === fn).map(([, , , n]) => n), Array(threads).fill(each), `${name}, by each thread`);
+          assert.equal(new Map(tr.calls).get(fn), all, `${name}, in all`);
+          assert.equal(tr.prof!.fns.find(([f]) => f === fn)?.[1], all, `${name}, timed`);
+          if (!tr.truncated) assert.equal(tr.spans.fn.filter((f) => f === fn).length, all, `${name}, recorded`);
+        }
+        const madeBy = (name: string) => tr.edges.filter(([, to]) => tr.fns[to].name === name).map(([, , th]) => th);
+        const crowd = madeBy('spin').sort((a, b) => a - b);
+        assert.deepEqual(madeBy('bye').sort((a, b) => a - b), crowd, 'as the thread it is of');
+        const wide = tr.edges.filter(([, to]) => tr.fns[to].name.startsWith('wide'));
+        assert.deepEqual(
+          wide.map(([from, to, th, n]) => `${tr.fns[from]?.name} → ${tr.fns[to].name}, thread ${th}: ${n}`).sort(),
+          WIDE.flatMap((fn) => crowd.map((th) => `spin → ${fn}, thread ${th}: 1`)).sort(),
+          'however many functions a thread calls',
+        );
+        assert.equal(tr.prof!.threads.length, 1 + 4 + RELAY + 1, 'the time of each thread');
+        const [, before, after] = /memory (\d+) (\d+)/.exec(r.output)!.map(Number);
+        assert.ok(after - before < RELAY, `${after - before} kB for ${RELAY} threads`);
+      });
 });
 
 describe('Run & Trace (the same functions in every Python)', () => {

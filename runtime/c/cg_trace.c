@@ -29,7 +29,9 @@
  *
  * Every thread buffers its own events and appends them to the file under one
  * mutex. A per-thread shadow stack (fids of the active calls) lets a crash be
- * attributed to the function that was running, in every thread. The header
+ * attributed to the function that was running, in every thread. Each thread also
+ * counts its calls for itself, past the detailed events too; that is written when
+ * it ends, and what it used serves the next one. The header
  * records the monotonic and wall clock at time 0, so traces of processes that
  * ran side by side (e.g. containers of one Compose project) can be lined up.
  *
@@ -80,6 +82,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <sys/mman.h>
 #endif
 
 /* the probes as the instrumented code declares them: every definition below is checked against its declaration */
@@ -130,7 +134,9 @@ static void cgt_io_child(void);
 #define CGT_DEPTH 256
 #define CGT_RV 360 /* a return value as written on its return line */
 #define CGT_SHOWN 48 /* bytes of a text that are written */
-#define CGT_MAX_THREADS 1024
+#define CGT_NO_CLOCK UINT64_MAX
+#define CGT_EDGES 65536 /* pairs of caller → callee there are numbers for (16 bits, cgt_edge) */
+#define CGT_PAGE 512 /* of so many numbers a thread's counts lie together */
 
 /* an argument of a call a hook watches, kept for its condition (cg_hook.c) */
 typedef struct {
@@ -145,21 +151,29 @@ typedef struct {
 #define CGT_ARGS 16
 
 typedef struct cgt_ts {
+  struct cgt_ts *next, *spare; /* the state made after this one (cgt_after); the next of those no thread has (g_spare) */
   int id;
   int depth;
   unsigned stack[CGT_DEPTH];
-  /* from here on, the thread of a forked child begins anew (cgt_inherit) */
+  uint64_t *made[CGT_EDGES / CGT_PAGE]; /* the thread's calls, by number of caller → callee, until they are written (cgt_count) */
+  /* its CPU clock and the last reading of it (CGT_NO_CLOCK: not to be read) */
+#ifdef __linux__
+  clockid_t cpu_clock;
+#endif
+  uint64_t cpu_last;
+  /* from here on, all is anew for the next thread that has this state, and for that of a forked child (cgt_anew) */
   int from; /* its first calls, that many: those its process was forked in */
   int open; /* 0: no open call line · 1: open, no args yet · 2: open with args */
+  int leaving; /* times it was asked whether it has ended (cgt_key_end) */
   int done;
   /* per open call: when its own time began (after its probes), its callees' own time, the time probes took
-     inside it, the time its own probes took, the traced calls made inside it, its caller → callee slot */
+     inside it, the time its own probes took, the traced calls made inside it, its caller → callee (cgt_edge) */
   uint64_t t0[CGT_DEPTH];
   uint64_t kids[CGT_DEPTH];
   uint64_t ov[CGT_DEPTH];
   uint64_t pin[CGT_DEPTH];
   uint64_t inner[CGT_DEPTH];
-  int eslot[CGT_DEPTH];
+  int edge[CGT_DEPTH];
   unsigned char logged[CGT_DEPTH]; /* its call line was written: so may its return value be */
   /* the value a call returns, from its `return` to its return line: slot depth % 4 holds depth + 1 (0: none) and
      the value, so the calls a `return` still makes (a conversion, the destructors of locals) keep their own */
@@ -167,13 +181,8 @@ typedef struct cgt_ts {
   char rv[4][CGT_RV];
   volatile int busy; /* 1: inside a probe (the CPU sampler leaves the thread to its next round); 2: stopped by a hook */
   volatile int cal;  /* calibrating: its CPU time is nobody's */
-  /* CPU time: the thread's clock, the last reading, the CPU time given out, this tracer's time (all probes)
-     and its value at the last reading */
-#ifdef __linux__
-  clockid_t cpu_clock;
-#endif
-  int cpu_ok;
-  uint64_t cpu_last, cpu_sum, tov, tov_last;
+  /* the CPU time given out, this tracer's time (all probes) and its value at the last reading of the CPU clock */
+  uint64_t cpu_sum, tov, tov_last;
   /* the scheduler's account of the thread (Linux schedstat): time on a CPU and time waiting for one, at its start
      and over its life; how much a busy machine stretched its calls (src/core/runtime/trace.ts readProfile) */
   int tid;
@@ -201,7 +210,6 @@ static void cgt_io_record(cgt_file *out);
 #endif
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
-static pthread_key_t g_key;
 static volatile int g_on;
 static int g_values = 1;
 static char g_path[1024]; /* CODE_GRAPH_TRACE: "" until it was read, and when the program is not traced */
@@ -209,9 +217,11 @@ static long long g_max = 200000;
 static long long g_events;
 static long long g_dropped;
 static uint64_t g_t0;
-static cgt_ts *g_threads[CGT_MAX_THREADS];
-static int g_nthreads;
-static int cgt_threads(void) { return g_nthreads < CGT_MAX_THREADS ? g_nthreads : CGT_MAX_THREADS; } /* those in g_threads */
+/* The state of every thread. That of one that has ended (`done`) is there for a thread to come: a program may start any
+   number of them, one after another. */
+static cgt_ts *g_threads, *g_newest, *g_spare;
+static int g_nthreads; /* the threads there have been */
+static cgt_ts *cgt_after(const cgt_ts *ts) { return __atomic_load_n(ts ? &ts->next : &g_threads, __ATOMIC_ACQUIRE); } /* 0: the first */
 /* per function, and for the calibration's two (CGT_NFN, CGT_NFN + 1: the same work on entries of their own) */
 #define CGT_NALL (CGT_NFN + 2)
 static unsigned long long g_calls[CGT_NALL];
@@ -237,14 +247,19 @@ static int g_pid, g_ppid;
 static volatile int g_pending;
 static int g_alone; /* the trace is begun without the heap and threads of the runtime's own (no hooks, no live picture) */
 static int g_exit = -1; /* the status the process ends with (-1: not known) */
-/* caller → callee: calls and their time, an open-addressing table (key 0 = empty) */
-#define CGT_EDGES 16384
-static uint64_t g_ekey[CGT_EDGES];
-static unsigned long long g_ecnt[CGT_EDGES];
-static unsigned long long g_etime[CGT_EDGES];
-static unsigned long long g_ein[CGT_EDGES];
-static unsigned long long g_ewritten[CGT_EDGES];
+/* Caller → callee: each pair has a number from its first call on, so that what is counted of the pairs lies side by side.
+   g_efind finds it (open addressing; 0 = empty, else the pair with its number above it, see cgt_edge). At the number: the
+   pair, its calls, their time, the traced calls made inside, the calls whose line was written. */
+#define CGT_PLACES (2 * CGT_EDGES)
+static uint64_t g_efind[CGT_PLACES];
+static int g_nedges;
+static int cgt_edges(void) { return g_nedges < CGT_EDGES ? g_nedges : CGT_EDGES; } /* the numbers in use */
+static uint64_t g_epair[CGT_EDGES];
+static unsigned long long g_ecnt[CGT_EDGES], g_etime[CGT_EDGES], g_ein[CGT_EDGES], g_ewritten[CGT_EDGES];
+#define CGT_CALLER(pair) ((long long)((pair) >> 24) - 1) /* -1: a thread's first call */
+#define CGT_CALLEE(pair) ((long long)((pair)&0xFFFFFFu) - 1)
 static __thread cgt_ts *t_ts;
+static __thread int t_gone; /* this thread has ended (cgt_key_end) */
 static __thread cgt_ts *t_heir; /* in a forked child: this thread as its parent left it, in the calls it was made in */
 static __thread int t_busy;
 /*
@@ -320,14 +335,19 @@ static int cgt_in_on(cgt_ts *ts) {
 /* a thread's CPU time (ns) read from any thread; 0 when it cannot be read (the thread has ended) */
 static uint64_t cgt_thread_cpu(const struct cgt_ts *ts);
 
-/* g_mu, the trace file's lock; t_mu: this thread holds it (a fault may land in the middle of a write) */
-static __thread int t_mu;
+/* g_mu, the trace file's lock, and the thread that holds it (0: none), which a fault may land on in the middle of a write */
+#ifdef _WIN32
+#define CGT_ME ((uintptr_t)GetCurrentThreadId())
+#else
+#define CGT_ME ((uintptr_t)pthread_self())
+#endif
+static volatile uintptr_t g_holder;
 static void cgt_lock(void) {
   pthread_mutex_lock(&g_mu);
-  t_mu = 1;
+  g_holder = CGT_ME;
 }
 static void cgt_unlock(void) {
-  t_mu = 0;
+  g_holder = 0;
   pthread_mutex_unlock(&g_mu);
 }
 
@@ -599,25 +619,109 @@ static void cgt_sched_take(cgt_ts *ts) {
   }
 }
 
+/* Room for a thread's counts, all 0: from the system, not from the heap (the program's own malloc may be what is traced).
+   0: there is none to be had. */
+static uint64_t *cgt_page(void) {
+  size_t size = CGT_PAGE * sizeof(uint64_t);
+#ifdef _WIN32
+  return (uint64_t *)VirtualAlloc(0, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+  void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  return p == MAP_FAILED ? 0 : (uint64_t *)p;
+#endif
+}
+
+/* one more call of this thread's, at the number of its caller → callee: counted for the thread alone, where only it writes */
+static void cgt_count(cgt_ts *ts, int e) {
+  uint64_t **page = &ts->made[e / CGT_PAGE];
+  if (__builtin_expect(!*page, 0)) *page = cgt_page();
+  if (*page) (*page)[e % CGT_PAGE]++;
+}
+
+/* What a thread did is written, once it has ended or the trace has: its time (CPU, probes, the scheduler's account) and the
+   calls it made. Its counts are 0 again then. */
+static void cgt_put_thread(cgt_ts *ts) {
+  cgt_fprintf(&g_out, "{\"k\":\"agg\",\"threads\":[[%d,%llu,%llu,%llu,%llu]],\"edges\":[", ts->id, (unsigned long long)ts->cpu_sum,
+              (unsigned long long)ts->tov, (unsigned long long)ts->run, (unsigned long long)ts->wait);
+  __atomic_thread_fence(__ATOMIC_ACQUIRE); /* the pairs of the numbers the thread has seen (cgt_new_edge) */
+  int one = 1;
+  for (int p = 0; p < CGT_EDGES / CGT_PAGE; p++) {
+    for (int i = 0; ts->made[p] && i < CGT_PAGE; i++) {
+      uint64_t made = ts->made[p][i], pair = g_epair[p * CGT_PAGE + i];
+      if (!made) continue;
+      ts->made[p][i] = 0;
+      cgt_fprintf(&g_out, "%s[%lld,%lld,%d,%llu]", one ? "" : ",", CGT_CALLER(pair), CGT_CALLEE(pair), ts->id, (unsigned long long)made);
+      one = 0;
+    }
+  }
+  cgt_fputs(&g_out, "]}\n");
+}
+
+/* a state as a thread finds it at its beginning, but for its number and the calls it is in */
+static void cgt_anew(cgt_ts *ts) { memset((char *)ts + offsetof(cgt_ts, from), 0, offsetof(cgt_ts, buf) - offsetof(cgt_ts, from)); }
+
 static void cgt_hook_thread_exit(cgt_ts *ts);
 
-static void cgt_thread_exit(void *p) {
-  cgt_ts *ts = (cgt_ts *)p;
-  if (!ts || ts->done) return;
-  if (ts->cpu_ok) cgt_sample_thread(ts); /* its last CPU time, before the clock goes with the thread (and while it is in no probe) */
+/* The thread ends, and nothing of the program runs in it any more: what it did is written, its state is there for the next
+   one. (Not a thread variable is touched here: on Windows they are gone, and would be made anew and stay.) */
+static void cgt_thread_exit(cgt_ts *ts) {
+  cgt_sample_thread(ts); /* its last CPU time, before the clock goes with the thread (and while it is in no probe) */
   cgt_in(ts);
   cgt_hook_thread_exit(ts);
   cgt_sched_take(ts); /* its scheduler account, before its /proc entry goes */
-  if (g_on) { /* else another thread ends the trace, with what this one has written and the calls it was in */
-    cgt_close_frames(ts, cgt_now()); /* a thread ended in the middle of calls (pthread_exit) */
-    ts->depth = 0;
-    cgt_close(ts);
-    cgt_putf(ts, "[\"e\",%llu,%d]\n", (unsigned long long)cgt_now(), ts->id);
-    cgt_flush(ts);
-    ts->done = 1;
+  if (!g_on) { /* another thread ends the trace, with what this one has written and the calls it was in */
+    cgt_out(ts);
+    return;
   }
-  cgt_out(ts);
+  cgt_close_frames(ts, cgt_now()); /* a thread ended in the middle of calls (pthread_exit) */
+  ts->depth = 0;
+  cgt_close(ts);
+  cgt_putf(ts, "[\"e\",%llu,%d]\n", (unsigned long long)cgt_now(), ts->id);
+  cgt_lock();
+  cgt_hand_over(ts, ts->len);
+  cgt_put_thread(ts);
+  __atomic_store_n(&ts->cpu_last, CGT_NO_CLOCK, __ATOMIC_RELEASE);
+  cgt_anew(ts);
+  ts->done = 1;
+  ts->spare = g_spare;
+  g_spare = ts;
+  cgt_unlock();
 }
+
+/*
+ * Where a thread's state is kept until then: its variables (t_ts) may end before it. The last that it runs of the program
+ * is what cleans up its own data, and those are its calls yet.
+ */
+#ifdef _WIN32
+/* A place of the system's, read as the loader tells that the thread ends (cgt_on_detach): after the destructors of its
+   keys (pthread_key_create) and of its variables (C++ thread_local). */
+static DWORD g_key = TLS_OUT_OF_INDEXES;
+static void cgt_key_make(void) { g_key = TlsAlloc(); }
+static int cgt_key_set(cgt_ts *ts) { return TlsSetValue(g_key, ts) != 0; }
+static cgt_ts *cgt_key_get(void) {
+  DWORD e = GetLastError(); /* the program's, which reading it sets */
+  cgt_ts *ts = (cgt_ts *)TlsGetValue(g_key);
+  SetLastError(e);
+  return ts;
+}
+#else
+/* A key among the program's own, whose destructors run in rounds, those of data that they made anew a round later: its
+   own asks to be called again until the round after that (POSIX has four at least). */
+static pthread_key_t g_key;
+static void cgt_key_end(void *p) {
+  cgt_ts *ts = (cgt_ts *)p;
+  if (ts->leaving++ < 2 && pthread_setspecific(g_key, ts) == 0) return;
+  t_busy = 1; /* a stop signal waits until the state is no more this thread's */
+  t_ts = 0;
+  t_gone = 1;
+  cgt_thread_exit(ts);
+  t_busy = 0;
+  if (g_due) cgt_take_due();
+}
+static void cgt_key_make(void) { pthread_key_create(&g_key, cgt_key_end); }
+static int cgt_key_set(cgt_ts *ts) { return pthread_setspecific(g_key, ts) == 0; }
+static cgt_ts *cgt_key_get(void) { return (cgt_ts *)pthread_getspecific(g_key); }
+#endif
 
 static void cgt_finish_impl(void);
 static void cgt_on_signal(int sig);
@@ -885,7 +989,7 @@ static int cgt_settings(void) {
 /* What happens to the program from now on that ends its trace, or makes a process of it: heard of once, for the forked
    children too. */
 static void cgt_watch(void) {
-  pthread_key_create(&g_key, cgt_thread_exit);
+  cgt_key_make();
 #ifdef __GLIBC__
   on_exit(cgt_on_exit, 0);
 #else
@@ -973,22 +1077,38 @@ static void cgt_init(void) {
 #endif
 }
 
+/* the state for a thread that begins: that of one that has ended, or a new one */
+static cgt_ts *cgt_state(void) {
+  cgt_lock();
+  cgt_ts *ts = g_spare;
+  if (ts) g_spare = ts->spare;
+  cgt_unlock();
+  return ts ? ts : (cgt_ts *)calloc(1, sizeof *ts); /* (not under the lock: the program's own heap may be traced) */
+}
+
 /* This thread's state, made at its first probe (cgt_thread). */
 static cgt_ts *cgt_new_thread(void) {
+  if (t_gone) return 0;
   int heir = t_heir != 0;
   uint64_t from = heir ? cgt_now() : 0;
   pthread_once(&g_once, cgt_init);
   if (!g_on) return 0;
-  cgt_ts *ts;
-  ts = heir ? cgt_inherit() : (cgt_ts *)calloc(1, sizeof(cgt_ts));
+  cgt_ts *ts = heir ? 0 : cgt_key_get();
+  if (ts) return t_ts = ts; /* it has one: its variables have ended before it */
+  ts = heir ? cgt_inherit() : cgt_state();
   if (!ts) return 0;
+  ts->cpu_last = CGT_NO_CLOCK;
   cgt_in(ts);
   t_ts = ts;
   cgt_lock();
+  if (!ts->id) { /* the first thread to have it */
+    __atomic_store_n(g_newest ? &g_newest->next : &g_threads, ts, __ATOMIC_RELEASE);
+    g_newest = ts;
+  }
   ts->id = heir ? 1 : ++g_nthreads; /* (kept for it: cgt_forget) */
-  if (ts->id <= CGT_MAX_THREADS) g_threads[ts->id - 1] = ts;
+  ts->done = 0;
   cgt_unlock();
-  pthread_setspecific(g_key, ts);
+  cgt_key_set(ts);
   char name[64] = "";
 #if defined(__linux__) || defined(__APPLE__)
   pthread_getname_np(pthread_self(), name, sizeof name);
@@ -1001,10 +1121,8 @@ static cgt_ts *cgt_new_thread(void) {
     snprintf(name, sizeof name, "thread-%d", ts->id);
   memcpy(ts->name, name, sizeof ts->name);
 #ifdef __linux__
-  if (pthread_getcpuclockid(pthread_self(), &ts->cpu_clock) == 0) {
-    ts->cpu_last = heir ? 0 : cgt_thread_cpu(ts); /* a forked child's clock started with it */
-    ts->cpu_ok = 1;
-  }
+  if (pthread_getcpuclockid(pthread_self(), &ts->cpu_clock) == 0) /* (a forked child's clock started with it) */
+    __atomic_store_n(&ts->cpu_last, heir ? 0 : cgt_thread_cpu(ts), __ATOMIC_RELEASE);
   ts->tid = (int)syscall(SYS_gettid);
   if (!cgt_sched(ts->tid, &ts->run0, &ts->wait0)) ts->tid = 0;
   if (heir) ts->run0 = ts->wait0 = 0; /* its account too */
@@ -1058,21 +1176,33 @@ static int cgt_take_event(void) {
   return 0;
 }
 
-/* one more call from `caller` (UINT_MAX = a thread's first) to `callee`: its slot (-1 when the table is full) */
+/* where g_efind may have a pair of caller → callee: the i-th place to look at, of CGT_TRIES */
+#define CGT_TRIES 64
+static uint64_t *cgt_place(uint64_t pair, unsigned i) { return &g_efind[(((pair * 0x9E3779B97F4A7C15ull) >> 47) + i) & (CGT_PLACES - 1)]; }
+
+/* The next number, for a pair of caller → callee, at an empty place of g_efind: what that place holds then (another
+   thread's pair, if it was first), or 0 when there is no number left. A number that came too late stays without calls. */
+static uint64_t cgt_new_edge(uint64_t *place, uint64_t pair) {
+  int e = cgt_edges() < CGT_EDGES ? __atomic_fetch_add(&g_nedges, 1, __ATOMIC_RELAXED) : CGT_EDGES;
+  if (e >= CGT_EDGES) return 0;
+  g_epair[e] = pair;
+  uint64_t was = 0, is = pair | (uint64_t)e << 48;
+  return __atomic_compare_exchange_n(place, &was, is, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE) ? is : was;
+}
+
+/* one more call from `caller` (UINT_MAX = a thread's first) to `callee`: the pair's number (-1: there is none left). A
+   pair is both functions, 24 bits each, 0 for no caller. */
 static int cgt_edge(unsigned caller, unsigned callee) {
-  uint64_t key = ((uint64_t)(caller + 1u) << 32) | (uint64_t)(callee + 1u);
-  unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 40) & (CGT_EDGES - 1);
-  for (int i = 0; i < 64; i++) {
-    unsigned slot = (h + (unsigned)i) & (CGT_EDGES - 1);
-    uint64_t k = __atomic_load_n(&g_ekey[slot], __ATOMIC_RELAXED);
-    if (k == 0) {
-      uint64_t empty = 0;
-      if (__atomic_compare_exchange_n(&g_ekey[slot], &empty, key, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) k = key;
-      else k = empty;
-    }
-    if (k == key) {
-      __atomic_add_fetch(&g_ecnt[slot], 1, __ATOMIC_RELAXED);
-      return (int)slot;
+  uint64_t pair = ((uint64_t)(caller + 1u) << 24) | (uint64_t)(callee + 1u);
+  for (unsigned i = 0; i < CGT_TRIES; i++) {
+    uint64_t *place = cgt_place(pair, i);
+    uint64_t is = __atomic_load_n(place, __ATOMIC_ACQUIRE);
+    if (!is) is = cgt_new_edge(place, pair);
+    if (!is) return -1;
+    if ((is & 0xFFFFFFFFFFFFull) == pair) {
+      int e = (int)(is >> 48);
+      __atomic_add_fetch(&g_ecnt[e], 1, __ATOMIC_RELEASE); /* who sees the call sees its pair (cgt_live_loop) */
+      return e;
     }
   }
   return -1;
@@ -1099,13 +1229,14 @@ void cgt_enter(unsigned fid, const void *self) {
   int mine = fid < CGT_NFN; /* not one of the calibration's (which do the same work, on entries of their own) */
   __atomic_add_fetch(&g_calls[fid], 1, __ATOMIC_RELAXED);
   int d = ts->depth;
-  int slot = cgt_edge(d > 0 && d <= CGT_DEPTH ? ts->stack[d - 1] : 0xFFFFFFFFu, fid);
+  int e = cgt_edge(d > 0 && d <= CGT_DEPTH ? ts->stack[d - 1] : 0xFFFFFFFFu, fid);
+  if (e >= 0) cgt_count(ts, e);
   if (d < CGT_DEPTH) {
     ts->stack[d] = fid;
     ts->kids[d] = 0;
     ts->ov[d] = 0;
     ts->inner[d] = 0;
-    ts->eslot[d] = slot;
+    ts->edge[d] = e;
   }
   ts->depth++;
   /* a call a hook watches keeps its arguments for the condition (cgt_at), written or not; while the process is
@@ -1126,7 +1257,7 @@ void cgt_enter(unsigned fid, const void *self) {
         cgt_putf(ts, "[\"c\",%llu,%d,%u,null,[", (unsigned long long)a, ts->id, fid);
       ts->open = 1;
       __atomic_add_fetch(&g_written[fid], 1, __ATOMIC_RELAXED);
-      if (slot >= 0) __atomic_add_fetch(&g_ewritten[slot], 1, __ATOMIC_RELAXED);
+      if (e >= 0) __atomic_add_fetch(&g_ewritten[e], 1, __ATOMIC_RELAXED);
     }
     if (d < CGT_DEPTH) ts->logged[d] = (unsigned char)logged;
   } else if (d < CGT_DEPTH)
@@ -1173,9 +1304,9 @@ static uint64_t cgt_account(cgt_ts *ts, int d, uint64_t end) {
     unsigned long long lo = __atomic_load_n(&g_tmin[fid], __ATOMIC_RELAXED);
     while (!lo || own + 1 < lo)
       if (__atomic_compare_exchange_n(&g_tmin[fid], &lo, own + 1, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
-    if (ts->eslot[d] >= 0) {
-      __atomic_add_fetch(&g_etime[ts->eslot[d]], own, __ATOMIC_RELAXED);
-      __atomic_add_fetch(&g_ein[ts->eslot[d]], in, __ATOMIC_RELAXED);
+    if (ts->edge[d] >= 0) {
+      __atomic_add_fetch(&g_etime[ts->edge[d]], own, __ATOMIC_RELAXED);
+      __atomic_add_fetch(&g_ein[ts->edge[d]], in, __ATOMIC_RELAXED);
     }
     if (fid >= CGT_NFN) g_cal_own[fid - CGT_NFN] += own;
   }
@@ -1512,10 +1643,9 @@ static void *cgt_live_loop(void *arg) {
       return 0;
     }
     cgt_fprintf(&g_out, "{\"k\":\"live\",\"t\":%llu,\"th\":[", (unsigned long long)cgt_now());
-    int n = cgt_threads(), first = 1;
-    for (int i = 0; i < n; i++) {
-      cgt_ts *ts = g_threads[i];
-      if (!ts || ts->done) continue;
+    int first = 1;
+    for (const cgt_ts *ts = cgt_after(0); ts; ts = cgt_after(ts)) {
+      if (ts->done) continue;
       cgt_fprintf(&g_out, "%s[%d,", first ? "" : ",", ts->id);
       cgt_fput_str(&g_out, ts->name);
       cgt_fputs(&g_out, ",[");
@@ -1534,12 +1664,10 @@ static void *cgt_live_loop(void *arg) {
     }
     cgt_fputs(&g_out, "],\"edges\":[");
     first = 1;
-    for (unsigned i = 0; i < CGT_EDGES; i++) {
-      uint64_t k = __atomic_load_n(&g_ekey[i], __ATOMIC_RELAXED);
-      if (!k) continue;
-      long long caller = (long long)(k >> 32) - 1, callee = (long long)(k & 0xFFFFFFFFu) - 1;
-      if (callee >= CGT_NFN) continue; /* the calibration's */
-      cgt_fprintf(&g_out, "%s[%lld,%lld,%llu]", first ? "" : ",", caller < 0xFFFFFFFFll ? caller : -1, callee, __atomic_load_n(&g_ecnt[i], __ATOMIC_RELAXED));
+    for (int e = 0, all = cgt_edges(); e < all; e++) {
+      unsigned long long calls = __atomic_load_n(&g_ecnt[e], __ATOMIC_ACQUIRE);
+      if (!calls || CGT_CALLEE(g_epair[e]) >= CGT_NFN) continue; /* (the calibration's) */
+      cgt_fprintf(&g_out, "%s[%lld,%lld,%llu]", first ? "" : ",", CGT_CALLER(g_epair[e]), CGT_CALLEE(g_epair[e]), calls);
       first = 0;
     }
     cgt_fputs(&g_out, "]}\n");
@@ -1561,10 +1689,12 @@ static uint64_t cgt_thread_cpu(const cgt_ts *ts) {
 /* every thread's CPU time since the last reading, less this tracer's own time meanwhile, to the function it is
    in now (read without the thread's help, like the live loop: a statistical picture, right over many readings) */
 static void cgt_sample_thread(cgt_ts *ts) {
-  if (ts->busy || ts->cal) return; /* in a probe: a reading now would favour short, often called functions */
-  uint64_t c = cgt_thread_cpu(ts), last = ts->cpu_last;
+  uint64_t last = __atomic_load_n(&ts->cpu_last, __ATOMIC_ACQUIRE);
+  if (ts->busy || ts->cal || last == CGT_NO_CLOCK) return; /* in a probe: a reading now would favour short, often called functions */
+  uint64_t c = cgt_thread_cpu(ts);
   if (!c || c < last) return;
-  /* the time since then is given out once, should the thread ending the trace read the clock in the same moment */
+  /* the time since then is given out once, should the thread ending the trace read the clock in the same moment, and to
+     no other thread, should this one have ended meanwhile */
   if (!__atomic_compare_exchange_n(&ts->cpu_last, &last, c, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
   uint64_t tov = ts->tov, spent = tov - ts->tov_last, d = c - last;
   d = d > spent ? d - spent : 0;
@@ -1578,21 +1708,20 @@ static void cgt_sample_thread(cgt_ts *ts) {
 }
 
 static void cgt_sample_cpu(void) {
-  int n = cgt_threads();
-  for (int i = 0; i < n; i++) {
-    cgt_ts *ts = g_threads[i];
-    if (ts && !ts->done && ts->cpu_ok) cgt_sample_thread(ts);
-  }
+  for (cgt_ts *ts = cgt_after(0); ts; ts = cgt_after(ts)) cgt_sample_thread(ts);
 }
 
 #ifdef __linux__
 static void *cgt_cpu_loop(void *arg) {
   (void)arg;
-  struct timespec pause = {0, 5 * 1000 * 1000};
-  while (g_on) {
+  for (uint64_t rest = 5 * CGT_MS; g_on;) {
+    struct timespec pause = {(time_t)(rest / (1000 * CGT_MS)), (long)(rest % (1000 * CGT_MS))};
     nanosleep(&pause, 0);
     if (!g_on) break;
+    uint64_t t = cgt_raw_now();
     cgt_sample_cpu();
+    rest = 20 * (cgt_raw_now() - t); /* thousands of threads: less often, a twentieth of a processor at most */
+    if (rest < 5 * CGT_MS) rest = 5 * CGT_MS;
   }
   return 0;
 }
@@ -1661,7 +1790,7 @@ static void cgt_calibrate(void) {
   static cgt_ts own;
   cgt_ts *was = t_ts, *ts = &own;
   int busy = t_busy;
-  if (was && was->cpu_ok) cgt_sample_thread(was); /* up to here its CPU time is the program's */
+  if (was) cgt_sample_thread(was); /* up to here its CPU time is the program's */
   t_ts = ts;
   t_busy = 0;
   uint64_t plain = ~0ull;
@@ -1685,7 +1814,7 @@ static void cgt_calibrate(void) {
     }
   t_ts = was;
   t_busy = busy;
-  if (was && was->cpu_ok) was->cpu_last = cgt_thread_cpu(was); /* the calibration's goes to nobody */
+  if (was && was->cpu_last != CGT_NO_CLOCK) was->cpu_last = cgt_thread_cpu(was); /* the calibration's goes to nobody */
   for (int w = 0; w < 2; w++) {
     double all = best[w][1] > plain ? (double)(best[w][1] - plain) / CGT_CAL_N : 0;
     double in = (double)best[w][0] / CGT_CAL_N;
@@ -1696,7 +1825,7 @@ static void cgt_calibrate(void) {
 }
 
 /* another thread is in the middle of a probe */
-static int cgt_inside(const cgt_ts *ts) { return ts && ts != t_ts && __atomic_load_n(&ts->busy, __ATOMIC_ACQUIRE) == 1; }
+static int cgt_inside(const cgt_ts *ts) { return ts != t_ts && __atomic_load_n(&ts->busy, __ATOMIC_ACQUIRE) == 1; }
 
 /* A thread of the program at a probe while another ends the trace: it stands still, for good when the process was asked to
    end (ten seconds at most, should ending the trace never come to an end). */
@@ -1732,8 +1861,7 @@ static int cgt_end_begin(int how) {
     /* first of all: a thread that went in as g_on was turned off (cgt_in_on) is seen to be in by now */
     cgt_moment();
     inside = 0;
-    int n = cgt_threads();
-    for (int i = 0; i < n && !inside; i++) inside = cgt_inside(g_threads[i]);
+    for (const cgt_ts *ts = cgt_after(0); ts && !inside; ts = cgt_after(ts)) inside = cgt_inside(ts);
   } while (inside && cgt_raw_now() < until);
   return 1;
 }
@@ -1751,18 +1879,16 @@ static int cgt_take_soon(pthread_mutex_t *mu) {
 
 /* the trace file's. 0, too, when it is this thread's own already (a fault in the middle of a write) */
 static int cgt_lock_soon(void) {
-  if (t_mu || !cgt_take_soon(&g_mu)) return 0;
-  t_mu = 1;
+  if (g_holder == CGT_ME || !cgt_take_soon(&g_mu)) return 0;
+  g_holder = CGT_ME;
   return 1;
 }
 
 /* What the threads have written so far goes out (the lock is held, where it could be). Of one still in the middle of a
    probe, or that a fault landed on there, the whole lines, its state left as it is: it may yet go on with it. */
 static void cgt_flush_all(void) {
-  int n = cgt_threads();
-  for (int i = 0; i < n; i++) {
-    cgt_ts *ts = g_threads[i];
-    if (!ts || ts->done) continue;
+  for (cgt_ts *ts = cgt_after(0); ts; ts = cgt_after(ts)) {
+    if (ts->done) continue;
     if (__atomic_load_n(&ts->busy, __ATOMIC_ACQUIRE) == 1) {
       cgt_write_locked(ts->buf, cgt_whole(ts));
       continue;
@@ -1806,11 +1932,10 @@ static void cgt_on_exit(int status, void *arg) {
  * heap's lock (a crash that malloc or free reports, a stop landing in either): nothing here allocates or frees.
  */
 static void cgt_finish_impl(void) {
-  int n = cgt_threads();
   /* calls still running (a server stopped, a thread blocked for good) count up to the end */
   uint64_t now = g_ended ? g_ended : cgt_now();
-  for (int i = 0; i < n; i++)
-    if (g_threads[i] && !g_threads[i]->done) cgt_close_frames(g_threads[i], now);
+  for (cgt_ts *ts = cgt_after(0); ts; ts = cgt_after(ts))
+    if (!ts->done) cgt_close_frames(ts, now);
   if (g_out.open) {
     cgt_sample_cpu(); /* the CPU time since the last reading */
     cgt_fputs(&g_out, "{\"k\":\"prof\",\"fns\":[");
@@ -1825,22 +1950,10 @@ static void cgt_finish_impl(void) {
     }
     cgt_fputs(&g_out, "],\"edges\":[");
     one = 1;
-    for (unsigned i = 0; i < CGT_EDGES; i++) {
-      uint64_t k = g_ekey[i];
-      if (!k) continue;
-      long long caller = (long long)(k >> 32) - 1, callee = (long long)(k & 0xFFFFFFFFu) - 1;
-      if (callee >= CGT_NFN) continue; /* the calibration's */
-      cgt_fprintf(&g_out, "%s[%lld,%lld,%llu,%llu,%llu,%llu]", one ? "" : ",", caller, callee, g_ecnt[i], g_etime[i], g_ein[i], g_ewritten[i]);
-      one = 0;
-    }
-    cgt_fputs(&g_out, "],\"threads\":[");
-    one = 1;
-    for (int i = 0; i < n; i++) {
-      cgt_ts *ts = g_threads[i];
-      if (!ts) continue;
-      if (!ts->done) cgt_sched_take(ts);
-      cgt_fprintf(&g_out, "%s[%d,%llu,%llu,%llu,%llu]", one ? "" : ",", ts->id, (unsigned long long)ts->cpu_sum, (unsigned long long)ts->tov,
-              (unsigned long long)ts->run, (unsigned long long)ts->wait);
+    for (int e = 0, all = cgt_edges(); e < all; e++) {
+      if (!g_ecnt[e] || CGT_CALLEE(g_epair[e]) >= CGT_NFN) continue; /* (the calibration's) */
+      cgt_fprintf(&g_out, "%s[%lld,%lld,%llu,%llu,%llu,%llu]", one ? "" : ",", CGT_CALLER(g_epair[e]), CGT_CALLEE(g_epair[e]), g_ecnt[e], g_etime[e],
+              g_ein[e], g_ewritten[e]);
       one = 0;
     }
     cgt_fprintf(&g_out, "],\"cpu\":%s,\"every\":5000000", g_cpu_sampling ? "true" : "false");
@@ -1849,6 +1962,11 @@ static void cgt_finish_impl(void) {
 #ifdef CGT_IO
     cgt_io_record(&g_out);
 #endif
+    for (cgt_ts *ts = cgt_after(0); ts; ts = cgt_after(ts)) {
+      if (ts->done) continue;
+      cgt_sched_take(ts);
+      cgt_put_thread(ts);
+    }
     cgt_fputs(&g_out, "{\"k\":\"agg\",\"calls\":[");
     int first = 1;
     for (unsigned i = 0; i < CGT_NFN; i++) {
@@ -1947,11 +2065,9 @@ static void cgt_end_by(int sig, cgt_ts *me) {
   cgt_lock_soon(); /* kept: the process ends */
   if (g_out.open) {
     uint64_t t = cgt_now();
-    int n = cgt_threads();
     cgt_flush_all();
-    for (int i = 0; i < n; i++) {
-      cgt_ts *ts = g_threads[i];
-      if (!ts || ts->done) continue;
+    for (const cgt_ts *ts = cgt_after(0); ts; ts = cgt_after(ts)) {
+      if (ts->done) continue;
       int d = ts->depth < CGT_DEPTH ? ts->depth : CGT_DEPTH;
       cgt_fprintf(&g_out, "{\"k\":\"stack\",\"th\":%d,\"t\":%llu,\"fids\":[", ts->id, (unsigned long long)t);
       for (int j = 0; j < d; j++) cgt_fprintf(&g_out, "%s%u", j ? "," : "", ts->stack[j]);

@@ -20,19 +20,22 @@
  *   ["e", t, th]                         thread finished
  *   {"k":"exc", t, th, type, msg, frames:[[fid,line]…], uncaught}   uncaught exception with its traceback
  *   {"k":"stack", th, fids:[…]}         shadow stack of every thread at a crash (C/C++)
- *   {"k":"agg", calls:[[fid,n]…], edges?:[[from,to,th,n]…]}       complete counts (also past the event cap)
+ *   {"k":"agg", threads:[[th,cpu,tracer,run?,wait?]…], edges:[[from,to,th,n]…]}
+ *                                        what a thread did, once it or the trace has ended, past the event cap too: its
+ *                                        CPU time, the time the tracer timed of itself, its time on a CPU and waiting
+ *                                        for one as the scheduler has it (ns); the calls it made
+ *   {"k":"agg", calls:[[fid,n]…]}        the calls of every function, past the event cap too
  *   {"k":"prof", fns:[[fid,calls,self,total,outer,outerInner,max,maxInner,cpu,written,min]…],
- *    edges:[[from,to,calls,total,inner,written]…], threads:[[th,cpu,tracer]…], cpu, every, cal?:[in,all,inW?,allW?]}
+ *    edges:[[from,to,calls,total,inner,written]…], cpu, every, cal?:[in,all,inW?,allW?]}
  *                                        time per function over the whole run (ns, what the tracer timed of
  *                                        itself taken out): self (callees excluded), total and number of its
  *                                        outermost calls, its longest and shortest call, CPU time (where `cpu`:
  *                                        sampled every `every` ns, 0: per call); per caller → callee the calls
  *                                        and their time; `inner`: traced calls made inside; `written`: calls
- *                                        whose events were written; per thread its CPU time and the time the
- *                                        tracer timed of itself. `cal`: what one traced call costs beyond
- *                                        that, inside the callee and in all (ns; then for written calls) —
- *                                        taken out here, per call; a `fork`ed process writes none, its parent's
- *                                        holds for it (see processes.ts)
+ *                                        whose events were written. `cal`: what one traced call costs beyond
+ *                                        what the tracer timed of itself, inside the callee and in all (ns; then
+ *                                        for written calls) — taken out here, per call; a `fork`ed process writes
+ *                                        none, its parent's holds for it (see processes.ts)
  *   {"k":"io", eps:[[kind,role,addr,host,local,peer,mode]…], rows:[[fid,th,op,ep,n,bytes,first,last,errors]…], ips, lost}
  *                                        what the program talked to outside itself: the sockets and files it used
  *                                        (endpoints) and, per function, thread and operation on each, the calls,
@@ -235,6 +238,30 @@ export function callsByThread(s: Spans): Map<number, number> {
   return out;
 }
 
+/** The calls recorded in detail, as `RunTrace.edges`: those of the threads that are none of `but`. */
+function recordedEdges(s: Spans, but: ReadonlySet<number>): RunTrace['edges'] {
+  const inherited = new Set(s.inherited);
+  const out = new Map<string, RunTrace['edges'][number]>();
+  for (let i = 0; i < s.t.length; i++) {
+    const th = s.th[i];
+    const fn = s.fn[i];
+    if (fn < 0 || but.has(th) || inherited.has(i)) continue;
+    const from = s.parent[i] >= 0 ? s.fn[s.parent[i]] : -1;
+    const key = `${from}|${fn}|${th}`;
+    const row = out.get(key);
+    if (row) row[3]++;
+    else out.set(key, [from, fn, th, 1]);
+  }
+  return [...out.values()];
+}
+
+/** The calls of each function, whoever made them. */
+function callsOf(edges: RunTrace['edges']): RunTrace['calls'] {
+  const out = new Map<number, number>();
+  for (const [, to, , n] of edges) out.set(to, (out.get(to) ?? 0) + n);
+  return [...out];
+}
+
 export interface RunTrace {
   schema: 1;
   /** The program's language, as its runtime names it (of several: the first one's, see `langOfThread`). */
@@ -423,7 +450,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   const exceptions: TraceException[] = [];
   const stacks: { th: number; fns: number[] }[] = [];
   let calls: [number, number][] = [];
-  let edges: [number, number, number, number][] | undefined;
+  /** What the threads did, as the runtime counted it: [caller, callee, thread, calls] and [thread, its times…]. */
+  const counted: [number, number, number, number][] = [];
+  const threadRows: unknown[] = [];
   let end: Record<string, unknown> | undefined;
   let profRaw: Record<string, unknown> | undefined;
   let ioRaw: Record<string, unknown> | undefined;
@@ -483,10 +512,12 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         break;
       case 'agg':
         if (Array.isArray(l.calls)) calls = l.calls as [number, number][];
-        if (Array.isArray(l.edges)) edges = l.edges as [number, number, number, number][];
+        for (const e of items(l.edges)) counted.push(e as [number, number, number, number]);
+        for (const row of items(l.threads)) threadRows.push(row);
         break;
       case 'prof':
         profRaw = l;
+        for (const row of items(l.threads)) threadRows.push(row); // (where older tracers wrote them)
         break;
       case 'io':
         ioRaw = l;
@@ -528,7 +559,6 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   const rets: Record<number, Val> = {};
   const selfs: Record<number, string> = {};
   const stack = new Map<number, number[]>();
-  const derivedEdges = new Map<string, number>();
   /** Per thread, an exception of unknown type that has just left a call: the caller it leaves next is one it passes. */
   const leaving = new Map<number, TraceException>();
   let tMax = 0;
@@ -564,8 +594,6 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         args[i] = list;
         if (self !== undefined && list[0][0] === self && list[0][3]) selfs[i] = String(list[0][3]);
       }
-      const key = `${parent >= 0 ? spans.fn[parent] : -1}|${fn}|${th}`;
-      derivedEdges.set(key, (derivedEdges.get(key) ?? 0) + 1);
     } else if (kind === 'r' || kind === 'x') {
       const fn = F(ev[3]);
       // pop to the matching call (tolerates returns that never arrived)
@@ -651,26 +679,18 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     }
   }
 
-  const finalEdges =
-    edges?.map(([a, b, th, n]) => [a < 0 ? -1 : F(a), F(b), th, n] as [number, number, number, number]).filter((e) => e[1] >= 0) ??
-    [...derivedEdges].map(([k, n]) => {
-      const [a, b, th] = k.split('|').map(Number);
-      return [a, b, th, n] as [number, number, number, number];
-    });
-  const finalCalls = calls.length
-    ? calls.map(([f, n]) => [F(f), n] as [number, number]).filter(([f]) => f >= 0)
-    : (() => {
-        const m = new Map<number, number>();
-        for (const f of spans.fn) m.set(f, (m.get(f) ?? 0) + 1);
-        for (const i of inherited) m.set(spans.fn[i], m.get(spans.fn[i])! - 1);
-        return [...m].filter(([, n]) => n > 0);
-      })();
+  // a thread's calls as its runtime counted them; where it could not write that (killed), those recorded in detail
+  const finalEdges = [
+    ...counted.map(([a, b, th, n]): RunTrace['edges'][number] => [a < 0 ? -1 : F(a), F(b), th, n]).filter(([, to]) => to >= 0),
+    ...recordedEdges(spans, new Set(counted.map(([, , th]) => th))),
+  ];
+  const finalCalls = calls.length ? calls.map(([f, n]): [number, number] => [F(f), n]).filter(([f]) => f >= 0) : callsOf(finalEdges);
 
   inferParents(threads, spans, fns, g);
   nameThreads(threads, fns);
   const threadCalls = new Map<number, number>();
   for (const [, , th, n] of finalEdges) threadCalls.set(th, (threadCalls.get(th) ?? 0) + n);
-  const prof = profRaw ? readProfile(profRaw, F, threadCalls, opts.cal) : undefined;
+  const prof = profRaw ? readProfile({ ...profRaw, threads: threadRows }, F, threadCalls, opts.cal) : undefined;
   const io = ioRaw ? readIo(ioRaw, F, opts.mapPath) : undefined;
 
   const trace: RunTrace = {

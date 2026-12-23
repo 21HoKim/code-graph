@@ -71,7 +71,7 @@ describe('live view', () => {
     });
     tail.tick();
     assert.deepEqual(updates[0].threads, [], 'nothing live yet');
-    fs.appendFileSync(c, '{"k":"live","t":5,"th":[[1,"main",[0,1]],[2,"rx",[1]]],"calls":[[0,1],[1,4]],"edges":[[-1,0,1],[0,1,4]]}\n');
+    fs.appendFileSync(c, '{"k":"live","t":5,"th":[[2,"rx",[1]],[1,"main",[0,1]]],"calls":[[0,1],[1,4]],"edges":[[-1,0,1],[0,1,4]]}\n');
     fs.appendFileSync(py, '{"k":"f","id":0,"file":"src/app.py","line":3,"name":"loop","q":"loop"}\n{"k":"live","t":5,"th":[[1,"MainThread",[0]]],"calls":[[0,3]],"edges":[[-1,0,3]]}');
     tail.tick();
     const u = updates[1];
@@ -81,7 +81,7 @@ describe('live view', () => {
         [1, 'main', 'node-a'],
         [2, 'rx', 'node-a'],
       ],
-      'the Python line is not finished yet',
+      'the threads in the order they began; the Python line is not finished yet',
     );
     assert.deepEqual(u.stacks, [
       { th: 1, fns: ['cc:main', 'cc:serve'] },

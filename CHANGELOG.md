@@ -148,6 +148,11 @@
   - Under Docker Compose too: how a C/C++ process that is not its container's main one ended was not known, a process that had ended before the stop was shown as stopped, and processes of one container that share a server showed it once each
   - Files and sockets: a connection still open in a program that starts another (`subprocess`, `posix_spawn`) was forgotten, and what went through it afterwards shown as another connection's
   - Hooks did not stop a C/C++ child
+- Run & Trace of a program with several threads
+  - Python: calls were counted too low while threads ran at the same time (1–15% of a function's), the interpreter setting a thread aside in the middle of counting; now each thread counts for itself
+  - C and C++: past `run.maxEvents` calls, a wire showed only those recorded in detail, and heat took too little out for what tracing cost; now every call, whichever thread made it
+  - C and C++: what a thread runs as it ends to clean up its own data was missing (`pthread_key_create`) or, on Windows, shown as a new thread's (C++ `thread_local`)
+  - C and C++: a program that starts one thread after another kept 21 KB of memory for each of them (over 80 KB on Windows), and those past the 1,024th were missing from the live view, from a crash's stacks and, if they still ran at the end, from the trace; now a thread that has ended leaves nothing in memory, and any number of them is recorded
 - Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
 - C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
