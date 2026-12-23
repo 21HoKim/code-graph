@@ -4,6 +4,9 @@
  * replay on the circuit (the app listens to seek / play / select).
  */
 import { AXIS_H, axisColors, drawAxis } from './axis';
+import { LaneRows, putCalls, rowsOf, some, type Row } from './lanerows';
+import { END_W, firstFrom, LANE, LaneView, NAME_W, placesOf, ROW, ROWS, shortened, TimeScale, type Moment } from './lanes';
+import { parseColor } from './scene/color';
 import { timelineWheel } from './wheel';
 import type { TraceModel } from './traceview';
 import { endingOf } from '../core/runtime/ending';
@@ -23,10 +26,8 @@ export interface TimelineHost {
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
-const NAME_W = 104;
-const ROW = 4;
-const ROWS = 6;
-const LANE = ROWS * ROW + 8;
+/** Width of the canvas the playhead is on: its line, and room for where the line falls between two pixels. */
+const HEAD_W = 4;
 
 /** Replay speeds: program time per wall-clock time (1× is real time, below 1 slowed down). */
 export const SPEEDS = [0.0001, 0.001, 0.01, 0.1, 0.25, 0.5, 1, 2, 4, 10, 100];
@@ -49,9 +50,12 @@ export function replayRate(speed: number): number {
 export class Timeline {
   readonly el: HTMLElement;
   private head: HTMLElement;
-  private body: HTMLElement;
-  private base: HTMLCanvasElement;
-  private over: HTMLCanvasElement;
+  private lanes: LaneView;
+  private canvas: HTMLCanvasElement;
+  /** The playhead, alone on its canvas: a frame of a replay moves it, and nothing else is drawn. */
+  private playhead: HTMLCanvasElement;
+  private playheadAt = '';
+  private timeLabel!: HTMLElement;
   private tip: HTMLElement;
   /** Horizontal scrollbar under the lanes: the thumb is the part of the run in view. */
   private bar: HTMLElement;
@@ -67,8 +71,13 @@ export class Timeline {
   private now = 0;
   private dirty = true;
   private threads: number[];
+  /** Each thread's calls by depth, made when its lane is first in view. */
+  private calls = new Map<number, readonly Row[]>();
+  /** The same with the calls of the selected block apart, for the lanes seen since it was selected. */
+  private parts = new Map<number, { others: readonly Row[]; chosen: readonly Row[] }>();
+  private readonly rows = new LaneRows();
   private highlightFns = new Set<number>();
-  private marks: { t: number; th: number }[] = [];
+  private marks: readonly Moment[] = [];
   private solo: number | null = null;
   /** The view keeps the playhead in sight while playing, until the user moves the view away. */
   private follow = true;
@@ -86,32 +95,29 @@ export class Timeline {
     this.el.className = 'timeline ui';
     this.head = document.createElement('div');
     this.head.className = 'tl-head';
-    this.body = document.createElement('div');
-    this.body.className = 'tl-body';
-    this.base = document.createElement('canvas');
-    this.over = document.createElement('canvas');
-    this.over.className = 'tl-over';
+    this.canvas = document.createElement('canvas');
+    this.canvas.className = 'tl-over';
+    this.playhead = document.createElement('canvas');
+    this.playhead.className = 'tl-playhead';
+    this.lanes = new LaneView(this.canvas, () => this.changed());
+    this.lanes.overlay(this.playhead);
     this.tip = document.createElement('div');
     this.tip.className = 'tooltip';
     this.tip.hidden = true;
-    this.body.append(this.base, this.over);
     this.bar = document.createElement('div');
     this.bar.className = 'tl-hbar';
     this.bar.style.marginLeft = `${NAME_W}px`;
     this.thumb = document.createElement('div');
     this.thumb.className = 'tl-thumb';
     this.bar.append(this.thumb);
-    this.el.append(this.head, this.body, this.bar, this.tip);
+    this.el.append(this.head, this.lanes.el, this.bar, this.tip);
     this.buildHead();
-    this.body.style.height = `${Math.min(6, this.threads.length) * LANE + 18}px`;
-    new ResizeObserver(() => this.resize()).observe(this.body);
+    this.lanes.setLanes(this.threads.length);
     new ResizeObserver((es) => {
       this.barW = es[es.length - 1].contentRect.width;
       this.barKey = '';
       this.syncBar();
     }).observe(this.bar);
-    // the axis stays on top of the lanes in view
-    this.body.addEventListener('scroll', () => this.draw(), { passive: true });
     this.bind();
     this.bindBar();
   }
@@ -153,10 +159,10 @@ export class Timeline {
         this.solo = this.solo === th ? null : th;
         for (const o of this.head.querySelectorAll<HTMLElement>('[data-th]')) o.classList.toggle('on', Number(o.dataset.th) === this.solo);
         this.host.soloThread(this.solo);
-        this.dirty = true;
-        this.draw();
+        this.changed();
       };
     }
+    this.timeLabel = this.head.querySelector('.tl-time')!;
   }
 
   setPlaying(p: boolean): void {
@@ -181,8 +187,7 @@ export class Timeline {
       this.v1 = this.v0 + w;
       this.dirty = true;
     }
-    const lab = this.head.querySelector('.tl-time');
-    if (lab) lab.textContent = `${fmtNs(t)} / ${fmtNs(this.m.duration)}`;
+    this.timeLabel.textContent = `${fmtNs(t)} / ${fmtNs(this.m.duration)}`;
     this.draw();
   }
 
@@ -190,170 +195,163 @@ export class Timeline {
   setHighlight(fns: Set<number>): void {
     if (fns.size === this.highlightFns.size && [...fns].every((f) => this.highlightFns.has(f))) return;
     this.highlightFns = fns;
-    this.dirty = true;
-    this.draw();
+    this.parts.clear();
+    this.changed();
   }
 
   /** Small diamonds: where a followed object appeared. */
-  setMarks(marks: { t: number; th: number }[]): void {
+  setMarks(marks: readonly Moment[]): void {
     this.marks = marks;
-    this.draw();
+    this.changed();
   }
 
-  private resize(): void {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const r = this.body.getBoundingClientRect();
-    const h = Math.max(this.threads.length * LANE + 18, r.height);
-    for (const c of [this.base, this.over]) {
-      c.width = Math.max(1, Math.round(r.width * dpr));
-      c.height = Math.max(1, Math.round(h * dpr));
-      c.style.width = `${r.width}px`;
-      c.style.height = `${h}px`;
-    }
+  /** The part of the run in view, on the lanes as wide as they are now. */
+  private scale(): TimeScale {
+    return new TimeScale(this.v0, this.v1, this.lanes.width);
+  }
+
+  /** What the lanes show is another now: they are drawn again. */
+  private changed(): void {
     this.dirty = true;
     this.draw();
   }
 
-  /** Times of the axis ticks in view. */
-  private ticks(W: number): number[] {
-    const n = Math.max(2, Math.min(6, Math.floor((W - NAME_W) / 120)));
-    return Array.from({ length: n + 1 }, (_, i) => this.v0 + ((this.v1 - this.v0) * i) / n);
-  }
-
-  private x(t: number, w: number): number {
-    return NAME_W + ((t - this.v0) / (this.v1 - this.v0)) * (w - NAME_W - 8);
-  }
-
-  private tAt(px: number, w: number): number {
-    return this.v0 + ((px - NAME_W) / (w - NAME_W - 8)) * (this.v1 - this.v0);
-  }
-
   draw(): void {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const W = this.base.width / dpr;
-    this.syncBar();
+    if (this.lanes.width <= 0) return;
+    const s = this.scale();
     if (this.dirty) {
       this.dirty = false;
-      this.drawBase(W, dpr);
+      this.syncBar();
+      this.drawLanes(s);
     }
-    const c = this.over.getContext('2d')!;
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.clearRect(0, 0, W, this.over.height / dpr);
-    const tr = this.m.tr;
-    // exceptions
-    for (const x of tr.exceptions) {
-      const lane = this.threads.indexOf(x.th);
-      if (lane < 0 || x.t < this.v0 || x.t > this.v1) continue;
-      const px = this.x(x.t, W);
-      const y = AXIS_H + lane * LANE;
-      c.fillStyle = '#ff4d5e';
-      c.beginPath();
-      c.moveTo(px - 5, y - 1);
-      c.lineTo(px + 5, y - 1);
-      c.lineTo(px, y + 7);
-      c.fill();
-    }
-    // followed object: diamonds, or thin ticks when there are many
-    c.fillStyle = '#ffffff';
-    const dense = this.marks.length > 200;
-    let lastPx = -10;
-    let lastLane = -1;
-    for (const mk of this.marks) {
-      const lane = this.threads.indexOf(mk.th);
-      if (lane < 0 || mk.t < this.v0 || mk.t > this.v1) continue;
-      const px = this.x(mk.t, W);
-      const y = AXIS_H + lane * LANE + LANE - 6;
-      if (dense) {
-        if (lane === lastLane && px - lastPx < 1) continue;
-        lastPx = px;
-        lastLane = lane;
-        c.fillRect(px, y - 3, 1, 6);
-        continue;
-      }
-      c.beginPath();
-      c.moveTo(px, y - 4);
-      c.lineTo(px + 4, y);
-      c.lineTo(px, y + 4);
-      c.lineTo(px - 4, y);
-      c.fill();
-    }
-    // time axis, at the top of the lanes in view
-    const top = this.body.scrollTop;
-    const col = axisColors(this.el);
-    c.font = `11px ${getComputedStyle(document.body).getPropertyValue('--cc-font').trim() || 'sans-serif'}`;
-    drawAxis(c, top, W, this.ticks(W).map((tt) => ({ x: this.x(tt, W), label: fmtNs(tt) })), col.bg, col.ink, col.line);
-    // playhead
-    const px = this.x(this.now, W);
-    if (px >= NAME_W) {
-      c.strokeStyle = 'rgba(255,255,255,0.9)';
-      c.lineWidth = 1.2;
-      c.beginPath();
-      c.moveTo(px, 0);
-      c.lineTo(px, this.over.height / dpr);
-      c.stroke();
-    }
+    this.drawPlayhead(s);
   }
 
-  private drawBase(W: number, dpr: number): void {
-    const c = this.base.getContext('2d')!;
-    const H = this.base.height / dpr;
+  /** A line over the lanes, drawn between two pixels where it falls between them; not over the threads' names. */
+  private drawPlayhead(s: TimeScale): void {
+    const { height: H, dpr } = this.lanes;
+    const x = s.x(this.now);
+    const left = Math.floor(x) - 1;
+    const at = x < NAME_W ? '' : `${x} ${H} ${dpr}`;
+    if (at === this.playheadAt) return;
+    this.playheadAt = at;
+    this.playhead.hidden = !at;
+    if (!at) return;
+    const [w, h] = [HEAD_W * dpr, Math.max(1, Math.round(H * dpr))];
+    if (this.playhead.width !== w || this.playhead.height !== h) {
+      this.playhead.width = w;
+      this.playhead.height = h;
+      this.playhead.style.width = `${HEAD_W}px`;
+      this.playhead.style.height = `${H}px`;
+    }
+    this.playhead.style.transform = `translateX(${left}px)`;
+    const c = this.playhead.getContext('2d')!;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, HEAD_W, H);
+    c.strokeStyle = 'rgba(255,255,255,0.9)';
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.moveTo(x - left, 0);
+    c.lineTo(x - left, H);
+    c.stroke();
+  }
+
+  private drawLanes(s: TimeScale): void {
+    const { width: W, height: H, dpr } = this.lanes;
+    const c = this.canvas.getContext('2d')!;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
     const cs = getComputedStyle(document.body);
     const fg = cs.getPropertyValue('--cc-fg').trim() || '#ddd';
-    const muted = cs.getPropertyValue('--cc-muted').trim() || '#888';
     const border = cs.getPropertyValue('--cc-border').trim() || '#333';
-    const s = this.m.tr.spans;
     c.font = `11px ${cs.getPropertyValue('--cc-font').trim() || 'sans-serif'}`;
-    // time axis
-    c.fillStyle = muted;
+    const n = Math.max(2, Math.min(6, Math.floor((W - NAME_W) / 120)));
+    const ticks = Array.from({ length: n + 1 }, (_, i) => this.v0 + ((this.v1 - this.v0) * i) / n);
+    // grid lines under the lanes; their labels are on the axis, over them
     c.strokeStyle = border;
     c.lineWidth = 1;
-    // grid lines; the labels are on the axis (drawn over the lanes, see draw)
-    for (const tt of this.ticks(W)) {
-      const x = this.x(tt, W);
-      c.globalAlpha = 0.35;
-      c.beginPath();
-      c.moveTo(x, AXIS_H);
-      c.lineTo(x, H);
-      c.stroke();
-      c.globalAlpha = 1;
+    c.globalAlpha = 0.35;
+    for (const t of ticks) line(c, s.x(t), 0, s.x(t), H);
+    c.globalAlpha = 1;
+    /** Where the lane of each thread in view begins. */
+    const tops = new Map<number, number>();
+    this.rows.clear(W, dpr);
+    for (const [lane, y] of this.lanes.inView()) {
+      const th = this.threads[lane];
+      tops.set(th, y);
+      this.drawLane(c, s, th, y, fg, border);
     }
-    this.threads.forEach((th, lane) => {
-      const y0 = AXIS_H + lane * LANE;
-      const info = this.m.tr.threads.find((x) => x.id === th);
-      const dim = this.solo !== null && this.solo !== th;
-      c.globalAlpha = dim ? 0.3 : 1;
-      c.fillStyle = threadColor(th);
-      c.fillRect(6, y0 + 4, 3, LANE - 12);
-      c.fillStyle = fg;
-      c.fillText(truncate(info?.name ?? `thread ${th}`, 14), 13, y0 + 13);
-      const list = this.m.byThread.get(th) ?? [];
-      const col = threadColor(th);
-      let lastX = -1;
-      let lastD = -1;
-      for (const i of list) {
-        if (s.end[i] < this.v0 || s.t[i] > this.v1) continue;
-        const d = s.depth[i];
-        if (d >= ROWS) continue;
-        const x0 = Math.max(NAME_W, this.x(s.t[i], W));
-        const x1 = Math.min(W - 8, this.x(s.end[i], W));
-        const wd = Math.max(1, x1 - x0);
-        if (wd < 1.5 && Math.floor(x0) === lastX && d === lastD) continue; // pixel already painted
-        lastX = Math.floor(x0);
-        lastD = d;
-        const hl = this.highlightFns.has(s.fn[i]);
-        c.fillStyle = hl ? '#ffffff' : col;
-        c.globalAlpha = (dim ? 0.25 : 1) * (hl ? 1 : Math.max(0.35, 0.9 - d * 0.1));
-        c.fillRect(x0, y0 + 6 + d * ROW, wd, ROW - 1);
+    this.rows.drawOn(c);
+    this.drawExceptions(c, s, tops);
+    this.drawMarks(c, s, tops);
+    const col = axisColors(this.el);
+    drawAxis(c, W, ticks.map((t) => ({ x: s.x(t), label: fmtNs(t) })), col.bg, col.ink, col.line);
+  }
+
+  /** What is written and ruled in a thread's lane; its calls are put on `rows`. */
+  private drawLane(c: CanvasRenderingContext2D, s: TimeScale, th: number, y: number, fg: string, border: string): void {
+    const { threads } = this.m.tr;
+    const dim = this.solo !== null && this.solo !== th;
+    const color = threadColor(th);
+    c.globalAlpha = dim ? 0.3 : 1;
+    c.fillStyle = color;
+    c.fillRect(6, y + 4, 3, LANE - 12);
+    c.fillStyle = fg;
+    c.fillText(shortened(threads.find((x) => x.id === th)?.name ?? `thread ${th}`, 14), 13, y + 13);
+    c.globalAlpha = 1;
+    c.strokeStyle = border;
+    line(c, 0, y + LANE - 0.5, s.width, y + LANE - 0.5);
+    const strength = dim ? 0.25 : 1;
+    const { others, chosen } = this.partsOf(th);
+    const put = (row: Row, d: number, ink: string, alpha: number) => putCalls(this.rows, this.rows.add(y + 6 + d * ROW, parseColor(ink)), row, s, alpha);
+    others.forEach((row, d) => put(row, d, color, strength * Math.max(0.35, 0.9 - d * 0.1)));
+    // over the others, so that they are seen where many calls share a pixel
+    chosen.forEach((row, d) => put(row, d, '#ffffff', strength));
+  }
+
+  private callsOf(th: number): readonly Row[] {
+    let calls = this.calls.get(th);
+    if (!calls) this.calls.set(th, (calls = rowsOf(this.m.byThread.get(th) ?? [], this.m.tr.spans)));
+    return calls;
+  }
+
+  private partsOf(th: number): { others: readonly Row[]; chosen: readonly Row[] } {
+    if (!this.highlightFns.size) return { others: this.callsOf(th), chosen: [] };
+    let parts = this.parts.get(th);
+    if (!parts) {
+      const { fn } = this.m.tr.spans;
+      const of = (selected: boolean) => this.callsOf(th).map((row) => some(row, (call) => this.highlightFns.has(fn[call]) === selected));
+      this.parts.set(th, (parts = { others: of(false), chosen: of(true) }));
+    }
+    return parts;
+  }
+
+  private drawExceptions(c: CanvasRenderingContext2D, s: TimeScale, tops: ReadonlyMap<number, number>): void {
+    c.fillStyle = '#ff4d5e';
+    c.beginPath();
+    for (const [x, y] of placesOf(this.m.tr.exceptions, s, tops)) {
+      c.moveTo(x - 5, y - 1);
+      c.lineTo(x + 5, y - 1);
+      c.lineTo(x, y + 7);
+    }
+    c.fill();
+  }
+
+  /** Where the followed object was: diamonds, or thin ticks when there are many. */
+  private drawMarks(c: CanvasRenderingContext2D, s: TimeScale, tops: ReadonlyMap<number, number>): void {
+    c.fillStyle = '#ffffff';
+    c.beginPath();
+    for (const [x, top] of placesOf(this.marks, s, tops)) {
+      const y = top + LANE - 6;
+      if (this.marks.length > 200) c.rect(x, y - 3, 1, 6);
+      else {
+        c.moveTo(x, y - 4);
+        c.lineTo(x + 4, y);
+        c.lineTo(x, y + 4);
+        c.lineTo(x - 4, y);
       }
-      c.globalAlpha = 1;
-      c.strokeStyle = border;
-      c.beginPath();
-      c.moveTo(0, y0 + LANE - 0.5);
-      c.lineTo(W, y0 + LANE - 0.5);
-      c.stroke();
-    });
+    }
+    c.fill();
   }
 
   private bind(): void {
@@ -362,43 +360,42 @@ export class Timeline {
     type Drag = { mode: 'scrub' | 'pan' | 'press'; x0: number; v0: number; id: number };
     let drag: Drag | null = null;
     const at = (e: PointerEvent | MouseEvent) => {
-      const r = this.over.getBoundingClientRect();
-      return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width };
+      const r = this.canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
-    const seekTo = (px: number, w: number) => {
+    /** The time that a pixel of the lanes stands for. */
+    const perPx = () => (this.v1 - this.v0) / Math.max(1, this.lanes.width - NAME_W - END_W);
+    const seekTo = (x: number) => {
       this.follow = true;
-      this.host.seek(Math.max(0, Math.min(this.m.duration, this.tAt(px, w))));
+      this.host.seek(Math.max(0, Math.min(this.m.duration, this.scale().tAt(x))));
     };
-    const onPlayhead = (px: number, py: number, w: number) => py - this.body.scrollTop < AXIS_H || Math.abs(px - this.x(this.now, w)) <= 5;
-    this.over.addEventListener('pointerdown', (e) => {
+    const onPlayhead = (x: number, y: number) => y < AXIS_H || Math.abs(x - this.scale().x(this.now)) <= 5;
+    this.canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const p = at(e);
       if (p.x < NAME_W) return;
-      this.over.setPointerCapture(e.pointerId);
+      this.canvas.setPointerCapture(e.pointerId);
       this.tip.hidden = true;
-      if (onPlayhead(p.x, p.y, p.w)) {
+      if (onPlayhead(p.x, p.y)) {
         drag = { mode: 'scrub', x0: p.x, v0: this.v0, id: e.pointerId };
-        seekTo(p.x, p.w);
+        seekTo(p.x);
       } else drag = { mode: 'press', x0: p.x, v0: this.v0, id: e.pointerId };
-      this.over.classList.toggle('scrub', drag.mode === 'scrub');
+      this.canvas.classList.toggle('scrub', drag.mode === 'scrub');
     });
-    this.over.addEventListener('pointermove', (e) => {
+    this.canvas.addEventListener('pointermove', (e) => {
       const p = at(e);
       if (drag) {
         if (drag.mode === 'press' && Math.abs(p.x - drag.x0) > 4) {
           drag.mode = 'pan';
-          this.over.classList.add('panning');
+          this.canvas.classList.add('panning');
         }
-        if (drag.mode === 'scrub') seekTo(p.x, p.w);
-        else if (drag.mode === 'pan') {
-          // the time under the pointer stays under the pointer
-          const per = (this.v1 - this.v0) / Math.max(1, p.w - NAME_W - 8);
-          this.setView(drag.v0 - (p.x - drag.x0) * per);
-        }
+        if (drag.mode === 'scrub') seekTo(p.x);
+        // the time under the pointer stays under the pointer
+        else if (drag.mode === 'pan') this.setView(drag.v0 - (p.x - drag.x0) * perPx());
         return;
       }
-      this.over.classList.toggle('scrub', onPlayhead(p.x, p.y, p.w) && p.x >= NAME_W);
-      const span = this.spanAt(p.x, p.y, p.w);
+      this.canvas.classList.toggle('scrub', onPlayhead(p.x, p.y) && p.x >= NAME_W);
+      const span = this.spanAt(p.x, p.y);
       if (span < 0) {
         this.tip.hidden = true;
         return;
@@ -407,7 +404,7 @@ export class Timeline {
       this.tip.innerHTML = `<b>${esc(this.host.fnName(s.fn[span]))}</b><div class="mono">${fmtNs(s.end[span] - s.t[span])} @ ${fmtNs(s.t[span])}</div>`;
       this.tip.hidden = false;
       const r = this.el.getBoundingClientRect();
-      const o = this.over.getBoundingClientRect();
+      const o = this.canvas.getBoundingClientRect();
       this.tip.style.left = `${Math.min(p.x + 12, r.width - 220)}px`;
       this.tip.style.top = `${o.top - r.top + p.y - 34}px`;
     });
@@ -415,45 +412,42 @@ export class Timeline {
       if (!drag || drag.id !== e.pointerId) return;
       const was = drag.mode;
       drag = null;
-      this.over.classList.remove('panning');
+      this.canvas.classList.remove('panning');
       if (was !== 'press' || e.type === 'pointercancel') return;
       const p = at(e);
-      seekTo(p.x, p.w);
-      const span = this.spanAt(p.x, p.y, p.w);
+      seekTo(p.x);
+      const span = this.spanAt(p.x, p.y);
       if (span >= 0) this.host.selectSpan(span);
     };
-    this.over.addEventListener('pointerup', end);
-    this.over.addEventListener('pointercancel', end);
-    this.over.addEventListener('pointerleave', () => (this.tip.hidden = true));
-    this.over.addEventListener(
+    this.canvas.addEventListener('pointerup', end);
+    this.canvas.addEventListener('pointercancel', end);
+    this.canvas.addEventListener('pointerleave', () => (this.tip.hidden = true));
+    this.canvas.addEventListener(
       'wheel',
       (e) => {
         const act = timelineWheel(e);
         if (act === 'scroll') return; // the lanes scroll
         e.preventDefault();
-        const p = at(e);
         if ('pan' in act) {
-          this.setView(this.v0 + (act.pan / Math.max(1, p.w - NAME_W - 8)) * (this.v1 - this.v0));
+          this.setView(this.v0 + act.pan * perPx());
           return;
         }
-        const tc = this.tAt(Math.max(NAME_W, p.x), p.w);
+        const tc = this.scale().tAt(Math.max(NAME_W, at(e).x));
         const f = act.zoom;
         const w = Math.max(this.m.duration / 5e5, Math.min(this.m.duration, (this.v1 - this.v0) * f));
         const u = (tc - this.v0) / (this.v1 - this.v0);
         this.v0 = Math.max(0, tc - u * w);
         this.v1 = Math.min(this.m.duration, this.v0 + w);
         this.v0 = Math.max(0, this.v1 - w);
-        this.dirty = true;
-        this.draw();
+        this.changed();
       },
       { passive: false },
     );
-    this.over.addEventListener('dblclick', () => {
+    this.canvas.addEventListener('dblclick', () => {
       this.follow = true;
       this.v0 = 0;
       this.v1 = this.m.duration;
-      this.dirty = true;
-      this.draw();
+      this.changed();
     });
   }
 
@@ -514,36 +508,32 @@ export class Timeline {
       this.solo = null;
       for (const o of this.head.querySelectorAll<HTMLElement>('[data-th]')) o.classList.remove('on');
     }
-    this.body.style.height = `${Math.max(1, Math.min(6, this.threads.length)) * LANE + 18}px`;
-    this.resize();
+    this.lanes.setLanes(this.threads.length);
+    this.changed();
   }
 
   /** Show the same span of time from `v0` on, kept inside the run. */
   private setView(v0: number): void {
     this.follow = false;
     [this.v0, this.v1] = panView(v0, this.v1 - this.v0, this.m.duration);
-    this.dirty = true;
-    this.draw();
+    this.changed();
   }
 
-  private spanAt(px: number, py: number, w: number): number {
-    if (px < NAME_W || py - this.body.scrollTop < AXIS_H) return -1; // under the axis
-    const lane = Math.floor((py - AXIS_H) / LANE);
-    const th = this.threads[lane];
-    if (th === undefined) return -1;
-    const depth = Math.floor((py - AXIS_H - lane * LANE - 6) / ROW);
+  /** The call drawn at a place of the view, or a very short one beside it; -1 when there is none. */
+  private spanAt(x: number, y: number): number {
+    const at = x < NAME_W ? undefined : this.lanes.at(y);
+    if (!at) return -1;
+    const th = this.threads[at.lane];
+    const depth = Math.floor((at.y - 6) / ROW);
     if (depth < 0 || depth >= ROWS) return -1;
-    const t = this.tAt(px, w);
-    const tol = ((this.v1 - this.v0) / w) * 2;
-    const act = this.m.activeAt(t).get(th);
-    if (act === undefined) {
-      // a very short call under the cursor
-      const s = this.m.tr.spans;
-      for (const i of this.m.byThread.get(th) ?? []) if (s.depth[i] === depth && s.t[i] <= t + tol && s.end[i] >= t - tol) return i;
-      return -1;
-    }
-    const stack = this.m.stackOf(act);
-    return stack[depth] ?? -1;
+    const t = this.scale().tAt(x);
+    const running = this.m.activeAt(t).get(th);
+    if (running !== undefined) return this.m.stackOf(running)[depth] ?? -1;
+    const near = ((this.v1 - this.v0) / this.lanes.width) * 2;
+    const { calls, begins, ends } = this.callsOf(th)[depth];
+    // the first that had not ended by then: the calls of a row end in the order they begin
+    const k = firstFrom(ends, t - near);
+    return begins[k] <= t + near ? calls[k] : -1;
   }
 }
 
@@ -571,8 +561,11 @@ export function panView(v0: number, width: number, duration: number): [number, n
   return [a, a + w];
 }
 
-function truncate(s: string, n: number): string {
-  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+function line(c: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number): void {
+  c.beginPath();
+  c.moveTo(x0, y0);
+  c.lineTo(x1, y1);
+  c.stroke();
 }
 
 function esc(s: string): string {

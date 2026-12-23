@@ -1,7 +1,8 @@
 /**
- * What is done with a program before the view lays it out, in every language, counted in steps: calls of functions and
- * turns of loops (scripts/lint/steps.mjs), the same number on every machine. `npm run lint` holds each to the number
- * in scripts/lint/work.json (scripts/lint/work.mjs), as it does what the view draws (work.ts).
+ * What is done with a program before the view lays it out, in every language, and with a run to draw its swimlanes,
+ * counted in steps: calls of functions and turns of loops (scripts/lint/steps.mjs), the same number on every machine.
+ * `npm run lint` holds each to the number in scripts/lint/work.json (scripts/lint/work.mjs), as it does what the view
+ * draws (work.ts).
  *
  * Each is counted for a small program and one twelve times its size: a number that grows by much more than twelve
  * times is what makes a large workspace slow.
@@ -14,6 +15,8 @@ import { exchangesOf } from '../src/core/runtime/ioflow';
 import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { diffGraph } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
+import { LaneRows, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
+import { ROWS, TimeScale } from '../src/webview/lanes';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
 import { augmentGraph, RuntimeMap, TraceModel } from '../src/webview/traceview';
 import { programIn } from './programs';
@@ -28,6 +31,8 @@ export interface Task {
 const MODULES = [10, 120];
 const CALLS = 20_000;
 const MESSAGES = [2_000, 24_000];
+/** Of one thread, in its lane. */
+const LANE_CALLS = [10_000, 200_000];
 
 /** Every task, in order: what one needs from those before it, or besides, is made in between and not counted. */
 export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
@@ -74,6 +79,7 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
     const io = exchanged(n);
     yield { of: `${n} messages of 20 connections`, what: 'thousand steps to find who received them', run: () => exchangesOf(io, { of: [0, 1], links: [{ client: 0, server: 1 }] }) };
   }
+  yield* lanes();
 }
 
 /** `n` messages, over 20 connections, each received in two parts, by another function each time. */
@@ -89,6 +95,40 @@ function exchanged(n: number): RunIo {
   }
   const at = { kind: 'tcp', addr: '10.0.0.3:80' } as const;
   return { eps: [{ ...at, role: 'client' }, { ...at, role: 'server' }], rows: [], conns, flow, lost: 0 };
+}
+
+/** A thread's swimlane, 1600 px wide on a screen of two pixels a px: the calls of a recorded run, the samples of a live one. */
+function* lanes(): Generator<Task> {
+  const rows = new LaneRows();
+  const put = (run: (first: number) => void) => () => {
+    rows.clear(1600, 2);
+    const [first] = Array.from({ length: ROWS }, (_, d) => rows.add(d * 4, [92, 225, 255, 1]));
+    run(first);
+  };
+  const alphas = Array.from({ length: ROWS }, (_, d) => 0.9 - d * 0.1);
+  for (const n of LANE_CALLS) {
+    const of = `a thread with ${n} calls`;
+    const spans = { t: [] as number[], end: [] as number[], depth: [] as number[] };
+    for (let i = 0; i < n; i++) {
+      const depth = i % ROWS;
+      const begins = (i - depth) * 100;
+      spans.t.push(begins + depth);
+      spans.end.push(begins + 90 * ROWS - depth);
+      spans.depth.push(depth);
+    }
+    let calls: readonly Row[] = [];
+    yield { of, what: 'thousand steps to sort them by depth', run: () => (calls = rowsOf([...spans.t.keys()], spans)) };
+    const draw = (from: number, to: number) => put((first) => calls.forEach((row, d) => putCalls(rows, first + d, row, new TimeScale(n * 100 * from, n * 100 * to, 1600), alphas[d])));
+    yield { of, what: 'thousand steps to draw them all', run: draw(0, 1) };
+    yield { of, what: 'thousand steps to draw a hundredth of them', run: draw(0.4, 0.41) };
+  }
+  const minutes = 20;
+  const times = Array.from({ length: minutes * 240 }, (_, i) => i * 250);
+  const samples = { times, depth: (k: number) => k % (ROWS + 1), last: 250 };
+  const draw = (seconds: number) => put((first) => putSamples(rows, first, samples, new TimeScale(minutes * 60_000 - seconds * 1000, minutes * 60_000, 1600), alphas));
+  const of = `a thread watched for ${minutes} minutes`;
+  yield { of, what: 'thousand steps to draw all of them', run: draw(minutes * 60) };
+  yield { of, what: 'thousand steps to draw the last 30 seconds', run: draw(30) };
 }
 
 const shown = (g: CodeGraph) => project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });

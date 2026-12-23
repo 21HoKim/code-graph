@@ -104,6 +104,12 @@
   - What may be asked for next is laid out ahead while the view rests: the other levels, and the block the pointer is on, opened or closed
   - A block opened or closed in a large view: only that block and the containers around it placed anew, not every block (the largest folder of 2,900 blocks closed: 2.2 → 0.85 s for the first time, then at once)
   - Wires around blocks: the shortest way looked for in the direction of the block it goes to, not in all, and of ways as short the one that turns sooner; some wires turn elsewhere than before, fewer of them go far round
+- Swimlanes, in the replay's timeline and in a live run: only the lanes in view drawn, and a row costs the pixels it is wide, not the calls in it. The same look
+  - A long run: 100,000 calls drawn again in 7 ms (before: 55), a million in 14 ms (before: 680), zoomed into a thousandth of them in under 1 ms
+  - A live run of 24 threads with 20 minutes of it in view: 27 ms an update, four times a second (before: 850 ms, longer than the time between two)
+  - The playhead alone drawn in a frame of a replay, not a canvas as high as the lanes of all threads
+  - The calls of the selected block, in white, over the others: no longer covered where many calls share a pixel
+  - Live run, zoomed out: the labels of the time axis with room between them, no longer written over one another
 - Circuit view: one wire pattern for every wire, however many there are. Views of more than 140 wires or 160 blocks, the class and function levels of most projects, used to switch to a simplified wiring, with wires leaving and entering on any side; now every wire leaves on the right and comes in on the left (bottom and top on a tall screen), turns next to a block, and shares a trunk with the other wires of its block
   - No wire across the block it starts or ends at
   - Network layout: the same, instead of straight lines across the blocks in a large view; bends that no longer swing out past the picture

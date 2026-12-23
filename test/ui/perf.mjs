@@ -150,6 +150,56 @@ async function selections(page) {
   return lag();
 }
 
+/** Replaces the run with a made-up one of 100 000 calls: six threads, each six functions deep all the time. */
+const longRun = (page) =>
+  page.evaluate(() => {
+    const app = /** @type {any} */ (window).codeGraph;
+    const { tr } = app.trace;
+    const [threads, depths, rounds, step] = [6, 6, 2800, 20e6];
+    const spans = { ...tr.spans, t: [], end: [], th: [], fn: [], depth: [], parent: [] };
+    for (let r = 0; r < rounds; r++)
+      for (let th = 1; th <= threads; th++)
+        for (let d = 0; d < depths; d++) {
+          spans.t.push(r * step + d);
+          spans.end.push(r * step + step * 0.9 - d);
+          spans.th.push(th);
+          spans.fn.push((r + d) % tr.fns.length);
+          spans.depth.push(d);
+          spans.parent.push(d ? spans.t.length - 2 : -1);
+        }
+    const named = Array.from({ length: threads }, (_, i) => ({ id: i + 1, name: `worker-${i + 1}` }));
+    app.setTrace({ ...tr, spans, threads: named, durationNs: rounds * step, args: {}, rets: {}, selfs: {}, exceptions: [], objects: [], procs: undefined }, []);
+  });
+
+/** The replay's timeline zoomed in and out again with Ctrl and a mouse wheel: { lag } in ms. */
+async function timelineNotches(page) {
+  const lag = await watchLag(page, 'wheel');
+  const box = await page.locator('.timeline .tl-body').boundingBox();
+  const cdp = await page.context().newCDPSession(page);
+  for (let i = 0; i < 40; i++) {
+    cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 800, y: box.y + 60, deltaX: 0, deltaY: i < 20 ? -40 : 40, modifiers: 2 }).catch(() => {});
+    await page.waitForTimeout(100);
+  }
+  await page.waitForTimeout(300);
+  return lag();
+}
+
+/** `n` updates of a run followed live, from the `first` on: 24 threads, six functions deep. `every`: ms between two. */
+const follow = (page, n, first, every = 0) =>
+  page.evaluate(
+    async ([count, from, wait]) => {
+      const app = /** @type {any} */ (window).codeGraph;
+      const fns = app.graph.entities.filter((e) => e.kind === 'function' || e.kind === 'method').map((e) => e.id);
+      const threads = Array.from({ length: 24 }, (_, i) => ({ id: i + 1, name: `worker-${i + 1}` }));
+      for (let i = from; i < from + count; i++) {
+        const stacks = threads.map(({ id }) => ({ th: id, fns: Array.from({ length: 6 }, (_, d) => fns[(i + id * 7 + d * 5) % fns.length]) }));
+        app.applyLive({ elapsedMs: i * 250, calls: i * 1000, threads, stacks, edges: [], hot: [] });
+        if (wait) await new Promise((done) => setTimeout(done, wait));
+      }
+    },
+    [n, first, every],
+  );
+
 /**
  * Each scenario: `setup` brings a fresh page to the state measured (not measured), `busy` is watched for the share
  * of main-thread time, `ms` is timed until the picture stands still.
@@ -222,6 +272,34 @@ export const SCENARIOS = [
     },
     lag: selections,
     most: 1000,
+  },
+  {
+    name: 'timeline of 100 000 calls, zoomed a wheel notch at a time',
+    setup: async (p) => {
+      await longRun(p);
+      await settle(p);
+    },
+    lag: timelineNotches,
+    most: 300,
+  },
+  {
+    name: 'live run of 24 threads, five minutes of it in view',
+    setup: async (p) => {
+      await closeTrace(p);
+      await follow(p, 1, 0);
+      // (what is not on the screen is not drawn: five minutes in a moment)
+      const lanes = p.locator('.live-lanes');
+      await lanes.evaluate((el) => (el.style.display = 'none'));
+      await follow(p, 1199, 1);
+      await lanes.evaluate((el) => (el.style.display = ''));
+      const box = await p.locator('.live-lanes .tl-body').boundingBox();
+      await p.mouse.move(800, box.y + 60);
+      await p.keyboard.down('Control');
+      for (let i = 0; i < 10; i++) await p.mouse.wheel(0, 200);
+      await p.keyboard.up('Control');
+      await p.waitForTimeout(500);
+    },
+    busy: (p) => follow(p, 10, 1200, WATCH_MS / 10),
   },
   {
     name: 'every level, first time',
