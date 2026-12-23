@@ -298,7 +298,7 @@ describe('a wire on its own takes the cheapest way there is (made up pictures)',
 /** Where the blocks stand when their wires are drawn: as the view places them, and in rows, whatever the wires are. */
 const PLACED = {
   'as the view places them': layOut,
-  'in rows': (s: Sheet) => wireUp(s, inRows(s), { width: 0, height: 0 }),
+  'in rows': (s: Sheet) => wireUp(s, inRows(s)),
 };
 type Placed = keyof typeof PLACED;
 const EVERY = Object.keys(PLACED) as Placed[];

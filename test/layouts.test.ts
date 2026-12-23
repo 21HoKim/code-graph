@@ -3,6 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import type { CodeGraph } from '../src/core/analysis/model';
 import { layOut } from '../src/webview/layout/layout';
 import { Layouts, type Maker } from '../src/webview/layout/layouts';
 import type { LayoutResult } from '../src/webview/layout/model';
@@ -55,6 +56,27 @@ describe('layouts kept on the page', () => {
     // anything else that shows is another picture
     for (const other of [sheet(SMALL, [file(0, 1)]), sheet(SMALL, [], { dir: 'DOWN' }), sheet(SMALL, [], { measure: (text) => text.length * 7 })]) assert.ok(layouts.get(other) instanceof Promise);
     assert.equal(layouts.asked, 4);
+  });
+
+  it('one that follows another keeps its order, and a run moves no block in it', async () => {
+    const layouts = new Layouts(here);
+    const shape = { folders: 4, files: 6, methods: 4 };
+    const graph = madeUp(shape);
+    const all = shown(graph, 'function');
+    const collapse = [file(0, 1), file(3, 2)];
+    const after = { proj: all.proj, layout: await layouts.get(all.named) };
+    const still = await layouts.get(shown(graph, 'function', { collapse, after }).named);
+    assert.notDeepEqual(still.boxes, (await new Layouts(here).get(sheet(shape, collapse))).boxes, 'afresh it would be another picture');
+    // the run made a call the code does not show, and ran a file that is not in it
+    const found: CodeGraph = {
+      ...graph,
+      files: [...graph.files, { id: 'f:found.cpp', path: 'found.cpp', lang: 'cpp', lines: 1 }],
+      relations: [...graph.relations, { ...graph.relations[0], id: 'found', to: graph.relations.at(-1)!.to, via: 'runtime' }],
+    };
+    const { boxes, routes } = await layouts.get(shown(found, 'function', { collapse, aside: new Set(['f:found.cpp']) }).named);
+    assert.equal(routes.size, still.routes.size + 1);
+    assert.ok(boxes.delete('f:found.cpp'));
+    assert.deepEqual(boxes, still.boxes);
   });
 
   it('asked for again on its way: laid out once, for both', async () => {

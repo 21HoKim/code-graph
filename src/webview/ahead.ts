@@ -74,7 +74,7 @@ export class Ahead {
     const { app } = this;
     if (!app.tree || !app.graph) return undefined;
     const { proj } = app.projected(app.tree, app.graph, s, opened);
-    return overLimit(proj) ? undefined : app.sheet(proj).named;
+    return overLimit(proj) ? undefined : app.sheet(proj, s.level).named;
   }
 
   private ask(): void {

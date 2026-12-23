@@ -107,6 +107,7 @@
 - Circuit view: the blocks placed by CodeGraph itself, no longer by a general graph library, each container in the shape of the screen instead of one long strip. The whole of a view is smaller, so its blocks and texts are larger when all of it is in view, and its wires shorter; wires cross about as often as before
   - The whole of LevelDB in view: twice as large at its file level, 1.6 times at its function level, with wires 26% and 39% shorter; a view of 90 files with 1,524 wires four times as large
   - Placed and wired in less time: a program of 60 functions 170 → 22 ms, LevelDB's function level (2,300 blocks) 1.4 → 0.6 s, Django's (3,000 blocks) 1.6 → 0.3 s
+  - A block opened or closed, or a file saved: all other blocks keep their columns and their order in them
   - The extension 1.6 MB smaller without the library
 - Circuit view: the way of every wire found along the free lines between the blocks, the wires of a block together, at every size of the view. Large views are easier to follow, and no wire passes a block (before: the search for a way gave up in large views; at LevelDB's function level 1,489 of 3,423 wires went through blocks)
   - Fewer crossings, per wire: 21 → 9.5 at LevelDB's class level, 30 → 16 at its function level, 113 → 31 at Redis's

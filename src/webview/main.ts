@@ -694,18 +694,21 @@ export class App {
     return { ...foldToFit(tree, graph, o, opened), expand: o.expand, collapse: o.collapse };
   }
 
-  /** The sheet a projection is laid out on, and its blocks drawn with their pins. */
-  sheet(proj: Projection): { named: NamedSheet; pinned: Map<string, PinnedBlock> } {
-    const { measure, counts, codeIds } = this;
+  /** The sheet a projection is laid out on, at a level of the view, and its blocks drawn with their pins. */
+  sheet(proj: Projection, level: ViewKind): { named: NamedSheet; pinned: Map<string, PinnedBlock> } {
+    const { measure, counts, codeIds, layout } = this;
     const pinned = this.pinsOf(proj);
+    const dir = this.direction();
     const named = sheetOf(proj, {
       style: this.state.style,
-      dir: this.direction(),
+      dir,
       measure,
       counts,
       pins: new Map([...pinned].map(([id, pb]) => [id, pb.geo])),
       // top-level blocks only the run found: beside the circuit, which stays where the code alone puts it
       aside: codeIds && new Set(proj.roots.filter((r) => !codeIds.has(r))),
+      // what is on the screen at this level stays in its order; another level is a picture of its own
+      ...(this.proj && layout && this.drawn?.level === level && this.dir === dir ? { after: { proj: this.proj, layout } } : {}),
     });
     return { named, pinned };
   }
@@ -740,7 +743,7 @@ export class App {
       this.busy.innerHTML = `<span class="spin"></span>${esc(t('layingOut', { n: proj.leaves }))}`;
       this.busy.hidden = false;
     }, 160);
-    const { named, pinned } = this.sheet(proj);
+    const { named, pinned } = this.sheet(proj, s.level);
     if (animate) this.scene.expect();
     let layout: LayoutResult;
     try {

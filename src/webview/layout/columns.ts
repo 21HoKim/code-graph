@@ -40,6 +40,9 @@ const LOOPS = 4;
 const PASSES = 0.25;
 /** How much the size of a frame counts beside the side that fits its place worst. */
 const SIZE = 0.1;
+/** How much worse than the best the columns that the blocks stand in already may be, and are kept; those of a frame no larger than `SMALL` always are. */
+const KEPT = 1.5;
+const SMALL = 1200;
 
 /** The layers as they are set in columns: the blocks of each, in the order they are given to its columns. */
 interface Laid {
@@ -58,11 +61,20 @@ interface Ends {
   wires: number;
 }
 
-/**
- * The columns of a frame. `along` and `across`: the size of each of its blocks, along the flow and across it. `last`:
- * blocks that share no column with another layer.
- */
-export function columnsOf(frame: Frame, layers: Layers, along: Float64Array, across: Float64Array, spacing: Spacing, place: Place, last: (block: number) => boolean): Columns {
+/** What the columns are chosen by. */
+export interface Fit {
+  /** The size of each block of the sheet, along the flow and across it. */
+  along: Float64Array;
+  across: Float64Array;
+  spacing: Spacing;
+  place: Place;
+  /** Whether a block stands after all the others, in a column of its own. */
+  last: (block: number) => boolean;
+}
+
+/** The columns of a frame. `now`: those its blocks stand in already, which are kept unless there are much better ones. */
+export function columnsOf(frame: Frame, layers: Layers, fit: Fit, now?: Columns): Columns {
+  const { across, spacing, last } = fit;
   const n = frame.held.length;
   if (!layers.count) return { of: layers.of, count: 0 };
   const laid = inColumns(frame, layers, across, spacing);
@@ -70,19 +82,58 @@ export function columnsOf(frame: Frame, layers: Layers, along: Float64Array, acr
   let tallest = 1;
   for (const k of laid.blocks) tallest = Math.max(tallest, across[frame.held[k]]);
 
-  let least = Infinity;
   let best: Columns = { of: layers.of, count: layers.count };
+  let least = Infinity;
   for (const shared of [false, true]) {
     // taller than this nothing changes any more
     const most = shared ? laid.tall.reduce((a, b) => a + b, 0) : laid.tall.reduce((a, b) => Math.max(a, b), 0);
     for (let limit = tallest; ; limit *= STEP) {
       const columns = split(n, laid, limit, shared, (l) => last(frame.held[laid.blocks[laid.first[l]]]), (k) => across[frame.held[k]] + spacing.blocks, spacing.blocks);
-      const cost = costOf(columns, frame, ends, along, across, spacing, place);
+      const cost = costOf(columns, frame, ends, fit);
       if (cost < least) [least, best] = [cost, columns];
       if (limit >= most) break;
     }
   }
-  return best;
+  return now && costOf(now, frame, ends, fit) <= Math.max(KEPT * least, SMALL) ? now : best;
+}
+
+/**
+ * The columns the blocks of a frame stand in already, by the `column` each block of the sheet had. One that has none yet
+ * goes between those its wires come from and those they lead to, into a column of its own where these are next to each
+ * other. Undefined: that is so for most of them.
+ */
+export function columnsNow({ held, nets }: Frame, { of, count }: Layers, column: Int32Array, last: (block: number) => boolean): Columns | undefined {
+  const now = Float64Array.from(held, (i, k) => (of[k] === NONE || column[i] === NONE ? NaN : column[i]));
+  const wired = held.reduce((sum, _, k) => sum + Number(of[k] !== NONE), 0);
+  let left = wired - now.reduce((sum, c) => sum + Number(!Number.isNaN(c)), 0);
+  if (!count || 2 * left >= wired) return undefined;
+  /** By block: the last column one before it stands in, and the first one after it does. */
+  const [before, after] = [new Float64Array(held.length), new Float64Array(held.length)];
+  while (left) {
+    before.fill(-Infinity);
+    after.fill(Infinity);
+    for (const { from, to } of nets)
+      for (const k of to) {
+        if (from === NONE) continue;
+        const [a, b] = of[from] < of[k] ? [from, k] : [k, from];
+        if (!Number.isNaN(now[a])) before[b] = Math.max(before[b], now[a]);
+        if (!Number.isNaN(now[b])) after[a] = Math.min(after[a], now[b]);
+      }
+    const found = left;
+    for (let k = 0; k < held.length; k++) {
+      if (of[k] === NONE || !Number.isNaN(now[k]) || (before[k] === -Infinity && after[k] === Infinity)) continue;
+      now[k] = before[k] === -Infinity ? after[k] - 1 : after[k] > before[k] && after[k] <= before[k] + 1 ? (before[k] + after[k]) / 2 : before[k] + 1;
+      left--;
+    }
+    // (wired to none of them: to what is outside alone)
+    if (left === found) for (let k = 0; k < held.length; k++) if (of[k] !== NONE && Number.isNaN(now[k])) [now[k], left] = [0, left - 1];
+  }
+  held.forEach((i, k) => {
+    if (of[k] !== NONE && last(i)) now[k] = Infinity;
+  });
+  const used = [...new Set(now)].filter((c) => !Number.isNaN(c)).sort((a, b) => a - b);
+  const place = new Map(used.map((c, q) => [c, q]));
+  return { of: Int32Array.from(now, (c) => place.get(c) ?? NONE), count: used.length };
 }
 
 /** The blocks by layer, in each those first that more wires come to from before than leave for what is after it: split, that is the way they lead on. */
@@ -148,7 +199,7 @@ function split(n: number, { blocks, first, tall }: Laid, limit: number, shared: 
 }
 
 /** How badly a frame set in these columns fits its place: the larger of how long and how tall it gets, more for every wire that comes back round and every net that has a column to pass. */
-function costOf({ of, count }: Columns, { held }: Frame, ends: Ends, along: Float64Array, across: Float64Array, spacing: Spacing, { shape, room }: Place): number {
+function costOf({ of, count }: Columns, { held }: Frame, ends: Ends, { along, across, spacing, place: { shape, room } }: Fit): number {
   const long = new Float64Array(count);
   const tall = new Float64Array(count).fill(-spacing.blocks);
   of.forEach((c, k) => {

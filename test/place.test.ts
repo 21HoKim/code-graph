@@ -1,7 +1,8 @@
 /**
  * Where the blocks stand (src/webview/layout/place.ts): apart from each other and inside what holds them, in the order
- * the signal flows, in a picture that fits its place, with few wires that cross and most that run straight. On small
- * pictures made by hand (pictures.ts), on many made up ones, and on the examples of every language.
+ * the signal flows, in a picture that fits its place, with few wires that cross and most that run straight; and in the
+ * order of the picture before, where one follows another. On small pictures made by hand (pictures.ts), on many made up
+ * ones, and on the examples of every language.
  */
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
@@ -11,7 +12,7 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { HEADER_H } from '../src/webview/layout/labels';
 import type { Box, FlowDir, LayoutStyle } from '../src/webview/layout/model';
 import { Placing } from '../src/webview/layout/place';
-import { AT_END, CONTAINER, sheetOf, type Sheet } from '../src/webview/layout/sheet';
+import { AT_END, CONTAINER, sheetOf, type Sheet, type Standing } from '../src/webview/layout/sheet';
 import { GAP } from '../src/webview/layout/ways';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
 import { atOnce } from '../src/webview/slices';
@@ -29,22 +30,34 @@ const named = (names: string, more: Partial<Block> = {}): Blocks => Object.fromE
 const wires = (list: string): Wire[] => list.split(' ').map((w) => wire(w.split('>')[0], w.split('>')[1]));
 
 /** Places the blocks of a sheet. */
-function place(s: Sheet): { boxes: Box[]; width: number; height: number } {
-  const at = new Float64Array(4 * s.parent.length);
-  const size = atOnce(new Placing(s).place(at));
-  return { boxes: Array.from(s.parent, (_, i) => box(at[4 * i], at[4 * i + 1], at[4 * i + 2], at[4 * i + 3])), ...size };
+function place(s: Sheet, standing?: Standing) {
+  const { boxes: at, column, width, height } = atOnce(new Placing(s, standing).place());
+  return { boxes: Array.from(s.parent, (_, i) => box(at[4 * i], at[4 * i + 1], at[4 * i + 2], at[4 * i + 3])), column, width, height };
 }
 
-/** Places the blocks of a picture: where each stands, by name. */
-function placed(blocks: Blocks, all: readonly Wire[], dir: FlowDir = 'RIGHT', style: LayoutStyle = 'circuit') {
+/** Where the blocks of a picture stand, and in which column of their containers (-1: in none), by name. */
+interface Placed {
+  at: Record<string, Box>;
+  column: Record<string, number>;
+  width: number;
+  height: number;
+}
+
+/** Places the blocks of a picture; `after`: the one it follows. */
+function placed(blocks: Blocks, all: readonly Wire[], dir: FlowDir = 'RIGHT', style: LayoutStyle = 'circuit', after?: Placed): Placed {
   const { sheet, names } = sheetOfPicture(blocks, all, style, dir);
-  const { boxes, ...size } = place(sheet);
-  return { at: Object.fromEntries(names.map((name, i) => [name, boxes[i]])), ...size };
+  const was = (name: string) => after?.column[name] ?? -1;
+  const standing = after && {
+    column: Int32Array.from(names, was),
+    across: Float64Array.from(names, (name) => (was(name) < 0 ? NaN : dir === 'RIGHT' ? after.at[name].y : after.at[name].x)),
+  };
+  const { boxes, column, ...size } = place(sheet, standing);
+  return { at: Object.fromEntries(names.map((name, i) => [name, boxes[i]])), column: Object.fromEntries(names.map((name, i) => [name, column[i]])), ...size };
 }
 const middle = (b: Box) => b.y + b.h / 2;
 
 /** What is wrong with where the blocks of a sheet stand: two nearer than `apart`, one not inside what holds it, clear of its title bar. */
-function misplaced(s: Sheet, { boxes, width, height }: ReturnType<typeof place>, apart: number): string[] {
+function misplaced(s: Sheet, { boxes, width, height }: Omit<ReturnType<typeof place>, 'column'>, apart: number): string[] {
   const wrong: string[] = [];
   const held = new Map<number, number[]>();
   s.parent.forEach((p, i) => (held.get(p) ?? held.set(p, []).get(p)!).push(i));
@@ -217,11 +230,77 @@ describe('blocks stand apart, inside what holds them', () => {
     });
 });
 
+describe('a picture that follows another', () => {
+  /** The picture with a container closed: it stands for all it held. */
+  function closed({ blocks, all }: ReturnType<typeof anyPicture>, name: string): ReturnType<typeof anyPicture> {
+    const without = (held: Blocks): Blocks =>
+      Object.fromEntries(Object.entries(held).map(([own, b]) => [own, own === name ? block({ w: 90, h: 46 }) : b.holds ? { ...b, holds: without(b.holds) } : b]));
+    const shown = (own: string) => (own.startsWith(`${name}.`) ? name : own);
+    const lifted = new Map<string, Wire>();
+    for (const w of all) {
+      const [from, to] = [shown(w.from), shown(w.to)];
+      const key = `${from} ${to}`;
+      if (from !== to) lifted.set(key, wire(from, to, { weight: (w.weight ?? 1) + (lifted.get(key)?.weight ?? 0) }));
+    }
+    return { blocks: without(blocks), all: [...lifted.values()] };
+  }
+
+  /** The pairs of blocks in a container that have changed their order: which comes first, or which stands above the other in their column. */
+  function turned(was: Placed, now: Placed, dir: FlowDir): string[] {
+    const across = ({ at }: Placed, name: string) => (dir === 'RIGHT' ? at[name].y : at[name].x);
+    const holder = (name: string) => name.slice(0, name.lastIndexOf('.'));
+    const both = Object.keys(was.column).filter((name) => was.column[name] >= 0 && (now.column[name] ?? -1) >= 0);
+    const order = (p: Placed, a: string, b: string) => Math.sign(p.column[a] - p.column[b]) || Math.sign(across(p, a) - across(p, b)) / 2;
+    return both.flatMap((a, i) => both.slice(i + 1).filter((b) => holder(a) === holder(b) && order(was, a, b) !== order(now, a, b)).map((b) => `${a} and ${b}`));
+  }
+
+  it('a container closed or opened: all others keep their columns, and their order in them (made up pictures)', () => {
+    let changes = 0;
+    for (let seed = 1; seed <= 80; seed++) {
+      const open = anyPicture(seed);
+      const containers = (held: Blocks): string[] => Object.entries(held).flatMap(([name, b]) => (b.holds ? [name, ...containers(b.holds)] : []));
+      for (const name of containers(open.blocks).slice(0, 3)) {
+        const shut = closed(open, name);
+        for (const [style, dir] of WAYS) {
+          const [first, second] = [placed(open.blocks, open.all, dir, style), placed(shut.blocks, shut.all, dir, style)];
+          assert.deepEqual(turned(first, placed(shut.blocks, shut.all, dir, style, first), dir), [], `picture ${seed}, ${style} ${dir}: ${name} closed`);
+          assert.deepEqual(turned(second, placed(open.blocks, open.all, dir, style, second), dir), [], `picture ${seed}, ${style} ${dir}: ${name} opened`);
+          changes++;
+        }
+      }
+    }
+    assert.ok(changes > 300, `${changes} changes`);
+  });
+
+  it('a new block goes between those it is wired to, and so does one that gets its first wire', () => {
+    const before = placed(named('a b c d x'), wires('a>b b>c c>d a>d'));
+    assert.equal(before.column.x, -1);
+    const { column } = placed(named('a b c d x y'), wires('a>b b>c c>d a>d b>x x>c d>y'), 'RIGHT', 'circuit', before);
+    assert.deepEqual(column, { a: 0, b: 1, x: 2, c: 3, d: 4, y: 5 });
+  });
+
+  it('what is outside the program stays last, whatever is new', () => {
+    const before = placed({ ...named('a b'), out: block({ outside: true }) }, wires('a>b b>out'));
+    const { column } = placed({ ...named('a b c'), out: block({ outside: true }) }, wires('a>b b>out b>c'), 'RIGHT', 'circuit', before);
+    assert.ok(column.c < column.out, JSON.stringify(column));
+  });
+
+  it('where keeping the order would make a strip of it, the picture is placed afresh', () => {
+    const many = Array.from({ length: 12 }, (_, k) => `b${k}`);
+    const list = many.map((b) => wire('a', b));
+    const before = placed(named(`a ${many.join(' ')}`), list);
+    const large = { ...named('a'), ...named(many.join(' '), { w: 400, h: 900 }) };
+    assert.equal(new Set(Object.values(before.column)).size, 2, 'all in one column while they are small');
+    const { width, height } = placed(large, list, 'RIGHT', 'circuit', before);
+    assert.ok(height < 2 * width, `${Math.round(width)} by ${Math.round(height)}`);
+  });
+});
+
 describe('placing a large picture', () => {
   it('gives way after every container', () => {
     const { blocks, all } = anyPicture(3);
     const { sheet } = sheetOfPicture(blocks, all);
-    const slices = new Placing(sheet).place(new Float64Array(4 * sheet.parent.length));
+    const slices = new Placing(sheet).place();
     let times = 0;
     while (!slices.next().done) times++;
     assert.ok(times >= sheet.kind.filter((k) => k & CONTAINER).length, `${times} times`);

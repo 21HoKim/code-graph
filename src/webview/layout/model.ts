@@ -22,6 +22,8 @@ export interface Box {
 /** Where every block and wire of a projection is. */
 export interface LayoutResult {
   boxes: Map<string, Box>;
+  /** Which column of its container each block stands in, counted the way the signal flows; one that no wire goes to is in none. */
+  columns: Map<string, number>;
   routes: Map<string, Pt[]>;
   width: number;
   height: number;

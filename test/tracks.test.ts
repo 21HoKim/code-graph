@@ -317,7 +317,7 @@ describe('wire tracks: every language, however the blocks were placed', () => {
         };
         for (const dir of ['RIGHT', 'DOWN'] as const) {
           const named = sheetOf(p, { style: 'circuit', dir, measure, counts: () => '' });
-          const placed = { 'as the view places them': layOut(named.sheet), 'in rows': wireUp(named.sheet, inRows(named.sheet), { width: 0, height: 0 }) };
+          const placed = { 'as the view places them': layOut(named.sheet), 'in rows': wireUp(named.sheet, inRows(named.sheet)) };
           for (const [how, laying] of Object.entries(placed)) {
             const l = resultOf(named, atOnce(laying));
             assert.deepEqual(tooClose(l.routes), [], `blocks ${how}, ${dir}: wires too close`);

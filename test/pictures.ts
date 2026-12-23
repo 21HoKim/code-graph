@@ -5,6 +5,7 @@
  */
 import { HEADER_H } from '../src/webview/layout/labels';
 import type { Box, FlowDir, LayoutStyle, Pt } from '../src/webview/layout/model';
+import type { Places } from '../src/webview/layout/places';
 import { ASIDE, AT_END, CONTAINER, RUN_ONLY, type Sheet } from '../src/webview/layout/sheet';
 import { GAP } from '../src/webview/layout/ways';
 import { holdingEnds, obstaclesOf, Wiring } from '../src/webview/layout/wires';
@@ -107,7 +108,7 @@ export function wired(blocks: Blocks, wires: readonly Wire[], style: LayoutStyle
 }
 
 /** Somewhere for every block of a sheet to stand, whatever its wires are: what a container holds is in rows, about as many as there are blocks in one. */
-export function inRows(s: Sheet): Float64Array {
+export function inRows(s: Sheet): Places {
   const n = s.parent.length;
   const boxes = new Float64Array(4 * n);
   const held = Array.from({ length: n + 1 }, (): number[] => []);
@@ -129,9 +130,9 @@ export function inRows(s: Sheet): Float64Array {
     const [w, h] = held[i].length ? place(held[i], 24, HEADER_H + 20) : [0, 0];
     boxes.set([Math.max(s.w[i], w + 24), Math.max(s.h[i], h + 20)], 4 * i + 2);
   }
-  place(held[n], 0, 0);
+  const [width, height] = place(held[n], 0, 0);
   for (let i = 0; i < n; i++) if (s.parent[i] >= 0) for (const q of [0, 1]) boxes[4 * i + q] += boxes[4 * s.parent[i] + q];
-  return boxes;
+  return { boxes, column: new Int32Array(n).fill(-1), width, height };
 }
 
 /** What a turn counts as, in length, and how much more the way out of the box the two blocks span counts (src/webview/layout/nets.ts TURN_COST, OUT). */

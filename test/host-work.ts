@@ -18,9 +18,10 @@ import { diffGraph } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
 import { ROWS, TimeScale } from '../src/webview/lanes';
+import { wire } from '../src/webview/layout/layout';
 import { Placing } from '../src/webview/layout/place';
+import type { Places } from '../src/webview/layout/places';
 import { RUN_ONLY } from '../src/webview/layout/sheet';
-import { Wiring } from '../src/webview/layout/wires';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
 import { atOnce } from '../src/webview/slices';
 import { augmentGraph, RuntimeMap, TraceModel } from '../src/webview/traceview';
@@ -109,10 +110,9 @@ function* pictures(): Generator<Task> {
   for (const folders of [1, 12]) {
     const { sheet } = sheetFor(madeUp({ folders, files: 10, methods: 6 }), 'function').named;
     const of = `a picture of ${sheet.parent.length} blocks, ${sheet.src.length} wires`;
-    const boxes = new Float64Array(4 * sheet.parent.length);
-    let size = { width: 0, height: 0 };
-    yield { of, what: 'thousand steps to place its blocks', run: () => (size = atOnce(new Placing(sheet).place(boxes))) };
-    const draw = (way = sheet.way) => () => atOnce(new Wiring({ ...sheet, way }, boxes.slice(), { ...size }).draw());
+    let places!: Places;
+    yield { of, what: 'thousand steps to place its blocks', run: () => (places = atOnce(new Placing(sheet).place())) };
+    const draw = (way = sheet.way) => () => atOnce(wire({ ...sheet, way }, places));
     yield { of, what: 'thousand steps to draw its wires', run: draw() };
     yield { of, what: 'thousand steps when a run found a tenth of them', run: draw(sheet.way.map((w, e) => (e % 10 ? w : RUN_ONLY))) };
   }

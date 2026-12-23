@@ -135,6 +135,7 @@ The circuit's layout (`src/webview/layout/`); how it works: § 4
 | `layout.ts` | a sheet laid out: the blocks, then the wires |
 | `place.ts`, `frames.ts` | the blocks placed, container by container; what a container holds as blocks and the nets between them, and where nets cross its sides |
 | `layers.ts`, `columns.ts`, `rows.ts` | the three steps for each container: which blocks come before which; the columns they stand in; their order in a column and how far down each is |
+| `places.ts` | where the blocks came to stand, those the code has kept for the pictures of the same code with a run |
 | `wires.ts` | the wires of a sheet from the first drawing to their tracks: those of the code, then those only a run found |
 | `ways.ts` | a map of where wires can run: the free lines beside the blocks and where they cross |
 | `nets.ts` | the way of each wire along that map, those that share an end with a common trunk |
@@ -370,6 +371,10 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
     - Place: a whole column at a time to where its links are bent the least, all together, in that order and with room between the blocks
   - Gone over from the inside out (what a container holds gives it its size and says where nets cross its sides) and from the outside in (told where its nets lead to), twice
   - Blocks no wire goes to: in rows of their own, below the others; what only a run found: beside the circuit, which stands the same with and without it
+  - A picture that follows another at the same level (`SheetOptions.after`: a block opened or closed, the code changed a little) keeps its order: the blocks in both stay in their columns, in their order down these (`Standing`)
+    - A new block: between the columns its wires come from and lead to (`columnsNow`), and in its column where they want it
+    - A container placed afresh where its old columns cost over one and a half times the best (`KEPT`), or most of what it holds is new
+  - A run moves no block, whatever pictures were seen before it: the places of the blocks the code has are kept by the part of the sheet that places them (`PlacesKept`), and only what the run found is placed, beside them
 - **One wire pattern** (`layout/wires.ts`), whatever the size of the view, the level and the language: no limit past which wires are drawn another way
   - Out of a block on the side the signal flows to, into the other on the side it flows from (right and left; bottom and top on a tall screen); a wire from outside the program: that of one going out, turned
   - *Free lines* (`layout/ways.ts`): one beside each side of every block, `GAP` (9 px) from it, and one out of every place where wires leave a block or come into one, each as far as nothing is in its way, on through the borders of containers. Wires run along these only, so none passes a block, however large the picture is

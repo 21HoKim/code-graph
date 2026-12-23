@@ -45,6 +45,8 @@ export interface Sheet {
 export interface Laid {
   /** x, y, width and height of block i, from 4 * i on. */
   boxes: Float64Array;
+  /** The column of its container each block stands in; -1: in none. */
+  column: Int32Array;
   /** Wire i goes through the points from `first[i]` to before `first[i + 1]`; the x and y of point k are at 2 * k. */
   first: Uint32Array;
   points: Float64Array;
@@ -52,11 +54,20 @@ export interface Laid {
   height: number;
 }
 
+/** How the blocks of a sheet stand already, in the picture it follows: they keep their order (place.ts). */
+export interface Standing {
+  /** The column of its container each block stands in; -1: in none, or it is not there yet. */
+  column: Int32Array;
+  /** How far across the flow it is; NaN for one that stands in no column. */
+  across: Float64Array;
+}
+
 /** A sheet, and the ids its blocks and wires have in the projection. */
 export interface NamedSheet {
   sheet: Sheet;
   blocks: string[];
   wires: string[];
+  standing?: Standing;
 }
 
 /** Room in an open container's title bar beside its texts, and the least height of one. */
@@ -92,6 +103,8 @@ export interface SheetOptions {
   pins?: ReadonlyMap<string, PinGeometry>;
   /** top-level blocks only a run found (`ASIDE`) */
   aside?: ReadonlySet<string>;
+  /** the picture this one follows, whose order it is to keep: a block opened or closed in it, the code changed a little */
+  after?: { proj: Projection; layout: LayoutResult };
 }
 
 /** The sheet of a projection: every text measured, every block and wire by its place. */
@@ -157,19 +170,37 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
     if (runOnly(e)) way[i] |= RUN_ONLY;
     if (inward(p, e)) way[i] |= INWARD;
   });
-  return { sheet: { style: o.style, dir: o.dir, parent, kind, w, h, entry, src, dst, host, weight, row, way }, blocks, wires: edges.map((e) => e.id) };
+  const sheet: Sheet = { style: o.style, dir: o.dir, parent, kind, w, h, entry, src, dst, host, weight, row, way };
+  return { sheet, blocks, wires: edges.map((e) => e.id), ...(o.after ? { standing: standingIn(o.after, nodes, o.dir) } : {}) };
+}
+
+/** How blocks stand in a picture: those that are in it, in the same container. */
+function standingIn({ proj, layout }: { proj: Projection; layout: LayoutResult }, nodes: readonly PNode[], dir: FlowDir): Standing {
+  const column = new Int32Array(nodes.length).fill(-1);
+  const across = new Float64Array(nodes.length).fill(NaN);
+  nodes.forEach(({ id, parent }, i) => {
+    const [b, c] = [layout.boxes.get(id), layout.columns.get(id)];
+    if (!b || c === undefined || proj.nodes.get(id)?.parent !== parent) return;
+    column[i] = c;
+    across[i] = dir === 'RIGHT' ? b.y : b.x;
+  });
+  return { column, across };
 }
 
 /** The places of a sheet's blocks and wires, by the ids they have in the projection; `ms`: how long they were waited for. */
 export function resultOf({ blocks, wires }: NamedSheet, laid: Laid, ms = 0): LayoutResult {
   const { boxes: b, first, points } = laid;
   const boxes = new Map<string, Box>();
-  blocks.forEach((id, i) => boxes.set(id, { x: b[4 * i], y: b[4 * i + 1], w: b[4 * i + 2], h: b[4 * i + 3] }));
+  const columns = new Map<string, number>();
+  blocks.forEach((id, i) => {
+    boxes.set(id, { x: b[4 * i], y: b[4 * i + 1], w: b[4 * i + 2], h: b[4 * i + 3] });
+    if (laid.column[i] >= 0) columns.set(id, laid.column[i]);
+  });
   const routes = new Map<string, Pt[]>();
   wires.forEach((id, i) => {
     const pts: Pt[] = [];
     for (let k = first[i]; k < first[i + 1]; k++) pts.push({ x: points[2 * k], y: points[2 * k + 1] });
     routes.set(id, pts);
   });
-  return { boxes, routes, width: laid.width, height: laid.height, ms };
+  return { boxes, columns, routes, width: laid.width, height: laid.height, ms };
 }

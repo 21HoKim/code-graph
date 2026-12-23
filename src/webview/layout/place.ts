@@ -15,14 +15,15 @@
  * block with a size in the one around it, and from the outside in, each being told where its wires go on, in turn.
  * Blocks that no wire goes to stand in rows of their own, below the others.
  */
-import { columnsOf, type Columns, type Spacing } from './columns';
+import { columnsNow, columnsOf, type Columns, type Spacing } from './columns';
 import { framesOf, NONE, type Frame, type Ports } from './frames';
 import { HEADER_H } from './labels';
 import { WIRE_GAP } from './lanes';
 import { layersOf } from './layers';
 import type { FlowDir, LayoutStyle } from './model';
+import { inCircuit, type Places } from './places';
 import { Rows } from './rows';
-import { ASIDE, AT_END, type Sheet } from './sheet';
+import { ASIDE, AT_END, type Sheet, type Standing } from './sheet';
 import { GAP } from './ways';
 
 /** Room around what a container holds, beside and below; above it, under the title bar. */
@@ -65,56 +66,69 @@ export class Placing {
   /** By frame, those that hold anything. */
   private readonly placed = new Map<number, Placed>();
 
-  constructor(private readonly s: Sheet) {
+  /** `standing`: how the blocks stand already, which keep their order. */
+  constructor(
+    private readonly s: Sheet,
+    private readonly standing?: Standing,
+  ) {
     ({ frames: this.frames, ports: this.ports } = framesOf(s));
     [this.w, this.h] = [s.w.slice(), s.h.slice()];
     [this.along, this.across] = s.dir === 'RIGHT' ? [this.w, this.h] : [this.h, this.w];
     this.spacing = SPACING[s.style];
   }
 
-  /** The place of every block into `boxes` (x, y, width and height of block i from 4 * i on); returns the size of the picture. */
-  *place(boxes: Float64Array): Generator<void, { width: number; height: number }> {
+  /** `known`: where the blocks stand that the code has. The others are placed beside them. */
+  *place(known?: Places): Generator<void, Places> {
     const { s, w, h } = this;
-    yield* this.arrange();
-    const [x, y] = [new Float64Array(w.length), new Float64Array(w.length)];
-    let size = { width: 0, height: 0 };
+    const n = s.parent.length;
+    const places: Places = { boxes: new Float64Array(4 * n), column: new Int32Array(n).fill(NONE), width: known?.width ?? 0, height: known?.height ?? 0 };
+    /** The first block that is not in its place yet. */
+    const first = known ? inCircuit(s) : 0;
+    if (known) {
+      places.boxes.set(known.boxes.subarray(0, 4 * first));
+      places.column.set(known.column.subarray(0, first));
+    }
+    yield* this.arrange(first);
+    const [x, y] = [new Float64Array(n), new Float64Array(n)];
     for (const [f, p] of this.placed) {
-      const found = this.put(p, x, y);
-      if (!f) size = found;
+      const size = this.put(p, x, y);
+      if (!f) [places.width, places.height] = [size.width, size.height];
+      p.frame.held.forEach((i, k) => (places.column[i] = p.columns.of[k]));
     }
     // what only a run found stands at the end the signal flows to, one after the other: the circuit is the same without
-    s.parent.forEach((parent, i) => {
-      if (parent !== NONE || !(s.kind[i] & ASIDE)) return;
-      const right = s.dir === 'RIGHT';
-      if (right) x[i] = size.width + APART_GAP;
-      else y[i] = size.height + APART_GAP;
-      size = { width: Math.max(size.width, x[i] + w[i]), height: Math.max(size.height, y[i] + h[i]) };
-    });
-    // (what holds a block comes before it)
-    s.parent.forEach((parent, i) => {
+    const right = s.dir === 'RIGHT';
+    const along = right ? x : y;
+    let end = right ? places.width : places.height;
+    for (let i = first; i < n; i++) {
+      // (a container comes before what it holds)
+      const parent = s.parent[i];
       if (parent !== NONE) {
         x[i] += x[parent];
         y[i] += y[parent];
+      } else if (s.kind[i] & ASIDE) {
+        along[i] = end + APART_GAP;
+        end = along[i] + this.along[i];
       }
-      boxes.set([x[i], y[i], w[i], h[i]], 4 * i);
-    });
-    return size;
+      places.boxes.set([x[i], y[i], w[i], h[i]], 4 * i);
+    }
+    return places;
   }
 
-  /** The columns and rows of every frame, and by that the size of every container. */
-  private *arrange(): Generator<void> {
-    const { s, frames, ports } = this;
+  /** The columns and rows of the frames that hold blocks from `first` on, and by that the size of every container. */
+  private *arrange(first: number): Generator<void> {
+    const { s, standing, frames, ports } = this;
     const last = (block: number) => (s.kind[block] & AT_END) !== 0;
     // a container comes before what it holds: from the first on is from the outside in
-    const inward = [...frames.keys()].filter((f) => frames[f].held.length);
+    const inward = [...frames.keys()].filter((f) => frames[f].held.length && frames[f].held[0] >= first);
     const outward = inward.toReversed();
     const layers = new Map(inward.map((f) => [f, layersOf(frames[f], ports, last)]));
     yield;
     for (const f of outward) {
       const frame = frames[f];
       const place = { shape: s.dir === 'RIGHT' ? SHAPE.RIGHT : 1 / SHAPE.DOWN, room: frame.container === NONE ? ROOM.picture : ROOM.container };
-      const columns = columnsOf(frame, layers.get(f)!, this.along, this.across, this.spacing, place, last);
-      const rows = new Rows(frame, columns, ports, this.spacing, this.inset(frame), this.across);
+      const now = standing && columnsNow(frame, layers.get(f)!, standing.column, last);
+      const columns = columnsOf(frame, layers.get(f)!, { along: this.along, across: this.across, spacing: this.spacing, place, last }, now);
+      const rows = new Rows(frame, columns, ports, this.spacing, this.inset(frame), this.across, columns === now ? standing?.across : undefined);
       const loose = frame.held.filter((_, k) => columns.of[k] === NONE);
       const p: Placed = { frame, columns, rows, loose };
       this.placed.set(f, p);

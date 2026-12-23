@@ -3,6 +3,7 @@
  * replay of a run. Run with the other browser tests (see behavior.spec.ts for how), on every pull request.
  *
  *   - the same circuit in the same place on screen with or without a run, live or replayed
+ *   - a block opened or closed, and all others in the order they had
  *   - one range of wire widths, and charges that mean the same in a live run and in its replay
  *   - wires that pass through no block but those holding their ends, do not go far round (past their two blocks), and run
  *     side by side 6 px apart or more (never on one line), at every level of every sample
@@ -34,7 +35,7 @@ type Pt = { x: number; y: number };
 interface AppLike {
   stage: HTMLElement;
   scene: Scene;
-  layout: { boxes: Map<string, Box>; routes: Map<string, Pt[]>; width: number; height: number };
+  layout: { boxes: Map<string, Box>; columns: Map<string, number>; routes: Map<string, Pt[]>; width: number; height: number };
   proj: { nodes: Map<string, { container: boolean; parent: string | null; t: { entity?: { id: string }; children: string[] } }>; edges: { id: string; kind: string; src: string; dst: string }[] };
   vp: { x: number; y: number; k: number; set(x: number, y: number, k: number): void };
   trace?: { tr: { spans: { t: number[] } } };
@@ -92,6 +93,33 @@ test.describe('the same picture with or without a run', () => {
         }
       }
     });
+  }
+});
+
+test('a block opened or closed: the others keep their columns, and their order in them', async ({ page }) => {
+  await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.large)));
+  await level(page, 'file');
+  /** The blocks of every container, column by column and from the top down. */
+  const order = async () => {
+    const held = await page.evaluate(() => {
+      const { layout, proj } = (window as unknown as { codeGraph: AppLike }).codeGraph;
+      const place = (id: string) => [layout.columns.get(id)!, layout.boxes.get(id)!.y];
+      const [column, y] = [0, 1];
+      const into = new Map<string, string[]>();
+      for (const id of [...layout.columns.keys()].sort((a, b) => place(a)[column] - place(b)[column] || place(a)[y] - place(b)[y])) {
+        const parent = proj.nodes.get(id)!.parent ?? 'the picture';
+        into.set(parent, [...(into.get(parent) ?? []), id]);
+      }
+      return [...into];
+    });
+    return new Map(held);
+  };
+  const files = Object.keys((await picture(page)).boxes).filter((id) => id.startsWith('f:'));
+  for (const id of [files[3], files[17], files[40], files[17]]) {
+    const before = await order();
+    await relayout(page, () => page.evaluate((i) => (window as unknown as { codeGraph: AppLike }).codeGraph.toggle(i), id));
+    const after = await order();
+    for (const [parent, ids] of before) if (after.has(parent)) expect(after.get(parent), `${id} opened or closed: what ${parent} holds`).toEqual(ids);
   }
 });
 

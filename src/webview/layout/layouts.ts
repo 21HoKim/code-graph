@@ -60,7 +60,7 @@ export class Layouts {
 
   /** The layout of a sheet: at once when it is kept, else before any other. */
   get(named: NamedSheet): LayoutResult | Promise<LayoutResult> {
-    const k = this.ask(named.sheet);
+    const k = this.ask(named);
     if (k.laid) return resultOf(named, k.laid);
     this.tell({ t: 'first', id: k.id });
     const asked = performance.now();
@@ -72,7 +72,7 @@ export class Layouts {
    * named before that are not among them, and not laid out yet, are given up.
    */
   ahead(sheets: readonly NamedSheet[]): void {
-    const next = new Set(sheets.map((n) => this.ask(n.sheet)));
+    const next = new Set(sheets.map((n) => this.ask(n)));
     for (const [mark, k] of this.known) {
       if (k.laid || k.waiting.length || next.has(k)) continue;
       this.known.delete(mark);
@@ -89,15 +89,15 @@ export class Layouts {
     );
   }
 
-  /** What is known of a sheet, which goes to be laid out if that is nothing. */
-  private ask(sheet: Sheet): Known {
+  /** What is known of a sheet, which goes to be laid out if that is nothing: once laid out, a picture stays as it is. */
+  private ask({ sheet, standing }: NamedSheet): Known {
     let mark = markOf(sheet);
     let k = this.known.get(mark);
     while (k && !same(k.sheet, sheet)) k = this.known.get((mark += '+'));
     if (!k) {
       k = { id: ++this.ids, sheet, waiting: [] };
       this.asked++;
-      this.tell({ t: 'lay', id: k.id, sheet });
+      this.tell({ t: 'lay', id: k.id, sheet, ...(standing ? { standing } : {}) });
     }
     this.known.delete(mark);
     this.known.set(mark, k);
@@ -121,7 +121,7 @@ export class Layouts {
   }
 
   private forgetOldest(): void {
-    const bytes = (k: Known) => LISTS.reduce((n, name) => n + k.sheet[name].byteLength, 0) + (k.laid ? k.laid.boxes.byteLength + k.laid.first.byteLength + k.laid.points.byteLength : 0);
+    const bytes = (k: Known) => LISTS.reduce((n, name) => n + k.sheet[name].byteLength, 0) + (k.laid ? k.laid.boxes.byteLength + k.laid.column.byteLength + k.laid.first.byteLength + k.laid.points.byteLength : 0);
     let all = 0;
     for (const k of this.known.values()) all += bytes(k);
     for (const [mark, k] of this.known) {

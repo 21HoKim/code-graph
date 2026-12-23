@@ -65,6 +65,8 @@ export class Rows {
   private readonly leaving: Side;
   /** By link: the place in `leaving.list` of the first that leaves the same item at the same height. */
   private readonly spot: Int32Array;
+  /** The items that keep their order. */
+  private readonly kept: Uint8Array;
   private readonly wants = new Wants();
   // room to work in: numbers by link, and by item
   private readonly key: Float64Array;
@@ -80,7 +82,8 @@ export class Rows {
 
   /**
    * `across`: how tall every block of the sheet is, those in the frame at their size by now. `inset`: how far down in its
-   * container the frame begins.
+   * container the frame begins. `now`: how far down each block of the sheet stands already (NaN: it does not): these keep
+   * their order, and the others find their places among them.
    */
   constructor(
     private readonly frame: Frame,
@@ -89,6 +92,7 @@ export class Rows {
     private readonly spacing: Spacing,
     private readonly inset: number,
     across: Float64Array,
+    now?: Float64Array,
   ) {
     const { first, list, links } = itemsOf(frame, columns, ports);
     [this.first, this.items] = [first, list];
@@ -115,13 +119,29 @@ export class Rows {
     this.begins = new Int32Array(n);
     this.ups = new Int32Array(n);
     this.downs = new Int32Array(n);
-    // one below the other to begin with
+    this.kept = new Uint8Array(n);
     this.measure(across);
+    if (now) this.keep(now);
+    // one below the other to begin with
     for (let j = 1; j <= this.count; j++)
       for (let q = first[j] + 1; q < first[j + 1]; q++) {
         const [a, b] = [list[q - 1], list[q]];
-        this.at[b] = this.at[a] + this.tall[a] + this.apart(a, b);
+        if (!this.kept[b]) this.at[b] = this.at[a] + this.tall[a] + this.apart(a, b);
       }
+  }
+
+  /** Has the blocks that stand somewhere already keep their order: they come first in their columns, where they are `now`. */
+  private keep(now: Float64Array): void {
+    const { frame, first, items, at, key, kept } = this;
+    key.fill(Infinity);
+    frame.held.forEach((i, k) => {
+      if (Number.isNaN(now[i])) return;
+      kept[k] = 1;
+      key[k] = now[i];
+    });
+    const top = key.reduce((least, y) => Math.min(least, y), Infinity);
+    for (let k = 0; k < this.blocks; k++) if (kept[k]) at[k] = key[k] - top;
+    for (let j = 1; j <= this.count; j++) sortBy(items, key, first[j], first[j + 1]);
   }
 
   /** The place of block `k` of the frame, across the flow. */
@@ -138,6 +158,8 @@ export class Rows {
     if (this.arranged) return;
     this.arranged = true;
     const { items, at } = this;
+    // (those that keep their order are put in it by where they are, so they have to be apart, however large they are by now)
+    if (this.kept.includes(1)) for (let j = 1; j <= this.count; j++) this.settle(j, false, false);
     const begin = { items: items.slice(), at: at.slice() };
     const best = { items: items.slice(), at: at.slice() };
     const goBackTo = (order: typeof begin) => {
@@ -334,12 +356,12 @@ export class Rows {
     return n;
   }
 
-  /** The items of column `j` in order of where the links on one side want their middles, on average. */
+  /** The items of column `j` in order of where the links on one side want their middles, on average, or of where they are if they keep their order. */
   private sort(j: number, side: Side): void {
-    const { first, items, at, tall, key, pulls } = this;
+    const { first, items, at, tall, key, pulls, kept } = this;
     for (let q = first[j]; q < first[j + 1]; q++) {
       const k = items[q];
-      const n = this.wanted(k, side, 0);
+      const n = kept[k] ? 0 : this.wanted(k, side, 0);
       let sum = 0;
       for (let i = 0; i < n; i++) sum += pulls[i];
       key[k] = (n ? sum / n : at[k]) + tall[k] / 2;
@@ -383,7 +405,7 @@ export class Rows {
 
   /** Lets neighbours in column `j` change places where fewer of their links cross then. Returns whether any did. */
   private swap(j: number): boolean {
-    const { first, items, coming, leaving, before, after, ups, downs } = this;
+    const { first, items, coming, leaving, before, after, ups, downs, kept } = this;
     const [from, to] = [first[j], first[j + 1]];
     for (let q = from; q < to; q++) ups[items[q]] = downs[items[q]] = 0;
     this.endsFrom(j - 1, leaving, coming, before, ups);
@@ -397,6 +419,7 @@ export class Rows {
       for (let i = 0; i < to - from - 1; i++) {
         const q = pass % 2 ? to - 2 - i : from + i;
         const [u, v] = [items[q], items[q + 1]];
+        if (kept[u] && kept[v]) continue;
         const now = cross(u, v);
         if (!now || cross(v, u) >= now) continue;
         [items[q], items[q + 1]] = [v, u];
