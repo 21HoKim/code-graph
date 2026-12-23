@@ -763,6 +763,7 @@ export class App {
     this.layout = layout;
     this.pinned = pinned;
     this.dir = named.sheet.dir;
+    this.vp.world = { width: layout.width, height: layout.height };
     if (anchor) {
       // the block that was clicked keeps its place on screen
       const b = layout.boxes.get(anchor.id);
@@ -914,9 +915,7 @@ export class App {
   }
 
   fit(animate = true): void {
-    const l = this.layout;
-    if (!l || !l.width) return;
-    this.vp.fit(0, 0, l.width, l.height, 30, 1.1, animate);
+    if (this.layout?.width) this.vp.fitAll(animate);
   }
 
   updateStatus(): void {

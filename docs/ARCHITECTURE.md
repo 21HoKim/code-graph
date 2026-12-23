@@ -134,9 +134,12 @@ The circuit's layout (`src/webview/layout/`); how it works: § 4
 | `maker.ts`, `queue.ts`, `worker.ts` | the worker that lays out (or the page, where none can start), what is asked of it, one after the other in slices, the one waited for first |
 | `layout.ts` | a sheet laid out: the blocks, then the wires |
 | `place.ts`, `elk.ts` | the blocks placed by ELK, in one go or one container at a time, each container's result kept; ELK's script called as a function |
-| `wires.ts` | the wires of a sheet from the first drawing to their tracks |
-| `route.ts`, `search.ts` | one wire around the blocks: the pattern, and the shortest clear way where the pattern crosses a block or goes far round |
-| `tracks.ts`, `lanes.ts` | wires side by side kept apart, and room made for them; the order of the wires and block edges across a channel that both rest on |
+| `wires.ts` | the wires of a sheet from the first drawing to their tracks: those of the code, then those only a run found |
+| `ways.ts` | a map of where wires can run: the free lines beside the blocks and where they cross |
+| `nets.ts` | the way of each wire along that map, those that share an end with a common trunk |
+| `stretches.ts`, `cables.ts`, `jogs.ts` | the wires as straight stretches that move on their own; which of them are drawn as one line, and their order on it; needless steps taken out |
+| `tracks.ts`, `lanes.ts`, `moves.ts` | wires side by side kept apart, and room made for them; the order of the wires and block edges across a channel that both rest on; the blocks that move on for it |
+| `obstacles.ts`, `order.ts` | which blocks a path passes; lists of numbers sorted, grouped and searched |
 
 The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 
@@ -151,6 +154,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 | `sheets.ts` | the picture drawn in memory, a few milliseconds at a time: the screen with some room around it, and a small map of all of it |
 | `fronts.ts` | the canvases on the page: two that take turns, and the map under them |
 | `paint.ts` | a part of the picture on a canvas, from the grid of dots up: `zones.ts`, `wires.ts`, `blocks.ts`, `pinned.ts` (the inside of a block with pins), `marks.ts`, `values.ts` draw one kind of thing each |
+| `dashes.ts` | dashed wires: filled with a tile that has the dashes on it, as light as a line without any |
 | `theme.ts`, `color.ts`, `looks.ts` | the colours and fonts of `style.css` read for the canvases, mixed as CSS mixes them; how each kind of block and wire is painted in every state |
 | `prepared.ts`, `surface.ts` | what all drawings of a picture share, worked out once; canvases and their contexts |
 | `motion.ts`, `slide.ts` | opening, closing, another level: where everything goes, and each moment of it drawn |
@@ -355,28 +359,30 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 
 ## 4. Layout and rendering
 
-- ELK places the blocks (`layered`, coordinates in root space: `json.shapeCoords`); the wires are drawn by the view (`layout/route.ts`), none taken from ELK
+- ELK places the blocks (`layered`, coordinates in root space: `json.shapeCoords`); the wires are drawn by the view (`layout/wires.ts`), none taken from ELK
 - Placement: in one go while small (`hierarchyHandling: INCLUDE_CHILDREN`, ≤ 140 wires and ≤ 160 blocks), one container at a time beyond (**compact placement**, 3–5× denser)
   - In one go beyond that: sprawl (blocks ≈ 2 % of the drawing), cost explosion (about 1,000 blocks: 40 s, against 1 s)
   - Compact: each container a graph of its own for ELK, from the inside out (low thoroughness, Brandes-Köpf placement), what it holds as plain boxes in it; containers with more than 60 children packed (`rectpacking`)
     - The same places as one graph with `SEPARATE_CHILDREN`, and ELK's result kept per container (`Placer`): a block opened or closed asks ELK about that block and the containers around it, not about the rest of the picture
-- **One wire pattern** (`layout/route.ts` `drawWire`), whatever the size of the view, the level and the language: no limit past which wires are drawn another way
+- **One wire pattern** (`layout/wires.ts`), whatever the size of the view, the level and the language: no limit past which wires are drawn another way
   - Out of a block on the side the signal flows to, into the other on the side it flows from (right and left; bottom and top on a tall screen); a wire from outside the program: that of one going out, turned
-  - The turn next to the block it leaves, then along the row of the block it comes into: the wires of one block share a trunk, and those into one block its row
-  - A block in the way: the turn next to the other block, then the shortest way along a free row past them, then a search over the lines along the blocks' sides (`layout/search.ts` `searchAround`: A*, its bound the distance and the turns still needed to come in square; of ways as good the one that turns sooner)
-  - A grid of the blocks answers which blocks a segment passes; the two ends count as blocks too, so no wire runs across its own block
-  - Title bars of the containers holding its ends: kept clear flowing right, passed under flowing down (a wire comes in from above)
-- **Detours** (`layout/wires.ts` `clear`): a wire going more than `OVERSHOOT_MAX` (40 px) past the box its two ends span, or longer than 1.25 × the distance between its blocks + 150 px, drawn again the shortest clear way when that is shorter by 40 px or more; the farthest round first, each once per layout
-  - Limit per layout counted in search steps (`REDRAW_LIMIT`), not in time: the same code is the same picture on any machine
-  - The synthetic large sample: how far wires go past their ends down by about 95 % from the file level to the function level
+  - *Free lines* (`layout/ways.ts`): one beside each side of every block, `GAP` (9 px) from it, and one out of every place where wires leave a block or come into one, each as far as nothing is in its way, on through the borders of containers. Wires run along these only, so none passes a block, however large the picture is
+    - Found by a sweep over one container at a time, from the inside out: time in step with the blocks
+    - Title bars: no line across runs in one; lines down pass them where the picture flows down (a wire comes in from above), and not where it flows right
+  - *Nets* (`layout/nets.ts`): the wires that share an end drawn together, the nearest first, each the cheapest way to that end or to where another of the net runs already. So the wires of a block share a trunk and part where they have to
+    - A way costs its length, a price for each turn (`TURN_COST`, 60 px), a quarter of that for each other net it crosses, and three times its length where it goes out past its two blocks
+    - The search: A* from crossing to crossing, its bound the distance and the turns still needed. Of ways that cost the same, the one that turns as soon as it can: wires turn next to blocks, and most crossings are never looked at
+    - No limit on the search: what it costs is counted (below)
+  - Steps taken out (`layout/jogs.ts`): where a wire goes over to the next line and nothing keeps it from going straight on
 - **Wire tracks** (`layout/tracks.ts`, `layout/lanes.ts`), every level, size and language
   - Every straight stretch of a wire moved across its direction to a track: `WIRE_GAP` (6 px) from the wires beside it and from the blocks it passes, as near as it can stay to where it was drawn
-    - The stretches and the block edges beside them ordered across the direction; neighbours kept apart by separation constraints found by a sweep, placed by weighted least squares (Dwyer, Marriott and Stuckey, "Fast Node Overlap Removal", 2005, `satisfy`)
+    - The stretches and the block edges beside them ordered across the direction; neighbours kept apart by separation constraints found by a sweep, placed by least squares (Dwyer, Marriott and Stuckey, "Fast Node Overlap Removal", 2005, `satisfy`)
     - A wire's end slides along its block's side; a pin's row stays
-    - Wires leaving one block together (the same first point) or coming into one together (the same last point) are one cable there and move as one; a wire only a run found, drawn last, joins the track its cable is on (`joinCable`)
-  - Room made first (`makeRoom`): where the constraints cannot all hold (longest paths through them), the picture is cut across the channel and the far side moved on — leaves past the cut move whole, containers across it grow, route points past it move, a wire's end goes with its leaf; ends more than a leaf's side holds join into one cable each way
+  - *Cables* (`layout/cables.ts`): the wires leaving one block together, or coming into one together, are one line there and move as one, as far as only they run on it; any others on the same line get a track each, in the order that makes the fewest crossings where they turn off (`untangle`)
+  - Room made first (`makeRoom`, `layout/moves.ts`): where the constraints cannot all hold (longest paths through them), what is past the channel moves on, by no more than the longest chain of short channels needs
+    - The blocks of a container in one row or column by as much, so they stay in line; a leaf keeps its size, a container grows; more ends than a leaf's side holds share what there is
     - Only the wires that place the blocks counted, and drawn before the wires only a run found: the code alone, a live run and its replay show the blocks in the same place
-    - Wires a cut stretched past a block, or sent the long way, drawn again, then room made for them (a few passes)
+  - Wires only a run found: laid on a map of the finished picture, joining the trunks there (`Nets.adopt`); no block moves for them, so all in a channel share its room. Where that is too little, going there costs more and they are laid again, twice at most (`Nets.avoid`): those with another way near by take it
   - Above 6,000 blocks: refused, with a hint to focus or pick a coarser level
 - Styles
   - Circuit: orthogonal routing (RIGHT on wide screens, DOWN on tall ones)
@@ -387,7 +393,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - Where no worker can start: the same code on the page, 8 ms at a time
 - No picture laid out twice (`Layouts`): kept by its sheet, so a block closed again, a level come back to, or a save that changes nothing on screen is there in the turn it is asked for
   - Ahead of being asked (`ahead.ts`), while nothing else is laid out: the block the pointer rests on, opened or closed, and the other levels once a picture has been still for a moment (not during a live run, which may add to the code at any time)
-  - Held to it: what ELK is given for a picture and for a block opened in it, the steps searching ways, the stretches put in order, counted in `npm run lint` (`test/work.ts`, `scripts/lint/work.json`), `test/layouts.test.ts`, and in a browser `test/ui/view.spec.ts`
+  - Held to it: what ELK is given for a picture and for a block opened in it, and the steps to draw the wires, counted in `npm run lint` (`test/work.ts`, `test/host-work.ts`, `scripts/lint/work.json`), `test/layouts.test.ts`, and in a browser `test/ui/view.spec.ts`
 - Drawing (`scene/`): canvases drawn on in a web worker, not elements of the page
   - Why: with an element for every line of every block, whatever changed on the screen cost what the whole picture holds (77,000 elements for 2,900 blocks): style, layers, hit testing and painting go over all of them, in a browser with a graphics card too. A frame now costs what changed in it
   - The page makes the picture as data (`pictureOf`) and says what is selected, lit or under the pointer; the engine draws. No element per block: a click asks the picture what is there (`pick.ts`)

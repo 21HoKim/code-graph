@@ -95,6 +95,7 @@
 - `code-graph trace`: Ctrl+C stops the program and keeps what it recorded (before: both ended, with nothing written)
 - Circuit view drawn on canvases by a web worker, no longer as elements of the page: a frame costs what changed in it, not what the whole picture holds, so a large view keeps up like a small one. The same look, text sharp at every scale
   - Pan and zoom: what is drawn moves with the hand in the next frame, and is drawn again at its new scale when a zoom pauses (large view, a wheel notch at a time without a GPU: 154 → 41 ms behind the hand)
+  - Dashed wires (`#include`, `import`) as light to draw as solid ones (a view of 1,500 wires, half of them dashed, at each new scale without a GPU: 253 → 56 ms)
   - Replay: only the blocks a call touches drawn again (the page's main thread busy 45% → 25% on a small program), a picture in every frame however large the view is
   - A block clicked: marked at once, the rest dimmed after it, the page free meanwhile
   - Opening and closing blocks, another level: the same slide, drawn from the two pictures instead of from every block
@@ -103,7 +104,11 @@
   - A picture seen before is there in the turn it is asked for: a block closed and opened again, a level come back to (700 blocks, function level: 700 → 17 ms; 2,900 blocks: 1,420 → 87 ms)
   - What may be asked for next is laid out ahead while the view rests: the other levels, and the block the pointer is on, opened or closed
   - A block opened or closed in a large view: only that block and the containers around it placed anew, not every block (the largest folder of 2,900 blocks closed: 2.2 → 0.85 s for the first time, then at once)
-  - Wires around blocks: the shortest way looked for in the direction of the block it goes to, not in all, and of ways as short the one that turns sooner; some wires turn elsewhere than before, fewer of them go far round
+- Circuit view: the way of every wire found along the free lines between the blocks, the wires of a block together, at every size of the view. Large views are easier to follow, and no wire passes a block (before: the search for a way gave up in large views; at LevelDB's function level 1,489 of 3,423 wires went through blocks)
+  - Fewer crossings, per wire: 21 → 9.5 at LevelDB's class level, 30 → 15 at its function level, 113 → 48 at Redis's
+  - Found in less time: 420 → 165 ms for 730 blocks, 800 → 475 ms for 2,300, 5.3 → 2.4 s for 3,000 with 9,700 wires
+  - Blocks that move apart for the wires between them stay in their rows and columns
+  - Wires only a run found: beside the others as far as there is room, and by another way near by where there is none
 - Swimlanes, in the replay's timeline and in a live run: only the lanes in view drawn, and a row costs the pixels it is wide, not the calls in it. The same look
   - A long run: 100,000 calls drawn again in 7 ms (before: 55), a million in 14 ms (before: 680), zoomed into a thousandth of them in under 1 ms
   - A live run of 24 threads with 20 minutes of it in view: 27 ms an update, four times a second (before: 850 ms, longer than the time between two)
@@ -214,6 +219,7 @@
   - C and Python: an event loop's send or receive on a socket a function found not ready counts for that function
 - Circuit view: wires running side by side were drawn on top of each other or a few pixels apart, at the class and function levels above all. Every straight stretch of a wire now has a track of its own, 6 px from the wires beside it and from the blocks it passes (both the full and the compact wiring, every language); where a channel between blocks has no room for its wires, the blocks past it move apart, counting only the wires the code draws, so a run never moves a block
 - Circuit view: in large views some wires still passed through blocks, the search for a way around them running out of time; it is about three times faster and now draws them all
+- Circuit view: **Fit** cut off the edges of a very large view (thousands of blocks, or a narrow window); the view now zooms out until all of it can be seen
 - Circuit view: dragging a large, zoomed-in view lagged behind the pointer; the whole picture was drawn again whenever the hand paused for a moment. A pan now only moves the picture drawn (it is drawn again only for a new zoom scale)
 - Circuit view: a new picture (another level or style, an update after a save) replaced the open problems, change impact, heat, run or data trail panel with the selected block's details, or closed it; now only a block's or a wire's own details are drawn again
 - Circuit view: wires drawn around the blocks (the compact wiring, a wire only a run found, a shorter way for a long wire) went through containers that hold neither end, such as another folder or file; now a wire goes into no block but those holding its ends, and two wires are moved apart only where neither then passes a block

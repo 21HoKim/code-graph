@@ -8,7 +8,6 @@ import { layOut } from '../src/webview/layout/layout';
 import type { LayoutResult } from '../src/webview/layout/model';
 import { Placer } from '../src/webview/layout/place';
 import { resultOf, sheetOf, type NamedSheet, type SheetOptions } from '../src/webview/layout/sheet';
-import type { WireWork } from '../src/webview/layout/wires';
 import { ALL_KINDS, buildTree, project, type Projection, type ViewKind } from '../src/webview/projection';
 import { pictureOf, type Picture, type PictureInput } from '../src/webview/scene/picture';
 import { atOnce } from '../src/webview/slices';
@@ -90,10 +89,10 @@ export interface Drawn {
   pic: Picture;
 }
 
-/** What the view draws of a program at a level, laid out here (by `placer`, what that takes counted in `work`). */
-export function drawn(graph: CodeGraph, level: ViewKind, showing: Showing = {}, placer = new Placer(elk), work?: WireWork): Drawn {
+/** What the view draws of a program at a level, laid out here (by `placer`). */
+export function drawn(graph: CodeGraph, level: ViewKind, showing: Showing = {}, placer = new Placer(elk)): Drawn {
   const { proj, named } = shown(graph, level, showing);
-  const layout = resultOf(named, atOnce(layOut(named.sheet, placer, work)));
+  const layout = resultOf(named, atOnce(layOut(named.sheet, placer)));
   const input: PictureInput = { proj, layout, style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' };
   return { graph, proj, layout, input, pic: pictureOf(input) };
 }

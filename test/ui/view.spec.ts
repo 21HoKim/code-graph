@@ -605,7 +605,7 @@ test('a large view keeps up with the hand: drawn at a new scale at once, the pag
     held.push(seen.longest);
   }
   const middle = (list: number[]) => [...list].sort((a, b) => a - b)[2];
-  // about 30 ms without a graphics card; it was 0.1 to 5 s when every wire was an element of the page
+  // about 60 ms without a graphics card, half of its wires dashed; it was 0.1 to 5 s when each was an element of the page
   expect(middle(drawn), `ms to draw it at five scales: ${drawn.map(Math.round).join(', ')}`).toBeLessThan(200);
   expect(middle(held), `ms the page was held: ${held.map(Math.round).join(', ')}`).toBeLessThan(100);
 });
@@ -642,4 +642,26 @@ test('zoomed out, the picture is the same one, only smaller: nothing left out, n
     expect(ink(far.data) / ink(seen), `1/${n} of its size: as much drawn`).toBeGreaterThan(0.8);
     expect(ink(far.data) / ink(seen), `1/${n} of its size: no more drawn`).toBeLessThan(1.25);
   }
+});
+
+test('the whole picture comes into view however large it is, by Fit and by the wheel', async ({ page }) => {
+  // (at the smallest scale a small picture goes to, this one is wider than the window)
+  await page.setViewportSize({ width: 900, height: 600 });
+  await relayout(page, () => page.selectOption('#demo-sample', String(SAMPLE.large)));
+  await level(page, 'function');
+  /** The scale, and the room beside the picture on its four sides. */
+  const shown = () =>
+    page.evaluate(() => {
+      const { vp, stage, layout } = (window as unknown as { codeGraph: AppLike }).codeGraph;
+      const r = stage.getBoundingClientRect();
+      return { k: vp.k, room: [vp.x, vp.y, r.width - vp.x - layout.width * vp.k, r.height - vp.y - layout.height * vp.k] };
+    });
+  await drawAt(page, 0.2);
+  await page.click('.toolbar .btn[title="F"]');
+  await expect.poll(async () => Math.min(...(await shown()).room), { message: 'room beside the picture with Fit' }).toBeGreaterThan(0);
+  const { k } = await shown();
+  await drawAt(page, 0.2);
+  await page.mouse.move(450, 300);
+  for (let i = 0; i < 40; i++) await page.mouse.wheel(0, 120);
+  expect((await shown()).k, 'the scale the wheel goes to').toBeCloseTo(k, 6);
 });

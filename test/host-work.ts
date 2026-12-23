@@ -1,6 +1,7 @@
 /**
- * What is done with a program before the view lays it out, in every language, and with a run to draw its swimlanes,
- * counted in steps: calls of functions and turns of loops (scripts/lint/steps.mjs), the same number on every machine.
+ * What is done with a program before the view lays it out, in every language, to draw the wires between its blocks, and
+ * with a run to draw its swimlanes, counted in steps: calls of functions and turns of loops (scripts/lint/steps.mjs),
+ * the same number on every machine.
  * `npm run lint` holds each to the number in scripts/lint/work.json (scripts/lint/work.mjs), as it does what the view
  * draws (work.ts).
  *
@@ -17,8 +18,13 @@ import { diffGraph } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
 import { ROWS, TimeScale } from '../src/webview/lanes';
+import { RUN_ONLY } from '../src/webview/layout/sheet';
+import { Wiring } from '../src/webview/layout/wires';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
+import { atOnce } from '../src/webview/slices';
 import { augmentGraph, RuntimeMap, TraceModel } from '../src/webview/traceview';
+import { madeUp, shown as sheetFor } from './made-up';
+import { inRows } from './pictures';
 import { programIn } from './programs';
 
 /** Something to count: `what` is done with `of`. */
@@ -79,6 +85,7 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
     const io = exchanged(n);
     yield { of: `${n} messages of 20 connections`, what: 'thousand steps to find who received them', run: () => exchangesOf(io, { of: [0, 1], links: [{ client: 0, server: 1 }] }) };
   }
+  yield* wires();
   yield* lanes();
 }
 
@@ -95,6 +102,17 @@ function exchanged(n: number): RunIo {
   }
   const at = { kind: 'tcp', addr: '10.0.0.3:80' } as const;
   return { eps: [{ ...at, role: 'client' }, { ...at, role: 'server' }], rows: [], conns, flow, lost: 0 };
+}
+
+/** The wires of a picture whose blocks stand in rows, all of the code, and with some among them that only a run found. */
+function* wires(): Generator<Task> {
+  for (const folders of [1, 12]) {
+    const { sheet } = sheetFor(madeUp({ folders, files: 10, methods: 6 }), 'function').named;
+    const of = `a picture of ${sheet.parent.length} blocks, ${sheet.src.length} wires`;
+    const draw = (way = sheet.way) => () => atOnce(new Wiring({ ...sheet, way }, inRows(sheet), { width: 0, height: 0 }).draw());
+    yield { of, what: 'thousand steps to draw its wires', run: draw() };
+    yield { of, what: 'thousand steps when a run found a tenth of them', run: draw(sheet.way.map((w, e) => (e % 10 ? w : RUN_ONLY))) };
+  }
 }
 
 /** A thread's swimlane, 1600 px wide on a screen of two pixels a px: the calls of a recorded run, the samples of a live one. */

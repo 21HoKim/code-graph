@@ -1,8 +1,9 @@
 /** A picture ready to be drawn: what all its drawings share, worked out once — paints, fonts, the paths of its wires. */
 import { css } from './color';
+import { Dashes } from './dashes';
 import { badgePaint, blockPaint, wirePaint, zonePaint, type BadgePaint, type BlockPaint, type BlockState, type WirePaint, type ZonePaint } from './looks';
 import { coversOf, type Badge, type Picture } from './picture';
-import { contextOf, dot, newSurface, type Ctx, type Surface, type View } from './surface';
+import { contextOf, dot, newSurface, wholeSteps, type Ctx, type Surface, type View } from './surface';
 import type { Theme } from './theme';
 import { arrowOf, BEND, bendAt } from './wire';
 
@@ -38,6 +39,12 @@ class Kept<V> {
     let v = this.byKey.get(key);
     if (v === undefined) this.byKey.set(key, (v = make()));
     return v;
+  }
+  get size(): number {
+    return this.byKey.size;
+  }
+  clear(): void {
+    this.byKey.clear();
   }
 }
 
@@ -102,13 +109,7 @@ export class Prepared {
   grid(ctx: Ctx, v: View): CanvasPattern {
     if (this.dots?.k !== v.k) {
       const step = GRID * v.k;
-      const few = Math.max(1, Math.ceil(48 / step));
-      let n = few;
-      let off = Infinity;
-      for (let i = few; i === few || i * step < 256; i++) {
-        const miss = Math.abs(i * step - Math.round(i * step)) / i;
-        if (miss < off) [n, off] = [i, miss];
-      }
+      const n = wholeSteps(step, Math.max(1, Math.ceil(48 / step)), 256 / step);
       const size = Math.round(n * step);
       const tile = newSurface(size, size);
       const g = contextOf(tile);
@@ -126,6 +127,16 @@ export class Prepared {
     return pattern;
   }
   private dots?: { k: number; pattern: CanvasPattern; scale: number };
+
+  /** What draws the dashed wires of a look and a width (px of the world) at scale `k`. */
+  dashes({ dash: [dash, gap], stroke, opacity }: WirePaint, width: number, k: number): Dashes {
+    // a run gives every wire a width of its own: those within 5 % of each other, which no eye tells apart, are drawn alike
+    const wide = 2 ** (Math.round(Math.log2(width) * 16) / 16) * k;
+    // a slide shows many scales, one after another
+    if (this.dashed.size > 200) this.dashed.clear();
+    return this.dashed.get(`${k} ${dash} ${gap} ${wide} ${stroke} ${opacity}`, () => new Dashes({ dash: dash * k, gap: gap * k, width: wide, color: stroke, opacity }));
+  }
+  private dashed = new Kept<Dashes>();
 
   /** An empty canvas at least this large, for a layer drawn apart from the rest; given back when it is done with. */
   borrow(w: number, h: number): { canvas: Surface; ctx: Ctx } {
@@ -151,6 +162,7 @@ export class Prepared {
   /** Lets go of the canvases kept for the next drawing. */
   drop(): void {
     this.spare = [];
+    this.dashed.clear();
   }
   private spare: { canvas: Surface; ctx: Ctx }[] = [];
 }

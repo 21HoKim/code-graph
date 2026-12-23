@@ -38,6 +38,24 @@ export interface Work {
   calls: number;
   /** images copied: how many canvas pixels were written by them, in millions */
   copied: number;
+  /** the dashes of the lines stroked with dashes, those out of sight counted in: a browser outlines them one by one */
+  dashes: number;
+}
+const nothing = (): Work => ({ draws: 0, calls: 0, copied: 0, dashes: 0 });
+
+/** How long a path is: that of a bend as if it were cut short. */
+class Length {
+  px = 0;
+  private x = 0;
+  private y = 0;
+  /** What a call to a path (`name`) adds to it. */
+  add(name: string, args: readonly number[]): void {
+    if (name === 'roundRect') this.px += 2 * (args[2] + args[3]);
+    if (name !== 'moveTo' && name !== 'lineTo' && name !== 'quadraticCurveTo') return;
+    const [x, y] = args.slice(-2);
+    if (name !== 'moveTo') this.px += Math.hypot(x - this.x, y - this.y);
+    [this.x, this.y] = [x, y];
+  }
 }
 
 /** Calls that put something on the canvas. */
@@ -49,7 +67,7 @@ const FRAME_MS = 1000 / 60;
 
 export class Screen {
   now = 1000;
-  private work: Work = { draws: 0, calls: 0, copied: 0 };
+  private work = nothing();
   private due: ((now: number) => void)[] = [];
   private timers = new Map<number, { at: number; run: () => void }>();
   private ids = 0;
@@ -71,17 +89,22 @@ export class Screen {
       addEventListener(): void {}
     }
     class Path2D {
-      moveTo(): void {
-        count('moveTo');
+      readonly length = new Length();
+      moveTo(...to: number[]): void {
+        this.add('moveTo', to);
       }
-      lineTo(): void {
-        count('lineTo');
+      lineTo(...to: number[]): void {
+        this.add('lineTo', to);
       }
-      quadraticCurveTo(): void {
-        count('quadraticCurveTo');
+      quadraticCurveTo(...to: number[]): void {
+        this.add('quadraticCurveTo', to);
       }
       closePath(): void {
-        count('closePath');
+        this.add('closePath', []);
+      }
+      private add(name: string, to: number[]): void {
+        count(name);
+        this.length.add(name, to);
       }
     }
     const put: Record<string, unknown> = {
@@ -129,14 +152,19 @@ export class Screen {
     // the rectangles of the path, and what a clip to them leaves of an image copied (px)
     let rects = 0;
     let clip = Infinity;
-    const saved: number[] = [];
+    // the path itself, and the dashes it is stroked with
+    let path = new Length();
+    let dash: number[] = [];
+    const saved: { clip: number; dash: number[] }[] = [];
     const answers = new Map<string, (...a: unknown[]) => unknown>([
       ['measureText', (s) => ({ width: (s as string).length * 6.5 })],
       ['createPattern', () => ({ setTransform: () => undefined })],
       ['getImageData', (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(0) })],
-      ['save', () => void saved.push(clip)],
-      ['restore', () => void (clip = saved.pop() ?? Infinity)],
-      ['beginPath', () => void (rects = 0)],
+      ['save', () => void saved.push({ clip, dash })],
+      ['restore', () => void ({ clip, dash } = saved.pop() ?? { clip: Infinity, dash: [] })],
+      ['beginPath', () => void ([rects, path] = [0, new Length()])],
+      ['setLineDash', (d) => void (dash = d as number[])],
+      ['stroke', (of) => void (this.work.dashes += dash.length ? ((of as { length: Length } | undefined)?.length ?? path).px / dash.reduce((a, b) => a + b) : 0)],
       ['rect', (_x, _y, w, h) => void (rects += (w as number) * (h as number))],
       ['clip', () => void (clip = Math.min(clip, rects))],
       [
@@ -152,6 +180,7 @@ export class Screen {
       const answer = answers.get(name);
       return (...args: unknown[]) => {
         this.count(name);
+        path.add(name, args as number[]);
         return answer?.(...args);
       };
     };
@@ -215,7 +244,7 @@ export class Screen {
   /** The work since this was last called. */
   take(): Work {
     const { work } = this;
-    this.work = { draws: 0, calls: 0, copied: 0 };
+    this.work = nothing();
     return work;
   }
 }

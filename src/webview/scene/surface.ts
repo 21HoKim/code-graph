@@ -115,3 +115,14 @@ export function rounded(ctx: Ctx, x: number, y: number, w: number, h: number, r:
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, r);
 }
+
+/** How many steps of `step` pixels, `least` to `most` of them, come out closest to whole pixels: a tile that repeats is made of so many. */
+export function wholeSteps(step: number, least: number, most: number): number {
+  let n = least;
+  let off = Infinity;
+  for (let i = least; i <= most; i++) {
+    const miss = Math.abs(i * step - Math.round(i * step)) / i;
+    if (miss < off) [n, off] = [i, miss];
+  }
+  return n;
+}
