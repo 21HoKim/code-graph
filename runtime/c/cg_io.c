@@ -31,6 +31,20 @@
  *   fid    -1: outside traced functions · th: 0, a thread that ran none · times: ns since the trace began
  *   ips    the machine's own addresses (a container's), for matching the processes of a Compose project
  *
+ * and, for the sockets, in which order the bytes of each connection were moved, so that the bytes one function sent can be
+ * found again at the function that received them (src/core/runtime/ioflow.ts), whatever the clocks of the two say:
+ *
+ *   "conns":[[ep,own,other,outAt,inAt,flags,fid,th,t]…],"flow":[[conn,dir,fid,th,n,bytes,first,last]…]
+ *
+ *   conns  the connections made while the program was watched. own, other: the address of either end, "ip:port" (a unix
+ *          socket: "#<pid>" of the client, "" for the server); a datagram socket: a "connection" per address it sent to
+ *          or heard from · outAt, inAt: bytes sent and received on it before this process counted (a forked child's
+ *          parent did) · fid, th, t: who connected or accepted it (fid -2: not this process)
+ *   flags  1: the bytes sent, 2: received are counted decrypted (Python alone does) · 4: what was sent, 8: received
+ *          stops being told here (the table was full)
+ *   flow   the bytes in the order they went, per connection and direction (0 out, 1 in). Consecutive moves of one
+ *          function on one thread are one row, unless there is time between them (CGT_IO_GAP) and room for more rows
+ *
  * Calls that would only repeat (EAGAIN, EINTR) are not counted; failures are. Addresses and paths are left out with
  * CODE_GRAPH_VALUES=0; CODE_GRAPH_IO=0 turns all of this off.
  *
@@ -109,6 +123,10 @@ static int cgt_readable(const char *p) {
 #define CGT_IO_ADDR 200
 #define CGT_IO_HOST 96
 #define CGT_IO_IP 48
+#define CGT_IO_PORT 56     /* "[ip]:port" */
+#define CGT_IO_CONNS 16384 /* connections whose bytes are told in order (those of later ones: in the rows alone) */
+#define CGT_IO_FLOWS 65536 /* rows of "flow" of all of them */
+#define CGT_IO_GAP 1000000 /* ns after which the same function's next move is a row of its own, in the first half */
 
 /* the glibc headers declare the sockaddr arguments as transparent unions in GNU C */
 #ifdef __SOCKADDR_ALLTYPES
@@ -148,6 +166,27 @@ static uint64_t g_io_key[CGT_IO_ROWS];
 static unsigned long long g_io_n[CGT_IO_ROWS], g_io_bytes[CGT_IO_ROWS], g_io_err[CGT_IO_ROWS];
 static unsigned long long g_io_first[CGT_IO_ROWS], g_io_last[CGT_IO_ROWS];
 static unsigned long long g_io_lost;
+
+enum { CONN_PLAIN = 1, CONN_CUT = 4 }; /* flags of "conns": shifted by the direction (0 out, 1 in) */
+typedef struct {
+  int ep, fid, th, next; /* next: of the same hash (cgt_io_peer), + 1 */
+  volatile int lk;
+  unsigned flags;
+  int head[2], tail[2];      /* its rows of g_io_flow by direction, + 1 */
+  unsigned long long at[2];  /* bytes moved so far */
+  unsigned long long from[2]; /* ... when this process began to count */
+  unsigned long long t;
+  char own[CGT_IO_PORT], other[CGT_IO_PORT];
+} cgt_io_conn;
+typedef struct {
+  int fid, th, next;
+  unsigned long long n, bytes, first, last;
+} cgt_io_flow;
+static cgt_io_conn g_io_conn[CGT_IO_CONNS];
+static cgt_io_flow g_io_flow[CGT_IO_FLOWS];
+static int g_io_nconns, g_io_nflows;
+static int g_io_fdconn[CGT_IO_FDS];          /* per descriptor: its connection + 1 */
+static int g_io_peers[CGT_IO_CONNS];         /* datagrams: connections + 1 by hash of both addresses */
 static struct {
   char ip[CGT_IO_IP];
   char name[CGT_IO_HOST];
@@ -503,11 +542,85 @@ static int cgt_io_endpoint(int kind, int role, const char *addr, const char *hos
   return found;
 }
 
-/* one more `op` on endpoint `ep` by the function running on this thread: the row is found or added without a lock */
+/* -- connections ----------------------------------------------------------------------------------------------------- */
+
+/* A connection of endpoint `ep` between two addresses, + 1; 0 when there is no room, or addresses are not to be told */
+static int cgt_io_connection(int ep, const char *own, const char *other) {
+  if (ep < 0 || !g_values || __atomic_load_n(&g_io_nconns, __ATOMIC_RELAXED) >= CGT_IO_CONNS) return 0;
+  int c = __atomic_fetch_add(&g_io_nconns, 1, __ATOMIC_ACQ_REL);
+  if (c >= CGT_IO_CONNS) return 0;
+  cgt_io_conn *p = &g_io_conn[c];
+  p->fid = -2;
+  p->ep = ep;
+  snprintf(p->own, sizeof p->own, "%s", own);
+  snprintf(p->other, sizeof p->other, "%s", other);
+  return c + 1;
+}
+
+/* the connections there are (the counter goes past the end when several threads find the table full at once) */
+static int cgt_io_conns(void) {
+  int n = __atomic_load_n(&g_io_nconns, __ATOMIC_ACQUIRE);
+  return n < CGT_IO_CONNS ? n : CGT_IO_CONNS;
+}
+
+static int cgt_io_conn_of(int fd) { return fd >= 0 && fd < CGT_IO_FDS ? __atomic_load_n(&g_io_fdconn[fd], __ATOMIC_RELAXED) : 0; }
+
+static void cgt_io_conn_set(int fd, int conn) {
+  if (fd >= 0 && fd < CGT_IO_FDS && __atomic_load_n(&g_io_fdconn[fd], __ATOMIC_RELAXED) != conn)
+    __atomic_store_n(&g_io_fdconn[fd], conn, __ATOMIC_RELAXED);
+}
+
+/* a row of g_io_flow nobody has yet, + 1; 0: there is none left */
+static int cgt_io_new_flow(void) {
+  if (__atomic_load_n(&g_io_nflows, __ATOMIC_RELAXED) >= CGT_IO_FLOWS) return 0;
+  int i = __atomic_fetch_add(&g_io_nflows, 1, __ATOMIC_RELAXED);
+  return i < CGT_IO_FLOWS ? i + 1 : 0;
+}
+
+/* `bytes` more on connection `conn` (+ 1) by function fid: a row of its own, or more of the last one */
+static void cgt_io_follow(int conn, int in, int fid, int th, unsigned long long now, unsigned long long bytes) {
+  cgt_io_conn *p = &g_io_conn[conn - 1];
+  unsigned cut = (unsigned)CONN_CUT << in;
+  if (__atomic_load_n(&p->flags, __ATOMIC_RELAXED) & cut) return;
+  if (t_io_lk) { /* in a signal handler, on a thread that is in here: what comes after has no known place */
+    __atomic_fetch_or(&p->flags, cut, __ATOMIC_RELAXED);
+    return;
+  }
+  t_io_lk = 1;
+  for (int spins = 0; __atomic_exchange_n(&p->lk, 1, __ATOMIC_ACQUIRE); spins++)
+    if (spins > 64) sched_yield();
+  cgt_io_flow *f = p->tail[in] ? &g_io_flow[p->tail[in] - 1] : 0;
+  int more = f && f->fid == fid && f->th == th &&
+             (now < f->last + CGT_IO_GAP || __atomic_load_n(&g_io_nflows, __ATOMIC_RELAXED) >= CGT_IO_FLOWS / 2);
+  int row = more ? p->tail[in] : cgt_io_new_flow();
+  if (row) {
+    cgt_io_flow *r = &g_io_flow[row - 1];
+    if (!more) {
+      r->fid = fid;
+      r->th = th;
+      r->next = 0;
+      r->n = r->bytes = 0;
+      r->first = r->last = now;
+      if (f) f->next = row;
+      else p->head[in] = row;
+      p->tail[in] = row;
+    }
+    r->n++;
+    r->bytes += bytes;
+    if (now > r->last) r->last = now;
+    p->at[in] += bytes;
+  } else
+    __atomic_fetch_or(&p->flags, cut, __ATOMIC_RELAXED);
+  __atomic_store_n(&p->lk, 0, __ATOMIC_RELEASE);
+  t_io_lk = 0;
+}
+
 /* the function a count is for instead of the running one (fid + 1; 0: the running one), see cgt_io_waited */
 static __thread int t_io_for;
 
-static void cgt_io_count(int op, int ep, long long bytes, int failed) {
+/* one more `op` on endpoint `ep` (over connection `conn`, + 1; 0: none) by the function running on this thread: the row
+   is found or added without a lock */
+static void cgt_io_count(int op, int ep, int conn, long long bytes, int failed) {
   if (ep < 0) {
     __atomic_add_fetch(&g_io_lost, 1, __ATOMIC_RELAXED);
     return;
@@ -515,6 +628,13 @@ static void cgt_io_count(int op, int ep, long long bytes, int failed) {
   int fid, th;
   cgt_io_where(&fid, &th);
   if (t_io_for) fid = t_io_for - 1;
+  unsigned long long now = cgt_io_now() + 1, zero = 0;
+  if (conn && (op == IO_CONNECT || op == IO_ACCEPT)) {
+    g_io_conn[conn - 1].th = th;
+    g_io_conn[conn - 1].t = now;
+    __atomic_store_n(&g_io_conn[conn - 1].fid, fid, __ATOMIC_RELEASE);
+  } else if (conn && bytes > 0)
+    cgt_io_follow(conn, op == IO_RECV, fid, th, now, (unsigned long long)bytes);
   uint64_t f = fid >= 0 && fid < 0xFFFFFF ? (uint64_t)fid + 1 : 0;
   uint64_t key = (f << 37) | ((uint64_t)(th > 0 && th < 0xFFFF ? th : 0) << 21) | ((uint64_t)op << 17) | ((uint64_t)ep << 1) | 1u;
   unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 40) & (CGT_IO_ROWS - 1);
@@ -527,7 +647,6 @@ static void cgt_io_count(int op, int ep, long long bytes, int failed) {
       else k = empty;
     }
     if (k != key) continue;
-    unsigned long long now = cgt_io_now() + 1, zero = 0;
     __atomic_add_fetch(&g_io_n[slot], 1, __ATOMIC_RELAXED);
     if (bytes > 0) __atomic_add_fetch(&g_io_bytes[slot], (unsigned long long)bytes, __ATOMIC_RELAXED);
     if (failed) __atomic_add_fetch(&g_io_err[slot], 1, __ATOMIC_RELAXED);
@@ -543,7 +662,9 @@ static void cgt_io_count(int op, int ep, long long bytes, int failed) {
 static void cgt_io_unbuffer(int fd);
 
 static void cgt_io_note(int fd, int kind, int ep) {
-  if (fd >= 0 && fd < CGT_IO_FDS) __atomic_store_n(&g_io_fd[fd], ((uint32_t)kind << 16) | (uint32_t)(ep + 1), __ATOMIC_RELAXED);
+  if (fd < 0 || fd >= CGT_IO_FDS) return;
+  cgt_io_conn_set(fd, 0);
+  __atomic_store_n(&g_io_fd[fd], ((uint32_t)kind << 16) | (uint32_t)(ep + 1), __ATOMIC_RELAXED);
 }
 
 /* descriptor fd is new (opened, connected, accepted): what was known of the one with its number before goes */
@@ -736,8 +857,10 @@ static void cgt_io_moved(int fd, int in, ssize_t n, int err) {
   int op = kind == FD_FILE ? (in ? IO_READ : IO_WRITE) : (in ? IO_RECV : IO_SEND);
   long long fresh = cgt_io_unbuffered(fd, in, n);
   if (n > 0 && fresh == 0) return; /* a flush of what the stream's calls counted */
+  /* a datagram socket that serves many: whose this is was not asked */
+  int conn = kind == FD_UDP && g_io_ep[ep].role == ROLE_SERVER ? 0 : cgt_io_conn_of(fd);
   int prev = cgt_io_waited(fd, in);
-  cgt_io_count(op, ep, fresh, n < 0);
+  cgt_io_count(op, ep, conn, fresh, n < 0);
   t_io_for = prev;
 }
 
@@ -794,7 +917,7 @@ void cgt_io_stream_end(int fd, int in, long long before, long long after) {
   if (n < 0) n = 0;
   if (kind <= FD_OTHER) return;
   int op = kind == FD_FILE ? (in ? IO_READ : IO_WRITE) : (in ? IO_RECV : IO_SEND);
-  if (n > 0 || t_io_sfailed) cgt_io_count(op, ep, n, t_io_sfailed); /* a flush, a manipulator: nothing handed over */
+  if (n > 0 || t_io_sfailed) cgt_io_count(op, ep, cgt_io_conn_of(fd), n, t_io_sfailed); /* a flush, a manipulator: nothing handed over */
 }
 #endif
 
@@ -814,6 +937,30 @@ static const struct sockaddr *cgt_io_tried(const struct sockaddr *sa, socklen_t 
   return cgt_io_reads(sa, len < sizeof(struct sockaddr_storage) ? len : sizeof(struct sockaddr_storage)) ? sa : 0;
 }
 
+/* the "connection" of a datagram socket with the address `other`: the one its last datagram went to or came from, or
+   looked up. A client's own address is the one the system gave the socket. */
+static int cgt_io_peer(int fd, int ep, const char *other) {
+  int last = cgt_io_conn_of(fd);
+  if (last && g_io_conn[last - 1].ep == ep && !strcmp(g_io_conn[last - 1].other, other)) return last;
+  char own[CGT_IO_ADDR], ip[CGT_IO_IP];
+  if (!cgt_io_own(fd, own, ip)) return 0;
+  uint32_t h = cgt_io_hash(cgt_io_hash(2166136261u ^ (uint32_t)ep, own), other) & (CGT_IO_CONNS - 1);
+  if (!cgt_io_lock()) return 0;
+  int c = g_io_peers[h];
+  while (c && (g_io_conn[c - 1].ep != ep || strcmp(g_io_conn[c - 1].own, own) != 0 || strcmp(g_io_conn[c - 1].other, other) != 0))
+    c = g_io_conn[c - 1].next;
+  if (!c) {
+    c = cgt_io_connection(ep, own, other);
+    if (c) {
+      g_io_conn[c - 1].next = g_io_peers[h];
+      g_io_peers[h] = c;
+    }
+  }
+  cgt_io_unlock();
+  if (c) cgt_io_conn_set(fd, c);
+  return c;
+}
+
 /* a datagram to or from `sa`: on the socket's endpoint when it serves (a reply to a client) or is connected, else
    on the address it went to or came from */
 static void cgt_io_datagram(int fd, int in, const struct sockaddr *sa, socklen_t len, ssize_t n, int err) {
@@ -826,10 +973,15 @@ static void cgt_io_datagram(int fd, int in, const struct sockaddr *sa, socklen_t
   uint32_t v = cgt_io_fd(fd);
   int kind = (int)(v >> 16), ep = (int)(v & 0xFFFF) - 1;
   if (kind < FD_TCP) return;
+  if (ep >= 0 && (kind == FD_TCP || kind == FD_UNIX)) { /* connected: the address given means nothing */
+    cgt_io_moved(fd, in, n, err);
+    return;
+  }
   int serves = ep >= 0 && g_io_ep[ep].role == ROLE_SERVER;
+  char addr[CGT_IO_ADDR] = "", ip[CGT_IO_IP];
+  int told = sa && cgt_io_text(sa, len, addr, ip);
   if (ep < 0 || (!in && sa && !serves)) {
-    char addr[CGT_IO_ADDR], ip[CGT_IO_IP];
-    if (!sa || !cgt_io_text(sa, len, addr, ip)) return;
+    if (!told) return;
     int locked = cgt_io_lock();
     char host[CGT_IO_HOST];
     snprintf(host, sizeof host, "%s", locked ? cgt_io_name_of(ip) : "");
@@ -837,7 +989,7 @@ static void cgt_io_datagram(int fd, int in, const struct sockaddr *sa, socklen_t
     ep = cgt_io_endpoint(kind, ROLE_CLIENT, addr, host, "", "", 0);
   }
   int prev = cgt_io_waited(fd, in);
-  cgt_io_count(in ? IO_RECV : IO_SEND, ep, n, n < 0);
+  cgt_io_count(in ? IO_RECV : IO_SEND, ep, kind == FD_UDP && told && addr[0] && n > 0 ? cgt_io_peer(fd, ep, addr) : 0, n, n < 0);
   t_io_for = prev;
 }
 
@@ -856,6 +1008,19 @@ CGT_IO_WRAP int socket(int domain, int type, int protocol) {
   return fd;
 }
 
+/* the two ends of a unix socket have one path: they are told apart by the process that connected ("#<pid>", as the
+   system numbers it for the one who asks; "" when it does not) */
+static void cgt_io_pid(char *out, unsigned pid) {
+  out[0] = 0;
+  if (pid) cgt_io_num(out, cgt_io_cat(out, 0, CGT_IO_PORT, "#"), CGT_IO_PORT, pid);
+}
+
+static unsigned cgt_io_peer_pid(int fd) {
+  struct ucred c = {0};
+  socklen_t len = sizeof c;
+  return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &c, &len) == 0 && c.pid > 0 ? (unsigned)c.pid : 0;
+}
+
 CGT_IO_WRAP int connect(int fd, CGT_CSA addr_, socklen_t len) {
   const struct sockaddr *sa = CGT_CSA_P(addr_);
   int r = real_connect()(fd, sa, len);
@@ -863,7 +1028,7 @@ CGT_IO_WRAP int connect(int fd, CGT_CSA addr_, socklen_t len) {
   CGT_IO_BEGIN;
   uint32_t v = cgt_io_fd(fd);
   int kind = (int)(v >> 16);
-  char addr[CGT_IO_ADDR], ip[CGT_IO_IP], own[CGT_IO_ADDR], ownip[CGT_IO_IP] = "";
+  char addr[CGT_IO_ADDR], ip[CGT_IO_IP], own[CGT_IO_ADDR] = "", ownip[CGT_IO_IP] = "";
   /* a non-blocking connect asked again (EALREADY: still on its way, EISCONN: made) is the same connection */
   int again = r < 0 && (cgt_e_ == EALREADY || cgt_e_ == EISCONN);
   int pending = r < 0 && (cgt_e_ == EINPROGRESS || cgt_e_ == EINTR);
@@ -874,8 +1039,17 @@ CGT_IO_WRAP int connect(int fd, CGT_CSA addr_, socklen_t len) {
     snprintf(host, sizeof host, "%s", locked ? cgt_io_name_of(ip) : "");
     if (locked) cgt_io_unlock();
     int ep = cgt_io_endpoint(kind, ROLE_CLIENT, addr, host, ownip, "", 0);
-    if (r == 0 || pending) cgt_io_set(fd, kind, ep);
-    cgt_io_count(IO_CONNECT, ep, 0, r < 0 && !pending);
+    int conn = 0;
+    if (r == 0 || pending) {
+      cgt_io_set(fd, kind, ep);
+      if (kind == FD_UNIX) {
+        cgt_io_pid(own, (unsigned)getpid());
+        addr[0] = 0;
+      }
+      if (kind != FD_UNIXDG && own[0]) conn = cgt_io_connection(ep, own, addr);
+      cgt_io_conn_set(fd, conn);
+    }
+    cgt_io_count(IO_CONNECT, ep, conn, 0, r < 0 && !pending);
   }
   CGT_IO_END;
   return r;
@@ -905,7 +1079,7 @@ CGT_IO_WRAP int listen(int fd, int backlog) {
   if (kind == FD_TCP || kind == FD_UNIX) {
     int ep = cgt_io_own(fd, own, ip) ? cgt_io_endpoint(kind, ROLE_SERVER, own, "", "", "", 0) : -1;
     if (r == 0) cgt_io_set(fd, kind, ep);
-    cgt_io_count(IO_LISTEN, ep, 0, r != 0);
+    cgt_io_count(IO_LISTEN, ep, 0, 0, r != 0);
   }
   CGT_IO_END;
   return r;
@@ -922,10 +1096,10 @@ static void cgt_io_accepted(int fd, int cfd, int err) {
   int kind = (int)(v >> 16), lep = (int)(v & 0xFFFF) - 1;
   if (kind != FD_TCP && kind != FD_UNIX) return;
   if (cfd < 0) {
-    cgt_io_count(IO_ACCEPT, lep, 0, 1);
+    cgt_io_count(IO_ACCEPT, lep, 0, 0, 1);
     return;
   }
-  char own[CGT_IO_ADDR], ownip[CGT_IO_IP], peer[CGT_IO_ADDR], peerip[CGT_IO_IP] = "";
+  char own[CGT_IO_ADDR], ownip[CGT_IO_IP], peer[CGT_IO_ADDR] = "", peerip[CGT_IO_IP] = "";
   struct sockaddr_storage ss = {0};
   socklen_t len = sizeof ss;
   if (getpeername(cfd, (struct sockaddr *)&ss, &len) == 0) cgt_io_text((struct sockaddr *)&ss, len, peer, peerip);
@@ -933,8 +1107,14 @@ static void cgt_io_accepted(int fd, int cfd, int err) {
   if (kind == FD_UNIX || !cgt_io_own(cfd, own, ownip)) ep = lep; /* a unix socket: its path says it all */
   else ep = cgt_io_endpoint(kind, ROLE_SERVER, own, "", "", peerip, 0);
   cgt_io_set(cfd, kind, ep);
+  if (kind == FD_UNIX) {
+    own[0] = 0;
+    cgt_io_pid(peer, cgt_io_peer_pid(cfd));
+  }
+  int conn = peer[0] ? cgt_io_connection(ep, own, peer) : 0;
+  cgt_io_conn_set(cfd, conn);
   int prev = cgt_io_waited(fd, 1);
-  cgt_io_count(IO_ACCEPT, ep, 0, 0);
+  cgt_io_count(IO_ACCEPT, ep, conn, 0, 0);
   t_io_for = prev;
 }
 
@@ -987,23 +1167,27 @@ CGT_IO_WRAP ssize_t sendmsg(int fd, const struct msghdr *m, int flags) {
   return r;
 }
 
+/* a receive that takes nothing of the data: it looks (MSG_PEEK), or asks for what went wrong; "again" is noted all the
+   same, for the function that waits */
+static int cgt_io_looks(int flags, ssize_t r) { return (flags & (MSG_PEEK | MSG_ERRQUEUE)) && r >= 0; }
+
 CGT_IO_WRAP ssize_t recv(int fd, void *buf, size_t n, int flags) {
   ssize_t r = real_recv()(fd, buf, n, flags);
-  if (!cgt_io_on()) return r;
+  if (cgt_io_looks(flags, r) || !cgt_io_on()) return r;
   CGT_IO_BEGIN;
   cgt_io_moved(fd, 1, r, cgt_e_);
   CGT_IO_END;
   return r;
 }
 
-/* Is the address a receive on fd leaves of use: has the socket no endpoint of its own? Asked before the call, with the
+/* Is the address a receive on fd leaves of use: has the socket no endpoint of its own, or serves many (UDP)? Asked before the call, with the
    room the program has for it: afterwards the length says how long the address is, also where it had to be cut. */
 static int cgt_io_from(int fd) {
   if (!cgt_io_on()) return 0;
   int e = errno;
   uint32_t v = cgt_io_fd(fd);
   errno = e;
-  return (v >> 16) >= FD_TCP && !(v & 0xFFFF);
+  return (v >> 16) == FD_UDP || ((v >> 16) >= FD_TCP && !(v & 0xFFFF));
 }
 
 /* received on a socket: on the address it came from (at `sa`, with room for `room` bytes), or on its own endpoint */
@@ -1016,7 +1200,7 @@ CGT_IO_WRAP ssize_t recvfrom(int fd, void *buf, size_t n, int flags, CGT_SA addr
   struct sockaddr *sa = CGT_SA_P(addr_);
   socklen_t room = sa && cgt_io_from(fd) && cgt_io_reads(len, sizeof *len) ? *len : 0;
   ssize_t r = real_recvfrom()(fd, buf, n, flags, sa, len);
-  if (!cgt_io_on()) return r;
+  if (cgt_io_looks(flags, r) || !cgt_io_on()) return r;
   CGT_IO_BEGIN;
   cgt_io_received(fd, sa, room, room ? *len : 0, r, cgt_e_);
   CGT_IO_END;
@@ -1026,7 +1210,7 @@ CGT_IO_WRAP ssize_t recvfrom(int fd, void *buf, size_t n, int flags, CGT_SA addr
 CGT_IO_WRAP ssize_t recvmsg(int fd, struct msghdr *m, int flags) {
   socklen_t room = cgt_io_from(fd) && cgt_io_reads(m, sizeof *m) ? m->msg_namelen : 0;
   ssize_t r = real_recvmsg()(fd, m, flags);
-  if (!cgt_io_on()) return r;
+  if (cgt_io_looks(flags, r) || !cgt_io_on()) return r;
   CGT_IO_BEGIN;
   cgt_io_received(fd, room ? (const struct sockaddr *)m->msg_name : 0, room, room ? m->msg_namelen : 0, r, cgt_e_);
   CGT_IO_END;
@@ -1159,7 +1343,7 @@ CGT_IO_WRAP int sendmmsg(int fd, struct mmsghdr *m, unsigned int n, int flags) {
 CGT_IO_WRAP int recvmmsg(int fd, struct mmsghdr *m, unsigned int n, int flags, struct timespec *timeout) {
   socklen_t room = cgt_io_from(fd) ? cgt_io_rooms(m, n) : 0;
   int r = real_recvmmsg()(fd, m, n, flags, timeout);
-  if (!cgt_io_on()) return r;
+  if (cgt_io_looks(flags, r) || !cgt_io_on()) return r;
   CGT_IO_BEGIN;
   cgt_io_messages(fd, 1, m, room, r, cgt_e_);
   CGT_IO_END;
@@ -1200,6 +1384,7 @@ static void cgt_io_dup(int from, int to) {
   if (to < 0 || to >= CGT_IO_FDS || cgt_guest()) return;
   uint32_t v = from >= 0 && from < CGT_IO_FDS ? __atomic_load_n(&g_io_fd[from], __ATOMIC_RELAXED) : 0;
   __atomic_store_n(&g_io_fd[to], v, __ATOMIC_RELAXED);
+  cgt_io_conn_set(to, cgt_io_conn_of(from));
   cgt_io_unbuffer(to);
 }
 
@@ -1230,6 +1415,7 @@ static void cgt_io_forget_range(unsigned lo, unsigned hi) {
   for (unsigned fd = lo; fd <= hi && fd < CGT_IO_FDS; fd++) {
     if (cgt_own_fd((int)fd)) continue;
     if (g_io_fd[fd]) __atomic_store_n(&g_io_fd[fd], 0, __ATOMIC_RELAXED);
+    cgt_io_conn_set((int)fd, 0);
     cgt_io_unbuffer((int)fd);
   }
 }
@@ -1334,7 +1520,7 @@ static void cgt_io_opened(int fd, int dirfd, const char *path, int mode, int fai
   cgt_io_abspath(dirfd, path, abs, sizeof abs);
   int ep = cgt_io_endpoint(FD_FILE, ROLE_FILE, abs, "", "", "", mode);
   if (fd >= 0) cgt_io_set(fd, FD_FILE, ep);
-  cgt_io_count(IO_OPEN, ep, 0, failed);
+  cgt_io_count(IO_OPEN, ep, 0, 0, failed);
 }
 
 /* bytes moved by stdio on stream fp, as cgt_io_moved counts them (errno kept: fileno and a first look at the
@@ -1422,7 +1608,7 @@ static void cgt_io_forget(FILE *fp) {
   int e = errno;
   int fd = fp ? fileno(fp) : -1;
   errno = e;
-  if (fd >= 0 && fd < CGT_IO_FDS) __atomic_store_n(&g_io_fd[fd], 0, __ATOMIC_RELAXED);
+  if (fd >= 0) cgt_io_note(fd, FD_UNSEEN, -1);
   cgt_io_unbuffer(fd);
 }
 
@@ -1890,7 +2076,7 @@ CGT_IO_WRAP ssize_t __pread64_chk(int fd, void *buf, size_t n, off_t off, size_t
 
 CGT_IO_WRAP ssize_t __recv_chk(int fd, void *buf, size_t n, size_t buflen, int flags) {
   ssize_t r = real___recv_chk()(fd, buf, n, buflen, flags);
-  if (!cgt_io_on()) return r;
+  if (cgt_io_looks(flags, r) || !cgt_io_on()) return r;
   CGT_IO_BEGIN;
   cgt_io_moved(fd, 1, r, cgt_e_);
   CGT_IO_END;
@@ -1900,7 +2086,7 @@ CGT_IO_WRAP ssize_t __recv_chk(int fd, void *buf, size_t n, size_t buflen, int f
 CGT_IO_WRAP ssize_t __recvfrom_chk(int fd, void *buf, size_t n, size_t buflen, int flags, struct sockaddr *sa, socklen_t *len) {
   socklen_t room = sa && cgt_io_from(fd) && cgt_io_reads(len, sizeof *len) ? *len : 0;
   ssize_t r = real___recvfrom_chk()(fd, buf, n, buflen, flags, sa, len);
-  if (!cgt_io_on()) return r;
+  if (cgt_io_looks(flags, r) || !cgt_io_on()) return r;
   CGT_IO_BEGIN;
   cgt_io_received(fd, sa, room, room ? *len : 0, r, cgt_e_);
   CGT_IO_END;
@@ -1984,6 +2170,17 @@ static void cgt_io_fresh(void) {
     for (unsigned i = 0; i < CGT_IO_ROWS; i++)
       if (g_io_key[i]) g_io_key[i] = g_io_n[i] = g_io_bytes[i] = g_io_err[i] = g_io_first[i] = g_io_last[i] = 0;
     g_io_lost = 0;
+    /* its parent's connections go on where they are */
+    for (int c = cgt_io_conns() - 1; c >= 0; c--) {
+      cgt_io_conn *p = &g_io_conn[c];
+      p->fid = -2;
+      p->lk = 0;
+      for (int in = 0; in < 2; in++) {
+        p->from[in] = p->at[in];
+        p->head[in] = p->tail[in] = 0;
+      }
+    }
+    g_io_nflows = 0;
     __atomic_store_n(&g_io_stale, 0, __ATOMIC_RELEASE);
   }
   cgt_io_unlock();
@@ -2030,7 +2227,36 @@ static void cgt_io_put_str(cgt_file *out, const char *s) {
 /* a row's endpoint */
 static unsigned cgt_io_key_ep(uint64_t k) { return (unsigned)(k >> 1) & 0xFFFF; }
 
-/* `begin`, then the endpoints the rows are about and the rows, as JSON members ("eps":[…],"rows":[…],"ips":[…],"lost":n);
+/* the connections this process used and the order of their bytes (`number`: the endpoints' places in "eps", + 1) */
+static void cgt_io_write_conns(cgt_file *out, const uint16_t *number, int neps) {
+  static uint16_t place[CGT_IO_CONNS]; /* each connection's place in "conns", + 1 */
+  int conns = cgt_io_conns(), told = 0;
+  cgt_fputs(out, ",\"conns\":[");
+  for (int c = 0; c < conns; c++) {
+    cgt_io_conn *p = &g_io_conn[c];
+    int fid = __atomic_load_n(&p->fid, __ATOMIC_ACQUIRE);
+    place[c] = 0;
+    if ((fid == -2 && !p->head[0] && !p->head[1]) || p->ep >= neps || !number[p->ep]) continue;
+    place[c] = (uint16_t)++told;
+    cgt_fprintf(out, "%s[%d,\"%s\",\"%s\",%llu,%llu,%u,%d,%d,%llu]", told > 1 ? "," : "", number[p->ep] - 1, p->own, p->other, p->from[0], p->from[1],
+            p->flags, fid, fid == -2 ? 0 : p->th, p->t ? p->t - 1 : 0);
+  }
+  cgt_fputs(out, "],\"flow\":[");
+  int one = 1;
+  for (int c = 0; c < conns; c++) {
+    if (!place[c]) continue;
+    for (int in = 0; in < 2; in++)
+      for (int i = g_io_conn[c].head[in]; i; i = g_io_flow[i - 1].next) {
+        const cgt_io_flow *f = &g_io_flow[i - 1];
+        cgt_fprintf(out, "%s[%d,%d,%d,%d,%llu,%llu,%llu,%llu]", one ? "" : ",", place[c] - 1, in, f->fid, f->th, f->n, f->bytes, f->first - 1, f->last - 1);
+        one = 0;
+      }
+  }
+  cgt_fputc(out, ']');
+}
+
+/* `begin`, then the endpoints the rows are about and the rows, as JSON members ("eps":[…],"rows":[…],"conns":[…],"flow":[…],
+   "ips":[…],"lost":n);
    0, and nothing written, when nothing was seen. (There may be other endpoints: what a forked child has from its parent
    and did not use.) */
 static int cgt_io_write(cgt_file *out, const char *begin) {
@@ -2079,7 +2305,9 @@ static int cgt_io_write(cgt_file *out, const char *begin) {
             first ? first - 1 : 0, last ? last - 1 : 0, g_io_err[i]);
     one = 0;
   }
-  cgt_fprintf(out, "],\"ips\":[%s],\"lost\":%llu", g_io_ips, g_io_lost);
+  cgt_fputc(out, ']');
+  cgt_io_write_conns(out, number, neps);
+  cgt_fprintf(out, ",\"ips\":[%s],\"lost\":%llu", g_io_ips, g_io_lost);
   return 1;
 }
 
@@ -2165,10 +2393,13 @@ CGT_IO_API void cgio_quiet(int fd, int dirs) {
   if (fd >= 0 && fd < CGT_IO_SFDS) __atomic_store_n(&g_io_quiet[fd], (unsigned char)dirs, __ATOMIC_RELAXED);
 }
 
-/* ... and here they are: n bytes read (in) or written through fd, on its endpoint, for the function running now */
+/* ... and here they are: n bytes read (in 1) or written (0) through fd, on its endpoint, for the function running now;
+   in + 2: counted decrypted, where the other end of the connection counts what goes over the wire */
 CGT_IO_API void cgio_moved(int fd, int in, long long n) {
   if (!g_on || fd < 0) return;
-  int e = errno;
+  int e = errno, conn = cgt_io_conn_of(fd);
+  if (conn && (in & 2)) __atomic_fetch_or(&g_io_conn[conn - 1].flags, (unsigned)CONN_PLAIN << (in & 1), __ATOMIC_RELAXED);
+  in &= 1;
   t_io_loud = 1;
   cgt_io_moved(fd, in, (ssize_t)n, 0);
   t_io_loud = 0;

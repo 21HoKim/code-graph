@@ -332,13 +332,19 @@ interface Edit {
   text: string;
 }
 
+/** `0`, `NULL`, `(0)`: what a pointer can be returned as, but not from a variable that holds it. */
+function isLiteral(n: Node): boolean {
+  if (n.type === 'parenthesized_expression') return named(n).length === 1 && isLiteral(named(n)[0]);
+  return n.type === 'number_literal' || n.type === 'null';
+}
+
 /**
  * The function's own `return e;` statements rewritten so that the value is recorded before it is returned, keeping
  * their lines (`e` is kept as written, newlines included):
  *
  * - C++: `CGT_RETURN(ref, (e));` (cg_trace.h) binds the value, records it and returns it as it was, a reference
  *   staying one; `return x;` of a name becomes `CGT_RETURN_NAME(ref, x);`, which reads x once more and returns it as
- *   written, so a local is still moved or elided
+ *   written, so a local is still moved or elided. So does `return 0;`, a null pointer only while it is written as 0
  * - C: `do { T cgt_r_ = (e); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);` with the declared type
  *
  * Left as they are: functions that return nothing, constructors and destructors, return types the code does not
@@ -360,7 +366,7 @@ function returnEdits(text: string, fd: Node, fn: FnDeclarator, body: Node, cStyl
     const ref = ret.ref ? 1 : 0;
     let rewritten: string;
     if (ret.c) rewritten = cReturn(ret.c.type, ret.c.put, e);
-    else if (value[0].type === 'identifier') rewritten = `CGT_RETURN_NAME(${ref},${e});`;
+    else if (value[0].type === 'identifier' || isLiteral(value[0])) rewritten = `CGT_RETURN_NAME(${ref},${e});`;
     else rewritten = `CGT_RETURN(${ref}, (${e}));`;
     out.push({ at: r.startIndex, end: r.endIndex, text: rewritten });
   }

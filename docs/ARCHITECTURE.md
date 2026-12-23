@@ -57,6 +57,7 @@
 | `runtime/ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
 | `runtime/heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `runtime/runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
+| `runtime/ioflow.ts` | the order of the bytes of a run's connections → which function received what another one sent |
 | `runtime/hooks.ts` | hooks: conditions read into postfix (`parseCondition`) and decided (`evalCondition`, the reference the runtimes follow), the control file (`controlText`), hooks placed on a run's functions (`placeHooks`) |
 | `runtime/pauses.ts` | a run's hooks from the viewer's side (`PauseSession`): the control file written, the runtimes' events read, which threads are stopped where |
 | **docker/** | *Docker Compose and Dockerfiles* |
@@ -480,7 +481,8 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 {"k":"stack","th":3,"fids":[0,4,9]}                                   // every thread's stack at a crash
 {"k":"agg","calls":[[7,99],…]}                                        // complete counts past the event cap
 {"k":"prof","fns":[[7,99,…]],"edges":[…],"threads":[…],"cpu":true,"cal":[33,66]} // time per function (§ 8)
-{"k":"io","eps":[["tcp","client","198.51.100.20:7000","db","172.18.0.3","",""],…],"rows":[[7,2,"send",0,3,96,…]],"ips":[…],"lost":0}
+{"k":"io","eps":[["tcp","client","198.51.100.20:7000","db","172.18.0.3","",""],…],"rows":[[7,2,"send",0,3,96,…]],"ips":[…],"lost":0,
+ "conns":[[0,"172.18.0.4:41200","198.51.100.20:7000",120,0,0,4,1,118200],…],"flow":[[1,0,7,2,3,96,121003,124500],…]}
                                                                       // files and sockets per function, thread, operation (§ 9)
 {"k":"exc","t":…,"th":1,"type":"ValueError","msg":"…","frames":[[0,21],[1,16]],"uncaught":true}  // Python: an exception no one caught
 {"k":"end","t":…,"events":…,"dropped":0,"exit":1,"crash":"ValueError"} // the last record; how it ended: Python, `stopped` for a stop
@@ -832,11 +834,15 @@ end
   - Endpoint: `kind` (tcp, udp, unix, file), `role` (client, server, file), `addr` (the address reached, where it serves, the path), `host` (the name a client looked up), `local` / `peer` (ips), a file's `mode`
   - Row: function, thread, operation (`connect`, `listen`, `accept`, `send`, `recv`, `open`, `read`, `write`), endpoint, calls, bytes, first and last time, failures
 - `runEndpoints`: the trace's endpoints gathered as shown (a client per address and name, a server per process and port, a file per path), files of the system and the interpreter left out (`SYSTEM_FILE`)
+- `exchangesOf` (`ioflow.ts`): which function received what another one sent, by the place of the bytes in the connection
+  - Recorded (`conns`, `flow`): each connection with its own address, the other end's, the bytes out and in when it was first seen (a forked child's: its parent's so far), what is counted decrypted or cut short, and the function that opened it; per connection and direction, in order, a row for each function and thread that moved bytes: calls, bytes, first and last time. Moves of the same function next to each other are one row, unless 1 ms apart while the table (65,536 rows) is less than half full
+  - A client's connection and a server's with each other's addresses are the two ends of one (opened again with the same ports: the first with the first); the rows of the two are laid side by side, byte for byte. Clocks are not compared
+  - Not told, so left to `runLinks` and marked `likely`: an end not traced or behind a proxy, one side counted decrypted and the other not, two processes of one end writing at once, rows past the table, datagrams when not as many arrived as were sent. Datagrams that all arrived are paired in order, `likely` too (they may overtake each other)
 - `runLinks`: a client's connection paired with the server that took it — the address it reached among the server process's own (`ips`, its endpoints' addresses), its Compose service or container name, loopback only within one container, a unix socket by path
 - `overlayIo`
   - Each run endpoint matched to the code's (`matchStatic`): the same role, then the address (`addrFit`) and the functions using it — the same address first; an address the code leaves to run time, or a default the run changed, only when the same function uses it; port 0 (any the system gives) fits every port. Matches given out best first; an endpoint whose address the code does not tell takes one address of the run (`run.label`, shown in place of its `?` in a block sized for one, `TNode.widest`, so the picture does not move)
   - Not matched, or another address where the code tells none: an endpoint of the run's own (`net:run:N`, `run.only`)
-  - A function ↔ endpoint pair the code does not have, and the function that sent → the function that received across a paired connection, both ways: a `net` relation `via: 'runtime'`
+  - A function ↔ endpoint pair the code does not have, and the function that sent → the function that received, both ways (`exchangesOf`; for bytes it does not tell, every sender of a paired connection → every receiver, by their totals): a `net` relation `via: 'runtime'`
 - `ioWires`: the pairs the run used, with calls and bytes, for the view (lit, as thick as their bytes); `ioMoves`: the same pairs per thread with their first and last time, for the replay; `ioSummary`: the CLI's `talked to:` line
 - Turned off by `CODE_GRAPH_IO=0` (`codeGraph.run.captureIo`, CLI `--no-io`); `CODE_GRAPH_VALUES=0` leaves the addresses and paths out
 
@@ -879,6 +885,10 @@ end
 | `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
 | `WRITERS` | `test/programs.ts` | each language | a made-up program of any size, to count and time what the analysis does with it |
 | `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
+| `MESSAGES` | `test/programs.ts` | each language | the same for a message sent and received |
+| `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |
+| `FORKING` | `test/ioflow.test.ts` | each language | a server that forks and goes on with one connection in its child |
+| `ANYWHERE` | `test/ioflow.test.ts` | each language | whether its sockets are recorded on other systems than Linux |
 | `UNIT` | `test/buildflags.test.ts` | each C/C++ language | a program over a library's header, and its compiler in a build script |
 | `BUILDS` | `test/runtime-hygiene.test.ts` | each C/C++ language | its compilers, standards and strictest warnings, under which the tracer adds none (`test/hygiene/user.<ending>`) |
 

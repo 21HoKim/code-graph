@@ -6,27 +6,19 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analysis/analyze';
-import { loadParsers } from '../src/core/analysis/extract';
 import type { CodeGraph, Endpoint } from '../src/core/analysis/model';
-import { ParsePool } from '../src/core/analysis/pool';
-import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
 import { ioCaptureNote } from '../src/core/runtime/runners/cc';
 import { ioMoves, ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
 import { IO_FUNCTIONS, IO_STREAM_FUNCTIONS, dynamicList, ownStandIns, writeCodegraphDir } from '../src/core/runtime/shims';
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
-import { detectToolchain } from '../src/core/verify/verify';
 import { IoTimes } from '../src/webview/iotimes';
+import { tc } from './toolchain';
+import { ROOT, tmp, traced } from './traced';
 
-const ROOT = path.resolve(__dirname, '..');
-const WASM = path.join(ROOT, 'dist', 'wasm');
-const tc = detectToolchain();
 const linux = process.platform === 'linux';
-const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `cc-test-${name}-`));
 const empty = (): CodeGraph => ({ schema: 1, root: '/x', generatedAt: '', files: [], entities: [], relations: [], stats: {} as CodeGraph['stats'] });
 
 /** A C/C++ trace of one process: functions main (0), talk (1), serve (2); `io` the record's members. */
@@ -190,7 +182,7 @@ describe('what the run talked to', () => {
     const wires = ioWires(o, tr);
     assert.deepEqual(
       wires.find((w) => w.from === 'cc:talk' && w.to === 'net:0'),
-      { from: 'cc:talk', to: 'net:0', n: 3, bytes: 40, threads: [2], text: 'connect, send ×2 · 40 B' },
+      { from: 'cc:talk', to: 'net:0', n: 3, bytes: 40, threads: [2], text: 'connect, send ×2 · 40 B', sure: true },
     );
     assert.equal(wires.find((w) => w.from === 'cc:talk' && w.to === 'cc:serve')?.bytes, 40);
     assert.equal(g.outside![0].run, undefined, 'the static graph is left as it was');
@@ -537,36 +529,6 @@ def main():
 if __name__ == "__main__":
     main()
 `;
-
-async function traced(name: string, file: string, text: string, extra: Partial<RunInput> = {}): Promise<{ r: RunResult; g: CodeGraph }> {
-  const dir = tmp(name);
-  fs.writeFileSync(path.join(dir, file), text);
-  const session = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
-  const { files } = walk(dir);
-  const g = await session.analyze(files);
-  const entry = findEntries(g)[0];
-  assert.ok(entry, `entry point in ${file}`);
-  const r = await runAndTrace({
-    root: dir,
-    graph: g,
-    files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: g.files.find((x) => x.path === f.rel)!.lang })),
-    entry,
-    args: [],
-    toolchain: tc,
-    includePaths: session.includePaths,
-    buildFlags: [],
-    linkFlags: [],
-    runtimeDir: path.join(ROOT, 'runtime'),
-    workDir: tmp(`${name}-run`),
-    parsers: () => loadParsers(WASM),
-    timeoutMs: 20000,
-    maxEvents: 200000,
-    values: true,
-    ...extra,
-  });
-  assert.ok(r.ok, `${file} ran: ${r.notes.join('; ')}\n${r.output}`);
-  return { r, g };
-}
 
 /** "fn op endpoint-label bytes" per row of the run's endpoints, for comparing. */
 function rowsOf(tr: RunTrace): string[] {

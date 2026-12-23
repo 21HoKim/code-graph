@@ -10,7 +10,8 @@ import { extractFile, loadParsers } from '../src/core/analysis/extract';
 import { link } from '../src/core/analysis/link';
 import type { CodeGraph, FileFacts } from '../src/core/analysis/model';
 import { buildHeat } from '../src/core/runtime/heat';
-import { numbersFunctions, parseTrace, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
+import { exchangesOf } from '../src/core/runtime/ioflow';
+import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { diffGraph } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
@@ -26,6 +27,7 @@ export interface Task {
 
 const MODULES = [10, 120];
 const CALLS = 20_000;
+const MESSAGES = [2_000, 24_000];
 
 /** Every task, in order: what one needs from those before it, or besides, is made in between and not counted. */
 export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
@@ -68,6 +70,25 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
       };
       yield { of, what: 'thousand steps to show its functions', run: () => shown(graph) };
     }
+  for (const n of MESSAGES) {
+    const io = exchanged(n);
+    yield { of: `${n} messages of 20 connections`, what: 'thousand steps to find who received them', run: () => exchangesOf(io, { of: [0, 1], links: [{ client: 0, server: 1 }] }) };
+  }
+}
+
+/** `n` messages, over 20 connections, each received in two parts, by another function each time. */
+function exchanged(n: number): RunIo {
+  const conns: IoConn[] = [];
+  const flow: IoFlow[] = [];
+  for (let c = 0; c < 20; c++) {
+    const [near, far] = [`10.0.0.2:${5000 + c}`, '10.0.0.3:80'];
+    const by = { fn: 0, th: 1, t: c };
+    const all = { since: [0, 0], plain: [false, false], cut: [false, false], by } satisfies Partial<IoConn>;
+    conns.push({ ep: 0, own: near, other: far, ...all }, { ep: 1, own: far, other: near, ...all });
+    for (let i = 0; i < n / 20; i++) flow.push([2 * c, 0, i % 7, 1, 1, 100, i, i], [2 * c + 1, 1, i % 5, 2, 1, 40, i, i], [2 * c + 1, 1, i % 3, 2, 1, 60, i, i]);
+  }
+  const at = { kind: 'tcp', addr: '10.0.0.3:80' } as const;
+  return { eps: [{ ...at, role: 'client' }, { ...at, role: 'server' }], rows: [], conns, flow, lost: 0 };
 }
 
 const shown = (g: CodeGraph) => project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
