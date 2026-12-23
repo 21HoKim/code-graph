@@ -97,10 +97,10 @@ try {
     const perCall = { unit: ' ns', ratio: 1.25, slack: 100, most: isBuilt(lang) ? MOST.built : MOST.interpreted };
     compare(`${lang}: a call traced`, calls(CALLS * 100), perCall);
     compare(`${lang}: a call counted, past the events kept`, calls(1000), perCall);
-    compare(`${lang}: a message sent and received, traced`, traced('messages', messagesIn(lang, MESSAGES), MESSAGES)(1000), { unit: ' ns', ratio: 1.25, slack: 1_000, most: MOST_MESSAGE });
+    compare(`${lang}: a message sent and received, traced`, traced('messages', messagesIn(lang, MESSAGES), MESSAGES)(1000), { unit: ' ns', ratio: 1.1, slack: 300, most: MOST_MESSAGE });
   }
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
-const how = `Starting the command-line tool, reading ${MODULES} modules and linking them, and what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each, taking turns. Slower: past the base × 1.15 + 150 ms, × 1.25 + 100 ns a call, × 1.25 + 1,000 ns a message.`;
+const how = `Starting the command-line tool, reading ${MODULES} modules and linking them, and what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each, taking turns. Slower: past the base × 1.15 + 150 ms, × 1.25 + 100 ns a call, × 1.1 + 300 ns a message.`;
 process.exit(write(out, 'host', { title: 'Speed of the analysis and of the tracers', how, results, allow }));
