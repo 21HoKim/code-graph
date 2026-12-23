@@ -30,7 +30,7 @@ import { atOnce } from '../src/webview/slices';
 import { augmentGraph, RuntimeMap, TraceModel } from '../src/webview/traceview';
 import { Views } from '../src/webview/views';
 import { madeUp, measure, shown as sheetFor } from './made-up';
-import { programIn } from './programs';
+import { programIn, programsAlikeIn, type SourceFile } from './programs';
 
 /** Something to count: `what` is done with `of`. */
 export interface Task {
@@ -40,6 +40,8 @@ export interface Task {
 }
 
 const MODULES = [10, 120];
+/** Every how many modules one opens a connection and a file. */
+const TALKING = 10;
 const CALLS = 20_000;
 const MESSAGES = [2_000, 24_000];
 const DEPTHS = [1_000, 10_000];
@@ -49,18 +51,18 @@ const LANE_CALLS = [10_000, 200_000];
 /** Every task, in order: what one needs from those before it, or besides, is made in between and not counted. */
 export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
   const parsers = await loadParsers(wasmDir);
+  const read = async (files: readonly SourceFile[]) => {
+    const all: FileFacts[] = [];
+    for (const f of files) all.push(await extractFile(parsers, f.rel, f.text));
+    return all;
+  };
   for (const lang of ALL_LANGS)
     for (const modules of MODULES) {
       const files = programIn(lang, modules);
       const of = `${files.length} files of ${LANGS[lang].name}`;
-      const read = async () => {
-        const all: FileFacts[] = [];
-        for (const f of files) all.push(await extractFile(parsers, f.rel, f.text));
-        return all;
-      };
       // the grammar's tables are filled with the first file it reads
-      let facts = await read();
-      yield { of, what: 'thousand steps to read them', run: async () => (facts = await read()) };
+      let facts = await read(files);
+      yield { of, what: 'thousand steps to read them', run: async () => (facts = await read(files)) };
       let graph!: CodeGraph;
       yield { of, what: 'thousand steps to link them', run: () => (graph = link(facts, { root: 'made-up' })) };
       const [saved] = files.slice(-1);
@@ -86,6 +88,13 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
         },
       };
       yield { of, what: 'thousand steps to show its functions', run: () => shown(graph) };
+      // connections and files are followed through the functions they are handed to, which are few of all there are
+      const talking = programIn(lang, modules, TALKING);
+      const said = await read(talking);
+      yield { of: `${talking.length} files of ${LANGS[lang].name}, some talking to the outside`, what: 'thousand steps to link them', run: () => link(said, { root: 'made-up' }) };
+      // of a name that every file has, a call means one: not to be searched for among all of them
+      const alike = await read(programsAlikeIn(lang, 5 * modules));
+      yield { of: `${5 * modules} programs of ${LANGS[lang].name}, their files and functions of the same names`, what: 'thousand steps to link them', run: () => link(alike, { root: 'made-up' }) };
     }
   for (const n of MESSAGES) {
     const io = exchanged(n);

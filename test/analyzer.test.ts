@@ -19,6 +19,16 @@ async function analyze(dir: string, workers = 0): Promise<CodeGraph> {
   return g;
 }
 
+/** A folder with these files, given as lines. */
+function project(files: Record<string, string[]>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
+  for (const [name, lines] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), lines.join('\n'));
+  }
+  return dir;
+}
+
 function rel(g: CodeGraph, kind: string, from: string, to: string): Relation | undefined {
   return g.relations.find((r) => r.kind === kind && r.from === from && r.to === to);
 }
@@ -121,14 +131,6 @@ describe('C ring buffer sample', () => {
 });
 
 describe('threads started through every spelling of the API (every language)', () => {
-  const project = (files: Record<string, string[]>): string => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-spawn-'));
-    for (const [name, lines] of Object.entries(files)) {
-      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
-      fs.writeFileSync(path.join(dir, name), lines.join('\n'));
-    }
-    return dir;
-  };
   const spawn = (g: CodeGraph, from: string, to: string) => rel(g, 'spawn', from, to);
 
   it('C++: temporaries, `T t(f)`, `T t{f}`, `using` and aliases, member initializers', async () => {
@@ -341,6 +343,91 @@ describe('threads started through every spelling of the API (every language)', (
     for (const w of ['w1', 'w2', 'w3', 'w4', 'w5']) assert.ok(spawn(g, 'py:app.py:start', 'py:app.py:' + w), w);
     for (const c of ['c1', 'c2']) assert.ok(spawn(g, 'py:app.py:main', 'py:app.py:' + c), c);
     assert.equal(spawn(g, 'py:app.py:start', 'py:app.py:w2')?.via, 'threading.Thread', 'th.Thread named by its module');
+  });
+});
+
+describe('several functions of one name (every language)', () => {
+  /** Every function of a name: where it is defined and first declared. */
+  const places = (g: CodeGraph, qname: string) =>
+    g.entities
+      .filter((e) => e.kind === 'function' && e.qname === qname)
+      .map((e) => `(${(e.params ?? []).map((p) => p.type).join(', ')}) ${e.def ? `${e.def.file}:${e.def.line}` : 'not defined'}, ${e.decl ? `${e.decl.file}:${e.decl.line}` : 'not declared'}`)
+      .sort();
+
+  it('C++: a declaration goes with the definition of its parameters, or with the only one of as many', async () => {
+    const g = await analyze(
+      project({
+        'shape.h': [
+          'struct Shape {', // 1
+          '  void draw(int x);', // 2
+          '  void draw(const char *name);', // 3
+          '  void draw(size x, size y);', // 4: defined by the name behind the alias
+          '  void draw(int x, int y, int z);', // 5: defined nowhere, and declared again below
+          '  void fade(int by);', // 6
+          '};', // 7
+          'void draw(int x, int y, int z);', // 8
+        ],
+        'shape.cpp': [
+          '#include "shape.h"', // 1
+          'void Shape::draw(const char *name) {}', // 2
+          'void Shape::draw(int x) {}', // 3
+          'void Shape::draw(unsigned x, unsigned y) {}', // 4
+          'void Shape::fade(unsigned by) {}', // 5: the only one of the name, whatever its parameters
+        ],
+        'use.cpp': ['#include "shape.h"', 'void use(Shape &s) { s.draw(1, 2); s.draw("x"); }'],
+      }),
+    );
+    assert.deepEqual(places(g, 'Shape::draw'), [
+      '(const char*) shape.cpp:2, shape.h:3',
+      '(int) shape.cpp:3, shape.h:2',
+      '(int, int, int) not defined, shape.h:5',
+      '(unsigned, unsigned) shape.cpp:4, shape.h:4',
+    ]);
+    assert.deepEqual(places(g, 'Shape::fade'), ['(unsigned) shape.cpp:5, shape.h:6']);
+    assert.deepEqual(places(g, 'draw'), ['(int, int, int) not defined, shape.h:8'], 'a function outside the class is another one');
+  });
+
+  it('C and C++: a function that is a file’s own is one of each file; two programs that define the same share nothing', async () => {
+    for (const ending of ['c', 'cpp']) {
+      const program = (name: string) => ['#include <stdio.h>', 'static void usage(void) { puts("usage"); }', `int send(int n) { return n; }`, `int run_${name}(void) { usage(); return send(1); }`];
+      const g = await analyze(project({ [`a/main.${ending}`]: program('a'), [`b/main.${ending}`]: program('b'), [`c.${ending}`]: ['int send(int n);', 'int other(void) { return send(2); }'] }));
+      const called = (from: string, name: string) => {
+        const [r, ...more] = g.relations.filter((x) => x.kind === 'call' && x.from === `cc:${from}` && g.entities.find((e) => e.id === x.to)!.name === name);
+        assert.equal(more.length, 0);
+        return { file: g.entities.find((e) => e.id === r.to)!.def?.file, conf: r.conf };
+      };
+      for (const x of ['a', 'b']) {
+        assert.equal(called(`run_${x}`, 'usage').file, `${x}/main.${ending}`);
+        // of the two `send` the one next to it, which nothing but the build says for certain
+        assert.deepEqual(called(`run_${x}`, 'send'), { file: `${x}/main.${ending}`, conf: 'likely' });
+      }
+      assert.equal(called('other', 'send').conf, 'likely');
+    }
+  });
+
+  it('C++: thousands of overloads of one name, each declaration with its definition, in no more time than any other functions take', async () => {
+    const n = 8000;
+    const types = Array.from({ length: n }, (_, i) => `struct T${i} {};`);
+    const heads = types.map((_, i) => `void show(const T${i} &x)`);
+    const dir = project({ 'show.h': [...types, ...heads.map((h) => `${h};`)], 'show.cpp': ['#include "show.h"', ...heads.map((h) => `${h} {}`)] });
+    const g = await analyze(dir);
+    const shown = g.entities.filter((e) => e.name === 'show');
+    assert.equal(shown.length, n);
+    for (const e of shown) assert.equal(e.def!.line, e.decl!.line - n + 1, e.id);
+    // a tenth of a second; each compared with every other, it took ten
+    assert.ok(g.stats.linkMs < 2000, `linked in ${g.stats.linkMs} ms`);
+  });
+
+  it('Python: a name says what is called only where a single function or class has it', async () => {
+    const g = await analyze(
+      project({
+        'a.py': ['class One:', '    def only_here(self): pass', '    def in_both(self): pass'],
+        'b.py': ['class Two:', '    def in_both(self): pass', '', 'def alone(): pass'],
+        'use.py': ['def use(x):', '    x.only_here()', '    x.in_both()', '    alone()'],
+      }),
+    );
+    const called = g.relations.filter((r) => r.kind === 'call' && r.from === 'py:use.py:use').map((r) => [r.to, r.conf]);
+    assert.deepEqual(called, [['py:a.py:One.only_here', 'guess'], ['py:b.py:alone', 'guess']]);
   });
 });
 

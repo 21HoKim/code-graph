@@ -27,6 +27,8 @@ export interface FamilyRules {
   base(cls: Entity, written: string, f: FileFacts): Target | undefined;
   /** What a call in `caller` reaches. */
   call(caller: Entity, c: RawCall, f: FileFacts): Target | undefined;
+  /** Whether a function or class of its files has this name: a call of it that found none may still be one. */
+  has(name: string): boolean;
 
   /** The entity that a file's code outside functions belongs to: its module. None: such code calls nothing. */
   topLevel?(f: FileFacts): Entity | undefined;
@@ -41,6 +43,6 @@ export interface FamilyRules {
   confirm?(caller: Entity, c: RawCall, conf: Confidence, f: FileFacts): Confidence | undefined;
   /** The problem with a call that reached nothing, where the language is sure there is one. */
   undeclared?(c: RawCall, f: FileFacts): Diagnostic | undefined;
-  /** The problem with a function that `caller` calls and that cannot run: declared but nowhere defined, a stub. */
-  unfinished?(e: Entity, caller: string): { problem: Diagnostic; unlessOverridden?: boolean } | undefined;
+  /** The problem with a function that cannot run, for one that is called: declared but nowhere defined, a stub. */
+  unfinished?(e: Entity): { problem: (caller: string) => Diagnostic; unlessOverridden?: boolean } | undefined;
 }

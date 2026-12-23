@@ -21,12 +21,15 @@
  * A read or a write goes to what its handle turns out to be: a file's endpoint, a socket's, or nothing (a standard
  * stream, a string stream).
  */
-import { familyOf, sameFamily, type Family } from '../../shared/langs';
-import type { AddrExpr, AddrInfo, AddrStep, CallSite, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawObjectCall, RawPass, RawReturn, Relation, SockRef } from './model';
-import { cppHandleType, cppObjectCall } from './extract/net-cpp-apis';
-import { pyHandleType } from './extract/net-python-apis';
-import type { ComposeEnv } from '../docker/composeenv';
-import { dbFilePath, isFileScheme, parseUrl, schemeProto, withScheme } from './urls';
+import { familyOf, sameFamily, type Family } from '../../../shared/langs';
+import { push } from '../../../shared/table';
+import type { AddrExpr, AddrInfo, AddrStep, Endpoint, Entity, FileFacts, FileMode, Lang, NetProto, RawBoundary, RawConstant, RawObjectCall, RawPass, RawReturn, Relation, SockRef } from '../model';
+import { cppHandleType, cppObjectCall } from '../extract/net-cpp-apis';
+import { pyHandleType } from '../extract/net-python-apis';
+import { dbFilePath, isFileScheme, parseUrl, schemeProto, withScheme } from '../urls';
+import { HandOvers } from './handovers';
+import { place, placeOf } from './places';
+import { lastName, Program, type OutsideInput, type Site } from './program';
 
 /** What a declared type says of a handle (`tcp::socket&`, `std::ofstream`, `socket.socket`): see `DECLARED_TYPES`. */
 export interface HandleType {
@@ -50,26 +53,9 @@ const DECLARED_TYPES: Readonly<Record<Family, DeclaredTypes>> = {
   py: { handle: pyHandleType },
 };
 
-export interface OutsideInput {
-  facts: readonly FileFacts[];
-  entities: Map<string, Entity>;
-  /** The entity a function key of a file stands for ('' = the file's own code: a Python module). */
-  entityOf(f: FileFacts, key: string): Entity | undefined;
-  /** Resolved calls, to follow parameters back to their callers and sockets on to their callees. */
-  calls: Relation[];
-  /** What the workspace's compose services set in the environment (core/docker/composeenv.ts). */
-  env?: ComposeEnv;
-}
-
 export interface Outside {
   endpoints: Endpoint[];
   relations: Relation[];
-}
-
-interface Site {
-  b: RawBoundary;
-  f: FileFacts;
-  fn: Entity;
 }
 
 const CLIENT_ROLES = new Set(['connect', 'request']);
@@ -77,6 +63,7 @@ const OUT_ROLES = new Set(['connect', 'request', 'send']);
 const MAX_SITES = 8;
 
 export function findOutside(i: OutsideInput): Outside | undefined {
+  const program = new Program(i);
   const sites: Site[] = [];
   for (const f of i.facts) {
     for (const b of f.boundaries ?? []) {
@@ -84,15 +71,9 @@ export function findOutside(i: OutsideInput): Outside | undefined {
       if (fn) sites.push({ b, f, fn });
     }
   }
-  sites.push(...objectSites(i));
+  sites.push(...objectSites(program));
   if (!sites.length) return undefined;
-  return new OutsideFinder(i, sites).run();
-}
-
-/** The innermost class an entity is in. */
-function classOf(entities: Map<string, Entity>, e: Entity | undefined): Entity | undefined {
-  for (let p = e?.parent ? entities.get(e.parent) : undefined; p; p = p.parent ? entities.get(p.parent) : undefined) if (p.kind === 'class') return p;
-  return undefined;
+  return new OutsideFinder(program, sites).run();
 }
 
 /**
@@ -100,14 +81,15 @@ function classOf(entities: Map<string, Entity>, e: Entity | undefined): Entity |
  * parameter): what the class's table says of them, as if the function had told the type. Parts of an address set one by
  * one (`db_.setHostName(h)`) go to the object's next connect.
  */
-function objectSites(i: OutsideInput): Site[] {
+function objectSites(program: Program): Site[] {
+  const { facts, entityOf } = program.input;
   const out: Site[] = [];
-  for (const f of i.facts) {
+  for (const f of facts) {
     const parts = new Map<string, Pick<RawBoundary, 'host' | 'port' | 'path'>>();
     for (const c of f.objectCalls ?? []) {
-      const fn = i.entityOf(f, c.caller);
+      const fn = entityOf(f, c.caller);
       if (!fn) continue;
-      const type = c.on.param !== undefined ? fn.params?.[c.on.param]?.type : c.on.self?.length === 1 ? classOf(i.entities, fn)?.fields?.find((x) => x.name === c.on.self![0])?.type : undefined;
+      const type = c.on.param !== undefined ? fn.params?.[c.on.param]?.type : c.on.self?.length === 1 ? program.classOf(fn)?.fields?.find((x) => x.name === c.on.self![0])?.type : undefined;
       const does = type ? DECLARED_TYPES[familyOf(f.lang)].object?.(type, c) : undefined;
       if (!does) continue;
       const object = `${c.caller}|${c.on.param ?? c.on.self!.join('.')}`;
@@ -124,96 +106,70 @@ function objectSites(i: OutsideInput): Site[] {
   return out;
 }
 
-/** A handle handed over: its origin, one of the names an argument may mean (the first known), and what it is there. */
-interface Pass {
-  cands: string[];
-  to: string;
-}
-
 /** Rounds of handing handles over before giving up: each follows every hand-over once, and they end sooner. */
 const FLOW_ROUNDS = 24;
 
 class OutsideFinder {
-  private constants = new Map<string, { c: RawConstant; f: FileFacts }[]>();
-  /** what a call's argument is known to be: file|line|index → its origin, and the calling function's site */
-  private argOrigins = new Map<string, { p: RawPass; f: FileFacts }>();
-  private callers = new Map<string, Relation[]>();
   private endpoints = new Map<string, Endpoint>();
   private byId = new Map<string, Endpoint>();
-  /** socket identity → endpoint ids */
+  /** a socket's or a file's place → endpoint ids */
   private sockEnds = new Map<string, Set<string>>();
   private sockProto = new Map<string, NetProto>();
   /** handles made for a database the code names: the scheme of its addresses */
   private sockScheme = new Map<string, string>();
-  /** identities known to be sockets, connections, sessions or web apps */
+  /** places known to hold sockets, connections, sessions or web apps */
   private sockets = new Set<string>();
-  /** identities known to be files (opened, or typed as file streams), with how they are opened when known */
+  /** places known to hold files (opened, or typed as file streams), with how they are opened when known */
   private files = new Map<string, FileMode | undefined>();
+  /** where all of those go from there */
+  private handOvers: HandOvers;
   private wires = new Map<string, Relation>();
   /** sites that made endpoints of their own address, and those endpoints */
   private made = new Map<Site, Set<string>>();
-  // indexes built once, so that a large workspace costs a lookup per question instead of a scan
-  /** entity id → the entities directly inside it */
-  private children = new Map<string, Entity[]>();
-  /** file path → its facts */
-  private factsByPath = new Map<string, FileFacts>();
-  /** function id → the calls it makes */
-  private callsFrom = new Map<string, Relation[]>();
-  /** function id → its first site making an address (`role: 'address'`) */
-  private addressSite = new Map<string, Site>();
-  /** entities by name, for handlers named by the code */
-  private byName = new Map<string, Entity[]>();
-  /** function id → what it returns that may be an address or a path */
-  private returnsOf = new Map<string, { ret: RawReturn; f: FileFacts }>();
-  /** what may pass a handle on, worked out once: see `passes` */
-  private passCands?: Pass[];
   /** sites whose bind only gives a client's socket an address of its own: nothing is served there */
   private localBinds = new Set<Site>();
+  // made when first asked for, so that a large workspace costs a lookup per question and only the questions it raises
+  private constants?: Map<string, { c: RawConstant; f: FileFacts }[]>;
+  /** file path → what its functions know of the arguments they give, by line and argument */
+  private argOrigins = new Map<string, Map<string, RawPass>>();
+  /** function id → its first site making an address (`role: 'address'`) */
+  private addressSite = new Map<string, Site>();
+  /** class id → the sites of its methods making an address */
+  private addressesIn?: Map<string, Site[]>;
+  /** a member's place → the site that sets it from a parameter (`ip_(ip)`) */
+  private setFrom?: Map<string, Site>;
+  /** function id → what it returns that may be an address or a path */
+  private returnsOf?: Map<string, { ret: RawReturn; f: FileFacts }>;
 
   constructor(
-    private i: OutsideInput,
+    private program: Program,
     private sites: Site[],
   ) {
-    for (const e of i.entities.values()) {
-      if (e.parent) push(this.children, e.parent, e);
-      push(this.byName, e.name, e);
-    }
-    for (const f of i.facts) if (!this.factsByPath.has(f.path)) this.factsByPath.set(f.path, f);
-    for (const r of i.calls) if (r.kind === 'call') push(this.callsFrom, r.from, r);
+    this.handOvers = new HandOvers(program, sites);
     for (const s of sites) if (s.b.role === 'address' && !this.addressSite.has(s.fn.id)) this.addressSite.set(s.fn.id, s);
-    for (const f of i.facts) for (const c of f.constants ?? []) (this.constants.get(c.name) ?? this.constants.set(c.name, []).get(c.name)!).push({ c, f });
-    for (const f of i.facts) for (const p of f.passes ?? []) this.argOrigins.set(`${f.path}|${p.line}|${p.arg}`, { p, f });
-    for (const f of i.facts) {
-      for (const ret of f.returns ?? []) {
-        const fn = i.entityOf(f, ret.caller);
-        if (fn && !this.returnsOf.has(fn.id)) this.returnsOf.set(fn.id, { ret, f });
-      }
-    }
-    // what types say: parameters and members that are sockets or files (`tcp::socket&`, `std::ofstream log_`)
-    const types = new Map<string, HandleType | undefined>();
-    const typeOf = (lang: Lang, type: string | undefined) => {
+    this.declaredHandles();
+  }
+
+  /** What types say: parameters and members that are sockets or files (`tcp::socket&`, `std::ofstream log_`). */
+  private declaredHandles(): void {
+    const known = new Map<Lang, Map<string, HandleType | undefined>>();
+    const typeOf = (lang: Lang, type: string | undefined): HandleType | undefined => {
       if (!type) return undefined;
-      const k = lang + ' ' + type;
-      if (!types.has(k)) types.set(k, DECLARED_TYPES[familyOf(lang)].handle(type));
-      return types.get(k);
+      const types = known.get(lang) ?? known.set(lang, new Map()).get(lang)!;
+      if (!types.has(type)) types.set(type, DECLARED_TYPES[familyOf(lang)].handle(type));
+      return types.get(type);
     };
-    for (const e of i.entities.values()) {
+    for (const e of this.program.input.entities.values()) {
       if (e.kind === 'function')
-        (e.params ?? []).forEach((p, n) => {
+        e.params?.forEach((p, n) => {
           const h = typeOf(e.lang, p.type);
-          if (h) this.typed(`P|${e.id}|${n}`, h);
+          if (h) this.typed(place('param', e.id, n), h);
         });
       else if (e.kind === 'class')
         for (const f of e.fields ?? []) {
           const h = f.name ? typeOf(e.lang, f.type) : undefined;
-          if (h) this.typed(`M|${e.id}|${f.name}`, h);
+          if (h) this.typed(place('member', e.id, f.name), h);
         }
-    }
-    for (const r of i.calls) {
-      if (r.kind === 'call' || r.kind === 'spawn') (this.callers.get(r.to) ?? this.callers.set(r.to, []).get(r.to)!).push(r);
-      // `Peer(host)`: its constructor's caller
-      if (r.kind === 'instantiate')
-        for (const c of this.constructors(r.to)) (this.callers.get(c.id) ?? this.callers.set(c.id, []).get(c.id)!).push({ ...r, to: c.id, kind: 'call' });
     }
   }
 
@@ -224,7 +180,7 @@ class OutsideFinder {
       const into = b.role !== 'adopt' && b.into && this.key(b.into, s);
       if (into && b.role === 'open') this.typed(into, { kind: 'file', mode: b.mode });
       else if (into) {
-        this.sockets.add(into);
+        this.socket(into);
         // a connection made for a database named by the code (`QSqlDatabase::addDatabase("QPSQL")`): its protocol
         if (b.scheme) this.sockScheme.set(into, b.scheme);
         const proto = b.proto ?? (b.scheme ? schemeProto(`${b.scheme}://`) : undefined);
@@ -233,7 +189,7 @@ class OutsideFinder {
       // a call naming its handle tells what it is; a method only counts on what is known, a read or a write on either
       const on = b.on && !b.method && b.role !== 'adopt' && b.role !== 'read' && b.role !== 'write' ? this.key(b.on, s) : undefined;
       if (on && b.role === 'open') this.typed(on, { kind: 'file', mode: b.mode });
-      else if (on && !this.files.has(on)) this.sockets.add(on);
+      else if (on && !this.files.has(on)) this.socket(on);
     }
     // HTTP through a stream (`http::write(stream, req)`): the stream's protocol
     for (const s of this.sites) {
@@ -345,34 +301,26 @@ class OutsideFinder {
   // sockets
   // -------------------------------------------------------------------------
 
-  /** Where a socket lives, as one key across the workspace. */
-  private key(r: SockRef, s: { f: FileFacts; fn: Entity }): string | undefined {
-    if (r.param !== undefined) return `P|${s.fn.id}|${r.param}`;
-    if (r.local !== undefined) return `L|${s.fn.id}|${r.local}`;
-    if (r.global !== undefined) return `G|${s.f.path}|${r.global}`;
-    if (r.self?.length) {
-      const cls = this.classOf(s.fn);
-      return cls ? `M|${cls.id}|${r.self.join('.')}` : `G|${s.f.path}|${r.self.join('.')}`;
-    }
-    return undefined;
-  }
-
-  private constructors(cls: string): Entity[] {
-    const c = this.i.entities.get(cls);
-    if (c?.kind !== 'class') return [];
-    return (this.children.get(cls) ?? []).filter((e) => e.kind === 'function' && (e.sub === 'ctor' || e.name === '__init__' || e.name === c.name));
-  }
-
-  private classOf(e: Entity | undefined): Entity | undefined {
-    return classOf(this.i.entities, e);
+  private key(r: SockRef, s: Pick<Site, 'f' | 'fn'>): string | undefined {
+    return placeOf(this.program, r, s);
   }
 
   /** A handle whose type or making says what it is. */
   private typed(key: string, h: HandleType | undefined): void {
     if (h?.kind === 'socket') {
-      this.sockets.add(key);
+      this.socket(key);
       if (h.proto && !this.sockProto.has(key)) this.sockProto.set(key, h.proto);
-    } else if (h?.kind === 'file' && (!this.files.has(key) || (h.mode && !this.files.get(key)))) this.files.set(key, h.mode);
+    } else if (h?.kind === 'file' && (!this.files.has(key) || (h.mode && !this.files.get(key)))) this.file(key, h.mode);
+  }
+
+  private socket(key: string): void {
+    this.sockets.add(key);
+    this.handOvers.learn(key);
+  }
+
+  private file(key: string, mode: FileMode | undefined): void {
+    this.files.set(key, mode);
+    this.handOvers.learn(key);
   }
 
   /**
@@ -390,105 +338,8 @@ class OutsideFinder {
     const set = this.sockEnds.get(sock) ?? this.sockEnds.set(sock, new Set()).get(sock)!;
     if (set.has(ep)) return false;
     set.add(ep);
+    this.handOvers.learn(sock);
     return true;
-  }
-
-  /**
-   * A socket passed to another function (`handle(c)`, `self.serve(conn)`) is that function's parameter there: the
-   * same socket, with the same endpoints; a member taking a parameter (`fd_(fd)`, `self.sock = sock`), a stream made
-   * over it (`ssl::stream<tcp::socket> stream(std::move(socket), ctx)`) and the variable taking what a function
-   * returns (`int fd = dial();`) are it too.
-   */
-  private passes(): { from: string; to: string }[] {
-    const known = (k: string) => this.sockets.has(k) || this.files.has(k) || this.sockEnds.has(k);
-    this.passCands ??= this.passCandidates();
-    const out: { from: string; to: string }[] = [];
-    for (const { cands, to } of this.passCands) {
-      const from = cands.find(known);
-      if (from && from !== to) out.push({ from, to });
-    }
-    return out;
-  }
-
-  /**
-   * What `passes` reads, apart from which handles are known so far: the hand-overs inside functions, and for each
-   * call argument the keys it may name in its caller. Worked out once, as the handles known grow between rounds.
-   */
-  private passCandidates(): Pass[] {
-    const out: Pass[] = [];
-    const results = new Results(this.i.entities, (r) => this.resultKeys(r), (a, fn) => this.argKeysOf(a, fn));
-    const calls: { site: Site; name: string; to: string }[] = [];
-    for (const s of this.sites) {
-      if (s.b.role !== 'adopt' || !s.b.on || !s.b.into) continue;
-      const to = s.b.into.returned ? `R|${s.fn.id}` : this.key(s.b.into, s);
-      const from = s.b.on.call ? undefined : this.key(s.b.on, s);
-      if (from && to) {
-        if (s.b.into.returned || !s.b.into.self) results.handOver(s.fn.id, from, to);
-        if (!s.b.into.returned) out.push({ cands: [from], to });
-      } else if (to && s.b.on.call) calls.push({ site: s, name: s.b.on.call, to });
-    }
-    for (const s of this.sites) {
-      // a handle a function makes itself is what it returns, whatever else the name held before
-      const ref = s.b.role === 'adopt' ? undefined : (s.b.into ?? (s.b.host || s.b.port || s.b.url || s.b.path ? s.b.on : undefined));
-      const k = ref && s.b.role !== 'socket' ? this.key(ref, s) : undefined;
-      if (k) results.made(k);
-    }
-    results.link(this.i.calls);
-    for (const { site, name, to } of calls) {
-      const last = lastName(name);
-      const r = this.callsFrom.get(site.fn.id)?.find((x) => results.has(x.to) && this.i.entities.get(x.to)?.name === last);
-      const at = r?.sites?.find((x) => x.line === site.b.line) ?? r?.sites?.[0];
-      if (r && at) for (const cands of results.of(r, at)) out.push({ cands, to });
-    }
-    for (const r of this.i.calls) {
-      if (r.kind !== 'call' || !results.has(r.to)) continue;
-      for (const site of r.sites ?? []) for (const to of this.resultKeys({ r, site })) if (!to.startsWith('R|')) for (const cands of results.of(r, site)) out.push({ cands, to });
-    }
-    for (const list of this.callers.values()) {
-      for (const r of list) {
-        const caller = this.i.entities.get(r.from);
-        const callee = this.i.entities.get(r.to);
-        if (!caller || !callee) continue;
-        for (const site of r.sites ?? []) {
-          // a thread started on a function: its arguments are the last ones (`std::thread(&S::handle, this, c)`)
-          const list = r.kind === 'spawn' ? (site.args ?? []).slice(-(callee.params?.length ?? 0) || Infinity) : (site.args ?? []);
-          list.forEach((a, i) => {
-            const to = `P|${callee.id}|${i}`;
-            const cands = this.argKeysOf(a, caller);
-            if (cands.length) out.push({ cands, to });
-            else if (results.size) {
-              // `talk(dial(host))`: what the inner call returns
-              const last = lastName(/^([A-Za-z_][\w.:>-]*)\s*\(/.exec(a.trim())?.[1] ?? '');
-              const inner = last ? this.callsFrom.get(caller.id)?.find((x) => results.has(x.to) && this.i.entities.get(x.to)?.name === last) : undefined;
-              const at = inner?.sites?.find((x) => x.line === site.line);
-              if (inner && at) for (const c of results.of(inner, at)) out.push({ cands: c, to });
-            }
-          });
-        }
-      }
-    }
-    return out;
-  }
-
-  /** What takes the value a call returns (`CallSite.into`), as keys of the caller. */
-  private resultKeys({ r, site }: { r: Relation; site: CallSite }): string[] {
-    if (!site.into) return [];
-    if (site.into === 'return') return [`R|${r.from}`];
-    const fn = this.i.entities.get(r.from);
-    const f = fn && this.factsOf(fn);
-    if (!fn || !f) return [];
-    const m = /^(?:(this->|self\.)?([A-Za-z_]\w*))/.exec(site.into);
-    if (!m) return [];
-    const p = m[1] ? -1 : (fn.params ?? []).findIndex((x) => x.name === m[2]);
-    if (p >= 0) return [`P|${fn.id}|${p}`];
-    const cls = this.classOf(fn);
-    if (cls && (m[1] || cls.fields?.some((x) => x.name === m[2]))) return [`M|${cls.id}|${m[2]}`];
-    return [`L|${fn.id}|${m[2]}`, `G|${f.path}|${m[2]}`];
-  }
-
-  private argKeysOf(a: string, fn: Entity): string[] {
-    const f = this.factsOf(fn);
-    return f ? this.argKeys(a.trim(), fn, f) : [];
   }
 
   /**
@@ -497,8 +348,8 @@ class OutsideFinder {
    * own serves on it, whether or not it also connects.)
    */
   private findLocalBinds(): void {
-    const binds = this.sites.filter((s) => s.b.role === 'listen' && s.b.on && s.b.api === 'bind' && !s.b.url);
-    if (!binds.length) return;
+    const binds = new Set(this.sites.filter((s) => s.b.role === 'listen' && s.b.on && s.b.api === 'bind' && !s.b.url));
+    if (!binds.size) return;
     // the same socket under every name it is handed to
     const up = new Map<string, string>();
     const top = (k: string): string => {
@@ -511,14 +362,14 @@ class OutsideFinder {
       }
       return r;
     };
-    for (const { from, to } of this.passes()) {
+    for (const { from, to } of this.handOvers.all()) {
       const [a, b] = [top(from), top(to)];
       if (a !== b) up.set(a, b);
     }
     const connects = new Set<string>();
     const serves = new Set<string>();
     for (const s of this.sites) {
-      if (!s.b.on || binds.includes(s)) continue;
+      if (!s.b.on || binds.has(s)) continue;
       const set = s.b.role === 'connect' ? connects : s.b.role === 'listen' || s.b.role === 'accept' ? serves : undefined;
       const k = set && this.key(s.b.on, s);
       if (k) set.add(top(k));
@@ -530,46 +381,18 @@ class OutsideFinder {
     }
   }
 
-  /**
-   * The keys a call argument may name in its caller, first match wins: a parameter, a local, a member, a file or
-   * module variable.
-   */
-  private argKeys(a: string, fn: Entity, f: FileFacts): string[] {
-    // a literal names nothing
-    if (/^["'\d]/.test(a)) return [];
-    // casts and address-of around it: `(void *)(intptr_t)c`, `&conn`, `std::move(s)`; a connection accepted right
-    // there (`std::thread(session, acceptor.accept())`) goes where the listening socket does
-    a = a.replace(/^(\([^()]*\)\s*)+/, '').replace(/^[&*]\s*/, '').replace(/^std::move\((.*)\)$/, '$1').replace(/^(?:\w+::)*get_lowest_layer\((.*)\)$/, '$1').replace(/(?:(?:\.|->)(?:next_layer|lowest_layer|socket|get)\(\))+$/, '').replace(/^[&*]\s*/, '').replace(/^([A-Za-z_]\w*)\.accept\(\)$/, '$1').trim();
-    const m = /^(?:(this->|self\.)?([A-Za-z_]\w*))$/.exec(a);
-    if (!m) return [];
-    const name = m[2];
-    const cands: string[] = [];
-    if (m[1]) {
-      const cls = this.classOf(fn);
-      if (cls) cands.push(`M|${cls.id}|${name}`);
-    } else {
-      const p = (fn.params ?? []).findIndex((x) => x.name === name);
-      if (p >= 0) cands.push(`P|${fn.id}|${p}`);
-      cands.push(`L|${fn.id}|${name}`);
-      const cls = this.classOf(fn);
-      if (cls) cands.push(`M|${cls.id}|${name}`);
-      cands.push(`G|${f.path}|${name}`);
-    }
-    return cands;
-  }
-
   private flowSockets(): void {
     for (let round = 0; round < FLOW_ROUNDS; round++) {
       let grew = false;
-      for (const { from, to } of this.passes()) {
+      for (const { from, to } of this.handOvers.all()) {
         if (this.sockets.has(from) && !this.sockets.has(to)) {
-          this.sockets.add(to);
+          this.socket(to);
           const p = this.sockProto.get(from);
           if (p) this.sockProto.set(to, p);
           grew = true;
         }
         if (this.files.has(from) && !this.files.has(to)) {
-          this.files.set(to, this.files.get(from));
+          this.file(to, this.files.get(from));
           grew = true;
         }
       }
@@ -579,7 +402,7 @@ class OutsideFinder {
 
   private flowEndpoints(): boolean {
     let grew = false;
-    for (const { from, to } of this.passes()) for (const ep of this.sockEnds.get(from) ?? []) grew = this.tie(to, ep) || grew;
+    for (const { from, to } of this.handOvers.all()) for (const ep of this.sockEnds.get(from) ?? []) grew = this.tie(to, ep) || grew;
     return grew;
   }
 
@@ -596,18 +419,13 @@ class OutsideFinder {
   private handlers(s: Site): Entity[] {
     const name = s.b.handler!.split('.').pop()!;
     const out: Entity[] = [];
-    for (const e of this.byName.get(name) ?? []) {
+    for (const e of this.program.named(name)) {
       if (!sameFamily(e.lang, s.f.lang)) continue;
       if (e.kind === 'function') out.push(e);
       else if (e.kind === 'class')
-        for (const m of this.children.get(e.id) ?? []) if (m.kind === 'function' && /^(handle|do_[A-Z]+|setup|finish)$/.test(m.name)) out.push(m);
+        for (const m of this.program.inside(e.id)) if (m.kind === 'function' && /^(handle|do_[A-Z]+|setup|finish)$/.test(m.name)) out.push(m);
     }
     return out.slice(0, 12);
-  }
-
-  private factsOf(e: Entity): FileFacts | undefined {
-    const file = e.def?.file ?? e.decl?.file;
-    return file ? this.factsByPath.get(file) : undefined;
   }
 
   // -------------------------------------------------------------------------
@@ -619,8 +437,8 @@ class OutsideFinder {
    * (`sockaddr_in a = endpoint(ip_, port_)`), its parameters taken from that call.
    */
   private helperAddress(s: Site): { site: Site; args?: string[]; file?: string; line?: number } | undefined {
-    for (const r of this.callsFrom.get(s.fn.id) ?? []) {
-      const helper = this.addressSite.get(r.to);
+    for (const { r } of this.program.callsBy(s.fn.id)) {
+      const helper = r.kind === 'call' ? this.addressSite.get(r.to) : undefined;
       if (!helper) continue;
       const call = (r.sites ?? []).find((x) => x.line <= s.b.line) ?? r.sites?.[0];
       return { site: helper, args: call?.args, file: call?.file, line: call?.line };
@@ -638,7 +456,7 @@ class OutsideFinder {
     for (let depth = 0; depth < 3 && level.length; depth++) {
       const next: string[] = [];
       for (const id of level) {
-        for (const r of this.callers.get(id) ?? []) {
+        for (const { r } of this.program.callsTo(id)) {
           if (seen.has(r.from)) continue;
           seen.add(r.from);
           // made by the caller, or by a function it calls (`dial(sock, peer())`)
@@ -649,9 +467,21 @@ class OutsideFinder {
       }
       level = next;
     }
-    const cls = this.classOf(s.fn);
-    const own = cls ? this.sites.filter((x) => x.b.role === 'address' && this.classOf(x.fn)?.id === cls.id) : [];
-    return own.length === 1 ? { site: own[0] } : undefined;
+    const cls = this.program.classOf(s.fn);
+    const own = cls && this.addressesOf(cls);
+    return own?.length === 1 ? { site: own[0] } : undefined;
+  }
+
+  /** The addresses the methods of a class make. */
+  private addressesOf(cls: Entity): Site[] | undefined {
+    if (!this.addressesIn) {
+      this.addressesIn = new Map();
+      for (const s of this.sites) {
+        const c = s.b.role === 'address' ? this.program.classOf(s.fn) : undefined;
+        if (c) push(this.addressesIn, c.id, s);
+      }
+    }
+    return this.addressesIn.get(cls.id);
   }
 
   /** The database a call was told to use: its own, or the one its handle was made for. */
@@ -670,8 +500,8 @@ class OutsideFinder {
 
   /** An address made by a function `fn` calls (not `except`, the function using it). */
   private calledAddress(fn: string, except: string): Site | undefined {
-    for (const r of this.callsFrom.get(fn) ?? []) {
-      const site = r.to !== except ? this.addressSite.get(r.to) : undefined;
+    for (const { r } of this.program.callsBy(fn)) {
+      const site = r.kind === 'call' && r.to !== except ? this.addressSite.get(r.to) : undefined;
       if (site) return site;
     }
     return undefined;
@@ -684,8 +514,8 @@ class OutsideFinder {
     const variants: ((x: AddrExpr | undefined) => AddrInfo | undefined)[] = [];
     const calls: ({ args?: string[]; file?: string; line?: number; from?: Entity } | undefined)[] = [];
     if (params) {
-      for (const r of (this.callers.get(s.fn.id) ?? []).slice(0, MAX_SITES)) {
-        const from = this.i.entities.get(r.from);
+      for (const { r } of this.program.callsTo(s.fn.id).slice(0, MAX_SITES)) {
+        const from = this.program.entity(r.from);
         for (const site of (r.sites ?? []).slice(0, MAX_SITES)) {
           const call = { args: site.args, file: site.file, line: site.line, from };
           variants.push((x) => (x ? this.addr(x, s, call) : undefined));
@@ -762,8 +592,8 @@ class OutsideFinder {
       const lit = literal(a);
       if (lit !== undefined) return { value: lit, steps: [...here, step] };
       // what the calling function knows of that argument (`host` after `host = getenv("PEER")`)
-      const known = this.argOrigins.get(`${call.file}|${call.line}|${x.param}`);
-      const caller = known && this.i.entityOf(known.f, known.p.caller);
+      const known = this.argOrigin(call.file, call.line, x.param);
+      const caller = known && this.program.input.entityOf(known.f, known.p.caller);
       if (known && caller) {
         const inner = this.addr(known.p.expr, { b: s.b, f: known.f, fn: caller }, undefined, depth + 1);
         return { value: inner.value, steps: [...here, step, ...inner.steps] };
@@ -794,17 +624,45 @@ class OutsideFinder {
    */
   private returned(name: string, s: Site, line: number): { ret: RawReturn; site: Site; call?: { args?: string[]; file?: string; line?: number; from?: Entity } } | undefined {
     const last = lastName(name);
-    for (const r of this.callsFrom.get(s.fn.id) ?? []) {
-      const fn = this.i.entities.get(r.to);
-      const got = fn?.name === last ? this.returnsOf.get(r.to) : undefined;
+    for (const { r } of this.program.callsBy(s.fn.id)) {
+      const fn = r.kind === 'call' ? this.program.entity(r.to) : undefined;
+      const got = fn?.name === last ? this.returnedBy(fn) : undefined;
       if (!fn || !got) continue;
       const c = r.sites?.find((x) => x.line === line) ?? r.sites?.[0];
       return { ret: got.ret, site: { b: s.b, f: got.f, fn }, call: c && { args: c.args, file: c.file, line: c.line, from: s.fn } };
     }
-    const named = (this.byName.get(last) ?? []).filter((e) => e.kind === 'function' && this.returnsOf.has(e.id) && sameFamily(e.lang, s.f.lang));
+    const named = this.program.named(last).filter((e) => e.kind === 'function' && this.returnedBy(e) && sameFamily(e.lang, s.f.lang));
     if (named.length !== 1) return undefined;
-    const got = this.returnsOf.get(named[0].id)!;
+    const got = this.returnedBy(named[0])!;
     return { ret: got.ret, site: { b: s.b, f: got.f, fn: named[0] } };
+  }
+
+  /** What a function returns that may be an address or a path. */
+  private returnedBy(fn: Entity): { ret: RawReturn; f: FileFacts } | undefined {
+    if (!this.returnsOf) {
+      this.returnsOf = new Map();
+      const { facts, entityOf } = this.program.input;
+      for (const f of facts) {
+        for (const ret of f.returns ?? []) {
+          const e = entityOf(f, ret.caller);
+          if (e && !this.returnsOf.has(e.id)) this.returnsOf.set(e.id, { ret, f });
+        }
+      }
+    }
+    return this.returnsOf.get(fn.id);
+  }
+
+  /** What the calling function knows of an argument it gives (`host` after `host = getenv("PEER")`). */
+  private argOrigin(file: string | undefined, line: number | undefined, arg: number): { p: RawPass; f: FileFacts } | undefined {
+    const f = file !== undefined ? this.program.input.factsByPath.get(file) : undefined;
+    if (!f) return undefined;
+    let known = this.argOrigins.get(f.path);
+    if (!known) {
+      known = new Map((f.passes ?? []).map((p) => [`${p.line}|${p.arg}`, p]));
+      this.argOrigins.set(f.path, known);
+    }
+    const p = known.get(`${line}|${arg}`);
+    return p && { p, f };
   }
 
   /**
@@ -818,9 +676,9 @@ class OutsideFinder {
     let line = x.line;
     if (!name && x.param !== undefined && call?.from) {
       // the argument the caller gave: a call there, or a local of the caller holding what one returned
-      const known = this.argOrigins.get(`${call.file}|${call.line}|${x.param}`);
+      const known = this.argOrigin(call.file, call.line, x.param);
       const caller = call.from;
-      const callerFacts = this.factsOf(caller);
+      const callerFacts = this.program.factsOf(caller);
       if (!callerFacts) return undefined;
       at = { b: s.b, f: callerFacts, fn: caller };
       line = call.line ?? line;
@@ -836,13 +694,13 @@ class OutsideFinder {
    *  is made, or where the setting method is called. */
   private memberOrigin(fn: Entity, member: string, depth: number): AddrInfo | undefined {
     const m = /^(?:this->|self\.)?([A-Za-z_][\w.]*)$/.exec(member.trim());
-    const cls = m && this.classOf(fn);
+    const cls = m && this.program.classOf(fn);
     if (!m || !cls || depth > 4) return undefined;
-    const set = this.sites.find((x) => x.b.role === 'adopt' && x.b.on?.param !== undefined && x.b.into?.self?.join('.') === m[1] && this.classOf(x.fn)?.id === cls.id);
+    const set = this.setFromParameter(place('member', cls.id, m[1]));
     if (set?.b.on?.param === undefined) return undefined;
     const step: AddrStep = { text: set.b.api, kind: 'member', file: set.f.path, line: set.b.line };
-    for (const r of this.callers.get(set.fn.id) ?? []) {
-      const from = this.i.entities.get(r.from);
+    for (const { r } of this.program.callsTo(set.fn.id)) {
+      const from = this.program.entity(r.from);
       for (const site of r.sites ?? []) {
         const info = this.addr({ text: m[1], param: set.b.on.param, line: set.b.line }, set, { args: site.args, file: site.file, line: site.line, from }, depth + 1);
         if (info.value !== undefined || info.steps.some((x) => x.kind !== 'param' && x.kind !== 'expr')) return { value: info.value, steps: [step, ...info.steps] };
@@ -851,12 +709,26 @@ class OutsideFinder {
     return { steps: [step] };
   }
 
+  /** The site that sets a member from a parameter, the first of several. */
+  private setFromParameter(member: string): Site | undefined {
+    if (!this.setFrom) {
+      this.setFrom = new Map();
+      for (const s of this.sites) {
+        if (s.b.role !== 'adopt' || s.b.on?.param === undefined || !s.b.into?.self) continue;
+        const cls = this.program.classOf(s.fn);
+        const key = cls && place('member', cls.id, s.b.into.self.join('.'));
+        if (key && !this.setFrom.has(key)) this.setFrom.set(key, s);
+      }
+    }
+    return this.setFrom.get(member);
+  }
+
   /**
    * An environment variable: the value the compose services give it when they agree (`$PEER_HOST = 10.0.0.7` in
    * compose.yaml), else the code's default, with every service's value as a step.
    */
   private fromEnv(name: string, fallback: string | undefined, steps: AddrStep[]): AddrInfo {
-    const set = this.i.env?.get(name);
+    const set = this.program.input.env?.get(name);
     if (!set?.length) return { value: fallback, steps };
     const values = [...new Set(set.map((v) => v.value))];
     const more = set.map((v): AddrStep => ({ text: `$${name} = ${v.value} (${v.service})`, kind: 'env', file: v.file, line: v.line }));
@@ -865,6 +737,10 @@ class OutsideFinder {
 
   /** A constant by name: the file's own first, then the one of that name elsewhere. */
   private constant(name: string, file?: string, s?: Site, depth = 0): AddrInfo | undefined {
+    if (!this.constants) {
+      this.constants = new Map();
+      for (const f of this.program.input.facts) for (const c of f.constants ?? []) push(this.constants, c.name, { c, f });
+    }
     const list = this.constants.get(name);
     if (!list?.length) return undefined;
     const { c, f } = list.find((x) => x.f.path === file) ?? list[0];
@@ -892,8 +768,8 @@ class OutsideFinder {
     const mode = b.mode ?? (handle ? this.files.get(handle) : undefined) ?? 'rw';
     const variants: (AddrInfo | undefined)[] = [];
     if (usesParam(b.path)) {
-      for (const r of (this.callers.get(s.fn.id) ?? []).slice(0, MAX_SITES)) {
-        const from = this.i.entities.get(r.from);
+      for (const { r } of this.program.callsTo(s.fn.id).slice(0, MAX_SITES)) {
+        const from = this.program.entity(r.from);
         for (const site of (r.sites ?? []).slice(0, MAX_SITES)) variants.push(this.addr(b.path!, s, { args: site.args, file: site.file, line: site.line, from }));
       }
     }
@@ -967,101 +843,6 @@ class OutsideFinder {
   }
 }
 
-/** `peer` of `cfg::peer`, `self.peer`, `link->peer`. */
-const lastName = (name: string): string => name.split(/::|\.|->/).pop()!.trim();
-
-/**
- * The handles functions return (`return stream;`, `return dial(host);`), known by where each comes from: a local or a
- * member of the function itself, or a parameter — then the argument of the call at hand, so that a function handing back
- * what it was given (`login(socket)`) does not mix its callers' connections.
- */
-class Results {
-  /** function id → key in it (or `R|fn`, what it returns) → the keys it takes its handle from */
-  private inside = new Map<string, Map<string, string[]>>();
-  /** functions returning a handle, and the calls whose result their caller returns or keeps */
-  private returning = new Set<string>();
-  private inner = new Map<string, { r: Relation; site: CallSite; to: string[] }[]>();
-  private own = new Set<string>();
-
-  constructor(
-    private entities: Map<string, Entity>,
-    private targets: (c: { r: Relation; site: CallSite }) => string[],
-    private args: (a: string, fn: Entity) => string[],
-  ) {}
-
-  get size(): number {
-    return this.returning.size;
-  }
-
-  has(fn: string): boolean {
-    return this.returning.has(fn);
-  }
-
-  /** `to` takes the handle `from` holds, both inside function `fn`. */
-  handOver(fn: string, from: string, to: string): void {
-    const m = this.inside.get(fn) ?? this.inside.set(fn, new Map()).get(fn)!;
-    push(m, to, from);
-    if (to === `R|${fn}`) this.returning.add(fn);
-  }
-
-  /** The function opens, connects or accepts what this key holds: an origin, whatever it was before. */
-  made(key: string): void {
-    this.own.add(key);
-  }
-
-  /** Functions returning what another returns (`return dial(host);`), as deep as they go. */
-  link(calls: Relation[]): void {
-    const by = new Map<string, Relation[]>();
-    for (const r of calls) if (r.kind === 'call' && r.sites?.some((s) => s.into)) push(by, r.to, r);
-    const todo = [...this.returning];
-    for (let fn = todo.pop(); fn !== undefined; fn = todo.pop()) {
-      for (const r of by.get(fn) ?? []) {
-        for (const site of r.sites!) {
-          const to = site.into ? this.targets({ r, site }) : [];
-          if (!to.length) continue;
-          push(this.inner, r.from, { r, site, to });
-          if (site.into === 'return' && !this.returning.has(r.from)) {
-            this.returning.add(r.from);
-            todo.push(r.from);
-          }
-        }
-      }
-    }
-  }
-
-  /** Where the result of the call `r` makes at `site` comes from: for each origin, the keys it may be (first known). */
-  of(r: Relation, site: CallSite, depth = 0): string[][] {
-    const caller = this.entities.get(r.from);
-    if (!caller || depth > 6) return [];
-    const out: string[][] = [];
-    const seen = new Set<string>();
-    const todo = [`R|${r.to}`];
-    for (let k = todo.pop(); k !== undefined; k = todo.pop()) {
-      if (seen.has(k)) continue;
-      seen.add(k);
-      if (k.startsWith(`P|${r.to}|`)) {
-        const arg = site.args?.[Number(k.slice(k.lastIndexOf('|') + 1))];
-        const keys = arg === undefined ? [] : this.args(arg, caller);
-        if (keys.length) out.push(keys);
-        continue;
-      }
-      const from = this.inside.get(r.to)?.get(k) ?? [];
-      todo.push(...from);
-      const calls = (this.inner.get(r.to) ?? []).filter((c) => c.to.includes(k));
-      for (const c of calls) {
-        // what an inner call returns: its origins in this function, followed on
-        for (const keys of this.of(c.r, c.site, depth + 1)) {
-          const here = keys.find((x) => x.startsWith(`P|${r.to}|`) || this.inside.get(r.to)?.has(x));
-          if (here) todo.push(here);
-          else out.push(keys);
-        }
-      }
-      if (!k.startsWith('R|') && (this.own.has(k) || (!from.length && !calls.length))) out.push([k]);
-    }
-    return out;
-  }
-}
-
 /** A host or port as shown: its value (`*` for any address), else what decides it (`$PEER`, `argv[1]`), else `?`. */
 function partText(a: AddrInfo | undefined, host: boolean): string {
   if (!a) return host ? '?' : '';
@@ -1097,10 +878,4 @@ function joinParts(values: string[], join: AddrExpr['join']): string {
   let out = '';
   for (const v of values) out = v.startsWith('/') || !out ? v : `${out.replace(/(?<!\/)\/+$/, '')}/${v.replace(/^\/+/, '')}`;
   return out;
-}
-
-function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
-  const list = m.get(k);
-  if (list) list.push(v);
-  else m.set(k, [v]);
 }

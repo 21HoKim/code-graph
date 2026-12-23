@@ -96,7 +96,7 @@ CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
 | --- | --- | --- | --- |
 | 한 파일 안에서 찾는 블록·전선 | `src/core/analysis/extract/` | `test/analyzer.test.ts` | 해당하는 `examples/<language>/features/` 폴더의 코드 한 줄과 README 점검 항목 |
 | 여러 파일에 걸친 호출 연결 | `src/core/analysis/link/` | `test/analyzer.test.ts` | 위와 같음 |
-| 네트워크·파일 API(**외부 통신**) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside.ts` | `test/outside.test.ts` | |
+| 네트워크·파일 API(**외부 통신**) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside/` | `test/outside.test.ts` | |
 | 컴파일 검사 | `src/core/verify/` | `test/preproc.test.ts`, `test/buildflags.test.ts` | |
 | 실행 & 추적, 추적기 | `src/core/runtime/`, `runtime/` | `test/trace.test.ts`, 추적이 프로그램 동작을 바꾼 경우 `test/unchanged.test.ts` | |
 | 회로도 화면 | `src/webview/` | `test/projection.test.ts`와 관련 테스트, 클릭 동작은 `test/ui/behavior.spec.ts` | 변경 전후 그림 |

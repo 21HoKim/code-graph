@@ -18,8 +18,9 @@ import type {
   RelationKind,
 } from '../model';
 import type { ComposeEnv } from '../../docker/composeenv';
-import { lookup } from '../extract/common';
+import { lookup, push } from '../../../shared/table';
 import { MAX_QUESTIONS, type Answers, type Question } from '../langserver';
+import type { Namesakes } from './namesakes';
 
 export interface LinkOptions {
   root: string;
@@ -43,7 +44,8 @@ const CONF_RANK: Record<Confidence, number> = { exact: 3, likely: 2, guess: 1 };
 
 export class Draft {
   readonly entities = new Map<string, Entity>();
-  readonly relations = new Map<string, Relation>();
+  /** In the order found. */
+  readonly relations: Relation[] = [];
   readonly files: FileInfo[] = [];
   readonly filePaths = new Set<string>();
   readonly factsByPath = new Map<string, FileFacts>();
@@ -61,7 +63,10 @@ export class Draft {
   readonly dependsOn = new Map<string, Set<string>>();
   /** A class's id → the types of its data members, with the extractor's helpers for receivers (`x[]`, `x#raw`). */
   private fieldsOf = new Map<string, Record<string, string>>();
-  private byKey = new Map<string, Entity>();
+  /** A file → its keys, with the entities they stand for (`bind`). */
+  private bound = new Map<string, Map<string, Entity>>();
+  /** The relations of each kind, by where they start and where they lead. */
+  private between = new Map<RelationKind, Map<string, Map<string, Relation>>>();
   private maxSites: number;
 
   constructor(
@@ -101,11 +106,13 @@ export class Draft {
 
   /** The entity that a file's key stands for from now on (see `RawEntity.key`). */
   bind(f: FileFacts, key: string, e: Entity): void {
-    this.byKey.set(f.path + '\u0000' + key, e);
+    let keys = this.bound.get(f.path);
+    if (!keys) this.bound.set(f.path, (keys = new Map<string, Entity>()));
+    keys.set(key, e);
   }
 
   entityOf(f: FileFacts, key: string): Entity | undefined {
-    return this.byKey.get(f.path + '\u0000' + key);
+    return this.bound.get(f.path)?.get(key);
   }
 
   loc(f: FileFacts, r: RawEntity): Loc {
@@ -141,16 +148,17 @@ export class Draft {
 
   /** The methods of that name of a class, or of the nearest base that has any. */
   findMethod(cls: Entity, name: string): Entity[] | undefined {
-    let found: Entity[] | undefined;
-    this.walkClasses(cls, (c) => {
-      const ms = this.members.get(c.id)?.get(name)?.filter((e) => e.kind === 'function');
-      if (ms?.length) {
-        found = ms;
-        return true;
-      }
-      return false;
-    });
+    let found = this.methodsIn(cls, name);
+    if (found || !this.basesOf.has(cls.id)) return found;
+    this.walkClasses(cls, (c) => (found = this.methodsIn(c, name)) !== undefined);
     return found;
+  }
+
+  private methodsIn(cls: Entity, name: string): Entity[] | undefined {
+    const named = this.members.get(cls.id)?.get(name);
+    if (!named || named.every(isFunction)) return named;
+    const ms = named.filter(isFunction);
+    return ms.length ? ms : undefined;
   }
 
   /** The type of a data member of a class or of the nearest base that has it. */
@@ -170,36 +178,14 @@ export class Draft {
   // several of one name
   // -------------------------------------------------------------------------
 
-  /** Prefer candidates near `from`: same file > header/source pair > included or imported > same dir. */
-  nearest(cands: Entity[], from: FileFacts): Entity {
-    if (cands.length === 1) return cands[0];
-    const known = this.dependsOn.get(from.path);
-    const dir = dirOf(from.path);
-    const stem = stemOf(from.path);
-    let best = cands[0];
-    let bestScore = -1;
-    for (const c of cands) {
-      const f = c.def?.file ?? c.decl?.file ?? '';
-      const d = c.decl?.file ?? '';
-      let s = 0;
-      if (f === from.path || d === from.path) s += 8;
-      if (stemOf(f) === stem || stemOf(d) === stem) s += 4;
-      if (known && (known.has(f) || known.has(d))) s += 3;
-      if (dirOf(f) === dir) s += 1;
-      if (s > bestScore) {
-        best = c;
-        bestScore = s;
-      }
-    }
-    return best;
+  /** The one that a name written in the file means (see `Namesakes.nearest`). */
+  nearest(named: Namesakes, from: FileFacts): Entity {
+    return named.all.length === 1 ? named.all[0] : named.nearest(from.path, this.dependsOn.get(from.path));
   }
 
   /** The overload that takes as many arguments as the call gives, the nearest of several. */
-  pickOverload(list: Entity[], args: string[] | undefined, from: FileFacts): Entity {
-    if (list.length === 1) return list[0];
-    const n = args?.length ?? 0;
-    const same = list.filter((e) => (e.params?.length ?? 0) === n);
-    return this.nearest(same.length ? same : list, from);
+  pickOverload(named: Namesakes, args: string[] | undefined, from: FileFacts): Entity {
+    return named.all.length === 1 ? named.all[0] : this.nearest(named.taking(args?.length ?? 0), from);
   }
 
   // -------------------------------------------------------------------------
@@ -207,12 +193,16 @@ export class Draft {
   // -------------------------------------------------------------------------
 
   relate(kind: RelationKind, from: string, to: string, conf: Confidence, site?: CallSite, via?: string): void {
-    const key = `${kind}|${from}|${to}`;
-    let r = this.relations.get(key);
+    let starts = this.between.get(kind);
+    if (!starts) this.between.set(kind, (starts = new Map<string, Map<string, Relation>>()));
+    let ends = starts.get(from);
+    if (!ends) starts.set(from, (ends = new Map<string, Relation>()));
+    let r = ends.get(to);
     if (!r) {
       r = { id: '', kind, from, to, conf, count: 0 };
       if (via) r.via = via;
-      this.relations.set(key, r);
+      ends.set(to, r);
+      this.relations.push(r);
     }
     r.count++;
     if (CONF_RANK[conf] > CONF_RANK[r.conf]) r.conf = conf;
@@ -239,38 +229,7 @@ export class Draft {
 // helpers
 // ---------------------------------------------------------------------------
 
-export function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
-  const a = m.get(k);
-  if (a) a.push(v);
-  else m.set(k, [v]);
-}
-
-export function dirOf(p: string): string {
-  const i = p.lastIndexOf('/');
-  return i < 0 ? '' : p.slice(0, i);
-}
-
-export function stemOf(p: string): string {
-  const b = p.slice(p.lastIndexOf('/') + 1);
-  const i = b.lastIndexOf('.');
-  return i > 0 ? b.slice(0, i) : b;
-}
-
-/** Of several, the one whose path has the longest beginning in common with `from`, the first of equals. */
-export function closest<T>(cands: readonly T[], from: string, path: (c: T) => string): T {
-  let best = cands[0];
-  let bestLen = -1;
-  for (const c of cands) {
-    const p = path(c);
-    let i = 0;
-    while (i < p.length && i < from.length && p[i] === from[i]) i++;
-    if (i > bestLen) {
-      best = c;
-      bestLen = i;
-    }
-  }
-  return best;
-}
+const isFunction = (e: Entity): boolean => e.kind === 'function';
 
 /** Data members for display: the receiver-inference helpers (`x[]`, `x#raw`) left out. */
 function memberList(fields: Record<string, string>): Param[] | undefined {

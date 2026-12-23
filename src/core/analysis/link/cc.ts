@@ -3,10 +3,13 @@
  * overloads, declarations apart from their definitions.
  */
 import { ofFamily } from '../../../shared/langs';
+import { push } from '../../../shared/table';
 import { COMMON_METHOD_NAMES } from '../extract/common';
 import { inFile, nameId, namespaceId } from '../ids';
 import type { Confidence, Diagnostic, Entity, FileFacts, RawCall, RawEntity } from '../model';
-import { closest, dirOf, push, type Draft } from './draft';
+import type { Draft } from './draft';
+import { join, Namesakes } from './namesakes';
+import { dirOf, joinNorm, Nearest } from './paths';
 import type { FamilyRules, Target } from './rules';
 
 interface FnRec {
@@ -17,17 +20,14 @@ interface FnRec {
   sub: string;
 }
 
-const id = (name: string): string => nameId('cc', name);
-
-function joinNorm(a: string, b: string): string {
-  const out: string[] = [];
-  for (const part of (a ? a + '/' + b : b).split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..') out.pop();
-    else out.push(part);
-  }
-  return out.join('/');
+/** A function: its definition, or none in the workspace, and its declarations. */
+interface Cluster {
+  id: string;
+  def?: FnRec;
+  decls: FnRec[];
 }
+
+const id = (name: string): string => nameId('cc', name);
 
 function sigOf(r: RawEntity): string {
   return (r.params ?? [])
@@ -37,13 +37,21 @@ function sigOf(r: RawEntity): string {
 
 export class CcRules implements FamilyRules {
   private files: readonly FileFacts[];
-  private classByQname = new Map<string, Entity[]>();
-  private classesByName = new Map<string, Entity[]>();
-  private fnByQname = new Map<string, Entity[]>();
-  private fnsByName = new Map<string, Entity[]>();
-  private methodsByName = new Map<string, Entity[]>();
+  private classByQname = new Map<string, Namesakes>();
+  private classesByName = new Map<string, Namesakes>();
+  private fnByQname = new Map<string, Namesakes>();
+  private fnsByName = new Map<string, Namesakes>();
+  /** Of those, the ones outside classes, and the methods. */
+  private freeByName = new Map<string, Namesakes>();
+  private methodsByName = new Map<string, Namesakes>();
   private namespaces = new Set<string>();
+  /** The files of the workspace by their name, once an include is searched for. */
+  private filesByBase?: Map<string, string[]>;
+  /** An include as written → the files it can mean. */
+  private included = new Map<string, Nearest<string> | undefined>();
   private usingCache = new Map<string, string[]>();
+  /** A namespace → `scopesOf` what is in it. */
+  private scopes = new Map<string, readonly string[]>();
   /** Whether any file has a `using namespace` directive (see `usingOf`). */
   private anyUsing?: boolean;
   private declared?: { types: Set<string>; values: Set<string> };
@@ -63,12 +71,9 @@ export class CcRules implements FamilyRules {
   }
 
   dependencies(): void {
-    const byBase = new Map<string, string[]>();
-    for (const p of this.d.filePaths) push(byBase, p.slice(p.lastIndexOf('/') + 1), p);
-    const incDirs = this.d.opts.includePaths ?? [];
     for (const f of this.files) {
       for (const inc of f.includes) {
-        const target = this.resolveInclude(f.path, inc.path, inc.system, incDirs, byBase);
+        const target = this.resolveInclude(f.path, inc.path, inc.system);
         if (!target) {
           if (!inc.system) {
             this.d.diags.push({ file: f.path, line: inc.line, severity: 'warning', source: 'compiler', message: `#include "${inc.path}" not found in the workspace` });
@@ -81,67 +86,47 @@ export class CcRules implements FamilyRules {
   }
 
   base(cls: Entity, written: string, f: FileFacts): Target | undefined {
-    return this.findClass(written.split('::'), this.nsParts(cls), f);
+    return this.findClass(written, this.scopesOf(cls), f);
   }
 
   call(caller: Entity, c: RawCall, f: FileFacts): Target | undefined {
     const cls = this.d.enclosingClass(caller);
-    const ns = this.nsParts(caller);
     switch (c.form) {
       case 'new':
         for (const u of c.usingNames ?? []) {
           const cs = this.classByQname.get(u);
-          if (cs?.length) return { to: this.d.nearest(cs, f), conf: 'exact' };
+          if (cs) return { to: this.d.nearest(cs, f), conf: 'exact' };
         }
-        return this.findClass(c.qualifier ? [...c.qualifier, c.name] : [c.name], ns, f, cls);
+        return this.findClass([...(c.qualifier ?? []), c.name].join('::'), this.scopesOf(caller), f, cls);
       case 'plain': {
         if (cls) {
           const m = this.d.findMethod(cls, c.name);
-          if (m) return { to: this.d.pickOverload(m, c.args, f), conf: 'exact' };
+          if (m) return { to: this.d.pickOverload(new Namesakes(m), c.args, f), conf: 'exact' };
         }
         const named = this.byUsingNames(c, f);
         if (named) return named;
-        for (let k = ns.length; k >= 0; k--) {
-          const fs = this.fnByQname.get([...ns.slice(0, k), c.name].join('::'));
-          if (fs?.length) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
-          // members of an anonymous namespace are visible in the enclosing one (same TU only)
-          const anon = this.fnByQname.get([...ns.slice(0, k), '(anonymous)', c.name].join('::'))?.filter((e) => e.def?.file === f.path);
-          if (anon?.length) return { to: this.d.pickOverload(anon, c.args, f), conf: 'exact' };
-        }
-        for (const u of this.usingOf(f)) {
-          const fs = this.fnByQname.get(u + '::' + c.name);
-          if (fs?.length) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
-        }
-        const asClass = this.classByQname.get([...ns, c.name].join('::')) ?? this.classByQname.get(c.name);
-        if (asClass?.length) return { to: this.d.nearest(asClass, f), conf: 'likely' };
-        const cands = (this.fnsByName.get(c.name) ?? []).filter((e) => this.d.parentOf(e)?.kind !== 'class');
-        if (cands.length === 1) return { to: cands[0], conf: 'likely' };
-        if (cands.length > 1) return { to: this.d.nearest(cands, f), conf: 'guess' };
-        return undefined;
+        const scopes = this.scopesOf(caller);
+        const visible = this.visible(c.name, c, scopes, f);
+        if (visible) return visible;
+        const asClass = this.classesByName.has(c.name) ? (this.classByQname.get(scopes[0] + c.name) ?? this.classByQname.get(c.name)) : undefined;
+        if (asClass) return { to: this.d.nearest(asClass, f), conf: 'likely' };
+        return this.oneOf(this.freeByName.get(c.name), f);
       }
       case 'qualified': {
         const q = c.qualifier ?? [];
         if (q[0] === 'std' || q[0] === 'boost') return undefined;
         const named = this.byUsingNames(c, f);
         if (named) return named;
-        for (let k = ns.length; k >= 0; k--) {
-          const fs = this.fnByQname.get([...ns.slice(0, k), ...q, c.name].join('::'));
-          if (fs?.length) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
-        }
-        for (const u of this.usingOf(f)) {
-          const fs = this.fnByQname.get([u, ...q, c.name].join('::'));
-          if (fs?.length) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
-        }
-        const owner = this.findClass(q, ns, f, cls);
+        const scopes = this.scopesOf(caller);
+        const name = [...q, c.name].join('::');
+        const visible = this.visible(name, c, scopes, f);
+        if (visible) return visible;
+        const owner = this.findClass(q.join('::'), scopes, f, cls);
         if (owner) {
           const m = this.d.findMethod(owner.to, c.name);
-          if (m) return { to: this.d.pickOverload(m, c.args, f), conf: owner.conf };
+          if (m) return { to: this.d.pickOverload(new Namesakes(m), c.args, f), conf: owner.conf };
         }
-        const suffix = '::' + [...q, c.name].join('::');
-        const cands = (this.fnsByName.get(c.name) ?? []).filter((e) => e.qname.endsWith(suffix));
-        if (cands.length === 1) return { to: cands[0], conf: 'likely' };
-        if (cands.length > 1) return { to: this.d.nearest(cands, f), conf: 'guess' };
-        return undefined;
+        return this.oneOf(this.fnsByName.get(c.name)?.under(name), f);
       }
       case 'member': {
         const q = c.qualifier ?? ['?'];
@@ -154,24 +139,27 @@ export class CcRules implements FamilyRules {
           if (t?.startsWith('[]')) t = this.d.fieldType(cls, t.slice(2) + '[]');
           if (t) {
             typed = true;
-            const r = this.findClass(t.split('::'), ns, f, cls);
+            const r = this.findClass(t, this.scopesOf(caller), f, cls);
             recv = r?.to;
             conf = r?.conf === 'exact' ? 'likely' : 'guess';
           }
         }
         if (recv) {
           const m = this.d.findMethod(recv, c.name);
-          if (m) return { to: this.d.pickOverload(m, c.args, f), conf };
+          if (m) return { to: this.d.pickOverload(new Namesakes(m), c.args, f), conf };
           return undefined;
         }
         if (typed || COMMON_METHOD_NAMES.has(c.name)) return undefined; // known non-workspace type
-        const ms = this.methodsByName.get(c.name) ?? [];
-        if (ms.length === 1) return { to: ms[0], conf: 'guess' };
-        return undefined;
+        const ms = this.methodsByName.get(c.name);
+        return ms?.all.length === 1 ? { to: ms.all[0], conf: 'guess' } : undefined;
       }
       case 'super': // Python's super().f(); C++ names the base (Base::f()), a qualified call
         return undefined;
     }
+  }
+
+  has(name: string): boolean {
+    return this.fnsByName.has(name) || this.classesByName.has(name);
   }
 
   /**
@@ -192,9 +180,10 @@ export class CcRules implements FamilyRules {
       if (told === 'type') continue;
       const last = parts[parts.length - 1];
       if (parts.length === 1 && this.d.fieldType(cls, last) !== undefined) return true;
-      if (this.fnsByName.get(last)?.some((e) => parts.length === 1 || e.qname.endsWith('::' + name))) return true;
+      const fns = this.fnsByName.get(last);
+      if (fns && (parts.length === 1 || fns.under(name).all.length)) return true;
       if (this.declaredNames().values.has(last)) return true;
-      if (this.findClass(parts, this.nsParts(caller), f, cls) || this.declaredNames().types.has(last)) continue;
+      if (this.findClass(name, this.scopesOf(caller), f, cls) || this.declaredNames().types.has(last)) continue;
       unknown.push(name);
     }
     for (const name of unknown) this.d.ask({ ask: 'kind', lang: f.lang, file: f.path, line: c.line, name });
@@ -209,7 +198,7 @@ export class CcRules implements FamilyRules {
       const [ns, ...rest] = c.assumed.split('::');
       const bare = rest[rest.length - 1];
       if (!this.usingOf(f).includes(ns)) {
-        if (this.fnsByName.get(bare)?.length || this.classesByName.get(bare)?.length) return undefined;
+        if (this.has(bare)) return undefined;
         conf = 'guess';
       }
     }
@@ -229,10 +218,11 @@ export class CcRules implements FamilyRules {
   }
 
   /** A function the workspace declares and defines nowhere: the program does not link. */
-  unfinished(e: Entity, caller: string): { problem: Diagnostic } | undefined {
-    if (!e.decl || !e.flags?.includes('decl') || e.flags.includes('abstract')) return undefined;
-    const message = `'${e.qname}' is declared but never defined in the workspace (link error unless a library provides it) — called by ${caller}`;
-    return { problem: { file: e.decl.file, line: e.decl.line, severity: 'error', source: 'incomplete', message, target: e.id } };
+  unfinished(e: Entity): { problem: (caller: string) => Diagnostic } | undefined {
+    const { decl } = e;
+    if (!decl || !e.flags?.includes('decl') || e.flags.includes('abstract')) return undefined;
+    const message = `'${e.qname}' is declared but never defined in the workspace (link error unless a library provides it) — called by `;
+    return { problem: (caller) => ({ file: decl.file, line: decl.line, severity: 'error', source: 'incomplete', message: message + caller, target: e.id }) };
   }
 
   // -------------------------------------------------------------------------
@@ -295,8 +285,8 @@ export class CcRules implements FamilyRules {
           flags: r.flags,
         };
         this.d.addClass(e, r, f);
-        push(this.classByQname, q, e);
-        push(this.classesByName, r.name, e);
+        join(this.classByQname, q, e);
+        join(this.classesByName, r.name, e);
       });
     }
   }
@@ -342,7 +332,7 @@ export class CcRules implements FamilyRules {
     const tryQ = (parts: string[]): { parent?: Entity; scope: string[] } | undefined => {
       const q = parts.join('::');
       const cls = this.classByQname.get(q);
-      if (cls?.length) {
+      if (cls) {
         const c = this.d.nearest(cls, f);
         return { parent: c, scope: c.qname.split('::') };
       }
@@ -357,10 +347,9 @@ export class CcRules implements FamilyRules {
       const r = tryQ([...u.split('::'), ...qualifier]);
       if (r) return r;
     }
-    const suffix = '::' + qualifier.join('::');
-    const cands = (this.classesByName.get(qualifier[qualifier.length - 1]) ?? []).filter((c) => c.qname.endsWith(suffix));
-    if (cands.length) {
-      const c = this.d.nearest(cands, f);
+    const named = this.classesByName.get(qualifier[qualifier.length - 1])?.under(qualifier.join('::'));
+    if (named?.all.length) {
+      const c = this.d.nearest(named, f);
       return { parent: c, scope: c.qname.split('::') };
     }
     const parts = [...scope, ...qualifier];
@@ -368,37 +357,7 @@ export class CcRules implements FamilyRules {
   }
 
   private fnGroup(gk: string, recs: FnRec[]): void {
-    const defs = recs.filter((r) => r.raw.isDefinition);
-    const decls = recs.filter((r) => !r.raw.isDefinition);
-    const bySig = new Map<string, FnRec[]>();
-    for (const d of defs) push(bySig, sigOf(d.raw), d);
-    const overloaded = bySig.size > 1;
-    type Cluster = { id: string; def?: FnRec; decls: FnRec[] };
-    const clusters: Cluster[] = [];
-    for (const [s, ds] of bySig) {
-      const base = id(overloaded ? `${gk}(${s})` : gk);
-      if (ds.length === 1) clusters.push({ id: base, def: ds[0], decls: [] });
-      else ds.forEach((d, i) => clusters.push({ id: inFile(base, d.facts.path, i), def: d, decls: [] }));
-    }
-    for (const dc of decls) {
-      const s = sigOf(dc.raw);
-      const arity = dc.raw.params?.length ?? 0;
-      let target = clusters.find((c) => c.def && sigOf(c.def.raw) === s);
-      if (!target) {
-        const sameArity = clusters.filter((c) => c.def && (c.def.raw.params?.length ?? 0) === arity);
-        if (sameArity.length === 1) target = sameArity[0];
-      }
-      if (!target && !overloaded && clusters.length === 1 && clusters[0].def) target = clusters[0];
-      if (!target) {
-        target = clusters.find((c) => !c.def && sigOf(c.decls[0].raw) === s);
-        if (!target) {
-          target = { id: id(clusters.length ? `${gk}(${s})` : gk), decls: [] };
-          clusters.push(target);
-        }
-      }
-      target.decls.push(dc);
-    }
-    for (const c of clusters) {
+    for (const c of this.clusters(gk, recs)) {
       const primary = c.def ?? c.decls[0];
       const flags = new Set<string>();
       for (const r of [primary, ...c.decls]) for (const fl of r.raw.flags ?? []) flags.add(fl);
@@ -420,10 +379,48 @@ export class CcRules implements FamilyRules {
         flags: flags.size ? [...flags] : undefined,
       });
       for (const r of [c.def, ...c.decls]) if (r) this.d.bind(r.facts, r.raw.key, e);
-      push(this.fnByQname, e.qname, e);
-      push(this.fnsByName, e.name, e);
-      if (this.d.parentOf(e)?.kind === 'class') push(this.methodsByName, e.name, e);
+      join(this.fnByQname, e.qname, e);
+      join(this.fnsByName, e.name, e);
+      join(this.d.parentOf(e)?.kind === 'class' ? this.methodsByName : this.freeByName, e.name, e);
     }
+  }
+
+  /** The functions behind the definitions and declarations of one name: each definition with the declarations of it. */
+  private clusters(gk: string, recs: FnRec[]): Cluster[] {
+    const defs = recs.filter((r) => r.raw.isDefinition);
+    const decls = recs.filter((r) => !r.raw.isDefinition);
+    // one definition, or a declaration alone, as nearly every name has: nothing to tell apart
+    if (defs.length === 1) return [{ id: id(gk), def: defs[0], decls }];
+    if (!defs.length && decls.length === 1) return [{ id: id(gk), decls }];
+    const bySig = new Map<string, FnRec[]>();
+    for (const d of defs) push(bySig, sigOf(d.raw), d);
+    const overloaded = bySig.size > 1;
+    const clusters: Cluster[] = [];
+    // the definitions by what tells which one a declaration is of, and the declarations of none
+    const defined = new Map<string, Cluster>();
+    const byArity = new Map<number, Cluster[]>();
+    const declared = new Map<string, Cluster>();
+    for (const [s, ds] of bySig) {
+      const base = id(overloaded ? `${gk}(${s})` : gk);
+      ds.forEach((def, i) => {
+        const c: Cluster = { id: ds.length === 1 ? base : inFile(base, def.facts.path, i), def, decls: [] };
+        clusters.push(c);
+        if (!i) defined.set(s, c);
+        push(byArity, def.raw.params?.length ?? 0, c);
+      });
+    }
+    for (const dc of decls) {
+      const s = sigOf(dc.raw);
+      const sameArity = byArity.get(dc.raw.params?.length ?? 0);
+      let target = defined.get(s) ?? (sameArity?.length === 1 ? sameArity[0] : undefined) ?? declared.get(s);
+      if (!target) {
+        target = { id: id(clusters.length ? `${gk}(${s})` : gk), decls: [] };
+        clusters.push(target);
+        declared.set(s, target);
+      }
+      target.decls.push(dc);
+    }
+    return clusters;
   }
 
   /**
@@ -450,21 +447,13 @@ export class CcRules implements FamilyRules {
       return seen;
     };
     for (const f of this.files) {
+      let below: Set<string> | undefined;
+      const near: (() => ReadonlySet<string>)[] = [() => new Set([f.path]), () => (below ??= closure(f.path)), () => includedBy.get(f.path) ?? new Set()];
       for (const td of f.typedefs ?? []) {
-        const parts = td.target.split('::');
-        const suffix = '::' + td.target;
-        const cands = (this.classesByName.get(parts[parts.length - 1]) ?? []).filter((c) => parts.length === 1 || ('::' + c.qname).endsWith(suffix));
-        if (!cands.length) continue;
-        const inc = closure(f.path);
-        const tiers: ((file: string) => boolean)[] = [(x) => x === f.path, (x) => inc.has(x), (x) => !!includedBy.get(f.path)?.has(x)];
-        let pick = cands.length === 1 ? cands : [];
-        for (const tier of tiers) {
-          const hit = cands.filter((c) => tier(c.def?.file ?? ''));
-          if (hit.length) {
-            pick = hit;
-            break;
-          }
-        }
+        const named = this.classesByName.get(td.target.split('::').pop()!)?.under(td.target);
+        if (!named?.all.length) continue;
+        let pick: readonly Entity[] = named.all.length === 1 ? named.all : [];
+        for (let i = 0; i < near.length && !pick.length; i++) pick = named.within(near[i]());
         for (const c of pick) if (c.name !== td.name && !c.aliases?.includes(td.name)) (c.aliases ??= []).push(td.name);
       }
     }
@@ -474,19 +463,27 @@ export class CcRules implements FamilyRules {
   // what a file sees
   // -------------------------------------------------------------------------
 
-  private resolveInclude(from: string, inc: string, system: boolean, incDirs: string[], byBase: Map<string, string[]>): string | undefined {
+  private resolveInclude(from: string, inc: string, system: boolean): string | undefined {
     if (!system) {
       const rel = joinNorm(dirOf(from), inc);
       if (this.d.filePaths.has(rel)) return rel;
     }
-    for (const d of incDirs) {
+    for (const d of this.d.opts.includePaths ?? []) {
       const p = joinNorm(d, inc);
       if (this.d.filePaths.has(p)) return p;
     }
-    const base = inc.slice(inc.lastIndexOf('/') + 1);
-    const cands = (byBase.get(base) ?? []).filter((p) => p === inc || p.endsWith('/' + inc));
-    if (!cands.length) return undefined;
-    return closest(cands, from, (p) => p);
+    if (!this.filesByBase) {
+      this.filesByBase = new Map();
+      for (const p of this.d.filePaths) push(this.filesByBase, p.slice(p.lastIndexOf('/') + 1), p);
+    }
+    const named = this.filesByBase.get(inc.slice(inc.lastIndexOf('/') + 1));
+    if (!named) return undefined;
+    if (!this.included.has(inc)) {
+      const ending = `/${inc}`;
+      const files = named.filter((p) => p === inc || p.endsWith(ending));
+      this.included.set(inc, files.length ? new Nearest(files, (p) => p) : undefined);
+    }
+    return this.included.get(inc)?.to(from);
   }
 
   /**
@@ -525,42 +522,79 @@ export class CcRules implements FamilyRules {
   // names
   // -------------------------------------------------------------------------
 
-  /** The names of the namespaces a function or class is in. */
-  private nsParts(e: Entity): string[] {
-    for (let p = this.d.parentOf(e); p; p = this.d.parentOf(p)) if (p.kind === 'namespace') return p.qname.split('::');
-    return [];
+  /**
+   * What may stand before a name written in a function or class: the namespace it is in and those around that one, the
+   * innermost first (`net::http::`, `net::`), then nothing.
+   */
+  private scopesOf(e: Entity): readonly string[] {
+    let p = this.d.parentOf(e);
+    while (p && p.kind !== 'namespace') p = this.d.parentOf(p);
+    const ns = p?.qname ?? '';
+    let scopes = this.scopes.get(ns);
+    if (!scopes) {
+      const parts = ns ? ns.split('::') : [];
+      scopes = [...parts.map((_, i) => parts.slice(0, parts.length - i).join('::') + '::'), ''];
+      this.scopes.set(ns, scopes);
+    }
+    return scopes;
   }
 
-  private findClass(parts: string[], nsParts: string[], f: FileFacts, cls?: Entity): Target | undefined {
-    if (!parts.length || parts[0] === 'std') return undefined;
-    const name = parts.join('::');
-    if (cls && parts.length === 1) {
+  /** The function a call reaches by its written name in the namespaces around it, or by a `using namespace` of the file. */
+  private visible(name: string, c: RawCall, scopes: readonly string[], f: FileFacts): Target | undefined {
+    // a library's, as most calls are
+    if (!this.fnsByName.has(c.name)) return undefined;
+    for (const scope of scopes) {
+      const fs = this.fnByQname.get(scope + name);
+      if (fs) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
+      if (c.form !== 'plain') continue;
+      // members of an anonymous namespace are visible in the enclosing one (same TU only)
+      const anon = this.fnByQname.get(`${scope}(anonymous)::${name}`)?.within(new Set([f.path])).filter((e) => e.def?.file === f.path);
+      if (anon?.length) return { to: this.d.pickOverload(new Namesakes(anon), c.args, f), conf: 'exact' };
+    }
+    for (const u of this.usingOf(f)) {
+      const fs = this.fnByQname.get(`${u}::${name}`);
+      if (fs) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
+    }
+    return undefined;
+  }
+
+  /** The class of a name (`Router`, `net::Router`) written in one of the `scopes` of file `f`, inside class `cls`. */
+  private findClass(name: string, scopes: readonly string[], f: FileFacts, cls?: Entity): Target | undefined {
+    const at = name.lastIndexOf('::');
+    const last = at < 0 ? name : name.slice(at + 2);
+    if (!last || name.startsWith('std::') || name === 'std') return undefined;
+    // a library's
+    const named = this.classesByName.get(last);
+    if (!named) return undefined;
+    if (cls && at < 0) {
       const nested = this.classByQname.get(cls.qname + '::' + name);
-      if (nested?.length) return { to: this.d.nearest(nested, f), conf: 'exact' };
+      if (nested) return { to: this.d.nearest(nested, f), conf: 'exact' };
       if (cls.name === name) return { to: cls, conf: 'exact' };
     }
-    for (let k = nsParts.length; k >= 0; k--) {
-      const cs = this.classByQname.get([...nsParts.slice(0, k), ...parts].join('::'));
-      if (cs?.length) return { to: this.d.nearest(cs, f), conf: 'exact' };
+    for (const scope of scopes) {
+      const cs = this.classByQname.get(scope + name);
+      if (cs) return { to: this.d.nearest(cs, f), conf: 'exact' };
     }
     for (const u of this.usingOf(f)) {
       const cs = this.classByQname.get(u + '::' + name);
-      if (cs?.length) return { to: this.d.nearest(cs, f), conf: 'exact' };
+      if (cs) return { to: this.d.nearest(cs, f), conf: 'exact' };
     }
-    const suffix = '::' + name;
-    const cs = (this.classesByName.get(parts[parts.length - 1]) ?? []).filter((c) => c.qname === name || c.qname.endsWith(suffix));
-    if (cs.length === 1) return { to: cs[0], conf: 'likely' };
-    if (cs.length > 1) return { to: this.d.nearest(cs, f), conf: 'guess' };
-    return undefined;
+    return this.oneOf(named.under(name), f);
+  }
+
+  /** What a name alone tells: the only one there is, or a guess at the nearest. */
+  private oneOf(named: Namesakes | undefined, f: FileFacts): Target | undefined {
+    if (!named?.all.length) return undefined;
+    return { to: this.d.nearest(named, f), conf: named.all.length === 1 ? 'likely' : 'guess' };
   }
 
   /** A function (or a class, for `Widget(…)`) under one of the names `using` declarations give the call. */
   private byUsingNames(c: RawCall, f: FileFacts): Target | undefined {
     for (const u of c.usingNames ?? []) {
       const fs = this.fnByQname.get(u);
-      if (fs?.length) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
+      if (fs) return { to: this.d.pickOverload(fs, c.args, f), conf: 'exact' };
       const cs = this.classByQname.get(u);
-      if (cs?.length) return { to: this.d.nearest(cs, f), conf: 'likely' };
+      if (cs) return { to: this.d.nearest(cs, f), conf: 'likely' };
     }
     return undefined;
   }

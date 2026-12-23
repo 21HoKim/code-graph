@@ -83,6 +83,7 @@ const WRITERS: Readonly<Record<Lang, (m: Module) => SourceFile[]>> = {
     },
   ],
   python: (m) => [
+    ...(m.i % PER_FOLDER ? [] : [{ rel: `src/${m.folder}/__init__.py`, text: '' }]),
     {
       rel: `src/${m.folder}/unit${m.i}.py`,
       text: lines(
@@ -105,8 +106,127 @@ const WRITERS: Readonly<Record<Lang, (m: Module) => SourceFile[]>> = {
   ],
 };
 
-/** The files of a program of `modules` modules in a language. */
-export const programIn = (lang: Lang, modules: number): SourceFile[] => modulesOf(modules).flatMap(WRITERS[lang]);
+const PORT = 7000;
+
+/**
+ * What a module that talks to the outside has besides, `next` and `after` being the two such modules after it. `talk`
+ * opens a file and gets a connection from `open` of the next one, which returns what `dial` of the one after that
+ * returns; it hands both to a module that sends on it, that one to one that receives, and that one to one that writes
+ * to the file and closes the connection. `report` is a name they all have a function of.
+ */
+const TALKERS: Readonly<Record<Lang, (m: Module, next: Module, after: Module) => SourceFile[]>> = {
+  c: (m, next, after) => {
+    const header = (o: Module) => `${o.folder}/link${o.i}.h`;
+    const step = (o: Module, does: string) => `void link${o.i}_${does}(int fd, FILE *log, int left)`;
+    return [
+      {
+        rel: `src/${header(m)}`,
+        text: lines('#pragma once', '#include <stdio.h>', `int link${m.i}_dial(const char *host, int port);`, `int link${m.i}_open(void);`, `${step(m, 'send')};`, `${step(m, 'receive')};`, `${step(m, 'finish')};`),
+      },
+      {
+        rel: `src/${m.folder}/link${m.i}.c`,
+        text: lines(
+          [m, next, after].map((o) => `#include "../${header(o)}"`),
+          ['#include <arpa/inet.h>', '#include <sys/socket.h>', '#include <unistd.h>'],
+          [`int link${m.i}_dial(const char *host, int port) {`, '  struct sockaddr_in to = {0};', '  int fd = socket(AF_INET, SOCK_STREAM, 0);', '  to.sin_port = htons(port);'],
+          ['  inet_pton(AF_INET, host, &to.sin_addr);', '  connect(fd, (struct sockaddr *)&to, sizeof to);', '  return fd;', '}'],
+          [`int link${m.i}_open(void) {`, `  return link${next.i}_dial("10.0.0.3", ${PORT + m.i});`, '}'],
+          [`${step(m, 'send')} {`, '  send(fd, "x", 1, 0);', `  link${after.i}_receive(fd, log, left - 1);`, '}'],
+          [`${step(m, 'receive')} {`, '  char got[16];', '  recv(fd, got, sizeof got, 0);', `  link${after.i}_finish(fd, log, left - 1);`, '}'],
+          [`${step(m, 'finish')} {`, '  fprintf(log, "%d", left);', '  close(fd);', '}'],
+          ['static void report(FILE *log) {', '  fputs("opened", log);', '}'],
+          [`void link${m.i}_talk(void) {`, `  int fd = link${next.i}_open();`, `  FILE *log = fopen("/var/log/link${m.i}.log", "a");`, '  report(log);', `  link${after.i}_send(fd, log, 2);`, '}'],
+        ),
+      },
+    ];
+  },
+  cpp: (m, next, after) => {
+    const header = (o: Module) => `${o.folder}/link${o.i}.hpp`;
+    const type = (name: string) => [`class ${name}${m.i} {`, 'public:', `  explicit ${name}${m.i}(int fd) : fd_(fd) {}`, '  void run(std::ofstream &log);', 'private:', '  int fd_;', '};'];
+    const handsTo = (name: string) => [`  ${after.folder}::${name}${after.i} next(fd_);`, '  next.run(log);', '}'];
+    return [
+      {
+        rel: `src/${header(m)}`,
+        text: lines(
+          ['#pragma once', '#include <fstream>', `#include "unit${m.i}.hpp"`, `namespace ${m.folder} {`, `int dial${m.i}(const char *host, int port);`, `int open${m.i}();`],
+          [...type('Sender'), ...type('Receiver'), ...type('Closer'), '}'],
+          ['namespace app {', `void report(std::ofstream &log, const ${m.folder}::Unit${m.i} &by);`, '}'],
+        ),
+      },
+      {
+        rel: `src/${m.folder}/link${m.i}.cpp`,
+        text: lines(
+          [m, next, after].map((o) => `#include "../${header(o)}"`),
+          ['#include <arpa/inet.h>', '#include <sys/socket.h>', '#include <unistd.h>'],
+          ['namespace app {', `void report(std::ofstream &log, const ${m.folder}::Unit${m.i} &by) {`, '  log << "opened";', '}', '}'],
+          `namespace ${m.folder} {`,
+          [`int dial${m.i}(const char *host, int port) {`, '  sockaddr_in to{};', '  int fd = socket(AF_INET, SOCK_STREAM, 0);', '  to.sin_port = htons(port);'],
+          ['  inet_pton(AF_INET, host, &to.sin_addr);', '  connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to);', '  return fd;', '}'],
+          [`int open${m.i}() {`, `  return ${next.folder}::dial${next.i}("10.0.0.3", ${PORT + m.i});`, '}'],
+          [`void Sender${m.i}::run(std::ofstream &log) {`, '  send(fd_, "x", 1, 0);', ...handsTo('Receiver')],
+          [`void Receiver${m.i}::run(std::ofstream &log) {`, '  char got[16];', '  recv(fd_, got, sizeof got, 0);', ...handsTo('Closer')],
+          [`void Closer${m.i}::run(std::ofstream &log) {`, '  log << "done";', '  close(fd_);', '}'],
+          [`void talk${m.i}() {`, `  int fd = ${next.folder}::open${next.i}();`, `  std::ofstream log("/var/log/link${m.i}.log");`, `  Unit${m.i} by;`, '  app::report(log, by);'],
+          [`  ${after.folder}::Sender${after.i} next(fd);`, '  next.run(log);', '}', '}'],
+        ),
+      },
+    ];
+  },
+  python: (m, next, after) => {
+    const type = (name: string, does: string, then: string) => ['', `class ${name}${m.i}:`, '    def __init__(self, sock):', '        self.sock = sock', '', '    def run(self, log):', `        ${does}`, `        ${then}`];
+    const handsTo = (name: string) => `${name}${after.i}(self.sock).run(log)`;
+    return [
+      {
+        rel: `src/${m.folder}/link${m.i}.py`,
+        text: lines(
+          ['import socket', `from ${next.folder}.link${next.i} import dial${next.i}, open${next.i}`, `from ${after.folder}.link${after.i} import Sender${after.i}, Receiver${after.i}, Closer${after.i}`],
+          ['', `def dial${m.i}(host, port):`, '    sock = socket.create_connection((host, port))', '    return sock'],
+          ['', `def open${m.i}():`, `    return dial${next.i}("10.0.0.3", ${PORT + m.i})`],
+          type('Sender', 'self.sock.sendall(b"x")', handsTo('Receiver')),
+          type('Receiver', 'self.sock.recv(16)', handsTo('Closer')),
+          type('Closer', 'log.write("done")', 'self.sock.close()'),
+          ['', 'def report(log):', '    log.write("opened")'],
+          ['', `def talk${m.i}():`, `    sock = open${next.i}()`, `    log = open("/var/log/link${m.i}.log", "a")`, '    report(log)', `    Sender${after.i}(sock).run(log)`],
+        ),
+      },
+    ];
+  },
+};
+
+/** The files of a program of `modules` modules in a language; `talking`: every how many of them talk to the outside. */
+export function programIn(lang: Lang, modules: number, talking = Infinity): SourceFile[] {
+  const all = modulesOf(modules);
+  const talkers = all.filter((_, i) => (i + 1) % talking === 0);
+  const after = (i: number) => talkers[i % talkers.length];
+  return [...all.flatMap(WRITERS[lang]), ...talkers.flatMap((m, i) => TALKERS[lang](m, after(i + 1), after(i + 2)))];
+}
+
+/** A small program in a folder of its own, its files and all that is in them named as in every other one. */
+const ALIKE: Readonly<Record<Lang, (i: number) => SourceFile[]>> = {
+  c: (i) => [
+    { rel: `exercise${i}/lib/item.h`, text: lines('#pragma once', 'struct item {', '  int value;', '};', 'typedef struct item item_t;', 'int print(const item_t *a);') },
+    { rel: `exercise${i}/lib/item.c`, text: lines('#include "lib/item.h"', '#include <stdio.h>', 'int print(const item_t *a) {', '  return printf("%d", a->value);', '}') },
+    {
+      rel: `exercise${i}/main.c`,
+      text: lines('#include "lib/item.h"', ['static int solve(int v) {', `  return v + ${i};`, '}'], ['int main(void) {', '  item_t a = {solve(1)};', '  return print(&a);', '}']),
+    },
+  ],
+  cpp: (i) => [
+    { rel: `exercise${i}/lib/item.hpp`, text: lines('#pragma once', 'class Item {', 'public:', '  explicit Item(int v) : value_(v) {}', '  void print() const;', 'private:', '  int value_;', '};') },
+    { rel: `exercise${i}/lib/item.cpp`, text: lines('#include "lib/item.hpp"', '#include <iostream>', 'void Item::print() const {', '  std::cout << value_;', '}') },
+    {
+      rel: `exercise${i}/main.cpp`,
+      text: lines('#include "lib/item.hpp"', ['static int solve(int v) {', `  return v + ${i};`, '}'], ['int main() {', '  Item a(solve(1));', '  a.print();', '}']),
+    },
+  ],
+  python: (i) => [
+    { rel: `exercise${i}/item.py`, text: lines('class Item:', '    def __init__(self, v):', '        self.v = v', '', '    def show(self):', '        print(self.v)') },
+    { rel: `exercise${i}/main.py`, text: lines('from item import Item', '', 'def solve(v):', `    return v + ${i}`, '', 'def main():', '    a = Item(solve(1))', '    a.show()', '', 'main()') },
+  ],
+};
+
+/** Small programs side by side that have nothing to do with each other but every name, as exercises are. */
+export const programsAlikeIn = (lang: Lang, count: number): SourceFile[] => Array.from({ length: count }, (_, i) => ALIKE[lang](i)).flat();
 
 /**
  * A program that calls a function `calls` times over and says how long that took (`took 123`, in ns), the quickest of

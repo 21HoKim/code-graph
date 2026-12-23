@@ -3,7 +3,7 @@
  * `host:port` targets, database connection strings (`host=db port=5432`, `host=db;port=3306`), the database a library
  * is told to use by name (`soci::postgresql`, `"MySQL"`, `"QPSQL"`), and file databases (`sqlite:///state.db`).
  *
- * Pure functions: used by core/analysis/outside.ts once the workspace is linked and an address's value is known.
+ * Pure functions: used by core/analysis/outside/ once the workspace is linked and an address's value is known.
  * A scheme or a database is added as a row of `SCHEMES` or `BACKENDS`.
  */
 import type { NetProto } from './model';

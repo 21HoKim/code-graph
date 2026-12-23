@@ -7,7 +7,7 @@
  *   runLinks(tr, eps)  across the processes of one run (a Compose project): a client's connection paired with the
  *                      server that took it, so a wire can go from the function that sent to the one that received
  *                      (which one received what: ioflow.ts)
- *   overlayIo(g, tr)   the code's Outside endpoints (core/analysis/outside.ts) marked with what the run saw there, endpoints the
+ *   overlayIo(g, tr)   the code's Outside endpoints (core/analysis/outside/) marked with what the run saw there, endpoints the
  *                      code does not tell added as the run's own, and `net` relations (via 'runtime') for what ran
  *                      without one: function ↔ endpoint, and from the function that sent to the one that received across processes
  *   ioWires(g, tr)     on such a graph: every function ↔ endpoint (and function → function) pair the run used, with

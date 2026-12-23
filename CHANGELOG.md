@@ -158,6 +158,8 @@
   - Cut wires' sparks under the same particle budget as the other charges: a view with thousands of them (a workspace with many problems) took seconds a frame
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
   - Saving a file: the view gets what changed instead of the whole graph (a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB, which was serialized, copied and read again on every save), and a picture that did not change is not laid out again (0.6–0.8 s at the file level of such a workspace); linking about 8% faster
+  - Linking, done again at every save: 761 files of C 0.85 → 0.23 s, 2,761 files of Python 1.4 → 0.6 s, results unchanged. Sockets and files followed only through the calls that can hand them on, no longer through every call of the program
+  - Many small programs in one workspace, alike in the names of their files and functions (exercises, examples, tests): linked in time that grows with their number, no longer with its square (1,000 programs: C 0.8 → 0.05 s, C++ 1.4 → 0.1 s, Python 0.15 → 0.05 s)
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
@@ -291,7 +293,7 @@
   - The same for class members: a C++ call on a receiver named like one (`toString.run()` in a method) stopped the whole analysis
   - Every table keyed by names from the code the same way: class fields, imported names, the compose files' keys (a field or a variable named `constructor` or `__proto__` gave a wrong type)
 - C++: `T x(a)` read as the declaration of a function when its arguments were members of the class, variables of the file or of a header, enumerators or macros (`Router r(cfg_);` in a method), so the object built had no wire
-  - Now read with C++'s own rule: a declaration only when every name in it is a type; names declared in another file looked up in the workspace, those it does not declare asked of a language server
+  - Now read with C++'s own rule: a declaration only when every name in it is a type; names declared in another file looked up in the workspace, functions by their full name too (`Router r(net::init);`), those it does not declare asked of a language server
 - Run & Trace: how a run ended decided in one place, the same for C, C++ and Python, on this machine or in a container
   - A cancelled run, a program ended by `SIGHUP` and a service with its own `stop_signal` showed as failed or crashed; now stopped
   - Crashes (faults such as `SIGSEGV`) stay crashes whoever stopped the run

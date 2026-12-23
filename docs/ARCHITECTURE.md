@@ -27,10 +27,10 @@
 | **analysis/** | *reading the code: per-file facts, the linked graph, change impact* |
 | `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads |
 | `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: what the grammars do not know, read as the language reads it; `macros.ts`: the macros in C/C++ declarations, read past |
-| `analysis/link/` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess): `index.ts` links what is the same for every language, `draft.ts` holds the graph in the making and its lookups, `cc.ts` and `python.ts` say what a name means in the files of a family of languages (`rules.ts`: what a family has to answer) |
+| `analysis/link/` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess): `index.ts` links what is the same for every language, `draft.ts` holds the graph in the making and its lookups, `cc.ts` and `python.ts` say what a name means in the files of a family of languages (`rules.ts`: what a family has to answer); `namesakes.ts`, `paths.ts`: of things that share a name, the one nearest to the place that names it |
 | `analysis/ids.ts` | ids of entities (§ 2): made here, and followed here when a file is renamed; no other place takes one apart |
 | `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook` kept across analyses and sessions (while the files are unchanged), `askInRounds` |
-| `analysis/outside.ts` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written |
+| `analysis/outside/` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written: `index.ts` makes them, `handovers.ts` follows a socket or a file from function to function, `results.ts` through what functions return; `program.ts` is the linked program as they ask about it, `places.ts` the parameters, variables and members that can hold one |
 | `analysis/urls.ts` | addresses as libraries write them: URLs and schemes, `host:port`, connection strings, databases named by a library, file databases |
 | `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
 | `analysis/folders.ts` | the folders holding source code with their file counts, the folders inside one, folders matching what is typed, a typed path made a workspace path |
@@ -179,7 +179,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 **Opening the view**
 
 1. `host/service.ts`: source file list, parsing on worker threads (`extract/`)
-2. `link/`: names resolved across files, endpoints outside the program (`outside.ts`) → `CodeGraph`, posted to the webview by the panel
+2. `link/`: names resolved across files, endpoints outside the program (`outside/`) → `CodeGraph`, posted to the webview by the panel
    - Each graph numbered; after the first, the panel sends what changed since the one the view holds (`diffGraph`: entities, relations and files as runs of the view's items kept and new items, everything else whole; relations numbered by place get their ids again), or the whole graph when most of it changed. A save in a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB
    - The view rebuilds the graph from its own (`applyGraphPatch`), equal to the one sent; a patch of a graph it does not hold (reloaded in between) → `needGraph`, the whole graph again
    - What only the host uses (the language servers' questions) is not sent
@@ -294,6 +294,15 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - A name the workspace does not declare (a library's): taken for a value, the call at most **likely**, and a question for a language server
 - Several definitions of the same function (two programs of one workspace each defining `send`): the nearest picked, at most **likely**
 - Same-line definitions (`int a() { … } int b() { … }`): `Loc.col` (the definition's column) tells them apart, for the probes of `instrument.ts` too
+
+**What it costs** (every file is linked again at each save and each round of a language server's answers)
+- A name that many have (`main` in every program, `init` in every file, `util.h` in every project): the one meant looked up by what it has in common with the place that names it, never searched for among all of them
+  - `Namesakes`: entities by file, by their file's name (a header and its source) and by folder; the overloads that take as many arguments
+  - `Nearest`: the file or module whose path has the longest beginning in common
+  - Otherwise twice as many programs in a workspace take four times as long
+- Sockets and files followed from where they are made: only the calls that can hand a known one on, or return it, are looked at (`HandOvers`, § 9)
+- Tables made when first asked for: a program costs what is looked up in it
+- Held to it: the steps to link programs of two sizes in every language, some of them talking to the outside, and small programs that share every name, counted in `npm run lint` (`test/host-work.ts`, `test/programs.ts`, `scripts/lint/work.json`); `test/namesakes.test.ts`: looked up the same as searched for
 
 **Guesses and language servers** (`langserver.ts`, `host/langserver.ts`)
 - The syntax tree first; the graph shown once the files are read and the first round of answers is in, or `FIRST_ROUND_MS` (2 s) has passed (`askInRounds`), so that the view opens on the picture it keeps rather than redrawing it a moment later
@@ -855,8 +864,9 @@ end
 - `RawConstant`: file-level constants (`#define`, `const`, module assignments), looked up by name across files
 - `RawPass`: arguments whose origin the function tells (an address handed on may end in a `connect` elsewhere)
 
-**Resolved across files** (`outside.ts`, called by `link/index.ts` once the calls are linked)
+**Resolved across files** (`outside/`, called by `link/index.ts` once the calls are linked)
 - Sockets and files by identity (`P|fn|i` a parameter, `L|fn|name` a local, `M|class|member`, `G|file|name`), flowing through call and thread arguments, members set from parameters and the constructors reached by `instantiate`
+  - Followed as they become known (`HandOvers.learn`): a place that holds a handle → the calls of the functions that can name it, and those to the functions that can return it; what else a program calls is not looked at
   - Also by type: parameters and members whose declared type is a socket or a file (`DECLARED_TYPES`, a row per family: `cppHandleType`, `pyHandleType` beside the scanners)
   - Inside a function too: `adopt` hand-overs (a stream made over a socket, a move into another name, `return`), found by `handOver` in the scanners; Python's wrappers in `HANDLE_WRAP`
   - What a function returns (`Results`): the variable taking it (`CallSite.into`, read by every extractor) holds what the function's `return` hands back; a returned parameter is that call's own argument, so callers do not mix
@@ -908,7 +918,7 @@ end
 | `LEXIS` | `src/core/source/lexical.ts` | each language | its comments, text literals, statements and `return` words |
 | `GRAMMARS` | `src/core/source/highlight.ts` | each language | the grammar that colours it in the source previews |
 | `rules` | `src/core/analysis/link/index.ts` | each family | what its names mean: scopes, includes or imports, the target of a call (`FamilyRules` in `rules.ts`) |
-| `DECLARED_TYPES` | `src/core/analysis/outside.ts` | each family | which declared types are sockets, files or a library's classes |
+| `DECLARED_TYPES` | `src/core/analysis/outside/index.ts` | each family | which declared types are sockets, files or a library's classes |
 | `CHECKERS` | `src/core/verify/verify.ts` | each family | how its files are checked (`Checker` in `checkers/checker.ts`) |
 | `LAUNCHERS` | `src/core/runtime/runner.ts` | each family | which programs a workspace has, and one of them made ready to run under its tracer (`Launcher` in `runners/launcher.ts`) |
 | `PARTS` | `src/core/runtime/shims.ts` | each family | what a container needs to trace it: the runtime's files, the commands to stand in for |
@@ -927,6 +937,8 @@ end
 | `TRACED` | `test/golden.test.ts` | each language | its examples whose run is the same every time |
 | `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
 | `WRITERS` | `test/programs.ts` | each language | a made-up program of any size, to count and time what the analysis does with it |
+| `TALKERS` | `test/programs.ts` | each language | what a module of such a program has that opens a connection and a file and hands them on |
+| `ALIKE` | `test/programs.ts` | each language | a small program whose files and functions are named as in every other one |
 | `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
 | `MESSAGES` | `test/programs.ts` | each language | the same for a message sent and received |
 | `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |
