@@ -605,7 +605,7 @@ test('a large view keeps up with the hand: drawn at a new scale at once, the pag
     held.push(seen.longest);
   }
   const middle = (list: number[]) => [...list].sort((a, b) => a - b)[2];
-  // about 30 ms without a graphics card; it was 0.1 to 5 s when every wire was an element of the page
+  // about 60 ms without a graphics card, half of its wires dashed; it was 0.1 to 5 s when each was an element of the page
   expect(middle(drawn), `ms to draw it at five scales: ${drawn.map(Math.round).join(', ')}`).toBeLessThan(200);
   expect(middle(held), `ms the page was held: ${held.map(Math.round).join(', ')}`).toBeLessThan(100);
 });

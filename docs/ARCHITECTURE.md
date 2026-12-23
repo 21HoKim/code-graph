@@ -154,6 +154,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 | `sheets.ts` | the picture drawn in memory, a few milliseconds at a time: the screen with some room around it, and a small map of all of it |
 | `fronts.ts` | the canvases on the page: two that take turns, and the map under them |
 | `paint.ts` | a part of the picture on a canvas, from the grid of dots up: `zones.ts`, `wires.ts`, `blocks.ts`, `pinned.ts` (the inside of a block with pins), `marks.ts`, `values.ts` draw one kind of thing each |
+| `dashes.ts` | dashed wires: filled with a tile that has the dashes on it, as light as a line without any |
 | `theme.ts`, `color.ts`, `looks.ts` | the colours and fonts of `style.css` read for the canvases, mixed as CSS mixes them; how each kind of block and wire is painted in every state |
 | `prepared.ts`, `surface.ts` | what all drawings of a picture share, worked out once; canvases and their contexts |
 | `motion.ts`, `slide.ts` | opening, closing, another level: where everything goes, and each moment of it drawn |

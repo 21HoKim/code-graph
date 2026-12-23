@@ -2,7 +2,9 @@
  * Draws the wires, their arrowheads and the breaks of the cut ones. They go to a canvas of their own first: what
  * passes under a block or a title bar is cut out of it, and the rest is laid on the picture.
  */
+import type { Pt } from '../layout/model';
 import { css, fade, type Color } from './color';
+import type { Dashes } from './dashes';
 import type { Prepared } from './prepared';
 import { dashed, dashesShow, dot, meets, place, unplace, type Ctx, type Rect, type View } from './surface';
 import { bendAt, BREAK_AT, pointOn } from './wire';
@@ -39,9 +41,14 @@ export function* drawWires(ctx: Ctx, c: Prepared, v: View, part: Rect, world: Re
     g.globalAlpha = p.opacity;
     g.strokeStyle = p.stroke;
     g.lineWidth = width;
-    // the round ends of a dash that cannot be seen make its line darker by this much
-    if (dashesShow(p.dash, v.k)) dashedLine(g, c, i, p.dash, world);
-    else dashed(g, p.dash, v.k, () => g.stroke(c.line(i)), width * 0.785);
+    if (dashesShow(p.dash, v.k)) {
+      g.save();
+      dashedLine(g, c, i, c.dashes(p, width, v.k), at, { x: 0, y: 0, w, h });
+      g.restore();
+    } else {
+      // the round ends of a dash that cannot be seen make its line darker by this much
+      dashed(g, p.dash, v.k, () => g.stroke(c.line(i)), width * 0.785);
+    }
     const head = c.head(i, p.wide);
     g.fillStyle = p.head;
     g.fill(head);
@@ -80,57 +87,30 @@ function cutCovers(g: Ctx, c: Prepared, world: Rect): void {
   g.globalCompositeOperation = 'source-over';
 }
 
-/**
- * A dashed wire stretch by stretch, only those in view: a browser works out every dash of a line, also of the parts
- * no one sees. The dashes of each stretch go on where the one before left off.
- */
-function dashedLine(g: Ctx, c: Prepared, i: number, dash: readonly number[], world: Rect): void {
+/** A dashed wire piece by piece (dashes.ts), on a canvas that shows `part`: each goes on where the one before left off. */
+function dashedLine(g: Ctx, c: Prepared, i: number, dashes: Dashes, v: View, part: Rect): void {
   const { start, points } = c.pic.wires;
-  const x1 = world.x + world.w + 3;
-  const y1 = world.y + world.h + 3;
-  const a = start[i] * 2;
-  const z = start[i + 1] * 2 - 2;
-  let x = points[a];
-  let y = points[a + 1];
+  const at = (x: number, y: number): Pt => ({ x: x * v.k + v.x, y: y * v.k + v.y });
+  const last = start[i + 1] * 2 - 2;
+  let from = at(points[start[i] * 2], points[start[i] * 2 + 1]);
   let done = 0;
-  const lineTo = (tx: number, ty: number) => {
-    const len = Math.hypot(tx - x, ty - y);
-    if (len > 0 && Math.min(x, tx) < x1 && Math.max(x, tx) > world.x - 3 && Math.min(y, ty) < y1 && Math.max(y, ty) > world.y - 3) {
-      g.lineDashOffset = done;
-      g.beginPath();
-      g.moveTo(x, y);
-      g.lineTo(tx, ty);
-      g.stroke();
-    }
-    done += len;
-    x = tx;
-    y = ty;
+  const lineTo = (to: Pt) => {
+    dashes.line(g, from, to, done, part);
+    done += Math.hypot(to.x - from.x, to.y - from.y);
+    from = to;
   };
-  g.setLineDash(dash as number[]);
-  for (let p = a + 2; p < z; p += 2) {
-    const px = points[p];
-    const py = points[p + 1];
+  for (let p = start[i] * 2 + 2; p < last; p += 2) {
+    const corner = at(points[p], points[p + 1]);
     const b = bendAt(points, p, c.bend);
-    if (!b) {
-      lineTo(px, py);
-      continue;
-    }
-    lineTo(b.ax, b.ay);
-    if (px > world.x - c.bend && px < x1 + c.bend && py > world.y - c.bend && py < y1 + c.bend) {
-      g.lineDashOffset = done;
-      g.beginPath();
-      g.moveTo(b.ax, b.ay);
-      g.quadraticCurveTo(px, py, b.bx, b.by);
-      g.stroke();
-    }
+    lineTo(b ? at(b.ax, b.ay) : corner);
+    if (!b) continue;
+    const to = at(b.bx, b.by);
+    dashes.bend(g, from, corner, to, done, part);
     // the length of the bend, close enough: between the straight way and the way around the corner
-    done += (2 * Math.hypot(b.bx - b.ax, b.by - b.ay) + Math.hypot(px - b.ax, py - b.ay) + Math.hypot(b.bx - px, b.by - py)) / 3;
-    x = b.bx;
-    y = b.by;
+    done += (2 * Math.hypot(to.x - from.x, to.y - from.y) + Math.hypot(corner.x - from.x, corner.y - from.y) + Math.hypot(to.x - corner.x, to.y - corner.y)) / 3;
+    from = to;
   }
-  lineTo(points[z], points[z + 1]);
-  g.setLineDash([]);
-  g.lineDashOffset = 0;
+  lineTo(at(points[last], points[last + 1]));
 }
 
 /** A cut wire is severed just before it reaches the broken block. */

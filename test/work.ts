@@ -114,6 +114,11 @@ function drawing({ pic, proj }: Drawn, screen: Screen): Counts {
   }
   screen.still();
 
+  // every wire dashed, as those between the files of a program that include each other are
+  screen.showing({ ...pic, wireLooks: pic.wireLooks.map((l) => ({ ...l, kind: 'include' as const })) }).setCamera(near);
+  screen.still();
+  const { dashes } = screen.take();
+
   const sliding = screen.showing(pic);
   sliding.expect();
   screen.still();
@@ -129,6 +134,7 @@ function drawing({ pic, proj }: Drawn, screen: Screen): Counts {
     'thousand pixels copied in a frame of a replay': replayed.copied,
     'things drawn when a block is selected': selected,
     'things drawn in a frame of a slide to another picture': round(screen.take().draws / slid.frames),
+    'dashes outlined one by one on a screen of dashed wires': Math.round(dashes),
     'screens drawn for one screen panned across': round((away.stats.painted - before) / (SCREEN.w * SCREEN.h)),
     'times drawn anew in 20 steps of a zoom': zoomed.stats.sheets - sheets,
   };
