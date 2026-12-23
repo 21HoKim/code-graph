@@ -147,8 +147,8 @@ function piecesOf(axis: Axis, room: Room, wireEnds: readonly (End | undefined)[]
   for (let i = 0; i <= n; i++) most = Math.max(most, first[i + 1] - first[i]);
   const beside = new Ranks(most);
   const rank = new Int32Array(n);
-  // wires that run across stay below the title bars; those that run down pass them where the picture flows down
-  const title = axis === DOWN && s.dir === 'DOWN' ? 0 : HEADER_H;
+  // wires that run across stay below the title bars, those that run down pass under them
+  const title = axis === DOWN ? 0 : HEADER_H;
 
   // a container comes before what it holds: from the last to the first, what comes out of one is known when its own turn comes
   for (let region = n; region >= 0; region--) {
@@ -156,7 +156,7 @@ function piecesOf(axis: Axis, room: Room, wireEnds: readonly (End | undefined)[]
     const c = region - 1;
     const here = c < 0 ? n : c;
     if (last[here] < 0 || (c >= 0 && !(s.kind[c] & CONTAINER))) continue;
-    // the room lines have here: a container's own, below its title bar where wires keep clear of it
+    // the room lines have here: a container's own, below its title bar for those across
     const box = c < 0 ? room.sides : [boxes[4 * c], boxes[4 * c + 1] + title, boxes[4 * c] + boxes[4 * c + 2], boxes[4 * c + 1] + boxes[4 * c + 3]];
     const from = box[axis];
     const to = box[axis + 2];
@@ -242,9 +242,9 @@ function piecesOf(axis: Axis, room: Room, wireEnds: readonly (End | undefined)[]
         out.from.push(lo);
         out.to.push(hi);
         out.main.push(false);
-        // on past the border (a wire never goes up through a title bar it is to keep clear of)
+        // on past the border
         if (c >= 0) {
-          if (befores[k] < 0 && !(axis === DOWN && title)) ask(regionOf(c), at, from - SAME, PAST_LOW, piece);
+          if (befores[k] < 0) ask(regionOf(c), at, from - SAME, PAST_LOW, piece);
           if (afters[k] < 0) ask(regionOf(c), at, to + SAME, PAST_HIGH, piece);
         }
       }

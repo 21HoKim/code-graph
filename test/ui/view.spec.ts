@@ -280,18 +280,19 @@ test.describe('wiring at every level of every sample', () => {
             if (Math.min(x.hi, y.hi) - Math.max(x.lo, y.lo) > 12) close.push(`${dir === 'h' ? 'y' : 'x'} ${x.pos.toFixed(1)} / ${y.pos.toFixed(1)}: ${x.id} and ${y.id}`);
           }
       }
-      // how far wires go past the box their two blocks span, on average: a wire that runs down a column of blocks and
-      // back up adds hundreds or thousands of pixels (a wire to a block behind starts and ends on the far sides of the
-      // two, so the few pixels it takes to turn there count too)
-      let past = 0;
+      // how far wires go past the box their two blocks span, for every pixel they are long: a wire that runs down a
+      // column of blocks and back up adds hundreds or thousands of pixels (a wire to a block behind starts and ends on
+      // the far sides of the two, so the few pixels it takes to turn there count too)
+      let [past, long] = [0, 0];
       for (const e of g.proj.edges) {
         const [pts, s, d] = [routes.get(e.id), boxes.get(e.src), boxes.get(e.dst)];
         if (!pts || !s || !d) continue;
         const [x0, y0] = [Math.min(s.x, d.x), Math.min(s.y, d.y)];
         const [x1, y1] = [Math.max(s.x + s.w, d.x + d.w), Math.max(s.y + s.h, d.y + d.h)];
         past += Math.max(0, ...pts.map((q) => Math.max(x0 - q.x, q.x - x1, y0 - q.y, q.y - y1)));
+        for (let k = 1; k < pts.length; k++) long += Math.abs(pts[k].x - pts[k - 1].x) + Math.abs(pts[k].y - pts[k - 1].y);
       }
-      return { through, detours, past: past / Math.max(1, routes.size), close, wires: g.proj.edges.length };
+      return { through, detours, past: past / Math.max(1, long), close, wires: g.proj.edges.length };
     });
 
   for (const [name, i] of Object.entries(SAMPLE))
@@ -302,7 +303,7 @@ test.describe('wiring at every level of every sample', () => {
         const r = await check(page);
         expect(r.through, `${name}, ${l} level: wires through blocks`).toEqual([]);
         expect(r.detours, `${name}, ${l} level: wires around the picture`).toEqual([]);
-        expect(r.past, `${name}, ${l} level: pixels wires go past their two blocks, on average`).toBeLessThan(40);
+        expect(r.past, `${name}, ${l} level: how far wires go past their two blocks, for every pixel they are long`).toBeLessThan(0.05);
         expect(r.close, `${name}, ${l} level: wires side by side nearer than 6 px`).toEqual([]);
       }
     });

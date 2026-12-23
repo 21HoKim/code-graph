@@ -5,6 +5,7 @@
  */
 import { HEADER_H } from '../src/webview/layout/labels';
 import type { Box, FlowDir, LayoutStyle, Pt } from '../src/webview/layout/model';
+import type { Obstacles } from '../src/webview/layout/obstacles';
 import type { Places } from '../src/webview/layout/places';
 import { ASIDE, AT_END, CONTAINER, RUN_ONLY, type Sheet } from '../src/webview/layout/sheet';
 import { GAP } from '../src/webview/layout/ways';
@@ -42,8 +43,13 @@ export interface Wired {
   boxes: Map<string, Box>;
   /** How much wider and taller the picture got. */
   grown: { w: number; h: number };
-  /** The wires that pass through a block that does not hold one of their ends: `from > to`. */
+  /** The wires that pass through a block they should go round (`passes`): `from > to`. */
   through: string[];
+}
+
+/** Whether wire `e` passes a block: any that does not hold one of its ends, or the title bar of one that does other than straight down. */
+export function passes(s: Sheet, obstacles: Obstacles, e: number, pts: readonly Pt[]): boolean {
+  return pts.slice(1).some((p, k) => obstacles.crossings([pts[k], p], holdingEnds(s, e, p.x === pts[k].x), 0) > 0);
 }
 
 /** The sheet of a picture, and where its blocks stand. */
@@ -103,7 +109,7 @@ export function wired(blocks: Blocks, wires: readonly Wire[], style: LayoutStyle
     routes,
     boxes: new Map(names.map((name, i) => [name, box(boxes[4 * i], boxes[4 * i + 1], boxes[4 * i + 2], boxes[4 * i + 3])])),
     grown: { w: size.width, h: size.height },
-    through: wires.filter((_, e) => obstacles.crossings(routes[e], holdingEnds(sheet, e)) > 0).map((w) => `${w.from} > ${w.to}`),
+    through: wires.filter((_, e) => passes(sheet, obstacles, e, routes[e])).map((w) => `${w.from} > ${w.to}`),
   };
 }
 
@@ -161,15 +167,16 @@ export function lengthOf(pts: readonly Pt[]): number {
 /**
  * The cheapest way there is for one wire, from `from` (out of a right side) to `to` (into a left one) round `blocks`:
  * Dijkstra's search over every line along a side of a block, as simple as it gets. `span`: the box the two blocks span;
- * `through`: the blocks among them it may pass. Undefined: there is no way.
+ * `through`: the containers among them it may pass, their title bars straight down alone. Undefined: there is no way.
  */
 export function cheapest(from: Pt, to: Pt, span: Box, blocks: readonly Box[], through: ReadonlySet<Box> = new Set()): Pt[] | undefined {
-  const walls = blocks.filter((b) => !through.has(b));
+  const closed = blocks.filter((b) => !through.has(b));
+  const walls = { down: closed, across: [...closed, ...[...through].map(titleOf)] };
   const lines = (places: number[]) => [...new Set(places)].sort((a, b) => a - b);
   const xs = lines([from.x + GAP, to.x - GAP, ...blocks.flatMap((b) => [b.x - GAP, b.x + b.w + GAP])]);
-  const ys = lines([from.y, to.y, ...blocks.flatMap((b) => [b.y - GAP, b.y + b.h + GAP])]);
+  const ys = lines([from.y, to.y, ...[...blocks, ...walls.across].flatMap((b) => [b.y - GAP, b.y + b.h + GAP])]);
   const free = (a: Pt, b: Pt) =>
-    !walls.some((w) => Math.max(a.x, b.x) > w.x + 0.5 && Math.min(a.x, b.x) < w.x + w.w - 0.5 && Math.max(a.y, b.y) > w.y + 0.5 && Math.min(a.y, b.y) < w.y + w.h - 0.5);
+    !walls[a.x === b.x ? 'down' : 'across'].some((w) => Math.max(a.x, b.x) > w.x + 0.5 && Math.min(a.x, b.x) < w.x + w.w - 0.5 && Math.max(a.y, b.y) > w.y + 0.5 && Math.min(a.y, b.y) < w.y + w.h - 0.5);
   // a state: a crossing of two lines, come to along the one across (0) or down (1)
   const state = (i: number, j: number, down: number) => 2 * (i * ys.length + j) + down;
   const placeOf = (s: number): [i: number, j: number, down: number] => [Math.floor((s >> 1) / ys.length), (s >> 1) % ys.length, s & 1];
@@ -222,5 +229,5 @@ export function made(seed: number): (from: number, to: number) => number {
   };
 }
 
-/** The title bar of an open container, which no wire passes in a picture that flows right. */
+/** The title bar of an open container, which wires pass straight down alone. */
 export const titleOf = (b: Box): Box => ({ ...b, h: Math.min(b.h, HEADER_H) });

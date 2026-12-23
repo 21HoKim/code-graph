@@ -5,10 +5,10 @@
     "things drawn in a step of a pan": 0,
     "things drawn when the pointer goes on or off a block": 8,
     "things drawn in a frame of a replay": 282.2,
-    "thousand pixels copied in a frame of a replay": 150.1,
+    "thousand pixels copied in a frame of a replay": 151.8,
     "things drawn when a block is selected": 1087,
     "things drawn in a frame of a slide to another picture": 63.5,
-    "dashes outlined one by one on a screen of dashed wires": 508,
+    "dashes outlined one by one on a screen of dashed wires": 495,
     "screens drawn for one screen panned across": 1.3,
     "times drawn anew in 20 steps of a zoom": 8
   },
@@ -17,10 +17,10 @@
     "things drawn in a step of a pan": 0,
     "things drawn when the pointer goes on or off a block": 8,
     "things drawn in a frame of a replay": 291.9,
-    "thousand pixels copied in a frame of a replay": 9.4,
+    "thousand pixels copied in a frame of a replay": 9.3,
     "things drawn when a block is selected": 12396,
     "things drawn in a frame of a slide to another picture": 721.4,
-    "dashes outlined one by one on a screen of dashed wires": 575,
+    "dashes outlined one by one on a screen of dashed wires": 447,
     "screens drawn for one screen panned across": 1.3,
     "times drawn anew in 20 steps of a zoom": 8
   },
@@ -32,7 +32,7 @@
     "thousand pixels copied in a frame of a replay": 2.8,
     "things drawn when a block is selected": 49145,
     "things drawn in a frame of a slide to another picture": 1191.6,
-    "dashes outlined one by one on a screen of dashed wires": 316,
+    "dashes outlined one by one on a screen of dashed wires": 299,
     "screens drawn for one screen panned across": 1.3,
     "times drawn anew in 20 steps of a zoom": 5
   },
@@ -93,12 +93,12 @@
   "a picture of 81 blocks, 130 wires": {
     "thousand steps to place its blocks": 145.9,
     "thousand steps to draw its wires": 411.3,
-    "thousand steps when a run found a tenth of them": 883.3
+    "thousand steps when a run found a tenth of them": 1018.7
   },
   "a picture of 973 blocks, 1444 wires": {
     "thousand steps to place its blocks": 3862.6,
-    "thousand steps to draw its wires": 8898.9,
-    "thousand steps when a run found a tenth of them": 17414.8
+    "thousand steps to draw its wires": 8010.5,
+    "thousand steps when a run found a tenth of them": 17254.9
   },
   "a thread with 10000 calls": {
     "thousand steps to sort them by depth": 20,

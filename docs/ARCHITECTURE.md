@@ -380,7 +380,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - *Free lines* (`layout/ways.ts`): one beside each side of every block, `GAP` (9 px) from it, and one out of every place where wires leave a block or come into one, each as far as nothing is in its way, on through the borders of containers. Wires run along these only, so none passes a block, however large the picture is
     - Blocks above each other share the line beside them, next to the widest, up to `NEAR` (60 px) from the others: their wires turn at one place, and there are fewer ways to look at
     - Found by a sweep over one container at a time, from the inside out: time in step with the blocks
-    - Title bars: no line across runs in one; lines down pass them where the picture flows down (a wire comes in from above), and not where it flows right
+    - Title bars: no line across runs in one; lines down pass under them, so a wire into the container below goes straight down and not round its side
   - *Nets* (`layout/nets.ts`): the wires that share an end drawn together, the nearest first, each the cheapest way to that end or to where another of the net runs already. So the wires of a block share a trunk and part where they have to
     - A way costs its length, a price for each turn (`TURN_COST`, 60 px), a quarter of that for each other net it crosses, and three times its length where it goes out past its two blocks
     - The search: A* from crossing to crossing, its bound the distance and the turns still needed. Of ways that cost the same, the one that turns as soon as it can: wires turn next to blocks, and most crossings are never looked at

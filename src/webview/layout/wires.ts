@@ -36,14 +36,18 @@ export function obstaclesOf(s: Sheet, boxes: Float64Array, late = true): Obstacl
   return new Obstacles(all);
 }
 
-/** The blocks a wire may pass into, as obstacles: the containers holding its ends, their title bars too when the picture flows down. Never its two blocks themselves. */
-export function holdingEnds(s: Sheet, wire: number): number[] {
+/**
+ * The blocks a wire may pass into, as obstacles: the containers holding its ends, never its two blocks themselves. Where
+ * it runs straight `down` their title bars too, which hide it for as long: from one container into the next below it
+ * that is the short way. Across a bar it would be gone for most of its length.
+ */
+export function holdingEnds(s: Sheet, wire: number, down: boolean): number[] {
   const n = s.parent.length;
   const out: number[] = [];
   for (const end of [s.src[wire], s.dst[wire]])
     for (let i = s.parent[end]; i >= 0; i = s.parent[i]) {
       out.push(i);
-      if (s.dir === 'DOWN') out.push(n + i);
+      if (down) out.push(n + i);
     }
   return out;
 }
@@ -113,7 +117,7 @@ export class Wiring {
     const routes = all.map((e) => this.route(stretches, e));
     if (s.style !== 'network') return routes;
     const obstacles = obstaclesOf(s, boxes);
-    return routes.map((pts, e) => taut(pts, obstacles, holdingEnds(s, e)));
+    return routes.map((pts, e) => taut(pts, obstacles, holdingEnds(s, e, false)));
   }
 
   /** Lays the wires of the code along the free lines of the picture, in which the blocks only a run found are not there yet. */

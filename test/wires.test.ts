@@ -13,10 +13,10 @@ import type { Box, FlowDir, LayoutStyle, Pt } from '../src/webview/layout/model'
 import { Obstacles, taut } from '../src/webview/layout/obstacles';
 import { resultOf, sheetOf, type Sheet } from '../src/webview/layout/sheet';
 import { GAP, NEAR } from '../src/webview/layout/ways';
-import { holdingEnds, obstaclesOf } from '../src/webview/layout/wires';
+import { obstaclesOf } from '../src/webview/layout/wires';
 import { ALL_KINDS, buildTree, project, type PEdge, type Projection } from '../src/webview/projection';
 import { atOnce } from '../src/webview/slices';
-import { around, box, cheapest, costOf, inRows, lengthOf, made, OUT, titleOf, TURN, wire, wired, type Blocks } from './pictures';
+import { around, box, cheapest, costOf, inRows, lengthOf, made, OUT, passes, titleOf, TURN, wire, wired, type Blocks } from './pictures';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -108,7 +108,7 @@ describe('the way of a wire', () => {
     assert.ok(routes[0].some((p) => p.y > 200 && p.y < 260), `through the gap: ${JSON.stringify(routes[0])}`);
   });
 
-  it('a container is gone round, unless it holds one of the two; its title bar is never passed', () => {
+  it('a container is gone round, unless it holds one of the two', () => {
     const { routes, through } = wired(
       { a: box(0, 100), other: { ...box(100, 60, 200, 160), holds: { x: box(150, 120) } }, holds: { ...box(400, 60, 300, 200), holds: { b: box(500, 150), c: box(420, 100) } }, d: box(560, 0) },
       [wire('a', 'b'), wire('c', 'd'), wire('d', 'c')],
@@ -117,7 +117,21 @@ describe('the way of a wire', () => {
     for (const r of routes) assert.ok(square(r), JSON.stringify(r));
   });
 
-  it('a wire that runs across is never in a title bar, nor is one down where the picture flows right', () => {
+  it('into the container below: straight down under its title bar, not round its side; and up out of it the same way', () => {
+    const blocks: Blocks = {
+      upper: { ...box(0, 0, 600, 120), holds: { a: box(20, 60), b: box(400, 60) } },
+      lower: { ...box(0, 160, 600, 160), holds: { c: box(20, 220), d: box(400, 220) } },
+    };
+    for (const dir of ['RIGHT', 'DOWN'] as const) {
+      const { routes, boxes, through } = wired(blocks, [wire('b', 'd'), wire('d', 'b')], 'circuit', dir);
+      assert.deepEqual(through, []);
+      const [upper, lower] = [boxes.get('upper')!, boxes.get('lower')!];
+      for (const way of routes)
+        assert.ok(way.every((p) => p.x > upper.x && p.x < upper.x + upper.w && p.x > lower.x && p.x < lower.x + lower.w), `${dir}: ${JSON.stringify(way)}`);
+    }
+  });
+
+  it('a wire that runs across is never in a title bar', () => {
     // right below the title bar, and beside the container a block whose upper side is level with the bar
     const blocks: Blocks = { a: box(0, 0), b: { ...box(100, 100, 200, 120), holds: { c: box(150, 130) } }, d: box(0, 125, 80, 40), e: box(400, 80, 60, 40) };
     for (const dir of ['RIGHT', 'DOWN'] as const)
@@ -126,7 +140,7 @@ describe('the way of a wire', () => {
         assert.deepEqual(through, [], `${dir}: ${from} > ${to}`);
         const { x, y, w, h } = titleOf(boxes.get('b')!);
         const inBar = (p: Pt, q: Pt) => Math.max(p.x, q.x) > x && Math.min(p.x, q.x) < x + w && Math.max(p.y, q.y) > y && Math.min(p.y, q.y) < y + h;
-        assert.ok(!way.slice(1).some((q, k) => (dir === 'RIGHT' || q.y === way[k].y) && inBar(way[k], q)), `${dir}: ${from} > ${to} is ${JSON.stringify(way)}`);
+        assert.ok(!way.slice(1).some((q, k) => q.y === way[k].y && inBar(way[k], q)), `${dir}: ${from} > ${to} is ${JSON.stringify(way)}`);
       }
   });
 
@@ -265,10 +279,9 @@ describe('a wire on its own takes the cheapest way there is (made up pictures)',
       assert.deepEqual(through, [], `picture ${seed}: ${a} > ${b}`);
       // the blocks as they stand now: the wire may have moved some a little
       const holding = new Set([a, b].map((name) => boxes.get(leaves.get(name) ?? '')).filter((q) => q !== undefined));
-      const walls = [...boxes.values(), ...Object.keys(picture).filter((name) => picture[name].holds).map((name) => titleOf(boxes.get(name)!))];
       const [from, to] = [boxes.get(a)!, boxes.get(b)!];
       const span = around(from, to);
-      const best = cheapest(at(from.x + from.w, from.y + from.h / 2), at(to.x, to.y + to.h / 2), span, walls, holding);
+      const best = cheapest(at(from.x + from.w, from.y + from.h / 2), at(to.x, to.y + to.h / 2), span, [...boxes.values()], holding);
       if (best) out.push({ by: costOf(routes[0], span) - costOf(best, span), says: `picture ${seed}: ${a} > ${b} is ${JSON.stringify(routes[0])}, the cheapest ${JSON.stringify(best)}` });
     }
     return out;
@@ -307,7 +320,8 @@ const EVERY = Object.keys(PLACED) as Placed[];
 function laidOut(p: Projection, style: LayoutStyle, dir: FlowDir, placed: Placed) {
   const named = sheetOf(p, { style, dir, measure, counts: () => '' });
   const laid = atOnce(PLACED[placed](named.sheet));
-  return { ...resultOf(named, laid), ob: obstaclesOf(named.sheet, laid.boxes), holding: (e: PEdge) => holdingEnds(named.sheet, named.wires.indexOf(e.id)) };
+  const ob = obstaclesOf(named.sheet, laid.boxes);
+  return { ...resultOf(named, laid), passes: (e: PEdge, pts: readonly Pt[]) => passes(named.sheet, ob, named.wires.indexOf(e.id), pts) };
 }
 
 /** A level of an example as the view opens it. */
@@ -325,7 +339,7 @@ describe('one wire pattern, however the blocks were placed (every language)', ()
         assert.ok(p.edges.length > 5, 'a view with wires');
         for (const placed of EVERY)
           for (const [style, dir] of [['circuit', 'RIGHT'], ['circuit', 'DOWN'], ['network', 'RIGHT'], ['network', 'DOWN']] as const) {
-            const { ob, holding, ...l } = laidOut(p, style, dir, placed);
+            const l = laidOut(p, style, dir, placed);
             for (const e of p.edges) {
               const says = `blocks ${placed}, ${style} ${dir}: ${e.id}`;
               const pts = l.routes.get(e.id)!;
@@ -336,7 +350,7 @@ describe('one wire pattern, however the blocks were placed (every language)', ()
               const b = l.boxes.get(back ? e.src : e.dst)!;
               const [out, into] = dir === 'RIGHT' ? [first.x - (a.x + a.w), last.x - b.x] : [first.y - (a.y + a.h), last.y - b.y];
               assert.ok(Math.abs(out) < 0.5 && Math.abs(into) < 0.5, `${says} leaves or comes in on another side: ${JSON.stringify({ pts, a, b })}`);
-              assert.equal(ob.crossings(pts, holding(e)), 0, `${says} passes a block`);
+              assert.ok(!l.passes(e, pts), `${says} passes a block`);
               if (style === 'circuit') assert.ok(square(pts), `${says}: square turns only`);
             }
           }
@@ -350,14 +364,12 @@ describe('no wire goes far round when a shorter clear way exists (every language
         const p = await levelOf(example, level);
         for (const placed of EVERY) {
           const l = laidOut(p, 'circuit', 'RIGHT', placed);
-          const containers = [...p.nodes.values()].filter((n) => n.container).map((n) => n.id);
-          const walls = [...l.boxes.values(), ...containers.map((id) => titleOf(l.boxes.get(id)!))];
           for (const e of p.edges) {
             if (p.nodes.get(e.src)!.t.outside) continue;
             const holding = new Set<Box>();
             for (const end of [e.src, e.dst]) for (let c = p.nodes.get(end)!.parent; c !== null; c = p.nodes.get(c)!.parent) holding.add(l.boxes.get(c)!);
             const [a, b] = [l.boxes.get(e.src)!, l.boxes.get(e.dst)!];
-            const best = cheapest(at(a.x + a.w, a.y + a.h / 2), at(b.x, b.y + b.h / 2), around(a, b), walls, holding);
+            const best = cheapest(at(a.x + a.w, a.y + a.h / 2), at(b.x, b.y + b.h / 2), around(a, b), [...l.boxes.values()], holding);
             const pts = l.routes.get(e.id)!;
             // it goes some way with the others of its block, and round others rather than across them
             if (best) assert.ok(lengthOf(pts) <= 1.25 * lengthOf(best) + 200, `${level}, blocks ${placed}: ${e.id} is ${Math.round(lengthOf(pts))} long, the cheapest way ${Math.round(lengthOf(best))}`);
