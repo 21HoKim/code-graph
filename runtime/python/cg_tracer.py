@@ -226,6 +226,11 @@ def _program():
 # -- what the program talks to outside itself --------------------------------------------------------------------------
 _CODE_FILES = (".py", ".pyc", ".pyo", ".pyd", ".pyi", ".so", ".pth")
 _MAX_EPS = 2048
+_MAX_CONNS = 16384  # connections whose bytes are told in order, and the rows of all of them: as in cg_io.c
+_MAX_FLOWS = 65536
+_FLOW_GAP = 1000000  # ns
+_NO_ROW = (None, None)
+_CONN_PLAIN, _CONN_CUT = 1, 4  # flags of "conns": shifted by the direction (0 out, 1 in)
 
 
 def _mode_of(mode, flags):
@@ -476,6 +481,25 @@ def _counted_file_classes(io):
     return _FileKinds(kinds)
 
 
+class _Conn:
+    """A connection the program made or took, and its bytes in the order they went ("conns" and "flow" of cg_io.c)."""
+    __slots__ = ("ep", "own", "other", "since", "at", "flags", "by", "flow", "shared")
+
+    def __init__(self, ep, own, other):
+        self.ep, self.own, self.other = ep, own, other
+        self.since = [0, 0]  # bytes sent and received before this process counted
+        self.at = [0, 0]  # ... and so far
+        self.flags = 0
+        self.by = None  # (fid, thread, time) that connected or accepted it
+        self.flow = ([], [])  # per direction [fid, thread, n, bytes, first, last]
+        self.shared = False  # by a datagram socket that serves many: with nobody's address asked, whose bytes are not known
+
+    def forked(self):
+        self.since = list(self.at)
+        self.by = None
+        self.flow = ([], [])
+
+
 class _Io:
     """What the program talks to outside itself as it runs — the addresses it connects to and serves on, with the bytes
     sent and received, and the files it opens — counted per (function, thread, operation, endpoint) and written as the
@@ -511,6 +535,11 @@ class _Io:
         self.servers = weakref.WeakKeyDictionary()  # an asyncio server's socket → the function that set it up
         self.waiters = weakref.WeakKeyDictionary()  # socket → [fid waiting to write, fid waiting to read] (`wait`)
         self.lost = 0
+        self.conns = []
+        self.over = weakref.WeakKeyDictionary()  # socket → its connection (a datagram socket: the one used last)
+        self.ends = {}  # (own address, the other end's) → the connection made between them last
+        self.peers = {}  # datagrams: (endpoint, own address, other) → the "connection"
+        self.flows = 0
 
     def forked(self):
         """In a process made by os.fork: it counts for itself, from its own time 0. What its parent knew of its files and
@@ -518,6 +547,9 @@ class _Io:
         self.lock = threading.RLock()
         self.rows = {}
         self.lost = 0
+        for c in self.conns:  # they go on where they are
+            c.forked()
+        self.flows = 0
         # the functions have new numbers
         self.waiters = weakref.WeakKeyDictionary()
         self.servers = weakref.WeakKeyDictionary()
@@ -580,9 +612,38 @@ class _Io:
                 self.eps.append(list(key))
             return i
 
-    def count(self, op, ep, nbytes=0, failed=False, fid=None):
-        """One more `op` on endpoint `ep` by the function running on this thread (-1 outside traced functions), or by
-        function `fid` (one that waited for it, see `wait`)."""
+    def connection(self, ep, own, other):
+        """A connection of endpoint `ep` between two addresses (None: no room, or addresses are not to be told)."""
+        if ep < 0 or not self.tracer.values or len(self.conns) >= _MAX_CONNS:
+            return None
+        c = _Conn(ep, own, other)
+        self.conns.append(c)
+        self.ends[(own, other)] = c
+        return c
+
+    def follow(self, conn, inbound, fid, t, now, nbytes):
+        """`nbytes` more on a connection: a row of its own, or more of the last one (see CGT_IO_GAP in cg_io.c). No lock:
+        a row is written by its own thread alone."""
+        d = 1 if inbound else 0
+        if conn.flags and conn.flags & (_CONN_CUT << d):
+            return
+        flow = conn.flow[d]
+        r = flow[-1] if flow else _NO_ROW
+        if r[0] == fid and r[1] == t and (now - r[5] < _FLOW_GAP or self.flows >= _MAX_FLOWS // 2) and t:
+            r[2] += 1
+            r[3] += nbytes
+            r[5] = now
+        elif self.flows < _MAX_FLOWS:
+            self.flows += 1
+            flow.append([fid, t, 1, nbytes, now, now])
+        else:
+            conn.flags |= _CONN_CUT << d
+            return
+        conn.at[d] += nbytes
+
+    def count(self, op, ep, nbytes=0, failed=False, fid=None, conn=None):
+        """One more `op` on endpoint `ep` (over connection `conn`) by the function running on this thread (-1 outside
+        traced functions), or by function `fid` (one that waited for it, see `wait`)."""
         if ep is None or ep < 0:
             self.lost += 1
             return
@@ -601,6 +662,11 @@ class _Io:
         if waiter is not None:
             fid = waiter
         now = _now() - _T0
+        if conn is not None:
+            if op in ("connect", "accept"):
+                conn.by = (fid, t, now)
+            elif nbytes > 0:
+                self.follow(conn, op == "recv", fid, t, now, nbytes)
         key = (fid, t, op, ep)
         if not t:  # a row that several threads count in; each other one is its thread's own, no lock for it (see `Tracer.write`)
             self.lock.acquire()
@@ -914,6 +980,53 @@ class _Io:
         host = host or self.names.get(ip, "")
         return self.endpoint(kind, "client", addr, host if host != ip else "", "" if failed else self.own_ip(sock))
 
+    def link(self, sock, ep, peer=None):
+        """`sock` just connected, or was accepted from `peer`: its connection. A unix socket's two ends have one path, and
+        are told apart by the process that connected."""
+        import socket as S
+
+        self.over.pop(sock, None)
+        try:
+            if sock.family in (S.AF_INET, S.AF_INET6):
+                own = self.text(sock.getsockname())[0]
+                other = self.text(peer)[0] if peer is not None else self.eps[ep][2]
+            elif sock.type != S.SOCK_STREAM:
+                return None
+            elif peer is None:
+                own, other = "#%d" % os.getpid(), ""
+            else:
+                import struct
+
+                pid = struct.unpack("3i", sock.getsockopt(S.SOL_SOCKET, S.SO_PEERCRED, 12))[0]
+                if pid <= 0:
+                    return None
+                own, other = "", "#%d" % pid
+        except (OSError, AttributeError):  # no SO_PEERCRED (macOS)
+            return None
+        c = self.connection(ep, own, other)
+        if c is not None:
+            self.over[sock] = c
+        return c
+
+    def peer(self, sock, ep, other):
+        """The "connection" of a datagram socket with the address `other`."""
+        c = self.over.get(sock)
+        if c is not None and c.ep == ep and c.other == other:
+            return c
+        try:
+            own = self.text(sock.getsockname())[0]
+        except OSError:
+            return None
+        c = self.peers.get((ep, own, other))
+        if c is None:
+            c = self.connection(ep, own, other)
+            if c is None:
+                return None
+            c.shared = self.eps[ep][1] == "server"
+            self.peers[(ep, own, other)] = c
+        self.over[sock] = c
+        return c
+
     def connected(self, sock, address, failed):
         if not self.on:
             return
@@ -924,9 +1037,11 @@ class _Io:
             if kind is None:
                 return
             ep = self.client(sock, kind, address, failed)
+            conn = None
             if not failed:
                 self.socks[sock] = ep
-            self.count("connect", ep, 0, failed)
+                conn = self.link(sock, ep)
+            self.count("connect", ep, 0, failed, conn=conn)
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
@@ -989,13 +1104,14 @@ class _Io:
                     own = ""
                 ep = self.endpoint(kind, "server", own, peer=self.text(address)[1])
             self.socks[conn] = ep
-            self.count("accept", ep, 0, False, self.waited(sock, True))
+            self.count("accept", ep, 0, False, self.waited(sock, True), self.link(conn, ep, address))
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def ep_of(self, sock):
         """A socket's endpoint: where it connected or serves (connect, listen, bind of a datagram socket); a socket
-        connected elsewhere (wrapped for TLS, made from a descriptor) is looked at once. -1: none, a datagram socket
+        connected elsewhere (made from a descriptor) is looked at once; one wrapped for TLS goes on with the connection of
+        the socket it was made from, which has the same addresses. -1: none, a datagram socket
         that sends to (or hears from) an address per call — its own port, picked by the system, serves nothing."""
         ep = self.socks.get(sock)
         if ep is not None:
@@ -1004,7 +1120,13 @@ class _Io:
         kind = self.kind(sock)
         if kind is not None:
             try:
-                ep = self.client(sock, kind, sock.getpeername(), False)
+                peer = sock.getpeername()
+                known = self.ends.get((self.text(sock.getsockname())[0], self.text(peer)[0]))
+                if known is None:
+                    ep = self.client(sock, kind, peer, False)
+                else:
+                    ep = known.ep
+                    self.over[sock] = known
             except OSError:
                 pass
         try:
@@ -1034,13 +1156,20 @@ class _Io:
         fid, w[1 if inbound else 0] = w[1 if inbound else 0], None
         return fid if fid is not None and fid != self.current_fid() else None
 
-    def moved(self, sock, inbound, nbytes, failed=False):
+    def moved(self, sock, inbound, nbytes, failed=False, plain=False):
+        """`nbytes` moved on a connected socket; `plain`: counted decrypted, not as they go over the wire."""
         if not self.on:
             return
         try:
             ep = self.ep_of(sock)
             if ep >= 0:
-                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
+                conn = self.over.get(sock)
+                if conn is not None:
+                    if conn.shared:
+                        conn = None
+                    elif plain:
+                        conn.flags |= _CONN_PLAIN << (1 if inbound else 0)
+                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound), conn)
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
@@ -1052,6 +1181,9 @@ class _Io:
         try:
             ep = self.ep_of(sock)
             serves = ep >= 0 and self.eps[ep][1] == "server"
+            if ep >= 0 and self.eps[ep][0] == "tcp":  # connected: the address given means nothing
+                self.moved(sock, inbound, nbytes, failed)
+                return
             if address is not None and (ep < 0 or (not inbound and not serves)):
                 kind = self.kind(sock)
                 if kind is None:
@@ -1060,7 +1192,9 @@ class _Io:
                 host = address[0] if isinstance(address, tuple) and not ip and addr[:1] != "*" else self.names.get(ip, "")
                 ep = self.endpoint(kind, "client", addr, host)
             if ep >= 0:
-                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
+                other = self.text(address)[0] if address is not None else ""
+                conn = self.peer(sock, ep, other) if other and nbytes > 0 and self.eps[ep][0] == "udp" else self.over.get(sock)
+                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound), conn)
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
@@ -1159,7 +1293,13 @@ class _Io:
 
             return accept
 
-        def stream_(inbound, nbytes):
+        looks = getattr(S, "MSG_PEEK", 0) | getattr(S, "MSG_ERRQUEUE", 0)
+
+        def stays(flags, a):
+            """a receive that takes nothing: it only looks at the data (`flags`: which argument has them)"""
+            return flags is not None and len(a) > flags and isinstance(a[flags], int) and a[flags] & looks
+
+        def stream_(inbound, nbytes, flags=None):
             def make(orig):
                 def call(sock, *a, **k):
                     try:
@@ -1171,14 +1311,15 @@ class _Io:
                     except OSError:
                         io.moved(sock, inbound, 0, True)
                         raise
-                    io.moved(sock, inbound, nbytes(r, a))
+                    if not stays(flags, a):
+                        io.moved(sock, inbound, nbytes(r, a))
                     return r
 
                 return call
 
             return make
 
-        def dgram_(inbound, nbytes, address):
+        def dgram_(inbound, nbytes, address, flags=None):
             def make(orig):
                 def call(sock, *a, **k):
                     try:
@@ -1190,7 +1331,8 @@ class _Io:
                     except OSError:
                         io.moved(sock, inbound, 0, True)
                         raise
-                    io.datagram(sock, inbound, address(r, a, k), nbytes(r, a))
+                    if not stays(flags, a):
+                        io.datagram(sock, inbound, address(r, a, k), nbytes(r, a))
                     return r
 
                 return call
@@ -1204,14 +1346,14 @@ class _Io:
         wrap("accept", accept_)
         wrap("send", stream_(False, lambda r, a: r))
         wrap("sendall", stream_(False, lambda r, a: size(a[0]) if a else 0))
-        wrap("recv", stream_(True, lambda r, a: len(r)))
-        wrap("recv_into", stream_(True, lambda r, a: r))
+        wrap("recv", stream_(True, lambda r, a: len(r), 1))
+        wrap("recv_into", stream_(True, lambda r, a: r, 2))
         # sendto(data, address) or sendto(data, flags, address); sendmsg(buffers, ancdata, flags, address)
         wrap("sendto", dgram_(False, lambda r, a: r, lambda r, a, k: a[-1] if len(a) >= 2 else k.get("address")))
         wrap("sendmsg", dgram_(False, lambda r, a: r, lambda r, a, k: a[3] if len(a) >= 4 else k.get("address")))
-        wrap("recvfrom", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[1]))
-        wrap("recvfrom_into", dgram_(True, lambda r, a: r[0], lambda r, a, k: r[1]))
-        wrap("recvmsg", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[3]))
+        wrap("recvfrom", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[1], 1))
+        wrap("recvfrom_into", dgram_(True, lambda r, a: r[0], lambda r, a, k: r[1], 2))
+        wrap("recvmsg", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[3], 2))
         o_gai = S.getaddrinfo
 
         @functools.wraps(o_gai)
@@ -1249,7 +1391,7 @@ class _Io:
                     io.moved(sock, inbound, 0, True)
                     raise
                 if getattr(sock, "_sslobj", None) is not None:  # unwrapped: socket.socket's methods count it
-                    io.moved(sock, inbound, nbytes(r))
+                    io.moved(sock, inbound, nbytes(r), plain=True)
                 return r
 
             setattr(C, name, call)
@@ -1299,20 +1441,20 @@ class _Io:
         if fd is not None and fd >= 0:
             self.native.cgio_quiet(fd, 0)
 
-    def handed(self, sock, inbound, nbytes):
+    def handed(self, sock, inbound, nbytes, plain):
         """`nbytes` received (inbound) or sent on `sock`, met by the program where it counts them (`act` left them
-        out where the socket moved them)."""
+        out where the socket moved them); `plain`: decrypted."""
         if not self.on or sock is None:
             return
         if self.native is not None:
             try:
-                self.native.cgio_moved(sock.fileno(), 1 if inbound else 0, nbytes)
+                self.native.cgio_moved(sock.fileno(), (1 if inbound else 0) + (2 if plain else 0), nbytes)
             except Exception:  # noqa: BLE001 - never break the program
                 pass
             return
         token = self.act(self.current_fid())
         try:
-            self.moved(sock, inbound, nbytes)
+            self.moved(sock, inbound, nbytes, plain=plain)
         finally:
             self.unact(token)
 
@@ -1439,6 +1581,10 @@ class _Io:
             ts = tr.get_extra_info("socket") if tr is not None else None
             return getattr(ts, "_sock", ts)
 
+        def decrypted(reader):
+            tr = getattr(reader, "_transport", None)
+            return tr is not None and tr.get_extra_info("sslcontext") is not None
+
         import contextvars
 
         reading_stream = contextvars.ContextVar("codegraph_stream_read", default=False)  # per task: readline → readuntil
@@ -1454,7 +1600,7 @@ class _Io:
                 finally:
                     reading_stream.reset(mark)
                 if io.on and r:
-                    io.handed(socket_of(self), True, len(r))
+                    io.handed(socket_of(self), True, len(r), decrypted(self))
                 return r
 
             return read
@@ -1538,25 +1684,32 @@ class _Io:
         with self.lock:
             rows = [[f, t, op, ep] + list(r) for (f, t, op, ep), r in list(self.rows.items())]
             eps = [list(e) for e in self.eps]
+            used_here = [c for c in list(self.conns) if c.by or c.flow[0] or c.flow[1]]
+            conns = [[c.ep, c.own, c.other, c.since[0], c.since[1], c.flags] + list(c.by or (-2, 0, 0)) for c in used_here]
+            flow = [[i, d] + list(r) for i, c in enumerate(used_here) for d in (0, 1) for r in list(c.flow[d])]
             if self.tracer.forked:  # its parent's, but for those it used itself
                 used = sorted({r[3] for r in rows})
                 eps = [eps[i] for i in used]
                 at = {i: n for n, i in enumerate(used)}
                 for r in rows:
                     r[3] = at[r[3]]
+                for c in conns:
+                    c[0] = at[c[0]]
         ips = self.own_ips()
         lost = self.lost
         if self.native is not None:
             nat = self.native_dump()
             if nat:
-                base = len(eps)
+                base, first = len(eps), len(conns)
                 eps += nat.get("eps", [])
                 rows += [r[:3] + [r[3] + base] + r[4:] for r in nat.get("rows", []) if len(r) >= 9]
+                conns += [[c[0] + base] + c[1:] for c in nat.get("conns", [])]
+                flow += [[r[0] + first] + r[1:] for r in nat.get("flow", [])]
                 ips += [ip for ip in nat.get("ips", []) if ip not in ips]
                 lost += nat.get("lost", 0)
         if not eps:
             return None
-        return {"k": "io", "eps": eps, "rows": rows, "ips": ips, "lost": lost}
+        return {"k": "io", "eps": eps, "rows": rows, "conns": conns, "flow": flow, "ips": ips, "lost": lost}
 
 _HEX = "0123456789abcdefABCDEF"
 

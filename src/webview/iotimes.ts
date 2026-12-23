@@ -2,8 +2,9 @@
  * When a run's data went out to the outside and came in, for a replay to show it flowing: the moves of ioMoves
  * (core/runtime/runio.ts) as one list in time order, asked per frame by a binary search.
  *
- * The trace has the first and the last time of each operation and how many there were. In between, they are spread
- * over the calls of the function that did them: one that sends each time it is called sends when it is called.
+ * The trace tells when the bytes of a connection were moved. Of files, and of what else it does not tell, it has the
+ * first and the last time of each operation and how many there were. In between, they are spread over the calls of the
+ * function that did them: one that sends each time it is called sends when it is called.
  */
 import type { IoMove } from '../core/runtime/runio';
 import type { RunTrace } from '../core/runtime/trace';
@@ -21,11 +22,11 @@ export class IoTimes {
     tr: RunTrace,
   ) {
     const each = Math.max(1, Math.floor(MAX_TIMES / Math.max(1, moves.length)));
-    const calls = callsOf(moves, tr);
+    const calls = callsOf(moves.filter((m) => !m.at), tr);
     const times: number[] = [];
     const of: number[] = [];
     moves.forEach((m, k) => {
-      for (const t of spread(m, calls.get(key(m.fn, m.th)) ?? [], tr, Math.min(m.n, each))) {
+      for (const t of m.at ? thinned(m.at, each) : spread(m, calls.get(key(m.fn, m.th)) ?? [], tr, Math.min(m.n, each))) {
         times.push(t);
         of.push(k);
       }
@@ -51,6 +52,12 @@ function callsOf(moves: IoMove[], tr: RunTrace): Map<number, number[]> {
   const s = tr.spans;
   if (out.size) for (let i = 0; i < s.t.length; i++) out.get(key(s.fn[i], s.th[i]))?.push(i);
   return out;
+}
+
+/** At most `max` of the times, evenly picked. */
+function thinned(at: number[], max: number): number[] {
+  if (at.length <= max) return at;
+  return Array.from({ length: max }, (_, i) => at[Math.floor((i * at.length) / max)]);
 }
 
 /** `n` times between the move's first and last: shared among the calls running then, evenly inside each. */

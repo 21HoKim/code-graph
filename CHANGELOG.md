@@ -44,6 +44,7 @@
   - One block per address the run used where the code gives none, instead of one `?` for all of them
   - Replay: data flowing out to the endpoints and in from them, as it happened
   - A connection paired with the server that took it, across threads, processes and the containers of a Compose run, whatever their languages: a wire from the function that sent to the function that received, in both directions
+  - Which function received what: told by the place of the bytes in each connection, so a server that sends two kinds of messages is wired to the function that reads each, not both to both; estimated from the totals, and marked likely, where that cannot be told (UDP, one end decrypted only)
   - C/C++ (Linux): every socket and file function of the C library, also when a library the program loads calls it (C++ file streams, libcurl, database clients)
   - Python: sockets, TLS sockets and files on every system; on Linux with a C compiler at hand, the sockets of C extensions (database drivers, gRPC) too
   - Files of the system and the interpreter left out; addresses and paths left out with `run.captureValues` off
@@ -152,6 +153,8 @@
   - C and C++: past `run.maxEvents` calls, a wire showed only those recorded in detail, and heat took too little out for what tracing cost; now every call, whichever thread made it
   - C and C++: what a thread runs as it ends to clean up its own data was missing (`pthread_key_create`) or, on Windows, shown as a new thread's (C++ `thread_local`)
   - C and C++: a program that starts one thread after another kept 21 KB of memory for each of them (over 80 KB on Windows), and those past the 1,024th were missing from the live view, from a crash's stacks and, if they still ran at the end, from the trace; now a thread that has ended leaves nothing in memory, and any number of them is recorded
+- Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
+- C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
 - A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too
 - Data trail: an object a Python method runs on counted twice per call; the one a C++ method runs on was called `self`, now `this`
