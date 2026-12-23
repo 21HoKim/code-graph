@@ -57,6 +57,7 @@
 | `runtime/ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
 | `runtime/heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `runtime/runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
+| `runtime/ioflow.ts` | the order of the bytes of a run's connections → which function received what another one sent |
 | `runtime/hooks.ts` | hooks: conditions read into postfix (`parseCondition`) and decided (`evalCondition`, the reference the runtimes follow), the control file (`controlText`), hooks placed on a run's functions (`placeHooks`) |
 | `runtime/pauses.ts` | a run's hooks from the viewer's side (`PauseSession`): the control file written, the runtimes' events read, which threads are stopped where |
 | **docker/** | *Docker Compose and Dockerfiles* |
@@ -479,9 +480,12 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 ["r",121550,2,7]                                                      // return (Python: + value)
 ["x",130002,3,9,"SIGSEGV","segmentation fault …",0]                  // exception / crash in fid (type null: not told, Python before 3.12)
 {"k":"stack","th":3,"fids":[0,4,9]}                                   // every thread's stack at a crash
+["e",140002,2]                                                        // thread ended
+{"k":"agg","threads":[[2,…]],"edges":[[4,7,2,99],…]}                  // what a thread did, once it (or the trace) has ended: its time (§ 8), caller → callee calls, past the event cap too
 {"k":"agg","calls":[[7,99],…]}                                        // complete counts past the event cap
-{"k":"prof","fns":[[7,99,…]],"edges":[…],"threads":[…],"cpu":true,"cal":[33,66]} // time per function (§ 8)
-{"k":"io","eps":[["tcp","client","198.51.100.20:7000","db","172.18.0.3","",""],…],"rows":[[7,2,"send",0,3,96,…]],"ips":[…],"lost":0}
+{"k":"prof","fns":[[7,99,…]],"edges":[…],"cpu":true,"cal":[33,66]}    // time per function (§ 8)
+{"k":"io","eps":[["tcp","client","198.51.100.20:7000","db","172.18.0.3","",""],…],"rows":[[7,2,"send",0,3,96,…]],"ips":[…],"lost":0,
+ "conns":[[0,"172.18.0.4:41200","198.51.100.20:7000",120,0,0,4,1,118200],…],"flow":[[1,0,7,2,3,96,121003,124500],…]}
                                                                       // files and sockets per function, thread, operation (§ 9)
 {"k":"exc","t":…,"th":1,"type":"ValueError","msg":"…","frames":[[0,21],[1,16]],"uncaught":true}  // Python: an exception no one caught
 {"k":"end","t":…,"events":…,"dropped":0,"exit":1,"crash":"ValueError"} // the last record; how it ended: Python, `stopped` for a stop
@@ -491,6 +495,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - Functions: numbered by the instrumenter (C, C++), or named by the trace (`f` records: file, line, name; Python) — `FamilyTraits.functions`
 - Values: `[kind, repr, identity?, size?]`, kinds `i d b s n c o` (int, float, bool, string, null, container with size, object/pointer)
 - Identities (`id()` in Python, addresses in C/C++, `this`/`self`): the basis of data tracking
+- Counts: every call, whichever thread made it and however many are recorded in detail. Each thread counts for itself, and nothing is kept of one that has ended: a program may start any number of them (`test/trace.test.ts`, *threads*). A killed program's threads have no counts: their calls are those recorded (`recordedEdges`)
 
 **Python** (`runtime/python/cg_tracer.py`, stdlib only)
 - Script run with `runpy`
@@ -499,6 +504,8 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - Before 3.12: `sys.setprofile`, set by each thread for itself. It tells `None` both for a call that returns `None` and for one an exception ends: the instruction the frame stands at tells them apart (`_raised`), and a generator that goes on from a call (`_goes_on`). Which exception it was is not told: `x` records without a type, named from the traceback when no one catches it
 - `threading.Thread.start` / `_bootstrap_inner` wrapped: thread names, parents, the workspace function calling `start()`, uncaught errors (`_invoke_excepthook`; the program's own `threading.excepthook` stays as it is). A number per thread that starts: the interpreter's identifiers are used again
 - Events without a lock (`Tracer.write`): each thread appends to one list, written out by whoever finds it full. With a lock taken for every event, a thread set aside while it holds it leaves the others handing the lock and the interpreter to each other at every call (4–7× slower with 4 threads, `test/threads.timing.test.ts`)
+- Counts without one either, so none is shared: a thread set aside between reading a count and writing it would take back what the others counted meanwhile. A table per thread (`Tracer.tables`), added up at the end; an event's number taken in one step (`itertools.count`)
+- A thread that has ended: written and forgotten once another one has its identifier (`Tracer.gone`), as the interpreter may run something in it until then (the destructor of what `threading.local` held)
 - The interpreter ends the program itself (`main`, `start_auto`): what `sys.exit` was given to say, an uncaught exception through `sys.excepthook` without the tracer's own frames, threads and `atexit` functions; the trace ends last, in the `atexit` function registered first
 - Functions of the interpreter it replaces (`_stand_in`): bound methods, which behave as the C functions do (kept in a class, pickled, copied, asked for their signature), so libraries that use them in other ways than a call go on working
 - Function ids → entities by file + definition line, then qualname, then the enclosing function (generator expressions, lambdas)
@@ -542,7 +549,9 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - `cgt::arg` / `cgt::ret`: value classification with templates — numbers and strings by value, containers by size, references, pointers and `this` by address, other objects by value as `{…}`; one classification for both, written to an argument or to the return value
   - A `const char *` need not be text (a number kept in a pointer, a buffer without its 0): the system is asked page by page what can be read (`cgt_readable`); what cannot is recorded as an address
 - Runtime (`cg_trace.c`)
-  - Buffer and shadow stack per thread
+  - Per thread a buffer, a shadow stack and the counts of the calls it made (`cgt_ts`); those of a thread that has ended serve the next one
+  - Caller → callee: a number for each pair from its first call on (`cgt_edge`: 65,536 at most, found without a lock), at which the run's counts and each thread's lie. A thread's come in pages of 512, made when first needed (`cgt_page`): from the system, not from the heap, which may be the program's own and traced
+  - A thread's end (`cgt_thread_exit`): after the destructors of its data (`pthread_key_create`, `thread_local`), which are the program's calls too — in the third round of the keys' destructors, on Windows on the loader's word (`cgt_on_detach`)
   - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
   - Whole lines appended to the trace under one mutex (a full buffer keeps the line being written)
   - On a fault (`SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGTRAP`) or `SIGABRT`: every thread's stack written before re-raising; `SIGTRAP` is a trap instruction, which a failed check runs (`__builtin_trap()` on ARM, the heap's checks on macOS on Apple silicon)
@@ -833,11 +842,15 @@ end
   - Endpoint: `kind` (tcp, udp, unix, file), `role` (client, server, file), `addr` (the address reached, where it serves, the path), `host` (the name a client looked up), `local` / `peer` (ips), a file's `mode`
   - Row: function, thread, operation (`connect`, `listen`, `accept`, `send`, `recv`, `open`, `read`, `write`), endpoint, calls, bytes, first and last time, failures
 - `runEndpoints`: the trace's endpoints gathered as shown (a client per address and name, a server per process and port, a file per path), files of the system and the interpreter left out (`SYSTEM_FILE`)
+- `exchangesOf` (`ioflow.ts`): which function received what another one sent, by the place of the bytes in the connection
+  - Recorded (`conns`, `flow`): each connection with its own address, the other end's, the bytes out and in when it was first seen (a forked child's: its parent's so far), what is counted decrypted or cut short, and the function that opened it; per connection and direction, in order, a row for each function and thread that moved bytes: calls, bytes, first and last time. Moves of the same function next to each other are one row, unless 1 ms apart while the table (65,536 rows) is less than half full
+  - A client's connection and a server's with each other's addresses are the two ends of one (opened again with the same ports: the first with the first); the rows of the two are laid side by side, byte for byte. Clocks are not compared
+  - Not told, so left to `runLinks` and marked `likely`: an end not traced or behind a proxy, one side counted decrypted and the other not, two processes of one end writing at once, rows past the table, datagrams when not as many arrived as were sent. Datagrams that all arrived are paired in order, `likely` too (they may overtake each other)
 - `runLinks`: a client's connection paired with the server that took it — the address it reached among the server process's own (`ips`, its endpoints' addresses), its Compose service or container name, loopback only within one container, a unix socket by path
 - `overlayIo`
   - Each run endpoint matched to the code's (`matchStatic`): the same role, then the address (`addrFit`) and the functions using it — the same address first; an address the code leaves to run time, or a default the run changed, only when the same function uses it; port 0 (any the system gives) fits every port. Matches given out best first; an endpoint whose address the code does not tell takes one address of the run (`run.label`, shown in place of its `?` in a block sized for one, `TNode.widest`, so the picture does not move)
   - Not matched, or another address where the code tells none: an endpoint of the run's own (`net:run:N`, `run.only`)
-  - A function ↔ endpoint pair the code does not have, and the function that sent → the function that received across a paired connection, both ways: a `net` relation `via: 'runtime'`
+  - A function ↔ endpoint pair the code does not have, and the function that sent → the function that received, both ways (`exchangesOf`; for bytes it does not tell, every sender of a paired connection → every receiver, by their totals): a `net` relation `via: 'runtime'`
 - `ioWires`: the pairs the run used, with calls and bytes, for the view (lit, as thick as their bytes); `ioMoves`: the same pairs per thread with their first and last time, for the replay; `ioSummary`: the CLI's `talked to:` line
 - Turned off by `CODE_GRAPH_IO=0` (`codeGraph.run.captureIo`, CLI `--no-io`); `CODE_GRAPH_VALUES=0` leaves the addresses and paths out
 
@@ -880,6 +893,11 @@ end
 | `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
 | `WRITERS` | `test/programs.ts` | each language | a made-up program of any size, to count and time what the analysis does with it |
 | `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
+| `MESSAGES` | `test/programs.ts` | each language | the same for a message sent and received |
+| `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |
+| `FORKING` | `test/ioflow.test.ts` | each language | a server that forks and goes on with one connection in its child |
+| `ANYWHERE` | `test/ioflow.test.ts` | each language | whether its sockets are recorded on other systems than Linux |
+| `THREADS` | `test/trace.test.ts` | each language | a program whose threads run at the same time, one after another and past its end |
 | `UNIT` | `test/buildflags.test.ts` | each C/C++ language | a program over a library's header, and its compiler in a build script |
 | `BUILDS` | `test/runtime-hygiene.test.ts` | each C/C++ language | its compilers, standards and strictest warnings, under which the tracer adds none (`test/hygiene/user.<ending>`) |
 

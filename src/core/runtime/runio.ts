@@ -6,6 +6,7 @@
  *                      role and address (a server: per machine and port), with their calls and bytes per function
  *   runLinks(tr, eps)  across the processes of one run (a Compose project): a client's connection paired with the
  *                      server that took it, so a wire can go from the function that sent to the one that received
+ *                      (which one received what: ioflow.ts)
  *   overlayIo(g, tr)   the code's Outside endpoints (core/analysis/outside.ts) marked with what the run saw there, endpoints the
  *                      code does not tell added as the run's own, and `net` relations (via 'runtime') for what ran
  *                      without one: function ↔ endpoint, and from the function that sent to the one that received across processes
@@ -17,8 +18,9 @@
  * Pure functions, no Node modules: the extension host, the CLI and the viewer use them alike.
  */
 import type { CodeGraph, Endpoint, EndpointRun, NetProto, Relation } from '../analysis/model';
+import { exchangesOf, toldKey, type Exchanges } from './ioflow';
 import { machineOf } from './merge';
-import type { IoEndpoint, IoOp, RunTrace } from './trace';
+import type { IoEndpoint, IoOp, IoRow, RunIo, RunTrace } from './trace';
 
 /** Files of the system and the C library (certificates, locales, name service) and CodeGraph's own: not shown. */
 const SYSTEM_FILE =
@@ -209,6 +211,28 @@ function serves(tr: RunTrace, c: RunEndpoint, s: RunEndpoint): boolean {
   return !!host && [...machines].some((n) => !!n && (host === n || host.startsWith(n + '.')));
 }
 
+/** What the views are made of, worked out once per trace: it does not change. */
+interface IoView {
+  eps: RunEndpoint[];
+  links: RunLink[];
+  /** by index into io.eps: which of `eps` it is, -1 for one not shown */
+  of: number[];
+  exchanges: Exchanges;
+}
+const views = new WeakMap<RunTrace, IoView>();
+
+function viewOf(tr: RunTrace): IoView {
+  let v = views.get(tr);
+  if (!v) {
+    const eps = runEndpoints(tr);
+    const links = runLinks(tr, eps);
+    const of = (tr.io?.eps ?? []).map(() => -1);
+    eps.forEach((r, k) => r.eps.forEach((i) => (of[i] = k)));
+    views.set(tr, (v = { eps, links, of, exchanges: tr.io ? exchangesOf(tr.io, { of, links }) : { list: [], openings: [], told: new Map() } }));
+  }
+  return v;
+}
+
 // ---------------------------------------------------------------------------
 // overlay on the static graph
 // ---------------------------------------------------------------------------
@@ -318,7 +342,8 @@ const MAX_SEEN = 12;
 export function overlayIo(g: CodeGraph, tr: RunTrace): CodeGraph {
   const io = tr.io;
   if (!io?.eps.length) return g;
-  const eps = runEndpoints(tr);
+  const view = viewOf(tr);
+  const { eps, links } = view;
   if (!eps.length) return g;
   const fnId = fnIdsOf(g, tr);
   const outside = g.outside ?? [];
@@ -368,15 +393,14 @@ export function overlayIo(g: CodeGraph, tr: RunTrace): CodeGraph {
   }
 
   // function ↔ endpoint (and function → function) wires the code does not have, at the function's definition
-  const links = runLinks(tr, eps);
   const relations: Relation[] = [];
   const byId = new Map(g.entities.map((e) => [e.id, e]));
-  for (const w of wiresOf(eps, shownAs, fnId, links)) {
+  for (const w of wiresOf(view, shownAs, fnId)) {
     if (have.has(w.from + '\u0001' + w.to)) continue;
     const e = byId.get(w.from.startsWith('net:') ? w.to : w.from);
     const d = e?.def ?? e?.decl;
     const sites = d ? [{ file: d.file, line: d.line, args: [w.text] }] : undefined;
-    relations.push({ id: `rt:net:${relations.length}`, kind: 'net', from: w.from, to: w.to, conf: 'exact', count: w.n, via: 'runtime', ...(sites ? { sites } : {}) });
+    relations.push({ id: `rt:net:${relations.length}`, kind: 'net', from: w.from, to: w.to, conf: w.sure ? 'exact' : 'likely', count: w.n, via: 'runtime', ...(sites ? { sites } : {}) });
   }
   // the two ends of a connection between traced processes know of each other
   for (const { client, server } of links) {
@@ -396,21 +420,93 @@ export function overlayIo(g: CodeGraph, tr: RunTrace): CodeGraph {
   };
 }
 
+const SENDS: IoOp[] = ['send', 'write'];
+const RECEIVES: IoOp[] = ['recv', 'read'];
+const did = (u: FnUse, ops: IoOp[]): boolean => ops.some((op) => u.ops[op]);
+
+/** What went from one side of a pair of endpoints to the other: a function that sent, the one it reached. */
+interface Reach {
+  /** whether the client is the one that sent */
+  out: boolean;
+  from: number;
+  to: number;
+  n: number;
+  bytes: number;
+  threads: number[];
+  /** false: one of several it can have been */
+  sure: boolean;
+  /** told by the connection itself, with the time of each (Exchanges) */
+  told: boolean;
+}
+
 /**
- * The functions on a server's side that a client function reached: what it sent, those that received it; a
- * connection it only opened, those that took it (accept) — else the nearest there is.
+ * Who reached whom over a link, both ways. The order of the bytes tells it (ioflow.ts). Where it does not — an older
+ * trace, a connection only one end of which could be followed, a datagram lost — the totals are left: each function
+ * with bytes the order does not account for may have sent them to any with such bytes on the other side.
  */
-function takersOf(u: FnUse, s: RunEndpoint): number[] {
-  const order: IoOp[] = u.ops.send || u.ops.write ? ['recv', 'read', 'accept', 'listen'] : ['accept', 'recv', 'read', 'listen'];
-  for (const op of order) {
+function reachedOver(v: IoView, l: RunLink): Reach[] {
+  const out: Reach[] = [];
+  const at = new Map<string, Reach>();
+  const put = (r: Reach) => {
+    const key = `${r.out}|${r.from}|${r.to}`;
+    const had = at.get(key);
+    if (!had) {
+      at.set(key, r);
+      out.push(r);
+      return;
+    }
+    had.n += r.n;
+    had.bytes += r.bytes;
+    had.sure &&= r.sure;
+    had.told ||= r.told;
+    for (const th of r.threads) if (!had.threads.includes(th)) had.threads.push(th);
+  };
+  const mine = <T extends RunLink>(list: T[]) => list.filter((x) => x.client === l.client && x.server === l.server);
+  for (const x of mine(v.exchanges.list)) put({ out: x.out, from: x.from, to: x.to, n: x.n, bytes: x.bytes, threads: x.th > 0 ? [x.th] : [], sure: x.sure, told: true });
+
+  const rest = (k: number, dir: 0 | 1, f: number, u: FnUse) => {
+    const told = v.exchanges.told.get(toldKey(k, dir, f));
+    return told === undefined ? undefined : (dir ? u.bytesIn : u.bytesOut) - told;
+  };
+  const several = v.links.filter((x) => x.client === l.client || x.server === l.server).length > 1;
+  const guess = (sent: boolean) => {
+    const [from, to] = sent ? [l.client, l.server] : [l.server, l.client];
+    const tos = [...v.eps[to].fns].filter(([f, x]) => did(x, RECEIVES) && (rest(to, 1, f, x) ?? 1) > 0).map(([f]) => f);
+    const froms = [...v.eps[from].fns].filter(([f, x]) => did(x, SENDS) && (rest(from, 0, f, x) ?? 1) > 0);
+    for (const [f, u] of froms) {
+      const left = rest(from, 0, f, u);
+      const reach = (t: number, sure: boolean) =>
+        put({ out: sent, from: f, to: t, n: (u.ops.send ?? 0) + (u.ops.write ?? 0) + (sent ? (u.ops.connect ?? 0) : 0), bytes: left ?? u.bytesOut, threads: [...u.threads], sure, told: false });
+      for (const t of tos) reach(t, froms.length === 1 && tos.length === 1 && !several);
+      // nothing was seen to be received there at all: the nearest there is
+      if (sent && ![...v.eps[to].fns.values()].some((x) => did(x, RECEIVES))) for (const t of takersOf(v.eps[to])) reach(t, false);
+    }
+  };
+  guess(true);
+  guess(false);
+
+  // a connection only opened reaches the function that took it
+  const openings = mine(v.exchanges.openings);
+  for (const [f, u] of v.eps[l.client].fns) {
+    if (!u.ops.connect || did(u, SENDS)) continue;
+    const own = openings.filter((o) => o.from === f);
+    if (own.length) for (const o of own) put({ out: true, from: f, to: o.to, n: 1, bytes: 0, threads: o.th > 0 ? [o.th] : [], sure: true, told: true });
+    else {
+      const takers = takersOf(v.eps[l.server]);
+      for (const t of takers) put({ out: true, from: f, to: t, n: u.ops.connect, bytes: 0, threads: [...u.threads], sure: takers.length === 1 && !several, told: false });
+    }
+  }
+  return out;
+}
+
+/** The functions of a server that took its connections (accept) — else the nearest there is. */
+function takersOf(s: RunEndpoint): number[] {
+  for (const op of ['accept', 'recv', 'read', 'listen'] satisfies IoOp[]) {
     const fns = [...s.fns].filter(([, x]) => x.ops[op]).map(([f]) => f);
     if (fns.length) return fns;
   }
   return [];
 }
-
-/** The functions that received something at an endpoint. */
-const receiversOf = (r: RunEndpoint): number[] => [...r.fns].filter(([, x]) => x.ops.recv || x.ops.read).map(([f]) => f);
 
 /** A pair the run used: function → endpoint (out), endpoint → function (in), or from the function that sent to the one
  *  that received across processes. */
@@ -423,51 +519,43 @@ export interface IoWire {
   threads: number[];
   /** what was done: "send ×3, recv ×3 · 1.2 KB" */
   text: string;
+  /** seen; false: between functions of two processes, one of several that can have been the other's partner */
+  sure: boolean;
 }
 
-function wiresOf(eps: RunEndpoint[], shownAs: string[], fnId: (f: number) => string | undefined, links: RunLink[]): IoWire[] {
+function wiresOf(v: IoView, shownAs: string[], fnId: (f: number) => string | undefined): IoWire[] {
   const m = new Map<string, IoWire>();
-  const put = (from: string, to: string, n: number, bytes: number, threads: number[], text: string) => {
-    const key = from + '\u0001' + to;
-    const w = m.get(key);
-    if (!w) {
-      m.set(key, { from, to, n, bytes, threads: [...threads], text });
+  const put = (w: IoWire) => {
+    const key = w.from + '\u0001' + w.to;
+    const had = m.get(key);
+    if (!had) {
+      m.set(key, w);
       return;
     }
-    w.n += n;
-    w.bytes += bytes;
-    for (const th of threads) if (!w.threads.includes(th)) w.threads.push(th);
+    had.n += w.n;
+    had.bytes += w.bytes;
+    had.sure &&= w.sure;
+    for (const th of w.threads) if (!had.threads.includes(th)) had.threads.push(th);
   };
-  eps.forEach((r, k) => {
+  const text = (what: string, bytes: number) => [what, bytes ? fmtBytes(bytes) : ''].filter(Boolean).join(' · ');
+  v.eps.forEach((r, k) => {
     const ep = shownAs[k];
     if (!ep) return;
     for (const [f, u] of r.fns) {
       const id = fnId(f);
       if (!id) continue;
       const ops = opsText(u.ops);
-      if (u.out) put(id, ep, u.out, u.bytesOut, u.threads, [ops, u.bytesOut ? fmtBytes(u.bytesOut) : ''].filter(Boolean).join(' · '));
-      if (u.in) put(ep, id, u.in, u.bytesIn, u.threads, [ops, u.bytesIn ? fmtBytes(u.bytesIn) : ''].filter(Boolean).join(' · '));
+      if (u.out) put({ from: id, to: ep, n: u.out, bytes: u.bytesOut, threads: [...u.threads], text: text(ops, u.bytesOut), sure: true });
+      if (u.in) put({ from: ep, to: id, n: u.in, bytes: u.bytesIn, threads: [...u.threads], text: text(ops, u.bytesIn), sure: true });
     }
   });
-  // across processes: the function that connected or sent → the one that took it
-  for (const { client, server } of links) {
-    const c = eps[client];
-    const s = eps[server];
-    for (const [f, u] of c.fns) {
-      const from = fnId(f);
-      if (!from || !u.out) continue;
-      for (const t of takersOf(u, s)) {
-        const to = fnId(t);
-        if (to && to !== from) put(from, to, u.out, u.bytesOut, u.threads, `${c.kind} ${s.label}${u.bytesOut ? ' · ' + fmtBytes(u.bytesOut) : ''}`);
-      }
-    }
-    // and what the server sent back → the client's functions that received it
-    const readers = receiversOf(c).map(fnId);
-    for (const [f, u] of s.fns) {
-      const from = fnId(f);
-      const n = (u.ops.send ?? 0) + (u.ops.write ?? 0);
-      if (!from || !n) continue;
-      for (const to of readers) if (to && to !== from) put(from, to, n, u.bytesOut, u.threads, `${c.kind} ${s.label}${u.bytesOut ? ' · ' + fmtBytes(u.bytesOut) : ''}`);
+  // across processes: the function that sent (or connected) → the one that received it
+  for (const l of v.links) {
+    const { kind, label } = { kind: v.eps[l.client].kind, label: v.eps[l.server].label };
+    for (const r of reachedOver(v, l)) {
+      const from = fnId(r.from);
+      const to = fnId(r.to);
+      if (from && to && from !== to) put({ from, to, n: r.n, bytes: r.bytes, threads: r.threads, text: text(`${kind} ${label}`, r.bytes), sure: r.sure });
     }
   }
   return [...m.values()];
@@ -483,16 +571,22 @@ function fnIdsOf(g: CodeGraph, tr: RunTrace): (f: number) => string | undefined 
   };
 }
 
+/** The Outside endpoint of the graph each of the trace's (index into io.eps) is shown as. */
+function shownIn(g: CodeGraph): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const e of g.outside ?? []) for (const i of e.run?.eps ?? []) out.set(i, e.id);
+  return out;
+}
+
 /**
  * On a graph made by overlayIo: every pair the run used — function → endpoint, endpoint → function, client function →
  * server function — with its calls, bytes and threads, whether the code has the wire or the run added it.
  */
 export function ioWires(g: CodeGraph, tr: RunTrace): IoWire[] {
   if (!tr.io?.eps.length) return [];
-  const eps = runEndpoints(tr);
-  const byRun = new Map<number, string>();
-  for (const e of g.outside ?? []) for (const i of e.run?.eps ?? []) byRun.set(i, e.id);
-  return wiresOf(eps, eps.map((r) => byRun.get(r.eps[0]) ?? ''), fnIdsOf(g, tr), runLinks(tr, eps));
+  const v = viewOf(tr);
+  const byRun = shownIn(g);
+  return wiresOf(v, v.eps.map((r) => byRun.get(r.eps[0]) ?? ''), fnIdsOf(g, tr));
 }
 
 /** What one function did on one thread along one wire: `n` times between `first` and `last`. */
@@ -504,53 +598,89 @@ export interface IoMove {
   n: number;
   first: number;
   last: number;
+  /** When, where the trace tells it (a move of what it does not tell has none): in time order. */
+  at?: number[];
 }
 
 /**
  * On a graph made by overlayIo: the same pairs as ioWires, told apart by thread and with when they were used, for a
- * replay to show what goes out and comes in as it happens. The trace keeps the first and the last time of each
- * operation and how many there were, not the time of each.
+ * replay to show what goes out and comes in as it happens. The connections tell when each function moved something;
+ * of the rest the trace keeps the first and the last time of each operation and how many there were.
  */
 export function ioMoves(g: CodeGraph, tr: RunTrace): IoMove[] {
   const io = tr.io;
   if (!io?.eps.length) return [];
-  const eps = runEndpoints(tr);
-  const byRun = new Map<number, string>();
-  for (const e of g.outside ?? []) for (const i of e.run?.eps ?? []) byRun.set(i, e.id);
-  const of = new Map<number, number>();
-  eps.forEach((r, k) => r.eps.forEach((i) => of.set(i, k)));
+  const v = viewOf(tr);
+  const byRun = shownIn(g);
   const fnId = fnIdsOf(g, tr);
-  const links = runLinks(tr, eps);
-  // whom a function reaches in another process, asked once per function and endpoint
-  const reached = new Map<string, string[]>();
-  const reachedBy = (k: number, fn: number, id: string): string[] => {
-    const key = `${k}|${fn}`;
-    let out = reached.get(key);
-    if (!out) {
-      const to = new Set<number>();
-      const u = eps[k].fns.get(fn)!;
-      for (const l of links) {
-        if (l.client === k) for (const f of takersOf(u, eps[l.server])) to.add(f);
-        if (l.server === k) for (const f of receiversOf(eps[l.client])) to.add(f);
-      }
-      reached.set(key, (out = [...to].map(fnId).filter((x): x is string => !!x && x !== id)));
-    }
-    return out;
-  };
   const out: IoMove[] = [];
+
+  // what the connections tell of each row: how many of its calls, and when
+  const timed = new Map<string, { n: number; at: number[] }>();
+  const rowKey = (ep: number, dir: number, fn: number, th: number) => `${ep}|${dir}|${fn}|${th}`;
+  for (const [c, dir, fn, th, n, , first, last] of io.flow ?? []) {
+    const key = rowKey(io.conns![c].ep, dir, fn, th);
+    const t = timed.get(key) ?? timed.set(key, { n: 0, at: [] }).get(key)!;
+    t.n += n;
+    t.at.push(first);
+    if (last > first) t.at.push(last);
+  }
+  for (const t of timed.values()) t.at.sort((a, b) => a - b);
+
   for (const [fn, th, op, ep, n, , first, last] of io.rows) {
-    const k = of.get(ep);
+    const k = v.of[ep];
     const id = fnId(fn);
     const box = byRun.get(ep);
-    if (k === undefined || !id || !box) continue;
-    const dir = op === 'open' ? (eps[k].mode ?? 'r') : OUT_OPS.has(op) ? 'w' : 'r';
-    const at = { fn, th, n, first, last };
-    if (dir !== 'r') out.push({ from: id, to: box, ...at });
-    if (dir !== 'w') out.push({ from: box, to: id, ...at });
-    // what a server took or listens for goes nowhere; what either side connects or sends reaches the other
-    if (op === 'connect' || op === 'send' || op === 'write') for (const to of reachedBy(k, fn, id)) out.push({ from: id, to, ...at });
+    if (k < 0 || !id || !box) continue;
+    const dir = op === 'open' ? (v.eps[k].mode ?? 'r') : OUT_OPS.has(op) ? 'w' : 'r';
+    const t = op === 'send' || op === 'recv' ? timed.get(rowKey(ep, op === 'send' ? 0 : 1, fn, th)) : undefined;
+    const moves = [...(t ? [{ fn, th, n: t.n, first: t.at[0], last: t.at.at(-1)!, at: t.at }] : []), ...(n > (t?.n ?? 0) ? [{ fn, th, n: n - (t?.n ?? 0), first, last }] : [])];
+    for (const m of moves) {
+      if (dir !== 'r') out.push({ from: id, to: box, ...m });
+      if (dir !== 'w') out.push({ from: box, to: id, ...m });
+    }
   }
+  movesAcross(v, io, fnId, out);
   return out;
+}
+
+/** ... and between the functions of two processes: when it was sent, as the connection tells, else as the rows do. */
+function movesAcross(v: IoView, io: RunIo, fnId: (f: number) => string | undefined, out: IoMove[]): void {
+  const told = new Map<string, IoMove>();
+  const add = (from: number, to: number, th: number, n: number, t: number) => {
+    const [a, b] = [fnId(from), fnId(to)];
+    if (!a || !b || a === b) return;
+    const key = `${from}|${to}|${th}`;
+    const m = told.get(key) ?? told.set(key, { from: a, to: b, fn: from, th, n: 0, first: t, last: t, at: [] }).get(key)!;
+    m.n += n;
+    m.first = Math.min(m.first, t);
+    m.last = Math.max(m.last, t);
+    m.at!.push(t);
+  };
+  const { list, openings } = v.exchanges;
+  for (const x of list) add(x.from, x.to, x.th, x.n, x.t);
+  for (const o of openings) {
+    // as ioWires: a function that also sends reaches the one that receives it, whose wire the connection opens
+    const u = v.eps[o.client].fns.get(o.from);
+    if (u && !did(u, SENDS)) add(o.from, o.to, o.th, 1, o.t);
+  }
+  for (const m of told.values()) m.at!.sort((a, b) => a - b);
+  out.push(...told.values());
+
+  // the wires the connections do not tell
+  const rows = new Map<string, IoRow[]>();
+  for (const r of io.rows) {
+    if (!OUT_OPS.has(r[2])) continue;
+    const key = `${v.of[r[3]]}|${r[0]}`;
+    (rows.get(key) ?? rows.set(key, []).get(key)!).push(r);
+  }
+  for (const l of v.links) {
+    for (const r of reachedOver(v, l)) {
+      const [a, b] = [fnId(r.from), fnId(r.to)];
+      if (r.told || !a || !b || a === b) continue;
+      for (const [, th, , , n, , first, last] of rows.get(`${r.out ? l.client : l.server}|${r.from}`) ?? []) out.push({ from: a, to: b, fn: r.from, th, n, first, last });
+    }
+  }
 }
 
 export function fmtBytes(n: number): string {

@@ -21,6 +21,9 @@ const MODULES = 400;
 const CALLS = 10_000;
 /** What a call may cost at most (ns), far above what it does. */
 const MOST = { built: 5_000, interpreted: 50_000 };
+/** The messages it times at once, and what sending and receiving one may cost at most (ns), the system's part included. */
+const MESSAGES = 5_000;
+const MOST_MESSAGE = 50_000;
 
 const args = process.argv.slice(2);
 const allow = args.includes('--allow');
@@ -62,9 +65,8 @@ try {
   // the made-up programs of the counts (programs.ts), larger
   const programs = path.join(work, 'programs.mjs');
   await esbuild.build({ absWorkingDir: ROOT, entryPoints: ['test/programs.ts'], outfile: programs, bundle: true, platform: 'node', format: 'esm', logLevel: 'warning' });
-  const { ALL_LANGS, isBuilt, loopIn, programIn } = await import(programs);
+  const { ALL_LANGS, isBuilt, loopIn, messagesIn, programIn } = await import(programs);
   for (const lang of ALL_LANGS) {
-    const loop = loopIn(lang, CALLS);
     const dir = path.join(work, `program-${lang}`);
     const files = programIn(lang, MODULES);
     for (const f of files) {
@@ -78,22 +80,27 @@ try {
     };
     compare(`${lang}: ${files.length} files read and linked`, analysis, { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
 
-    const alone = path.join(work, `loop-${lang}`);
-    fs.mkdirSync(alone);
-    fs.writeFileSync(path.join(alone, loop.rel), loop.text);
-    const traced = (maxEvents) => (repo) => {
-      const run = path.join(work, 'run.json');
-      cli(repo, 'trace', alone, '-o', run, '--max-events', String(maxEvents));
-      const took = /took (\d+)/.exec(JSON.parse(fs.readFileSync(run, 'utf8')).output ?? '');
-      if (!took) throw new Error(`the program of ${lang} did not say how long it took`);
-      return Number(took[1]) / CALLS;
+    /** What each of `n` costs a program that says how long all of them took. */
+    const traced = (name, program, n) => {
+      const alone = path.join(work, `${name}-${lang}`);
+      fs.mkdirSync(alone);
+      fs.writeFileSync(path.join(alone, program.rel), program.text);
+      return (maxEvents) => (repo) => {
+        const run = path.join(work, 'run.json');
+        cli(repo, 'trace', alone, '-o', run, '--max-events', String(maxEvents));
+        const took = /took (\d+)/.exec(JSON.parse(fs.readFileSync(run, 'utf8')).output ?? '');
+        if (!took) throw new Error(`the program of ${lang} did not say how long it took`);
+        return Number(took[1]) / n;
+      };
     };
+    const calls = traced('loop', loopIn(lang, CALLS), CALLS);
     const perCall = { unit: ' ns', ratio: 1.25, slack: 100, most: isBuilt(lang) ? MOST.built : MOST.interpreted };
-    compare(`${lang}: a call traced`, traced(CALLS * 100), perCall);
-    compare(`${lang}: a call counted, past the events kept`, traced(1000), perCall);
+    compare(`${lang}: a call traced`, calls(CALLS * 100), perCall);
+    compare(`${lang}: a call counted, past the events kept`, calls(1000), perCall);
+    compare(`${lang}: a message sent and received, traced`, traced('messages', messagesIn(lang, MESSAGES), MESSAGES)(1000), { unit: ' ns', ratio: 1.1, slack: 300, most: MOST_MESSAGE });
   }
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
-const how = `Starting the command-line tool, reading ${MODULES} modules and linking them, and what a call costs a program that is traced; the best of ${runs} runs each, taking turns. Slower: past the base × 1.15 + 150 ms, × 1.25 + 100 ns a call.`;
+const how = `Starting the command-line tool, reading ${MODULES} modules and linking them, and what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each, taking turns. Slower: past the base × 1.15 + 150 ms, × 1.25 + 100 ns a call, × 1.1 + 300 ns a message.`;
 process.exit(write(out, 'host', { title: 'Speed of the analysis and of the tracers', how, results, allow }));

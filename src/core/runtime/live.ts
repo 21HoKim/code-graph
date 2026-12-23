@@ -206,7 +206,8 @@ export class LiveTail {
     if (i < 0) return;
     try {
       const r = JSON.parse(l.slice(i)) as Partial<LiveRecord>;
-      st.live = { th: r.th ?? [], calls: r.calls ?? [], edges: r.edges ?? [] };
+      // in the order they began: a runtime tells of the threads by where it keeps them, and that place may be used again
+      st.live = { th: (r.th ?? []).sort(([a], [b]) => a - b), calls: r.calls ?? [], edges: r.edges ?? [] };
     } catch {
       /* cut off: the next one comes in 200 ms */
     }

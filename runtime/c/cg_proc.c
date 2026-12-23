@@ -109,7 +109,8 @@ static void cgt_new_process(int files) {
   static const pthread_once_t fresh = PTHREAD_ONCE_INIT;
   int traced = g_on || g_pending;
   g_mu = open;
-  t_mu = t_daemon = 0;
+  g_holder = 0;
+  t_daemon = t_gone = 0;
   cgt_ctl_child();
   cgt_io_child();
   g_on = g_end = g_due = t_ender = 0;
@@ -124,7 +125,7 @@ static void cgt_new_process(int files) {
   if (t_ts) {
     t_heir = t_ts;
     t_ts = 0;
-    pthread_setspecific(g_key, 0);
+    cgt_key_set(0);
   }
   g_heir = t_heir != 0;
   t_parent = 0;
@@ -161,12 +162,20 @@ static void cgt_forget(void) {
   cgt_zero(g_cpu, sizeof g_cpu);
   cgt_zero(g_tmin, sizeof g_tmin);
   cgt_zero(g_written, sizeof g_written);
-  cgt_zero(g_ekey, sizeof g_ekey);
-  cgt_zero(g_ecnt, sizeof g_ecnt);
-  cgt_zero(g_etime, sizeof g_etime);
-  cgt_zero(g_ein, sizeof g_ein);
-  cgt_zero(g_ewritten, sizeof g_ewritten);
-  for (int i = 0; i < cgt_threads(); i++) g_threads[i] = 0;
+  for (int e = 0; e < cgt_edges(); e++)
+    for (unsigned i = 0; i < CGT_TRIES; i++) {
+      uint64_t *place = cgt_place(g_epair[e], i);
+      if (*place && *place >> 48 == (uint64_t)e) *place = 0;
+    }
+  size_t edges = (size_t)cgt_edges() * sizeof(uint64_t);
+  cgt_zero(g_ecnt, edges);
+  cgt_zero(g_etime, edges);
+  cgt_zero(g_ein, edges);
+  cgt_zero(g_ewritten, edges);
+  for (int p = 0; t_heir && p < CGT_EDGES / CGT_PAGE; p++)
+    if (t_heir->made[p]) cgt_zero(t_heir->made[p], CGT_PAGE * sizeof(uint64_t));
+  g_nedges = 0;
+  g_threads = g_newest = g_spare = 0;
   g_nthreads = g_heir;
   g_events = g_dropped = 0;
   g_cpu_sampling = 0;
@@ -180,10 +189,12 @@ static void cgt_forget(void) {
 static cgt_ts *cgt_inherit(void) {
   cgt_ts *ts = t_heir;
   t_heir = 0;
-  memset((char *)ts + offsetof(cgt_ts, from), 0, offsetof(cgt_ts, buf) - offsetof(cgt_ts, from));
+  cgt_anew(ts);
+  ts->id = 0;
+  ts->next = 0;
   ts->from = ts->depth < CGT_DEPTH ? ts->depth : CGT_DEPTH;
   for (int d = 0; d < ts->from; d++) {
-    ts->eslot[d] = -1;
+    ts->edge[d] = -1;
     ts->logged[d] = 1; /* what they return is theirs to say here */
   }
   return ts;
@@ -522,11 +533,14 @@ CGT_STAND_IN int dup2(int fd, int to) {
 
 #ifdef _WIN32
 /* The loader's word that the process ends, after exit() and ExitProcess, _exit and quick_exit alike (or that the library
-   this is in is unloaded). The program's other threads are gone by then, wherever they were. */
+   this is in is unloaded). The program's other threads are gone by then, wherever they were. Or that a thread ends, after
+   the destructors of its variables: the C library's own callback, which runs them, comes before this one (.CRT$XLB). */
 static void NTAPI cgt_on_detach(PVOID module, DWORD reason, PVOID reserved) {
   (void)module;
   (void)reserved;
   if (reason == DLL_PROCESS_DETACH) cgt_end_now(-1);
+  cgt_ts *ts = reason == DLL_THREAD_DETACH ? cgt_key_get() : 0;
+  if (ts) cgt_thread_exit(ts);
 }
 __attribute__((section(".CRT$XLD"), used)) static const PIMAGE_TLS_CALLBACK cgt_tls_callback = cgt_on_detach;
 #endif

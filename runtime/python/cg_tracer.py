@@ -57,6 +57,7 @@ import _thread
 import atexit
 import errno
 import functools
+import itertools
 import json
 import opcode
 import os
@@ -79,6 +80,27 @@ _COMPREHENSIONS = {"<listcomp>", "<setcomp>", "<dictcomp>"}
 _PRIM = (int, float, str, bool, type(None))
 _CAL_N = 2000
 _NEVER = 1 << 62  # no call yet: the shortest call so far
+
+
+def _row():
+    """What is counted of a function (`Tracer.reset`), before its first call."""
+    return [0, 0, 0, 0, 0, 0, 0, 0, _NEVER]
+
+
+def _add(table, to):
+    """Adds what a thread counted (`Tracer.reset`) to the counts of others. (From lists: it may be counting now.)"""
+    fns, edges = to
+    for f, p in list(table[0].items()):
+        q = fns.setdefault(f, _row())
+        if p[4] > q[4]:
+            q[4:6] = p[4:6]
+        q[8] = min(q[8], p[8])
+        for i in (0, 1, 2, 3, 6, 7):
+            q[i] += p[i]
+    for k, e in list(table[1].items()):
+        q = edges.setdefault(k, [0, 0, 0, 0, 0])
+        for i, n in enumerate(e):
+            q[i] += n
 
 
 # -- calibration: a function doing nothing called in a loop (fids -2 and -3 while it runs); it takes an argument and
@@ -204,6 +226,11 @@ def _program():
 # -- what the program talks to outside itself --------------------------------------------------------------------------
 _CODE_FILES = (".py", ".pyc", ".pyo", ".pyd", ".pyi", ".so", ".pth")
 _MAX_EPS = 2048
+_MAX_CONNS = 16384  # connections whose bytes are told in order, and the rows of all of them: as in cg_io.c
+_MAX_FLOWS = 65536
+_FLOW_GAP = 1000000  # ns
+_NO_ROW = (None, None)
+_CONN_PLAIN, _CONN_CUT = 1, 4  # flags of "conns": shifted by the direction (0 out, 1 in)
 
 
 def _mode_of(mode, flags):
@@ -454,6 +481,25 @@ def _counted_file_classes(io):
     return _FileKinds(kinds)
 
 
+class _Conn:
+    """A connection the program made or took, and its bytes in the order they went ("conns" and "flow" of cg_io.c)."""
+    __slots__ = ("ep", "own", "other", "since", "at", "flags", "by", "flow", "shared")
+
+    def __init__(self, ep, own, other):
+        self.ep, self.own, self.other = ep, own, other
+        self.since = [0, 0]  # bytes sent and received before this process counted
+        self.at = [0, 0]  # ... and so far
+        self.flags = 0
+        self.by = None  # (fid, thread, time) that connected or accepted it
+        self.flow = ([], [])  # per direction [fid, thread, n, bytes, first, last]
+        self.shared = False  # by a datagram socket that serves many: with nobody's address asked, whose bytes are not known
+
+    def forked(self):
+        self.since = list(self.at)
+        self.by = None
+        self.flow = ([], [])
+
+
 class _Io:
     """What the program talks to outside itself as it runs — the addresses it connects to and serves on, with the bytes
     sent and received, and the files it opens — counted per (function, thread, operation, endpoint) and written as the
@@ -489,6 +535,11 @@ class _Io:
         self.servers = weakref.WeakKeyDictionary()  # an asyncio server's socket → the function that set it up
         self.waiters = weakref.WeakKeyDictionary()  # socket → [fid waiting to write, fid waiting to read] (`wait`)
         self.lost = 0
+        self.conns = []
+        self.over = weakref.WeakKeyDictionary()  # socket → its connection (a datagram socket: the one used last)
+        self.ends = {}  # (own address, the other end's) → the connection made between them last
+        self.peers = {}  # datagrams: (endpoint, own address, other) → the "connection"
+        self.flows = 0
 
     def forked(self):
         """In a process made by os.fork: it counts for itself, from its own time 0. What its parent knew of its files and
@@ -496,6 +547,9 @@ class _Io:
         self.lock = threading.RLock()
         self.rows = {}
         self.lost = 0
+        for c in self.conns:  # they go on where they are
+            c.forked()
+        self.flows = 0
         # the functions have new numbers
         self.waiters = weakref.WeakKeyDictionary()
         self.servers = weakref.WeakKeyDictionary()
@@ -558,9 +612,38 @@ class _Io:
                 self.eps.append(list(key))
             return i
 
-    def count(self, op, ep, nbytes=0, failed=False, fid=None):
-        """One more `op` on endpoint `ep` by the function running on this thread (-1 outside traced functions), or by
-        function `fid` (one that waited for it, see `wait`)."""
+    def connection(self, ep, own, other):
+        """A connection of endpoint `ep` between two addresses (None: no room, or addresses are not to be told)."""
+        if ep < 0 or not self.tracer.values or len(self.conns) >= _MAX_CONNS:
+            return None
+        c = _Conn(ep, own, other)
+        self.conns.append(c)
+        self.ends[(own, other)] = c
+        return c
+
+    def follow(self, conn, inbound, fid, t, now, nbytes):
+        """`nbytes` more on a connection: a row of its own, or more of the last one (see CGT_IO_GAP in cg_io.c). No lock:
+        a row is written by its own thread alone."""
+        d = 1 if inbound else 0
+        if conn.flags and conn.flags & (_CONN_CUT << d):
+            return
+        flow = conn.flow[d]
+        r = flow[-1] if flow else _NO_ROW
+        if r[0] == fid and r[1] == t and (now - r[5] < _FLOW_GAP or self.flows >= _MAX_FLOWS // 2) and t:
+            r[2] += 1
+            r[3] += nbytes
+            r[5] = now
+        elif self.flows < _MAX_FLOWS:
+            self.flows += 1
+            flow.append([fid, t, 1, nbytes, now, now])
+        else:
+            conn.flags |= _CONN_CUT << d
+            return
+        conn.at[d] += nbytes
+
+    def count(self, op, ep, nbytes=0, failed=False, fid=None, conn=None):
+        """One more `op` on endpoint `ep` (over connection `conn`) by the function running on this thread (-1 outside
+        traced functions), or by function `fid` (one that waited for it, see `wait`)."""
         if ep is None or ep < 0:
             self.lost += 1
             return
@@ -579,6 +662,11 @@ class _Io:
         if waiter is not None:
             fid = waiter
         now = _now() - _T0
+        if conn is not None:
+            if op in ("connect", "accept"):
+                conn.by = (fid, t, now)
+            elif nbytes > 0:
+                self.follow(conn, op == "recv", fid, t, now, nbytes)
         key = (fid, t, op, ep)
         if not t:  # a row that several threads count in; each other one is its thread's own, no lock for it (see `Tracer.write`)
             self.lock.acquire()
@@ -892,6 +980,53 @@ class _Io:
         host = host or self.names.get(ip, "")
         return self.endpoint(kind, "client", addr, host if host != ip else "", "" if failed else self.own_ip(sock))
 
+    def link(self, sock, ep, peer=None):
+        """`sock` just connected, or was accepted from `peer`: its connection. A unix socket's two ends have one path, and
+        are told apart by the process that connected."""
+        import socket as S
+
+        self.over.pop(sock, None)
+        try:
+            if sock.family in (S.AF_INET, S.AF_INET6):
+                own = self.text(sock.getsockname())[0]
+                other = self.text(peer)[0] if peer is not None else self.eps[ep][2]
+            elif sock.type != S.SOCK_STREAM:
+                return None
+            elif peer is None:
+                own, other = "#%d" % os.getpid(), ""
+            else:
+                import struct
+
+                pid = struct.unpack("3i", sock.getsockopt(S.SOL_SOCKET, S.SO_PEERCRED, 12))[0]
+                if pid <= 0:
+                    return None
+                own, other = "", "#%d" % pid
+        except (OSError, AttributeError):  # no SO_PEERCRED (macOS)
+            return None
+        c = self.connection(ep, own, other)
+        if c is not None:
+            self.over[sock] = c
+        return c
+
+    def peer(self, sock, ep, other):
+        """The "connection" of a datagram socket with the address `other`."""
+        c = self.over.get(sock)
+        if c is not None and c.ep == ep and c.other == other:
+            return c
+        try:
+            own = self.text(sock.getsockname())[0]
+        except OSError:
+            return None
+        c = self.peers.get((ep, own, other))
+        if c is None:
+            c = self.connection(ep, own, other)
+            if c is None:
+                return None
+            c.shared = self.eps[ep][1] == "server"
+            self.peers[(ep, own, other)] = c
+        self.over[sock] = c
+        return c
+
     def connected(self, sock, address, failed):
         if not self.on:
             return
@@ -902,9 +1037,11 @@ class _Io:
             if kind is None:
                 return
             ep = self.client(sock, kind, address, failed)
+            conn = None
             if not failed:
                 self.socks[sock] = ep
-            self.count("connect", ep, 0, failed)
+                conn = self.link(sock, ep)
+            self.count("connect", ep, 0, failed, conn=conn)
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
@@ -967,13 +1104,14 @@ class _Io:
                     own = ""
                 ep = self.endpoint(kind, "server", own, peer=self.text(address)[1])
             self.socks[conn] = ep
-            self.count("accept", ep, 0, False, self.waited(sock, True))
+            self.count("accept", ep, 0, False, self.waited(sock, True), self.link(conn, ep, address))
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
     def ep_of(self, sock):
         """A socket's endpoint: where it connected or serves (connect, listen, bind of a datagram socket); a socket
-        connected elsewhere (wrapped for TLS, made from a descriptor) is looked at once. -1: none, a datagram socket
+        connected elsewhere (made from a descriptor) is looked at once; one wrapped for TLS goes on with the connection of
+        the socket it was made from, which has the same addresses. -1: none, a datagram socket
         that sends to (or hears from) an address per call — its own port, picked by the system, serves nothing."""
         ep = self.socks.get(sock)
         if ep is not None:
@@ -982,7 +1120,13 @@ class _Io:
         kind = self.kind(sock)
         if kind is not None:
             try:
-                ep = self.client(sock, kind, sock.getpeername(), False)
+                peer = sock.getpeername()
+                known = self.ends.get((self.text(sock.getsockname())[0], self.text(peer)[0]))
+                if known is None:
+                    ep = self.client(sock, kind, peer, False)
+                else:
+                    ep = known.ep
+                    self.over[sock] = known
             except OSError:
                 pass
         try:
@@ -1012,13 +1156,20 @@ class _Io:
         fid, w[1 if inbound else 0] = w[1 if inbound else 0], None
         return fid if fid is not None and fid != self.current_fid() else None
 
-    def moved(self, sock, inbound, nbytes, failed=False):
+    def moved(self, sock, inbound, nbytes, failed=False, plain=False):
+        """`nbytes` moved on a connected socket; `plain`: counted decrypted, not as they go over the wire."""
         if not self.on:
             return
         try:
             ep = self.ep_of(sock)
             if ep >= 0:
-                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
+                conn = self.over.get(sock)
+                if conn is not None:
+                    if conn.shared:
+                        conn = None
+                    elif plain:
+                        conn.flags |= _CONN_PLAIN << (1 if inbound else 0)
+                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound), conn)
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
@@ -1030,6 +1181,9 @@ class _Io:
         try:
             ep = self.ep_of(sock)
             serves = ep >= 0 and self.eps[ep][1] == "server"
+            if ep >= 0 and self.eps[ep][0] == "tcp":  # connected: the address given means nothing
+                self.moved(sock, inbound, nbytes, failed)
+                return
             if address is not None and (ep < 0 or (not inbound and not serves)):
                 kind = self.kind(sock)
                 if kind is None:
@@ -1038,7 +1192,9 @@ class _Io:
                 host = address[0] if isinstance(address, tuple) and not ip and addr[:1] != "*" else self.names.get(ip, "")
                 ep = self.endpoint(kind, "client", addr, host)
             if ep >= 0:
-                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound))
+                other = self.text(address)[0] if address is not None else ""
+                conn = self.peer(sock, ep, other) if other and nbytes > 0 and self.eps[ep][0] == "udp" else self.over.get(sock)
+                self.count("recv" if inbound else "send", ep, nbytes, failed, self.waited(sock, inbound), conn)
         except Exception:  # noqa: BLE001 - never break the program
             pass
 
@@ -1137,7 +1293,13 @@ class _Io:
 
             return accept
 
-        def stream_(inbound, nbytes):
+        looks = getattr(S, "MSG_PEEK", 0) | getattr(S, "MSG_ERRQUEUE", 0)
+
+        def stays(flags, a):
+            """a receive that takes nothing: it only looks at the data (`flags`: which argument has them)"""
+            return flags is not None and len(a) > flags and isinstance(a[flags], int) and a[flags] & looks
+
+        def stream_(inbound, nbytes, flags=None):
             def make(orig):
                 def call(sock, *a, **k):
                     try:
@@ -1149,14 +1311,15 @@ class _Io:
                     except OSError:
                         io.moved(sock, inbound, 0, True)
                         raise
-                    io.moved(sock, inbound, nbytes(r, a))
+                    if not stays(flags, a):
+                        io.moved(sock, inbound, nbytes(r, a))
                     return r
 
                 return call
 
             return make
 
-        def dgram_(inbound, nbytes, address):
+        def dgram_(inbound, nbytes, address, flags=None):
             def make(orig):
                 def call(sock, *a, **k):
                     try:
@@ -1168,7 +1331,8 @@ class _Io:
                     except OSError:
                         io.moved(sock, inbound, 0, True)
                         raise
-                    io.datagram(sock, inbound, address(r, a, k), nbytes(r, a))
+                    if not stays(flags, a):
+                        io.datagram(sock, inbound, address(r, a, k), nbytes(r, a))
                     return r
 
                 return call
@@ -1182,14 +1346,14 @@ class _Io:
         wrap("accept", accept_)
         wrap("send", stream_(False, lambda r, a: r))
         wrap("sendall", stream_(False, lambda r, a: size(a[0]) if a else 0))
-        wrap("recv", stream_(True, lambda r, a: len(r)))
-        wrap("recv_into", stream_(True, lambda r, a: r))
+        wrap("recv", stream_(True, lambda r, a: len(r), 1))
+        wrap("recv_into", stream_(True, lambda r, a: r, 2))
         # sendto(data, address) or sendto(data, flags, address); sendmsg(buffers, ancdata, flags, address)
         wrap("sendto", dgram_(False, lambda r, a: r, lambda r, a, k: a[-1] if len(a) >= 2 else k.get("address")))
         wrap("sendmsg", dgram_(False, lambda r, a: r, lambda r, a, k: a[3] if len(a) >= 4 else k.get("address")))
-        wrap("recvfrom", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[1]))
-        wrap("recvfrom_into", dgram_(True, lambda r, a: r[0], lambda r, a, k: r[1]))
-        wrap("recvmsg", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[3]))
+        wrap("recvfrom", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[1], 1))
+        wrap("recvfrom_into", dgram_(True, lambda r, a: r[0], lambda r, a, k: r[1], 2))
+        wrap("recvmsg", dgram_(True, lambda r, a: len(r[0]), lambda r, a, k: r[3], 2))
         o_gai = S.getaddrinfo
 
         @functools.wraps(o_gai)
@@ -1227,7 +1391,7 @@ class _Io:
                     io.moved(sock, inbound, 0, True)
                     raise
                 if getattr(sock, "_sslobj", None) is not None:  # unwrapped: socket.socket's methods count it
-                    io.moved(sock, inbound, nbytes(r))
+                    io.moved(sock, inbound, nbytes(r), plain=True)
                 return r
 
             setattr(C, name, call)
@@ -1277,20 +1441,20 @@ class _Io:
         if fd is not None and fd >= 0:
             self.native.cgio_quiet(fd, 0)
 
-    def handed(self, sock, inbound, nbytes):
+    def handed(self, sock, inbound, nbytes, plain):
         """`nbytes` received (inbound) or sent on `sock`, met by the program where it counts them (`act` left them
-        out where the socket moved them)."""
+        out where the socket moved them); `plain`: decrypted."""
         if not self.on or sock is None:
             return
         if self.native is not None:
             try:
-                self.native.cgio_moved(sock.fileno(), 1 if inbound else 0, nbytes)
+                self.native.cgio_moved(sock.fileno(), (1 if inbound else 0) + (2 if plain else 0), nbytes)
             except Exception:  # noqa: BLE001 - never break the program
                 pass
             return
         token = self.act(self.current_fid())
         try:
-            self.moved(sock, inbound, nbytes)
+            self.moved(sock, inbound, nbytes, plain=plain)
         finally:
             self.unact(token)
 
@@ -1417,6 +1581,10 @@ class _Io:
             ts = tr.get_extra_info("socket") if tr is not None else None
             return getattr(ts, "_sock", ts)
 
+        def decrypted(reader):
+            tr = getattr(reader, "_transport", None)
+            return tr is not None and tr.get_extra_info("sslcontext") is not None
+
         import contextvars
 
         reading_stream = contextvars.ContextVar("codegraph_stream_read", default=False)  # per task: readline → readuntil
@@ -1432,7 +1600,7 @@ class _Io:
                 finally:
                     reading_stream.reset(mark)
                 if io.on and r:
-                    io.handed(socket_of(self), True, len(r))
+                    io.handed(socket_of(self), True, len(r), decrypted(self))
                 return r
 
             return read
@@ -1516,25 +1684,32 @@ class _Io:
         with self.lock:
             rows = [[f, t, op, ep] + list(r) for (f, t, op, ep), r in list(self.rows.items())]
             eps = [list(e) for e in self.eps]
+            used_here = [c for c in list(self.conns) if c.by or c.flow[0] or c.flow[1]]
+            conns = [[c.ep, c.own, c.other, c.since[0], c.since[1], c.flags] + list(c.by or (-2, 0, 0)) for c in used_here]
+            flow = [[i, d] + list(r) for i, c in enumerate(used_here) for d in (0, 1) for r in list(c.flow[d])]
             if self.tracer.forked:  # its parent's, but for those it used itself
                 used = sorted({r[3] for r in rows})
                 eps = [eps[i] for i in used]
                 at = {i: n for n, i in enumerate(used)}
                 for r in rows:
                     r[3] = at[r[3]]
+                for c in conns:
+                    c[0] = at[c[0]]
         ips = self.own_ips()
         lost = self.lost
         if self.native is not None:
             nat = self.native_dump()
             if nat:
-                base = len(eps)
+                base, first = len(eps), len(conns)
                 eps += nat.get("eps", [])
                 rows += [r[:3] + [r[3] + base] + r[4:] for r in nat.get("rows", []) if len(r) >= 9]
+                conns += [[c[0] + base] + c[1:] for c in nat.get("conns", [])]
+                flow += [[r[0] + first] + r[1:] for r in nat.get("flow", [])]
                 ips += [ip for ip in nat.get("ips", []) if ip not in ips]
                 lost += nat.get("lost", 0)
         if not eps:
             return None
-        return {"k": "io", "eps": eps, "rows": rows, "ips": ips, "lost": lost}
+        return {"k": "io", "eps": eps, "rows": rows, "conns": conns, "flow": flow, "ips": ips, "lost": lost}
 
 _HEX = "0123456789abcdefABCDEF"
 
@@ -2043,9 +2218,10 @@ class Tracer:
         self.buf = []
         self.room = 1  # what may wait in it: the first record that begins a trace makes its file at once (`flush`)
         self.flushing = False
-        self.n = 0
+        # The number of an event is taken in one step: a thread set aside between reading a count and writing it would
+        # take back what the others counted meanwhile
+        self.event = itertools.count(1).__next__
         self.max_events = self.limit  # (`finish` raises it)
-        self.dropped = 0
         # cleared in place: the installed hooks hold this dict
         if hasattr(self, "code_fid"):
             self.code_fid.clear()
@@ -2057,24 +2233,23 @@ class Tracer:
         self.threads = {}  # the interpreter's identifier of a thread → its number
         self.nth = 0
         self.stacks = {}
-        self.calls = {}
-        self.edges = {}
-        # profile: per fid [own time, total time / number / traced calls inside of its outermost calls (a recursion
-        # counts once), longest call and the traced calls inside it, CPU time, calls with their events written,
-        # shortest call];
-        # per caller → callee [calls, total time, traced calls inside, calls written]; per thread its open calls'
-        # [start, callees' time, tracer's time inside, probe time, caller, traced calls inside, written, CPU clock
-        # at the start, callees' CPU time] and its CPU time
-        self.prof = {}
-        self.pedges = {}
+        # For the same reason each thread counts in tables of its own (thread → fns, edges); what the threads that are
+        # gone counted is added up in `ended`.
+        # fns: per fid [own time, total time / number / traced calls inside of its outermost calls (a recursion counts
+        # once), longest call and the traced calls inside it, CPU time, calls with their events written, shortest call];
+        # edges: per (caller, callee) [calls begun, calls ended, their total time, traced calls inside, calls written]
+        self.tables = {}
+        self.ended = {}, {}
+        # per thread its open calls' [start, callees' time, tracer's time inside, probe time, edge (None: `inherit`),
+        # traced calls inside, written, CPU clock at the start, callees' CPU time, function]
         self.frames = {}
-        self.tcpu = {}
+        self.tcpu = {}  # per thread: its CPU time
         self.tover = {}  # per thread: time its callbacks took (summed when its outermost calls end)
         # per thread: the scheduler's account at its start (native id, time on a CPU, time waiting for one) and over
         # its life: how much a busy machine stretched its calls (src/core/runtime/trace.ts readProfile)
         self.sched0 = {}
         self.sched = {}
-        self.cal_tables = ({}, {}, {}, {})  # the calibration's prof, calls, edges, pedges (see enter)
+        self.cal_tables = {}, {}  # the calibration's (see `enter`)
         self._calw = False  # calibrating calls whose events are written (to a scratch list)
         self._scratch = []
         # how the program ends (`uncaught`, sys.exit), for the trace's last record
@@ -2089,7 +2264,10 @@ class Tracer:
     def begun(self):
         """Whether there is anything to tell of this process: code under a root ran in it. One made by os.fork may be in
         the middle of such code, and then become another program without running any more of it."""
-        return self.keep or bool(self.n if self.within else self.nfn)
+        if not self.within:
+            return self.keep or bool(self.nfn)
+        now = self.stacks.get(1)
+        return self.keep or self.counted() or (now is not None and len(now) < self.within)
 
     def open(self):
         """This process's trace: its file, what it says of itself written first (whoever follows the run, or stops it, knows
@@ -2169,7 +2347,7 @@ class Tracer:
         stack = self.stacks.get(self.threads.get(threading.get_ident())) or []
         # (from a list: before Python 3.12 the interpreter tells of the calls made here too, and `fid` keeps their code)
         codes = {f: code for code, f in list(self.code_fid.items()) if f in stack} if stack else {}
-        self.measured = (self.begun() or self.within > 0) and (self.measured or bool(self.prof))
+        self.measured = (self.begun() or self.within > 0) and (self.measured or self.counted())
         self.io.keep(-1)
         self.out = None  # the parent's (flushed) file
         self.forked = self.pid
@@ -2204,7 +2382,9 @@ class Tracer:
         fids = [self.fid(code) for code in codes]
         self.nth = self.threads[ident] = 1
         self.stacks[1] = fids
-        self.frames[1] = [[0, 0, 0, 0, None, 0, 0, 0, 0] for _ in fids]
+        fns = {f: _row() for f in fids}
+        self.tables[1] = fns, {}
+        self.frames[1] = [[0, 0, 0, 0, None, 0, 0, 0, 0, fns[f]] for f in fids]
         self.names[1] = name = cur.name if cur is not None else "MainThread"
         native = getattr(threading, "get_native_id", lambda: None)()
         if _sched(native) is not None:
@@ -2240,12 +2420,14 @@ class Tracer:
             if self.done or not self.begun():
                 return
             alive = {self.threads[i] for i in list(threading._active) if i in self.threads}
-            edges = {}
-            for (a, b, _t), n in list(self.edges.items()):
-                edges[(a, b)] = edges.get((a, b), 0) + n
+            calls, edges = {}, {}
+            for _, table in self.counts():
+                for k, e in list(table.items()):
+                    calls[k[1]] = calls.get(k[1], 0) + e[0]
+                    edges[k] = edges.get(k, 0) + e[0]
             self.write({"k": "live", "t": _now() - _T0,
                         "th": [[t, self.names.get(t, "thread-%d" % t), list(st)] for t, st in list(self.stacks.items()) if t in alive],
-                        "calls": [[f, n] for f, n in list(self.calls.items())],
+                        "calls": [[f, n] for f, n in calls.items()],
                         "edges": [[a, b, n] for (a, b), n in edges.items()]})
             self.flush()
             if self.out is not None and not self.out.closed:
@@ -2275,7 +2457,7 @@ class Tracer:
                         del self.buf[:]
                         self.threads = {}
                         self.nth = 0
-                        self.stacks = {}
+                        self.stacks, self.frames, self.tables = {}, {}, {}
                     return
                 self.out = self.open()
                 if self.out is None:
@@ -2325,16 +2507,19 @@ class Tracer:
         """The number of the thread that runs. `starts`: the thread object of one that starts just now (the identifier
         the interpreter gives it may have been that of a thread that has ended)."""
         ident = threading.get_ident()
-        t = self.threads.get(ident) if starts is None else None
+        had = self.threads.get(ident)
+        t = had if starts is None else None
         if t is None:
             with self.lock:
                 t = self.threads.get(ident) if starts is None else None
                 new = t is None
                 if new:
                     t = self.nth = self.nth + 1
+                    self.stacks[t], self.frames[t], self.tables[t] = [], [], ({}, {})
                     self.threads[ident] = t
-                    self.stacks[t] = []
             if new:
+                if had is not None:
+                    self.gone(had)
                 native = getattr(threading, "get_native_id", lambda: None)()
                 s = _sched(native)
                 if s is not None:
@@ -2411,27 +2596,27 @@ class Tracer:
             if slot is not None:
                 slot.value = fid
         # the calibration's calls (negative fids) do the same work on tables of their own: same cost, same garbage
-        prof, calls, edges = (self.prof, self.calls, self.edges) if fid >= 0 else self.cal_tables[:3]
-        if fid not in prof:
-            prof[fid] = [0, 0, 0, 0, 0, 0, 0, 0, _NEVER]
-        calls[fid] = calls.get(fid, 0) + 1
-        k = (caller, fid, t)
-        edges[k] = edges.get(k, 0) + 1
+        fns, edges = self.tables[t] if fid >= 0 else self.cal_tables
+        p = fns.get(fid)
+        if p is None:
+            p = fns[fid] = _row()
+        k = (caller, fid)
+        e = edges.get(k)
+        if e is None:
+            e = edges[k] = [0, 0, 0, 0, 0]
+        e[0] += 1
         written = 0
         if fid >= 0:
-            if self.n < self.max_events:
-                self.n += 1
+            if self.event() <= self.max_events:
                 written = 1
                 args_ = self.args(frame, code) if (args and self.values and frame is not None) else None
                 self.write(["c", a - _T0, t, fid, args_])
-            else:
-                self.dropped += 1
         elif self._calw:
             written = 1
             self.scratch(["c", a - _T0, t, fid, self.args(frame, code) if (args and self.values and frame is not None) else None])
         # made before the clocks are read: what allocating costs (the garbage collector) stays in this callback
-        fr = [0, 0, 0, 0, caller, 0, written, 0, 0]
-        self.frames.setdefault(t, []).append(fr)
+        fr = [0, 0, 0, 0, e, 0, written, 0, 0, p]
+        self.frames[t].append(fr)
         # the call's own time starts now: this callback's time is the caller's to lose
         b = _now()
         fr[0] = b
@@ -2456,7 +2641,7 @@ class Tracer:
         c = _cpu() if _cpu else 0  # read after the wall clock, as at the start: the two spans match
         t = self.th()
         st = self.stacks[t]
-        frames = self.frames.get(t)
+        frames = self.frames[t]
         f = None
         if st and st[-1] == fid:
             st.pop()
@@ -2468,16 +2653,13 @@ class Tracer:
             if slot is not None:
                 slot.value = st[-1] if st else -1
         if fid >= 0:
-            if self.n < self.max_events:
-                self.n += 1
+            if self.event() <= self.max_events:
                 if exc is not None:
                     self.write(["x", a - _T0, t, fid, type(exc).__name__, _said(exc), line])
                 elif value is None and frame is not None and _raised(frame):
                     self.write(["x", a - _T0, t, fid, None, None, frame.f_lineno or 0])  # which one is not told
                 else:
                     self.write(["r", a - _T0, t, fid, self.summ(value) if (self.values and value is not _MISSING) else None])
-            else:
-                self.dropped += 1
         elif self._calw:
             self.scratch(["r", a - _T0, t, fid, self.summ(value) if (self.values and value is not _MISSING) else None])
         if f is not None:
@@ -2495,24 +2677,20 @@ class Tracer:
         """A call ends at `end` (CPU clock `cend`), or is still open when the trace ends: its time goes to the profile.
         Its own time runs from the end of its enter callback to `end`, less the callbacks of its callees (which run on
         the CPU: taken out of its CPU time too); its self time is less its callees' own time too."""
-        start, kids, ov, _pin, caller, inner, written, cstart, ckids = f
+        start, kids, ov, _pin, e, inner, written, cstart, ckids, p = f
         own = end - start - ov
         if own < 0:
             own = 0
         cown = min(own, cend - cstart - ov) if cend else 0
         if cown < 0:
             cown = 0
-        prof, pedges = (self.prof, self.pedges) if fid >= 0 else (self.cal_tables[0], self.cal_tables[3])
-        p = prof.get(fid)
-        if p is None:
-            p = prof[fid] = [0, 0, 0, 0, 0, 0, 0, 0, _NEVER]
         if own > kids:
             p[0] += own - kids
         if cown > ckids:
             p[6] += cown - ckids
             if fid >= 0:
                 self.tcpu[t] = self.tcpu.get(t, 0) + cown - ckids
-        if caller is None:  # made by the process this one was forked from (`inherit`), which counts it
+        if e is None:  # made by the process this one was forked from (`inherit`), which counts it
             if outermost:
                 p[1] += own
                 p[3] += inner
@@ -2527,15 +2705,39 @@ class Tracer:
             p[5] = inner
         if own < p[8]:
             p[8] = own
-        e = pedges.get((caller, fid))
-        if e is None:
-            pedges[(caller, fid)] = [1, own, inner, written]
-        else:
-            e[0] += 1
-            e[1] += own
-            e[2] += inner
-            e[3] += written
+        e[1] += 1
+        e[2] += own
+        e[3] += inner
+        e[4] += written
         return own, cown
+
+    # -- what the threads counted (`reset`) ---------------------------------------
+    def counts(self):
+        """The tables of all of them."""
+        return [self.ended] + list(self.tables.values())
+
+    def counted(self):
+        """Whether there was any call."""
+        return any(edges for _, edges in self.counts())
+
+    def did(self, t):
+        """What thread t did, as the trace has it once it or the trace has ended: its time (CPU, callbacks, the scheduler's
+        account) and the calls it made."""
+        return {"k": "agg", "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] + list(self.sched.get(t, (0, 0)))],
+                "edges": [[a, b, t, e[0]] for (a, b), e in list(self.tables[t][1].items())]}
+
+    def gone(self, t):
+        """Thread t has ended for good (another one has its identifier: until then the interpreter may run something in it,
+        a destructor say). What it did is written, and added to what the others counted: a program that starts one thread
+        after another does not keep them all."""
+        with self.lock:
+            if self.done or self.frames[t]:  # (a call it was in is closed when the trace ends)
+                return
+            self.write(self.did(t))
+            _add(self.tables[t], self.ended)
+            for kept in (self.stacks, self.frames, self.tables, self.names, self.tcpu, self.tover, self.cpu_seen, self.sched0,
+                         self.sched, self.io_slots or {}):
+                kept.pop(t, None)
 
     def close_frames(self, end):
         """Calls still running when the trace ends (a server stopped, a thread blocked for good) count up to `end`."""
@@ -2586,13 +2788,14 @@ class Tracer:
         ident = threading.get_ident()
         own = ident not in self.threads  # a thread of the tracer's own (`stop`): never in the trace
         if own:
-            self.threads[ident], self.stacks[0] = 0, []
+            self.stacks[0], self.frames[0], self.tables[0] = [], [], ({}, {})
+            self.threads[ident] = 0
             if self.io_slots is not None:
                 self.io.bind_thread(0)
             if self.profile is not None:  # set per thread
                 sys.setprofile(self.profile)
         t = self.th()
-        frames = self.frames.setdefault(t, [])
+        frames = self.frames[t]
         keep = list(frames[-1]) if frames else None  # the call this runs inside (exit in the middle of one)
         tover = self.tover.get(t)  # nor are its callbacks the program's tracing
         self.code_fid[E] = -2
@@ -2603,12 +2806,12 @@ class Tracer:
             for r in range(6):
                 for written in (0, 1):
                     self._calw = bool(written)
-                    self.cal_tables = ({}, {}, {}, {})
+                    self.cal_tables = {}, {}
                     self._scratch = []
                     _cal_loop(_CAL_N)
-                    prof = self.cal_tables[0]
-                    if r and -2 in prof and -3 in prof:  # own time of the empty calls and of the loop (its total)
-                        rounds[written].append((prof[-2][1], prof[-3][1]))
+                    fns = self.cal_tables[0]
+                    if r and -2 in fns and -3 in fns:  # own time of the empty calls and of the loop (its total)
+                        rounds[written].append((fns[-2][1], fns[-3][1]))
             modes = [(min(x[0] for x in rs), min(x[1] for x in rs)) if rs else (0, 0) for rs in rounds]
         finally:
             self._calw = False
@@ -2621,7 +2824,7 @@ class Tracer:
                 self.tover[t] = tover
             if own:
                 del self.threads[ident]
-                for table in (self.stacks, self.frames, self.io_slots or {}):
+                for table in (self.stacks, self.frames, self.tables, self.io_slots or {}):
                     table.pop(0, None)
         return modes if all(m[1] for m in modes) else None
 
@@ -2645,7 +2848,7 @@ class Tracer:
         """Takes the hooks off, after measuring what they cost each call (None: not measured, or in the process this one
         was forked from: src/core/runtime/processes.ts)."""
         cal = None
-        if self.prof and not self.measured:
+        if self.counted() and not self.measured:
             try:
                 cal = self.calibrate()
             except Exception:  # noqa: BLE001 - the trace ends without its calibration
@@ -2805,8 +3008,9 @@ class Tracer:
                     orig_boot(thread)
                 finally:
                     try:
-                        tracer.sched_take(tracer.th())
-                        tracer.write(["e", _now() - _T0, tracer.th()])
+                        t = tracer.th()
+                        tracer.sched_take(t)
+                        tracer.write(["e", _now() - _T0, t])
                     except Exception:  # noqa: BLE001 - never break the program
                         pass
             threading.Thread._bootstrap_inner = boot
@@ -2858,7 +3062,8 @@ class Tracer:
             if not self.begun():
                 self.withdraw()
             self.ending = True
-            events, self.max_events = self.n, sys.maxsize
+            n = self.event() - 1  # all there were
+            events, self.max_events = min(n, self.max_events), sys.maxsize
             if self.ctl is not None:
                 self.ctl.end()
             ended = _now()  # the run ends here: calibrating is not part of it
@@ -2867,20 +3072,23 @@ class Tracer:
             for t in self.sched0:
                 if t not in self.sched:
                     self.sched_take(t)
-            prof = {"k": "prof", "fns": [[f, self.calls.get(f, 0)] + p[:8] + [p[8] if p[8] != _NEVER else -1]
-                                         for f, p in self.prof.items() if f >= 0],
-                    "edges": [[a, b] + e for (a, b), e in self.pedges.items() if b >= 0],
-                    "threads": [[t, self.tcpu.get(t, 0), self.tover.get(t, 0)] + list(self.sched.get(t, (0, 0))) for t in self.stacks],
-                    "cpu": _cpu is not None, "every": 0}
+            fns, edges = every = {}, {}
+            for table in self.counts():
+                _add(table, every)
+            calls = {}
+            for (_, b), e in edges.items():
+                calls[b] = calls.get(b, 0) + e[0]
+            prof = {"k": "prof", "fns": [[f, calls.get(f, 0)] + p[:8] + [p[8] if p[8] != _NEVER else -1] for f, p in fns.items()],
+                    "edges": [[a, b] + e[1:] for (a, b), e in edges.items()], "cpu": _cpu is not None, "every": 0}
             if cal is not None:
                 prof["cal"] = cal
             try:
                 io = self.io.record()
             except Exception:  # noqa: BLE001 - the trace ends without the files and sockets
                 io = None
-            agg = {"k": "agg", "calls": [[f, n] for f, n in self.calls.items()],
-                   "edges": [[a, b, t, n] for (a, b, t), n in self.edges.items()]}
-            end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": self.dropped}
+            did = [self.did(t) for t in list(self.stacks)]
+            agg = {"k": "agg", "calls": [[f, c] for f, c in calls.items()]}
+            end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": n - events}
             if exit_code is None:  # the process goes on, as another program
                 del end["exit"]
             if stopped:
@@ -2891,7 +3099,7 @@ class Tracer:
                 end["held"] = [self.ctl.held_n, self.ctl.held_ns]  # stopped by hooks: not in any call's time
             self.flush()  # the last of the events: one that a thread was in the middle of is not written after the end
             if self.out is not None:
-                for rec in (prof, io, agg, end):
+                for rec in [prof, io] + did + [agg, end]:
                     if rec is not None:
                         self.out.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")
                 self.io.keep(-1)

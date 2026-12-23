@@ -31,7 +31,8 @@ const tmp = (name: string): string => fs.mkdtempSync(path.join(os.tmpdir(), `cg-
 
 /**
  * One program, the same in each language. Its first argument says what it does:
- * - `children`: makes five children, one after another, each of which ends in another way, and prints their statuses
+ * - `children`: calls `child`, then makes five children, one after another, each of which calls it too and ends in
+ *   another way, and prints their statuses
  * - `leave`: ends by `_exit(7)`, in the middle of a call
  * - `become`: runs itself again in its place, which ends with 3
  * - `background`: becomes a daemon (two forks, a session of its own, every descriptor closed), which works on after the
@@ -65,6 +66,7 @@ const C_FAMILY = (cpp: boolean): string[] => {
     '  return 15;',
     '}',
     'static int each(void) {',
+    '  child(0);',
     '  for (int k = 1; k <= 5; k++) {',
     '    pid_t p = fork();',
     '    if (p == 0) return child(k);',
@@ -131,6 +133,7 @@ const SAMPLES: Sample[] = [
       '        os.execl("/bin/sh", "sh", "-c", "exit 14")',
       '    return 15',
       'def each():',
+      '    child(0)',
       '    for k in range(1, 6):',
       '        p = os.fork()',
       '        if p == 0:',
@@ -256,7 +259,7 @@ for (const s of SAMPLES) {
       assert.equal(tr.exit.code, 0);
       const child = { calls: { child: 1, ...work }, within: [...outer, 'each'] };
       assert.deepEqual(byProcess(tr), [
-        { code: 0, calls: { ...Object.fromEntries(outer.map((f) => [f, 1])), each: 1 }, within: [] },
+        { code: 0, calls: { ...Object.fromEntries(outer.map((f) => [f, 1])), each: 1, ...child.calls }, within: [] },
         { code: 11, ...child },
         { code: told(12), ...child },
         { code: 13, ...child },
@@ -264,11 +267,15 @@ for (const s of SAMPLES) {
         { code: told(15), ...child },
       ]);
       // each call is counted once, and the calls the children go on in are their parent's
-      assert.deepEqual(['main', 'each', 'child', 'work'].map((f) => calls(tr, f)), [1, 1, 5, 5]);
+      assert.deepEqual(['main', 'each', 'child', 'work'].map((f) => calls(tr, f)), [1, 1, 6, 6]);
       assert.equal(recordedCalls(tr.spans), tr.spans.t.length - 5 * (outer.length + 1));
-      const edge = (a: string, b: string) => tr.edges.filter(([x, y]) => tr.fns[x]?.name === a && tr.fns[y].name === b).reduce((n, e) => n + e[3], 0);
-      assert.equal(edge('each', 'child'), 5, 'the call that made it, on the wire from its caller');
-      assert.equal(edge('main', 'each'), 1);
+      const wire = (a: string, b: string) => {
+        const on = (rows: number[][]) => rows.filter(([x, y]) => tr.fns[x]?.name === a && tr.fns[y].name === b);
+        return { calls: on(tr.edges).reduce((n, e) => n + e[3], 0), timed: on(tr.prof!.edges).reduce((n, e) => n + e[2], 0) };
+      };
+      assert.deepEqual(wire('each', 'child'), { calls: 6, timed: 6 }, 'the call that made it, on the wire from its caller');
+      assert.deepEqual(wire('child', 'work'), { calls: 6, timed: 6 });
+      assert.deepEqual(wire('main', 'each'), { calls: 1, timed: 1 });
       // one timeline: a child begins while its parent is in `each`, and after the child before it
       const starts = tr.procs!.map((p) => Math.min(...tr.spans.th.flatMap((th, i) => (p.threads.includes(th) ? [tr.spans.t[i]] : []))));
       assert.deepEqual(starts, [...starts].sort((a, b) => a - b));

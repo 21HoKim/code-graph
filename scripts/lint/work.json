@@ -55,7 +55,7 @@
     "thousand steps to read them": 589.2,
     "thousand steps to link them": 8.9,
     "thousand steps when one is saved": 62,
-    "thousand steps to read a run of 20000 calls": 581.1,
+    "thousand steps to read a run of 20000 calls": 581,
     "thousand steps to show the run": 335.8,
     "thousand steps to show its functions": 7.5
   },
@@ -63,7 +63,7 @@
     "thousand steps to read them": 7186.7,
     "thousand steps to link them": 110.6,
     "thousand steps when one is saved": 241.8,
-    "thousand steps to read a run of 20000 calls": 588.7,
+    "thousand steps to read a run of 20000 calls": 587.8,
     "thousand steps to show the run": 511.1,
     "thousand steps to show its functions": 120.1
   },
@@ -71,7 +71,7 @@
     "thousand steps to read them": 482.6,
     "thousand steps to link them": 8.4,
     "thousand steps when one is saved": 52,
-    "thousand steps to read a run of 20000 calls": 561,
+    "thousand steps to read a run of 20000 calls": 560.9,
     "thousand steps to show the run": 336.3,
     "thousand steps to show its functions": 7.5
   },
@@ -79,7 +79,7 @@
     "thousand steps to read them": 5893.4,
     "thousand steps to link them": 104.7,
     "thousand steps when one is saved": 209.4,
-    "thousand steps to read a run of 20000 calls": 567.6,
+    "thousand steps to read a run of 20000 calls": 566.8,
     "thousand steps to show the run": 504.7,
     "thousand steps to show its functions": 110.1
   },
@@ -95,15 +95,21 @@
     "thousand steps to read them": 5531.7,
     "thousand steps to link them": 66.8,
     "thousand steps when one is saved": 140.8,
-    "thousand steps to read a run of 20000 calls": 413.1,
+    "thousand steps to read a run of 20000 calls": 412.9,
     "thousand steps to show the run": 453.1,
     "thousand steps to show its functions": 46.5
+  },
+  "2000 messages of 20 connections": {
+    "thousand steps to find who received them": 42.6
+  },
+  "24000 messages of 20 connections": {
+    "thousand steps to find who received them": 504.6
   },
   "the extension, in kilobytes": {
     "cli.js": 460.8,
     "extension.js": 1594.3,
     "parseWorker.js": 232.1,
-    "runtime": 382,
+    "runtime": 410.1,
     "wasm/onig.wasm": 466.6,
     "wasm/tree-sitter-c.wasm": 625.9,
     "wasm/tree-sitter-cpp.wasm": 3434.9,

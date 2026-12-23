@@ -5,7 +5,7 @@
  */
 import { endingOf } from './ending';
 import type { CodeGraph } from '../analysis/model';
-import { collectObjects, objectLabeler, recordedCalls, type Val, type ArgVal, type TraceFn, type TraceThread, type TraceProcess, type IoEndpoint, type IoRow, type RunIo, type Spans, type RunTrace } from './trace';
+import { collectObjects, objectLabeler, recordedCalls, type Val, type ArgVal, type TraceFn, type TraceThread, type TraceProcess, type IoEndpoint, type IoConn, type IoFlow, type IoRow, type RunIo, type Spans, type RunTrace } from './trace';
 
 /** One process of several that ran together. */
 export interface ProcessPart {
@@ -198,6 +198,8 @@ function mergeIo(parts: (RunIo | undefined)[], F: (p: number, f: number) => numb
   if (!parts.some((x) => x)) return undefined;
   const eps: IoEndpoint[] = [];
   const rows: IoRow[] = [];
+  const conns: IoConn[] = [];
+  const flow: IoFlow[] = [];
   let lost = 0;
   parts.forEach((io, pi) => {
     if (!io) return;
@@ -205,9 +207,13 @@ function mergeIo(parts: (RunIo | undefined)[], F: (p: number, f: number) => numb
     for (const e of io.eps) eps.push({ ...e, proc: pi });
     for (const [fn, th, op, ep, n, bytes, first, last, errors] of io.rows)
       rows.push([F(pi, fn), th ? TH(pi, th) : 0, op, base + ep, n, bytes, first + offset[pi], last + offset[pi], errors]);
+    const conn = conns.length;
+    const th = (id: number) => (id ? TH(pi, id) : 0);
+    for (const c of io.conns ?? []) conns.push({ ...c, ep: base + c.ep, ...(c.by ? { by: { fn: F(pi, c.by.fn), th: th(c.by.th), t: c.by.t + offset[pi] } } : {}) });
+    for (const [c, dir, fn, id, n, bytes, first, last] of io.flow ?? []) flow.push([conn + c, dir, F(pi, fn), th(id), n, bytes, first + offset[pi], last + offset[pi]]);
     lost += io.lost;
   });
-  return { eps, rows, lost };
+  return { eps, rows, ...(conns.length ? { conns, flow } : {}), lost };
 }
 
 /** Whether a run's processes ran on other machines than this one: the containers of a Compose project. */
@@ -297,5 +303,12 @@ function processIo(io: RunIo, pi: number, ips: string[] | undefined): RunIo | un
   });
   if (!eps.length) return undefined;
   const rows = io.rows.filter((r) => epMap.has(r[3])).map((r) => [r[0], r[1], r[2], epMap.get(r[3])!, ...r.slice(4)] as IoRow);
-  return { eps, rows, ...(ips ? { ips } : {}), lost: 0 };
+  const connMap = new Map<number, number>();
+  const conns: IoConn[] = [];
+  io.conns?.forEach((c, i) => {
+    const ep = epMap.get(c.ep);
+    if (ep !== undefined) connMap.set(i, conns.push({ ...c, ep }) - 1);
+  });
+  const flow = (io.flow ?? []).filter((r) => connMap.has(r[0])).map((r) => [connMap.get(r[0])!, ...r.slice(1)] as IoFlow);
+  return { eps, rows, ...(conns.length ? { conns, flow } : {}), ...(ips ? { ips } : {}), lost: 0 };
 }
