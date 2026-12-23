@@ -8,24 +8,20 @@ import { atOnce } from '../slices';
 import type { LayoutResult } from './model';
 import { Placer, type Elk } from './place';
 import { resultOf, sheetOf, type Laid, type Sheet, type SheetOptions } from './sheet';
-import { Wiring, type WireWork } from './wires';
-
-/** What layouts cost, counted: the same for the same views on any machine. */
-export const newWork = (): WireWork => ({ steps: 0, searches: 0, ordered: 0 });
+import { Wiring } from './wires';
 
 /** Lays out a sheet, giving way every few milliseconds. */
-export function* layOut(s: Sheet, placer: Placer, work = newWork()): Generator<void, Laid> {
+export function* layOut(s: Sheet, placer: Placer): Generator<void, Laid> {
   const boxes = new Float64Array(4 * s.parent.length);
   const size = yield* placer.place(s, boxes);
   yield;
-  const wiring = new Wiring(s, boxes, size, work);
-  yield* wiring.draw();
+  const routes = yield* new Wiring(s, boxes, size).draw();
   const first = new Uint32Array(s.src.length + 1);
-  wiring.routes.forEach((pts, e) => (first[e + 1] = first[e] + (pts?.length ?? 0)));
+  routes.forEach((pts, e) => (first[e + 1] = first[e] + pts.length));
   const points = new Float64Array(2 * first[s.src.length]);
   let k = 0;
-  for (const pts of wiring.routes)
-    for (const p of pts ?? []) {
+  for (const pts of routes)
+    for (const p of pts) {
       points[k++] = p.x;
       points[k++] = p.y;
     }

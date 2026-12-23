@@ -6,7 +6,6 @@
  * Each is counted for a small, a large and a very large picture. What a frame shows costs what changed in it; a
  * number that grows with the picture where it did not before is the way every slowdown of the view began.
  */
-import { newWork } from '../src/webview/layout/layout';
 import { Placer } from '../src/webview/layout/place';
 import type { Engine } from '../src/webview/scene/engine';
 import { PLAIN } from '../src/webview/scene/paint';
@@ -48,10 +47,9 @@ function layingOut(shape: Shape): { counts: Counts; program: Drawn } {
   const placer = new Placer(elk);
   const lay = (collapse: string[]) => {
     const before = { ...placer.work };
-    const work = newWork();
-    const program = drawn(graph, 'function', { collapse }, placer, work);
+    const program = drawn(graph, 'function', { collapse }, placer);
     const { graphs, blocks, wires } = placer.work;
-    return { program, graphs: graphs - before.graphs, held: blocks + wires - before.blocks - before.wires, work };
+    return { program, graphs: graphs - before.graphs, held: blocks + wires - before.blocks - before.wires };
   };
   const closed = lay([graph.files[1].id]);
   const opened = lay([]);
@@ -60,8 +58,6 @@ function layingOut(shape: Shape): { counts: Counts; program: Drawn } {
     'blocks and wires in them': closed.held,
     'graphs ELK lays out when a file is opened': opened.graphs,
     'blocks and wires in those': opened.held,
-    'thousand steps to find ways for the wires': Math.round(opened.work.steps / 1000),
-    'stretches of wires put in order': opened.work.ordered,
   };
   return { counts, program: opened.program };
 }

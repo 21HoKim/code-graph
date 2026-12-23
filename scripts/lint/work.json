@@ -5,8 +5,6 @@
     "blocks and wires in them": 201,
     "graphs ELK lays out when a file is opened": 1,
     "blocks and wires in those": 211,
-    "thousand steps to find ways for the wires": 477,
-    "stretches of wires put in order": 5697,
     "things drawn in a minute with nothing to do": 0,
     "things drawn in a step of a pan": 0,
     "things drawn when the pointer goes on or off a block": 8,
@@ -22,8 +20,6 @@
     "blocks and wires in them": 1006,
     "graphs ELK lays out when a file is opened": 3,
     "blocks and wires in those": 156,
-    "thousand steps to find ways for the wires": 20067,
-    "stretches of wires put in order": 140106,
     "things drawn in a minute with nothing to do": 0,
     "things drawn in a step of a pan": 0,
     "things drawn when the pointer goes on or off a block": 8,
@@ -39,8 +35,6 @@
     "blocks and wires in them": 3631,
     "graphs ELK lays out when a file is opened": 3,
     "blocks and wires in those": 455,
-    "thousand steps to find ways for the wires": 20083,
-    "stretches of wires put in order": 311974,
     "things drawn in a minute with nothing to do": 0,
     "things drawn in a step of a pan": 0,
     "things drawn when the pointer goes on or off a block": 8,
@@ -105,6 +99,14 @@
   "24000 messages of 20 connections": {
     "thousand steps to find who received them": 504.6
   },
+  "a picture of 81 blocks, 130 wires": {
+    "thousand steps to draw its wires": 411.3,
+    "thousand steps when a run found a tenth of them": 1018.7
+  },
+  "a picture of 973 blocks, 1444 wires": {
+    "thousand steps to draw its wires": 7176.4,
+    "thousand steps when a run found a tenth of them": 16007.4
+  },
   "a thread with 10000 calls": {
     "thousand steps to sort them by depth": 20,
     "thousand steps to find those of the selected block": 20,
@@ -137,6 +139,6 @@
     "webview/home.css": 4.6,
     "webview/home.js": 55.9,
     "webview/main.css": 26.5,
-    "webview/main.js": 419.3
+    "webview/main.js": 448.3
   }
 }

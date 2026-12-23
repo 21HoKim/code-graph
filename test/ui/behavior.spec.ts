@@ -295,7 +295,7 @@ test.describe('replay timeline', () => {
 test.describe('wires pass under blocks', () => {
   /**
    * A wire segment through a block's middle. Wires go around blocks where there is a way
-   * (layout/route.ts): where none is found here, one wire is made to run across a block. The block is one
+   * (layout/nets.ts): where none is found here, one wire is made to run across a block. The block is one
    * that selecting the wire's caller leaves dimmed (not on a wire of the caller, not holding one of its ends).
    */
   async function crossing(page: Page) {

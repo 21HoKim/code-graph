@@ -103,7 +103,11 @@
   - A picture seen before is there in the turn it is asked for: a block closed and opened again, a level come back to (700 blocks, function level: 700 → 17 ms; 2,900 blocks: 1,420 → 87 ms)
   - What may be asked for next is laid out ahead while the view rests: the other levels, and the block the pointer is on, opened or closed
   - A block opened or closed in a large view: only that block and the containers around it placed anew, not every block (the largest folder of 2,900 blocks closed: 2.2 → 0.85 s for the first time, then at once)
-  - Wires around blocks: the shortest way looked for in the direction of the block it goes to, not in all, and of ways as short the one that turns sooner; some wires turn elsewhere than before, fewer of them go far round
+- Circuit view: the way of every wire found along the free lines between the blocks, the wires of a block together, at every size of the view. Large views are easier to follow, and no wire passes a block (before: the search for a way gave up in large views; at LevelDB's function level 1,489 of 3,423 wires went through blocks)
+  - Fewer crossings, per wire: 21 → 9.5 at LevelDB's class level, 30 → 15 at its function level, 113 → 48 at Redis's
+  - Found in less time: 420 → 165 ms for 730 blocks, 800 → 475 ms for 2,300, 5.3 → 2.4 s for 3,000 with 9,700 wires
+  - Blocks that move apart for the wires between them stay in their rows and columns
+  - Wires only a run found: beside the others as far as there is room, and by another way near by where there is none
 - Swimlanes, in the replay's timeline and in a live run: only the lanes in view drawn, and a row costs the pixels it is wide, not the calls in it. The same look
   - A long run: 100,000 calls drawn again in 7 ms (before: 55), a million in 14 ms (before: 680), zoomed into a thousandth of them in under 1 ms
   - A live run of 24 threads with 20 minutes of it in view: 27 ms an update, four times a second (before: 850 ms, longer than the time between two)
