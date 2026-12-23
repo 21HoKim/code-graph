@@ -100,6 +100,8 @@
 | `iotimes.ts` | when a run's data went out to the outside and came in, in time order, for the replay |
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
+| `lanes.ts` | what both kinds of swimlanes share: the stretch of time in view, the lanes in view and their canvas |
+| `lanerows.ts` | the rows of a lane, a depth of the call stack each: how a call, a sample or a million of them become pixels |
 | `procbar.ts` | container cards (live and replay), shown containers |
 | `scene/` | the circuit, drawn on canvases by a web worker (its files below) |
 | `offpage.ts` | canvases handed to a painter in a web worker, or drawn on by the same painter on the page where none can start; the worker's side of it |
@@ -763,7 +765,12 @@ end
 - `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires; endpoints and `net` wires with the bytes they moved (`ioWires`)
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
 - Replay cards (`replaycards.ts`): per process its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
-- Swimlane axis (`axis.ts`): drawn last at the lanes' scroll offset, over the lanes, shared by the replay timeline and the live lanes
+- Swimlanes (`lanes.ts`, `lanerows.ts`, `axis.ts`), shared by the replay timeline and the live lanes: what they cost does not grow with the run
+  - Only the lanes in view are drawn, on a canvas as large as the view that stays in place while they scroll; the time axis last, at its top
+  - A row looks as if each call were a rectangle of its own. Wide calls are; narrow ones, of which there can be a million, are added up pixel by pixel. Of all that begin in a pixel a few are put, each for its share of them, and the next pixel's are found by a binary search
+  - The selected block's calls: white, in their turn among the others; where many calls share a pixel, over those, so they are seen
+  - The playhead is on a canvas of its own: a frame of a replay moves it, and draws nothing of the lanes
+  - Held to it: `test/lanes.test.ts` (the same picture as with a rectangle for each call), the steps to draw a lane counted in `npm run lint` (`test/host-work.ts`), a timeline of 100,000 calls and a long live run in `test/ui/perf.mjs`
 - What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Engine.blink`, not started again while it lasts); selection dimming last in `looks.ts`, so it wins over every wire state
 - Replay: program time advanced by the frame's wall-clock time × speed (1× = real time; `defaultSpeed` slows a run shorter than 10 s down to last 10 s), `FlowLayer.pulse` along the projected wire of each call, and along the `net` wires of what went out and came in (`RuntimeMap.ioIn`: `IoTimes`, built once per run, a binary search per frame; an operation's calls spread over the calls of the function that made them, as the trace has only its first and last time)
 

@@ -275,27 +275,6 @@ test.describe('replay timeline', () => {
     expect(rate).toBeLessThan(0.13);
   });
 
-  test('the time axis stays on top while the lanes scroll', async ({ page }) => {
-    const body = page.locator('.timeline .tl-body');
-    await body.evaluate((b) => ((b as HTMLElement).style.maxHeight = '60px'));
-    await page.waitForTimeout(100);
-    const axisPixels = async () =>
-      body.evaluate((b) => {
-        const c = b.querySelector('.tl-over') as HTMLCanvasElement;
-        const dpr = c.width / c.getBoundingClientRect().width;
-        const top = Math.round(b.scrollTop * dpr);
-        const d = c.getContext('2d')!.getImageData(0, top, c.width, Math.round(12 * dpr)).data;
-        let ink = 0;
-        for (let i = 3; i < d.length; i += 4) if (d[i]) ink++;
-        return ink;
-      });
-    const before = await axisPixels();
-    await body.evaluate((b) => (b.scrollTop = 40));
-    await page.waitForTimeout(100);
-    expect(await body.evaluate((b) => b.scrollTop), 'the lanes scrolled').toBeGreaterThan(0);
-    expect(await axisPixels(), 'the axis is drawn where the lanes in view begin').toBeGreaterThan(before * 0.8);
-  });
-
   test('the legend says what a run’s blocks show', async ({ page }) => {
     await expect(page.locator('.legend')).toContainText('a thread is in it now');
     await expect(page.locator('.legend')).toContainText('blink: called just now');

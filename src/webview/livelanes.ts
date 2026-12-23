@@ -6,15 +6,17 @@
  */
 import type { LiveUpdate } from '../core/runtime/live';
 import { threadColor } from './traceview';
-import { AXIS_H, axisColors, drawAxis } from './axis';
+import { axisColors, axisStep, drawAxis } from './axis';
+import { LaneRows, putSamples } from './lanerows';
+import { END_W, firstFrom, LaneView, NAME_W, ROW, ROWS, shortened, TimeScale } from './lanes';
+import { parseColor } from './scene/color';
 import { timelineWheel } from './wheel';
 
-const NAME_W = 104;
-const ROW = 4;
-const ROWS = 6;
-const LANE = ROWS * ROW + 8;
-/** Samples kept: 20 minutes at 4 per second. */
-const KEEP = 4800;
+/** Between two samples, ms, and the samples kept: 20 minutes. */
+const EVERY = 250;
+const KEEP = (20 * 60_000) / EVERY;
+/** How strong the colour of each row is: the deeper the call, the paler. */
+const ALPHAS = Array.from({ length: ROWS }, (_, d) => 0.9 - d * 0.1);
 
 export interface LiveLanesHost {
   /** Short name of a graph entity, for the tooltip. */
@@ -22,11 +24,6 @@ export interface LiveLanesHost {
   /** A thread's name was clicked: follow it (null: follow all again). */
   soloThread(th: number | null): void;
   t(key: string, vars?: Record<string, string | number>): string;
-}
-
-interface Sample {
-  t: number;
-  stacks: Map<number, string[]>;
 }
 
 /**
@@ -40,11 +37,14 @@ export function liveWindow(follow: boolean, end: number, span: number, now: numb
 
 export class LiveLanes {
   readonly el: HTMLElement;
-  private body: HTMLElement;
+  private view: LaneView;
   private canvas: HTMLCanvasElement;
+  private readonly rows = new LaneRows();
   private nowBtn: HTMLButtonElement;
   private tip: HTMLElement;
-  private samples: Sample[] = [];
+  /** When each sample was taken, and what each thread was in then. */
+  private times: number[] = [];
+  private stacks: Map<number, string[]>[] = [];
   private threads: { id: number; name: string }[] = [];
   private only: ReadonlySet<number> | null = null;
   private solo: number | null = null;
@@ -61,17 +61,12 @@ export class LiveLanes {
     this.nowBtn.title = host.t('liveNowHint');
     this.nowBtn.hidden = true;
     this.nowBtn.onclick = () => this.followNow();
-    this.body = document.createElement('div');
-    this.body.className = 'tl-body';
     this.canvas = document.createElement('canvas');
+    this.view = new LaneView(this.canvas, () => this.draw());
     this.tip = document.createElement('div');
     this.tip.className = 'tooltip';
     this.tip.hidden = true;
-    this.body.append(this.canvas);
-    this.el.append(this.body, this.nowBtn, this.tip);
-    new ResizeObserver(() => this.draw()).observe(this.body);
-    // the axis stays on top of the lanes in view
-    this.body.addEventListener('scroll', () => this.draw(), { passive: true });
+    this.el.append(this.view.el, this.nowBtn, this.tip);
     this.bind();
   }
 
@@ -81,10 +76,9 @@ export class LiveLanes {
   }
 
   push(u: LiveUpdate): void {
-    const stacks = new Map<number, string[]>();
-    for (const s of u.stacks) stacks.set(s.th, s.fns);
-    this.samples.push({ t: u.elapsedMs, stacks });
-    if (this.samples.length > KEEP) this.samples.splice(0, this.samples.length - KEEP);
+    this.times.push(u.elapsedMs);
+    this.stacks.push(new Map(u.stacks.map((x) => [x.th, x.fns])));
+    if (this.times.length > KEEP) for (const kept of [this.times, this.stacks]) kept.splice(0, kept.length - KEEP);
     const known = new Map(this.threads.map((x) => [x.id, x]));
     for (const th of u.threads) {
       const k = known.get(th.id);
@@ -124,75 +118,54 @@ export class LiveLanes {
   }
 
   private window(): [number, number] {
-    const now = this.samples.at(-1)?.t ?? 0;
-    return liveWindow(this.follow, this.end, this.span, now, this.samples[0]?.t ?? 0);
+    return liveWindow(this.follow, this.end, this.span, this.times.at(-1) ?? 0, this.times[0] ?? 0);
+  }
+
+  private scale(): TimeScale {
+    return new TimeScale(...this.window(), this.view.width);
   }
 
   draw(): void {
     const lanes = this.lanes();
-    this.body.style.height = `${Math.max(1, Math.min(6, lanes.length)) * LANE + 18}px`;
-    const r = this.body.getBoundingClientRect();
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const W = r.width;
-    const H = Math.max(lanes.length * LANE + 18, r.height);
+    this.view.setLanes(lanes.length);
+    const { width: W, height: H, dpr } = this.view;
     if (W <= 0) return;
-    if (this.canvas.width !== Math.round(W * dpr) || this.canvas.height !== Math.round(H * dpr)) {
-      this.canvas.width = Math.round(W * dpr);
-      this.canvas.height = Math.round(H * dpr);
-      this.canvas.style.width = `${W}px`;
-      this.canvas.style.height = `${H}px`;
-    }
     const c = this.canvas.getContext('2d')!;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
     const css = getComputedStyle(document.body);
     const fg = css.getPropertyValue('--cc-fg').trim() || '#d5dde8';
     const muted = css.getPropertyValue('--cc-muted').trim() || '#8b98a9';
-    const [t0, t1] = this.window();
-    const x = (t: number) => NAME_W + ((t - t0) / (t1 - t0)) * (W - NAME_W - 8);
+    const s = this.scale();
     c.font = '10px var(--vscode-font-family, sans-serif)';
-    lanes.forEach((th, lane) => {
-      const y = AXIS_H + lane * LANE;
-      const dim = this.solo !== null && this.solo !== th.id;
-      c.globalAlpha = dim ? 0.3 : 1;
-      c.fillStyle = threadColor(th.id);
+    const { times, stacks, rows } = this;
+    rows.clear(W, dpr);
+    for (const [lane, y] of this.view.inView()) {
+      const th = lanes[lane];
+      const strength = this.solo !== null && this.solo !== th.id ? 0.3 : 1;
+      const color = threadColor(th.id);
+      c.globalAlpha = strength;
+      c.fillStyle = color;
       c.fillRect(4, y + 4, 6, 6);
       c.fillStyle = fg;
-      c.fillText(truncate(th.name, 15), 14, y + 11);
-      const col = threadColor(th.id);
-      for (let i = 0; i < this.samples.length; i++) {
-        const s = this.samples[i];
-        const next = this.samples[i + 1]?.t ?? s.t + 250;
-        if (next < t0 || s.t > t1) continue;
-        const fns = s.stacks.get(th.id);
-        if (!fns?.length) continue;
-        const a = Math.max(NAME_W, x(s.t));
-        const b = Math.min(W - 8, x(next));
-        if (b <= a) continue;
-        for (let d = 0; d < Math.min(ROWS, fns.length); d++) {
-          c.fillStyle = col;
-          c.globalAlpha = (dim ? 0.3 : 1) * (0.9 - d * 0.1);
-          c.fillRect(a, y + 2 + d * ROW, Math.max(1, b - a - 0.5), ROW - 1);
-        }
-      }
-      c.globalAlpha = 1;
-    });
-    // time axis at the top of the lanes in view: a tick every 5 s (every second when zoomed in)
-    const step = t1 - t0 > 20_000 ? 5000 : t1 - t0 > 4000 ? 1000 : 250;
+      c.fillText(shortened(th.name, 15), 14, y + 11);
+      const [first] = ALPHAS.map((_, d) => rows.add(y + 2 + d * ROW, parseColor(color)));
+      putSamples(rows, first, { times, depth: (k) => stacks[k].get(th.id)?.length ?? 0, last: EVERY }, s, ALPHAS.map((a) => a * strength));
+    }
+    c.globalAlpha = 1;
+    rows.drawOn(c);
+    // the time axis at the top of the lanes in view, in seconds
+    const { t0, t1 } = s;
+    const step = axisStep(s.perPx);
     const ticks = [];
-    for (let tt = Math.ceil(t0 / step) * step; tt <= t1; tt += step) if (tt >= 0) ticks.push({ x: x(tt), label: `${(tt / 1000).toFixed(step < 1000 ? 2 : 0)} s` });
+    for (let t = Math.max(0, Math.ceil(t0 / step) * step); t <= t1; t += step) ticks.push({ x: s.x(t), label: `${(t / 1000).toFixed(step < 1000 ? 2 : 0)} s` });
     const col = axisColors(this.el);
-    drawAxis(c, this.body.scrollTop, W, ticks, col.bg, muted || col.ink, col.line);
+    drawAxis(c, W, ticks, col.bg, muted || col.ink, col.line);
   }
 
   private at(e: MouseEvent): { x: number; y: number; w: number } {
     const r = this.canvas.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width };
-  }
-
-  private tAt(px: number, w: number): number {
-    const [t0, t1] = this.window();
-    return t0 + ((px - NAME_W) / Math.max(1, w - NAME_W - 8)) * (t1 - t0);
   }
 
   private bind(): void {
@@ -201,7 +174,8 @@ export class LiveLanes {
       const p = this.at(e);
       if (p.x < NAME_W) {
         // a thread's name: follow that thread (again: all)
-        const th = p.y - this.body.scrollTop < AXIS_H ? undefined : this.lanes()[Math.floor((p.y - AXIS_H) / LANE)];
+        const at = this.view.at(p.y);
+        const th = at && this.lanes()[at.lane];
         if (!th) return;
         this.solo = this.solo === th.id ? null : th.id;
         this.host.soloThread(this.solo);
@@ -217,20 +191,16 @@ export class LiveLanes {
         if (!drag.moved && Math.abs(dx) < 3) return;
         drag.moved = true;
         const w = this.at(e).w;
-        this.unfollow(drag.end - (dx / Math.max(1, w - NAME_W - 8)) * this.span);
+        this.unfollow(drag.end - (dx / Math.max(1, w - NAME_W - END_W)) * this.span);
         this.draw();
         return;
       }
       const p = this.at(e);
-      const th = p.y - this.body.scrollTop < AXIS_H ? undefined : this.lanes()[Math.floor((p.y - AXIS_H) / LANE)];
-      const d = Math.floor((p.y - AXIS_H - Math.floor((p.y - AXIS_H) / LANE) * LANE - 2) / ROW);
-      const tt = this.tAt(p.x, p.w);
-      let s: Sample | undefined;
-      for (let i = this.samples.length - 1; i >= 0; i--) if (this.samples[i].t <= tt) {
-        s = this.samples[i];
-        break;
-      }
-      const fn = th && p.x >= NAME_W && d >= 0 && d < ROWS ? s?.stacks.get(th.id)?.[d] : undefined;
+      const at = this.view.at(p.y);
+      const th = at && this.lanes()[at.lane];
+      const d = at ? Math.floor((at.y - 2) / ROW) : -1;
+      const stack = this.stacks[firstFrom(this.times, this.scale().tAt(p.x)) - 1];
+      const fn = th && p.x >= NAME_W && d >= 0 && d < ROWS ? stack?.get(th.id)?.[d] : undefined;
       this.tip.hidden = !fn;
       if (fn) {
         this.tip.textContent = `${th!.name}: ${this.host.nameOf(fn)}`;
@@ -254,9 +224,8 @@ export class LiveLanes {
         const w = this.at(e).w;
         const [, t1] = this.window();
         if ('pan' in act) {
-          const moved = t1 + (act.pan / Math.max(1, w - NAME_W - 8)) * this.span;
-          const now = this.samples.at(-1)?.t ?? 0;
-          if (moved >= now) this.followNow();
+          const moved = t1 + (act.pan / Math.max(1, w - NAME_W - END_W)) * this.span;
+          if (moved >= (this.times.at(-1) ?? 0)) this.followNow();
           else this.unfollow(moved);
         } else this.span = Math.max(2000, Math.min(20 * 60_000, this.span * act.zoom));
         this.draw();
@@ -264,8 +233,4 @@ export class LiveLanes {
       { passive: false },
     );
   }
-}
-
-function truncate(s: string, n: number): string {
-  return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }

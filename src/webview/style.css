@@ -429,7 +429,9 @@ body.vscode-high-contrast-light .tl-head select { color-scheme: light; }
 .tl-time { color: var(--cc-muted); min-width: 120px; }
 .tl-threads { display: flex; gap: 4px; flex-wrap: wrap; overflow: hidden; max-height: 22px; }
 .tl-body { position: relative; overflow-y: auto; overflow-x: hidden; max-height: 34vh; min-height: 48px; }
+.tl-view { position: sticky; top: 0; height: 0; }
 .tl-body canvas { position: absolute; left: 0; top: 0; }
+.tl-playhead { pointer-events: none; }
 /* live swimlanes under the live bar's head */
 .live-lanes { position: relative; }
 .live-lanes .tl-body canvas { cursor: grab; }
