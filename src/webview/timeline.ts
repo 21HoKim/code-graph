@@ -4,7 +4,7 @@
  * replay on the circuit (the app listens to seek / play / select).
  */
 import { AXIS_H, axisColors, drawAxis } from './axis';
-import { LaneRows, putCalls, rowsOf, some, type Row } from './lanerows';
+import { LaneRows, placesIn, putCalls, rowsOf, type Row } from './lanerows';
 import { END_W, firstFrom, LANE, LaneView, NAME_W, placesOf, ROW, ROWS, shortened, TimeScale, type Moment } from './lanes';
 import { parseColor } from './scene/color';
 import { timelineWheel } from './wheel';
@@ -73,8 +73,8 @@ export class Timeline {
   private threads: number[];
   /** Each thread's calls by depth, made when its lane is first in view. */
   private calls = new Map<number, readonly Row[]>();
-  /** The same with the calls of the selected block apart, for the lanes seen since it was selected. */
-  private parts = new Map<number, { others: readonly Row[]; chosen: readonly Row[] }>();
+  /** Which of them are of the selected block, for the lanes seen since it was selected. */
+  private chosen = new Map<number, readonly Int32Array[]>();
   private readonly rows = new LaneRows();
   private highlightFns = new Set<number>();
   private marks: readonly Moment[] = [];
@@ -195,7 +195,7 @@ export class Timeline {
   setHighlight(fns: Set<number>): void {
     if (fns.size === this.highlightFns.size && [...fns].every((f) => this.highlightFns.has(f))) return;
     this.highlightFns = fns;
-    this.parts.clear();
+    this.chosen.clear();
     this.changed();
   }
 
@@ -302,11 +302,12 @@ export class Timeline {
     c.strokeStyle = border;
     line(c, 0, y + LANE - 0.5, s.width, y + LANE - 0.5);
     const strength = dim ? 0.25 : 1;
-    const { others, chosen } = this.partsOf(th);
-    const put = (row: Row, d: number, ink: string, alpha: number) => putCalls(this.rows, this.rows.add(y + 6 + d * ROW, parseColor(ink)), row, s, alpha);
-    others.forEach((row, d) => put(row, d, color, strength * Math.max(0.35, 0.9 - d * 0.1)));
-    // over the others, so that they are seen where many calls share a pixel
-    chosen.forEach((row, d) => put(row, d, '#ffffff', strength));
+    const chosen = this.chosenOf(th);
+    this.callsOf(th).forEach((row, d) => {
+      const places = chosen?.[d];
+      const at = this.rows.add(y + 6 + d * ROW, parseColor(color), places && parseColor('#ffffff'));
+      putCalls(this.rows, at, row, s, strength * Math.max(0.35, 0.9 - d * 0.1), places && { places, alpha: strength });
+    });
   }
 
   private callsOf(th: number): readonly Row[] {
@@ -315,15 +316,14 @@ export class Timeline {
     return calls;
   }
 
-  private partsOf(th: number): { others: readonly Row[]; chosen: readonly Row[] } {
-    if (!this.highlightFns.size) return { others: this.callsOf(th), chosen: [] };
-    let parts = this.parts.get(th);
-    if (!parts) {
+  private chosenOf(th: number): readonly Int32Array[] | undefined {
+    if (!this.highlightFns.size) return undefined;
+    let chosen = this.chosen.get(th);
+    if (!chosen) {
       const { fn } = this.m.tr.spans;
-      const of = (selected: boolean) => this.callsOf(th).map((row) => some(row, (call) => this.highlightFns.has(fn[call]) === selected));
-      this.parts.set(th, (parts = { others: of(false), chosen: of(true) }));
+      this.chosen.set(th, (chosen = this.callsOf(th).map((row) => placesIn(row, (call) => this.highlightFns.has(fn[call])))));
     }
-    return parts;
+    return chosen;
   }
 
   private drawExceptions(c: CanvasRenderingContext2D, s: TimeScale, tops: ReadonlyMap<number, number>): void {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { axisStep } from '../src/webview/axis';
-import { LaneRows, putCalls, putSamples, rowsOf, some } from '../src/webview/lanerows';
+import { LaneRows, placesIn, putCalls, putSamples, rowsOf } from '../src/webview/lanerows';
 import { firstFrom, NAME_W, placesOf, ROW, ROWS, TimeScale } from '../src/webview/lanes';
 import { css, type Color } from '../src/webview/scene/color';
 
@@ -126,31 +126,47 @@ const chosen = (call: number) => call % 37 === 0;
 const alphaOf = (depth: number) => 0.9 - depth * 0.1;
 
 /**
- * The rows with a rectangle for every call, the chosen ones in white over the others. Of narrow ones that begin in the
- * same pixel with nothing else called in between (a loop), the first alone.
+ * The rows with a rectangle for every call, each over those before it, the chosen ones in white. Of narrow ones that
+ * begin in the same pixel with nothing else called in between (a loop) there is the first alone, and where more than
+ * four are left the white ones come last.
  */
 function everyCall(s: Spans, scale: TimeScale, dpr: number): Pixels {
   const { pixels, context: c } = canvas(scale.width, ROWS * ROW, dpr);
-  for (const white of [false, true]) {
+  const draw = (i: number, white: boolean) => {
+    const x = Math.max(NAME_W, scale.x(s.t[i]));
     c.fillStyle = css(white ? WHITE : BLUE);
-    let run = 0;
-    let before = -1;
-    const drawn = new Set<string>();
-    for (const i of allOf(s)) {
-      const depth = s.depth[i];
-      if (depth >= ROWS) continue;
-      if (depth !== before) run++;
-      before = depth;
-      if (chosen(i) !== white || s.end[i] < scale.t0 || s.t[i] > scale.t1) continue;
-      const x0 = Math.max(NAME_W, scale.x(s.t[i]));
-      const w = Math.min(scale.width - 8, scale.x(s.end[i])) - x0;
-      const place = `${run} ${Math.floor(x0)}`;
-      if (w < 1.5 && drawn.has(place)) continue;
-      drawn.add(place);
-      c.globalAlpha = white ? 1 : alphaOf(depth);
-      c.fillRect(x0, depth * ROW, Math.max(1, w), ROW - 1);
+    c.globalAlpha = white ? 1 : alphaOf(s.depth[i]);
+    c.fillRect(x, s.depth[i] * ROW, Math.max(1, Math.min(scale.width - 8, scale.x(s.end[i])) - x), ROW - 1);
+  };
+  /** The narrow calls of a row that begin in one pixel, by the loop they are in. */
+  const shared = new Map<string, Map<number, number[]>>();
+  const groups: (() => void)[] = [];
+  let run = 0;
+  let before = -1;
+  for (const i of allOf(s)) {
+    const depth = s.depth[i];
+    if (depth >= ROWS) continue;
+    if (depth !== before) run++;
+    before = depth;
+    if (s.end[i] < scale.t0 || s.t[i] > scale.t1) continue;
+    if ((s.end[i] - s.t[i]) / scale.perPx >= 1.5) {
+      groups.push(() => draw(i, chosen(i)));
+      continue;
     }
+    const place = `${depth} ${Math.floor(Math.max(NAME_W, scale.x(s.t[i])))}`;
+    let loops = shared.get(place);
+    if (!loops) {
+      const all = (loops = new Map<number, number[]>());
+      shared.set(place, all);
+      groups.push(() => {
+        const firsts = [...all.values()].map(([first]) => first);
+        for (const k of firsts) draw(k, firsts.length <= 4 && chosen(k));
+        if (firsts.length > 4) for (const k of [...all.values()].flat().filter(chosen)) draw(k, true);
+      });
+    }
+    loops.set(run, [...(loops.get(run) ?? []), i]);
   }
+  for (const group of groups) group();
   return pixels;
 }
 
@@ -158,8 +174,7 @@ function everyCall(s: Spans, scale: TimeScale, dpr: number): Pixels {
 function asRows(s: Spans, scale: TimeScale, dpr: number, rows = new LaneRows()): Pixels {
   const { pixels, context } = canvas(scale.width, ROWS * ROW, dpr);
   rows.clear(scale.width, dpr);
-  for (const white of [false, true])
-    rowsOf(allOf(s), s).forEach((row, d) => putCalls(rows, rows.add(d * ROW, white ? WHITE : BLUE), some(row, (call) => chosen(call) === white), scale, white ? 1 : alphaOf(d)));
+  rowsOf(allOf(s), s).forEach((row, d) => putCalls(rows, rows.add(d * ROW, BLUE, WHITE), row, scale, alphaOf(d), { places: placesIn(row, chosen), alpha: 1 }));
   rows.drawOn(context);
   return pixels;
 }
@@ -193,10 +208,12 @@ describe('swimlanes', () => {
   it('look as if every call were a rectangle of its own, at any zoom and on any screen', () => {
     const duration = 1e9;
     const rows = new LaneRows();
-    for (const [n, seed] of [
-      [40, 3],
-      [3000, 5],
-      [60_000, 7],
+    // with 60,000 calls dozens begin in a pixel, and a few stand for them: where they end on a part of one, more of what
+    // was there before is left
+    for (const [n, seed, most, few] of [
+      [40, 3, 0.5, 200],
+      [3000, 5, 0.5, 200],
+      [60_000, 7, 2, 30],
     ]) {
       const s = madeUpCalls(n, duration, seed);
       for (const dpr of [1, 1.25, 1.5, 2])
@@ -209,9 +226,8 @@ describe('swimlanes', () => {
           const middle = Array.from({ length: ROWS }, (_, d) => Math.floor((d * ROW + (ROW - 1) / 2) * dpr));
           const apart = asRows(s, scale, dpr, rows).from(everyCall(s, scale, dpr), middle);
           const what = `${n} calls, ${from} to ${to} of the run, ${dpr} pixels a px`;
-          // a pixel now and then has a little less: where dozens of calls end on a part of it, six stand for them
-          assert.ok(apart.reduce((sum, v) => sum + v) / apart.length < 0.5, `${what}: ${apart.reduce((sum, v) => sum + v) / apart.length} of 255 apart`);
-          assert.ok(apart.filter((v) => v > 25).length < apart.length / 200, `${what}: ${apart.filter((v) => v > 25).length} of ${apart.length} pixels a tenth apart`);
+          assert.ok(apart.reduce((sum, v) => sum + v) / apart.length < most, `${what}: ${apart.reduce((sum, v) => sum + v) / apart.length} of 255 apart`);
+          assert.ok(apart.filter((v) => v > 25).length < apart.length / few, `${what}: ${apart.filter((v) => v > 25).length} of ${apart.length} pixels a tenth apart`);
         }
     }
   });
@@ -220,6 +236,16 @@ describe('swimlanes', () => {
     const s: Spans = { t: [100, 500], end: [102, 900], depth: [0, 1] };
     const scale = new TimeScale(0, 1000, 700);
     for (const dpr of [1, 1.1, 1.25, 1.5, 1.75, 2]) assert.ok(Math.max(...asRows(s, scale, dpr).from(everyCall(s, scale, dpr))) < 1, `${dpr} pixels a px`);
+  });
+
+  it('have a short call of the selected block under the call after it, however wide that is', () => {
+    // call 37 is one of the chosen; it begins with a pixel, and the next one a tenth of a pixel later
+    const scale = new TimeScale(0, 588, 700);
+    for (const wide of [2, 5, 100]) {
+      const s: Spans = { t: [...Array.from({ length: 37 }, (_, i) => i), 100, 100.1], end: [...Array.from({ length: 37 }, (_, i) => i + 0.5), 100.1, 100.1 + wide], depth: new Array<number>(39).fill(1) };
+      const drawn = asRows(s, scale, 1);
+      assert.ok(Math.max(...drawn.from(everyCall(s, scale, 1))) < 1, `${wide} px`);
+    }
   });
 
   it('cost no more with a million calls than there are pixels for', () => {
@@ -231,7 +257,7 @@ describe('swimlanes', () => {
         puts++;
       },
     };
-    for (const row of rowsOf(allOf(s), s)) putCalls(counted, 0, row, scale, 1);
+    for (const row of rowsOf(allOf(s), s)) putCalls(counted, 0, row, scale, 1, { places: placesIn(row, chosen), alpha: 1 });
     // of those that begin in a pixel four, and one that goes on past it
     assert.ok(puts > 1600 && puts <= ROWS * 1600 * 5, `${puts} calls drawn`);
   });

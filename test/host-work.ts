@@ -15,7 +15,7 @@ import { exchangesOf } from '../src/core/runtime/ioflow';
 import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { diffGraph } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
-import { LaneRows, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
+import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
 import { ROWS, TimeScale } from '../src/webview/lanes';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
 import { augmentGraph, RuntimeMap, TraceModel } from '../src/webview/traceview';
@@ -100,9 +100,9 @@ function exchanged(n: number): RunIo {
 /** A thread's swimlane, 1600 px wide on a screen of two pixels a px: the calls of a recorded run, the samples of a live one. */
 function* lanes(): Generator<Task> {
   const rows = new LaneRows();
-  const put = (run: (first: number) => void) => () => {
+  const put = (run: (first: number) => void, selected = false) => () => {
     rows.clear(1600, 2);
-    const [first] = Array.from({ length: ROWS }, (_, d) => rows.add(d * 4, [92, 225, 255, 1]));
+    const [first] = Array.from({ length: ROWS }, (_, d) => rows.add(d * 4, [92, 225, 255, 1], selected ? [255, 255, 255, 1] : undefined));
     run(first);
   };
   const alphas = Array.from({ length: ROWS }, (_, d) => 0.9 - d * 0.1);
@@ -118,8 +118,12 @@ function* lanes(): Generator<Task> {
     }
     let calls: readonly Row[] = [];
     yield { of, what: 'thousand steps to sort them by depth', run: () => (calls = rowsOf([...spans.t.keys()], spans)) };
-    const draw = (from: number, to: number) => put((first) => calls.forEach((row, d) => putCalls(rows, first + d, row, new TimeScale(n * 100 * from, n * 100 * to, 1600), alphas[d])));
+    let selected: readonly Int32Array[] = [];
+    yield { of, what: 'thousand steps to find those of the selected block', run: () => (selected = calls.map((row) => placesIn(row, (call) => call % 11 === 0))) };
+    const draw = (from: number, to: number, some = false) =>
+      put((first) => calls.forEach((row, d) => putCalls(rows, first + d, row, new TimeScale(n * 100 * from, n * 100 * to, 1600), alphas[d], some ? { places: selected[d], alpha: 1 } : undefined)), some);
     yield { of, what: 'thousand steps to draw them all', run: draw(0, 1) };
+    yield { of, what: 'thousand steps to draw them all, some selected', run: draw(0, 1, true) };
     yield { of, what: 'thousand steps to draw a hundredth of them', run: draw(0.4, 0.41) };
   }
   const minutes = 20;

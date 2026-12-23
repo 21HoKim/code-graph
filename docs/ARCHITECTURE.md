@@ -768,7 +768,7 @@ end
 - Swimlanes (`lanes.ts`, `lanerows.ts`, `axis.ts`), shared by the replay timeline and the live lanes: what they cost does not grow with the run
   - Only the lanes in view are drawn, on a canvas as large as the view that stays in place while they scroll; the time axis last, at its top
   - A row looks as if each call were a rectangle of its own. Wide calls are; narrow ones, of which there can be a million, are added up pixel by pixel. Of all that begin in a pixel a few are put, each for its share of them, and the next pixel's are found by a binary search
-  - The selected block's calls: rows of their own over the others, so they are seen where many calls share a pixel
+  - The selected block's calls: white, in their turn among the others; where many calls share a pixel, over those, so they are seen
   - The playhead is on a canvas of its own: a frame of a replay moves it, and draws nothing of the lanes
   - Held to it: `test/lanes.test.ts` (the same picture as with a rectangle for each call), the steps to draw a lane counted in `npm run lint` (`test/host-work.ts`), a timeline of 100,000 calls and a long live run in `test/ui/perf.mjs`
 - What blocks show in a run: outline = on a thread's stack (`setActive`), filled = top of it, blink = a call starting (`Engine.blink`, not started again while it lasts); selection dimming last in `looks.ts`, so it wins over every wire state
