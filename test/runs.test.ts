@@ -19,7 +19,7 @@ import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { DIST, Disk } from './disk';
 import { ADDS, isBuilt } from './programs';
 import { noToolchain, sourceName, tc } from './toolchain';
-import { additions, traceIn, written } from './traced';
+import { additions, lives, traceIn, written } from './traced';
 import { until } from './vscode';
 
 const windows = process.platform === 'win32';
@@ -41,16 +41,6 @@ class Editor implements EditorCalls {
     if (pid !== undefined) this.programs.push({ pid, ended: false });
     else this.programs.at(-1)!.ended = true;
   };
-}
-
-function lives(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    // (one whose end nobody has asked for yet is no program any more)
-    return windows || !/^State:\s*Z/m.test(process.platform === 'linux' ? fs.readFileSync(`/proc/${pid}/status`, 'utf8') : '');
-  } catch {
-    return false;
-  }
 }
 
 async function open(t: TestContext, disk: Disk): Promise<{ workspace: Workspace; runs: RunCalls; editor: Editor }> {

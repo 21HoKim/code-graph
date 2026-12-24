@@ -22,6 +22,7 @@ import { ALL_LANGS, familyOf, LANGS } from '../src/shared/langs';
 import { atOnce, called, DIST, Disk, linesOf, ONE_MORE, saysThe } from './disk';
 import { GUESSED, programIn, type Guessed } from './programs';
 import { noToolchain, sourceName } from './toolchain';
+import { until } from './vscode';
 
 /** (Its programs are run in runs.test.ts.) */
 const PARTS: WorkspaceParts = new Disk().parts;
@@ -207,8 +208,7 @@ describe('the workspace: what was guessed is put to the language servers', () =>
       assert.deepEqual(called(view.graph, guess), exact);
       assert.equal(editor.refinements.length, 0);
 
-      const kept = disk.kept('language-servers');
-      for (let i = 0; i < 100 && !fs.existsSync(kept); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      await until('what it said, written', () => fs.existsSync(disk.kept('language-servers')));
       const none = new Editor();
       const next = open(t, none, storage);
       assert.equal((await next.analyze(disk.reading({ servers: [] }))).guesses, guesses);
@@ -638,7 +638,8 @@ describe('the workspace opened again', () => {
     for (let i = 0; i < 500; i++) {
       disk.save('src/part0/unit1.py', `x = ${i}\n`);
       await workspace.analyze(disk.reading({ files: undefined }));
-      if (i % 50 === 0) sizes.push(fs.statSync(disk.kept('files')).size);
+      // (what was read is written while the workspace goes on)
+      if (i % 50 === 0) sizes.push(await until('what was read, written', () => fs.statSync(disk.kept('files'), { throwIfNoEntry: false })?.size));
     }
     await workspace.close();
     assert.ok(Math.max(...sizes) < 200_000, sizes.join());

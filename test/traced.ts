@@ -1,5 +1,6 @@
 /** Programs written by a test, run and traced as Run & Trace does, and what there is to see in their traces. */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -46,6 +47,18 @@ export async function traced(name: string, file: string, text: string, extra: Pa
   });
   assert.ok(r.ok, `${file} ran: ${r.notes.join('; ')}\n${r.output}`);
   return { r, g };
+}
+
+/** Whether a process goes on. One that has ended may stay in the system's table, when nobody asks how it ended (a zombie). */
+export function lives(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform === 'win32') return true;
+  const { stdout } = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  return /^[^Z]/.test(stdout.trim());
 }
 
 /** A trace as the view gets it (`RunCalls.trace`). */

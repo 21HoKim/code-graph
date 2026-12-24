@@ -5,7 +5,6 @@
  * together: names, what the run ended with, who talked to whom.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -23,6 +22,7 @@ import { PROCESS_FUNCTIONS } from '../src/core/runtime/shims';
 import { recordedCalls, type RunTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
 import { atOnce } from '../src/shared/slices';
+import { lives } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -238,11 +238,6 @@ function byProcess(tr: RunTrace): { code: number | null; calls: Record<string, n
 }
 
 const calls = (tr: RunTrace, name: string): number => tr.calls.filter(([f]) => tr.fns[f].name === name).reduce((sum, [, n]) => sum + n, 0);
-/** Whether a process has ended (one that nobody waits for may stay in the system's table: a zombie). */
-const gone = (pid: number): boolean => {
-  const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
-  return r.status !== 0 || r.stdout.trim().startsWith('Z');
-};
 
 for (const s of SAMPLES) {
   /** Around `main`: a Python module's own code is a call too. */
@@ -311,7 +306,7 @@ for (const s of SAMPLES) {
       for (const p of tr.procs!) {
         assert.equal(p.exit.timedOut, true, JSON.stringify(p));
         assert.equal(p.exit.stopSignal, 'SIGTERM', `ended by the runtime, its trace whole: ${JSON.stringify(p)}`);
-        assert.ok(gone(p.pid!), `${p.name} runs on`);
+        assert.ok(!lives(p.pid!), `${p.name} runs on`);
       }
       assert.ok(byProcess(tr).every((p) => p.calls.work > 10), JSON.stringify(byProcess(tr)));
     });
