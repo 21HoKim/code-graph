@@ -350,7 +350,7 @@ function checkZizmor() {
  * compiles every build, with every compiler found.
  */
 const TIDY_BUILDS = [
-  { file: 'runtime/c/cg_trace.c', flags: ['-std=c99', '-O2', '-DCGT_NFN=3', '-DCGT_LANG_CPP'] },
+  { file: 'runtime/c/cg_trace.c', flags: ['-std=c99', '-O2', '-DCGT_LANG_CPP'] },
   { file: 'runtime/c/cg_trace_cxx.cpp', flags: ['-std=c++11', '-O2'] },
   { file: 'runtime/c/cg_io.c', flags: ['-std=c99', '-O2', '-DCGT_IO_STANDALONE', '-fPIC'] },
 ];

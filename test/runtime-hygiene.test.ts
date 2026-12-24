@@ -229,9 +229,9 @@ describe('Run & Trace keeps a strict build clean (every C and C++ standard)', { 
 
 /** Every build Run & Trace makes of the runtime (src/core/runtime/runner.ts), with the options that build adds. */
 const RUNTIME_BUILDS: { name: string; lang: Lang; file: string; flags: string[]; only?: NodeJS.Platform }[] = [
-  { name: 'the C part', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_NFN=3'] },
-  { name: 'the C part, for a C++ program', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_NFN=3', '-DCGT_LANG_CPP'] },
-  { name: 'the C part, for a static program', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_NFN=3', '-DCGT_NO_INTERPOSE'] },
+  { name: 'the C part', lang: 'c', file: 'cg_trace.c', flags: [] },
+  { name: 'the C part, for a C++ program', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_LANG_CPP'] },
+  { name: 'the C part, for a static program', lang: 'c', file: 'cg_trace.c', flags: ['-DCGT_NO_INTERPOSE'] },
   { name: 'the C++ part', lang: 'cpp', file: 'cg_trace_cxx.cpp', flags: [] },
   { name: 'the C++ part, for a static program', lang: 'cpp', file: 'cg_trace_cxx.cpp', flags: ['-DCGT_NO_INTERPOSE'] },
   { name: 'libcg_io.so, for Python', lang: 'c', file: 'cg_io.c', flags: ['-DCGT_IO_STANDALONE', '-fPIC'], only: 'linux' },

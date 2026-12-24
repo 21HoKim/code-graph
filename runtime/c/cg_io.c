@@ -91,10 +91,15 @@
 #include <unistd.h>
 #define CGT_IO_API __attribute__((visibility("default")))
 #define CGT_IO_WRAP __attribute__((visibility("default")))
-/* a descriptor of the tracer's (cgio_keep; -1: none), which the program did not open: see cg_proc.c */
-static int g_io_keep = -1;
-static int cgt_own_fd(int fd) { return fd >= 0 && fd == g_io_keep; }
-__attribute__((unused)) static unsigned cgt_own_from(unsigned lo) { return g_io_keep >= 0 && (unsigned)g_io_keep >= lo ? (unsigned)g_io_keep : ~0U; }
+/* the descriptors of the tracer's two files (cgio_keep; -1: none), which the program did not open: see cg_proc.c */
+static int g_io_keep[2] = {-1, -1};
+static int cgt_own_fd(int fd) { return fd >= 0 && (fd == g_io_keep[0] || fd == g_io_keep[1]); }
+__attribute__((unused)) static unsigned cgt_own_from(unsigned lo) {
+  unsigned a = (unsigned)g_io_keep[0], b = (unsigned)g_io_keep[1]; /* (none is ~0U) */
+  if (a < lo) a = ~0U;
+  if (b < lo) b = ~0U;
+  return a < b ? a : b;
+}
 static void cgt_make_way(int fd) { (void)fd; }
 static int g_io_pid;
 static int cgt_guest(void) { return g_io_pid != (int)getpid(); }
@@ -2341,7 +2346,7 @@ CGT_IO_API void cgio_free(char *p);
 CGT_IO_API void cgio_quiet(int fd, int dirs);
 CGT_IO_API void cgio_moved(int fd, int in, long long n);
 CGT_IO_API void cgio_reset(long long t0);
-CGT_IO_API void cgio_keep(int fd);
+CGT_IO_API void cgio_keep(int file, int fd);
 
 /* capture sockets from now on, on the tracer's clock (CLOCK_MONOTONIC at its time 0); 0 when the program has the
    whole C/C++ runtime already (it counts for itself) or capture is off */
@@ -2407,7 +2412,7 @@ CGT_IO_API void cgio_moved(int fd, int in, long long n) {
 }
 
 /* the descriptor of the tracer's own file (-1: none any more): not the program's to close */
-CGT_IO_API void cgio_keep(int fd) { g_io_keep = fd; }
+CGT_IO_API void cgio_keep(int file, int fd) { g_io_keep[file & 1] = fd; }
 
 /* a forked child counts for itself, from its own time 0 */
 CGT_IO_API void cgio_reset(long long t0) {

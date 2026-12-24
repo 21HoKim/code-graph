@@ -284,7 +284,7 @@ describe('C/C++ instrumentation', () => {
     // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
     assert.equal(lines.length, 12, 'line numbers are preserved');
     assert.match(lines[9], /^int main\(\) \{ ::cgt::scope cgt_s_\(\d+u\);/);
-    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(cgt_ll x\) \{ ::cgt::scope cgt_s_\(4u\); ::cgt::arg\("x", x, 0\);.*CGT_OWN_CTOR_BEGIN_ static void .*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \} CGT_OWN_CTOR_END_$/);
+    assert.match(lines[10], /^\/\* CodeGraph Run & Trace: the tracer's calibration.*cgt_cal_probed_\(cgt_ll x\) \{ ::cgt::scope cgt_s_\(CGT_CAL_FN\); ::cgt::arg\("x", x, 0\);.*CGT_OWN_CTOR_BEGIN_ static void .*cgt_cal_set\(cgt_cal_plain_, cgt_cal_probed_\); \} CGT_OWN_CTOR_END_$/);
     assert.equal(lines[11], '');
     assert.match(lines[1], /cgt_s_\(\d+u\)/, 'static member: no this');
     assert.match(lines[2], /cgt_s_\(\d+u, this\);.*::cgt::arg\("o", o, 1\);.*::cgt::arg\("p", p, 0\);.*::cgt::arg\("d", d, 0\)/);
@@ -307,10 +307,10 @@ describe('C/C++ instrumentation', () => {
     fs.writeFileSync(path.join(dir, 'other.c'), 'static int main_like(void) { return 0; }\n');
     const { g, files } = await analyze(dir);
     const out = path.join(dir, 'out');
-    const r = await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
+    await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
     const main = fs.readFileSync(path.join(out, 'main.c'), 'utf8').split('\n');
     assert.equal(main.length, 4, 'two lines of the program, the calibration, the final newline');
-    assert.match(main[2], new RegExp(`cgt_cal_probed_\\(cgt_ll x\\) \\{ __attribute__\\(\\(cleanup\\(cgt_cleanup_\\), unused\\)\\) unsigned cgt_f_ = \\(cgt_enter\\(${r.fns.length}u, 0\\), cgt_arg_i\\(`));
+    assert.match(main[2], /cgt_cal_probed_\(cgt_ll x\) \{ __attribute__\(\(cleanup\(cgt_cleanup_\), unused\)\) unsigned cgt_f_ = \(cgt_enter\(CGT_CAL_FN, 0\), cgt_arg_i\(/);
     assert.match(main[2], /do \{ cgt_ll cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
     for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(path.join(out, f), 'utf8'), /cgt_cal/, f);
   });

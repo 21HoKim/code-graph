@@ -66,7 +66,7 @@
 | `runtime/values.ts` | what the calls of a run passed and gave back, as the view gets it: one text of each call, read when the call is looked at |
 | `runtime/processes.ts` | the traces of a run's processes: which files they are, what each process is called, how they are read together (`readProcesses`) |
 | `runtime/merge.ts` | traces of several processes on one clock (`mergeTraces`), and one process's part of such a trace (`processTrace`) |
-| `runtime/live.ts` | a run followed while it runs: the latest stacks and counts the runtimes append every 200 ms |
+| `runtime/live.ts` | a run followed while it runs: the stacks and counts of each process, from the picture its runtime writes every 200 ms |
 | `runtime/ending.ts` | how a run ended (crash, failed, stopped, timed out, ok) from its exit code, signal and the stop signals, the same for every language and for a process or a container |
 | `runtime/heat.ts` | profile → time per function as shares of the run, fixed heat levels, callers and callees by time, where each thread's time goes |
 | `runtime/runio.ts` | a run's files and sockets (the trace's `io` record) → endpoints with their calls and bytes per function, connections paired with the server that took them, the Outside endpoints marked with what the run saw |
@@ -94,6 +94,7 @@
 - `python/cg_tracer.py`: standard library only
 - `python/sitecustomize.py`: tracer start in every Python process of a traced container
 - `c/cg_trace.h` + `c/cg_trace.c`: C99 and pthreads
+- `c/cg_count.c`: what is counted of the calls (a table per thread, their sum), part of `cg_trace.c`
 - `c/cg_io.c`: the C library's socket and file functions wrapped (Linux), part of `cg_trace.c` or built alone as `libcg_io.so` for Python processes
 - `c/cg_io_cxx.cpp`: libstdc++'s stream calls counted for the function that makes them, part of `cg_trace_cxx.cpp`
 - `c/cg_hook.c`: hooks (read the control file, stop threads, conditions), part of `cg_trace.c`
@@ -658,7 +659,9 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - A `const char *` need not be text (a number kept in a pointer, a buffer without its 0): the system is asked page by page what can be read (`cgt_readable`); what cannot is recorded as an address
 - Runtime (`cg_trace.c`)
   - Per thread a buffer, a shadow stack and the counts of the calls it made (`cgt_ts`); those of a thread that has ended serve the next one
-  - Caller → callee: a number for each pair from its first call on (`cgt_edge`: 65,536 at most, found without a lock), at which the run's counts and each thread's lie. A thread's come in pages of 512, made when first needed (`cgt_page`): from the system, not from the heap, which may be the program's own and traced
+  - The same object for every program: it does not know how many functions there are, their numbers have 24 bits (`CGT_FNS`, the last ones the calibration's)
+  - Counts (`cg_count.c`): each thread's own, a row per caller → callee that it alone writes, since a count that threads share goes from one processor to the next at every call. A function's and the process's are sums of them (`cgt_sum`), made for the live picture and at the end; a thread that ends leaves its counts to `g_counted`. Their memory is the system's, not the heap's, which may be the program's own and traced
+  - A line is put together where it lies in the thread's buffer (`cgt_write_at`, `cgt_say…`), without `printf`, and counts as written with its last byte
   - A thread's end (`cgt_thread_exit`): after the destructors of its data (`pthread_key_create`, `thread_local`), which are the program's calls too — in the third round of the keys' destructors, on Windows on the loader's word (`cgt_on_detach`)
   - A return value kept with the frame it belongs to until the call's exit event, which carries it (`["r", t, th, fid, value]`); its cost counted as tracer overhead
   - Whole lines appended to the trace under one mutex (a full buffer keeps the line being written)
@@ -781,7 +784,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - What a traced call costs: from its parent's trace (`ppid`), measured once
   - Nothing taken from the heap or under a lock before the program runs on in it: another thread may have held either at the fork
 - Ends besides `exit`: `_exit`, `_Exit`, `quick_exit`, `exec…` (where there is such a program), `daemon` stood in for (`PROCESS_FUNCTIONS` in `shims.ts`), a TLS callback on Windows (`ExitProcess`). The trace is ended as by a signal: without the heap
-- The runtime's own descriptor: written without the C library's streams, numbered from 1000 (or just under the limit) so that the program gets the numbers it would get untraced, closed on `exec`, not there for the program to close or replace (`cgt_own_fd`, `cgt_make_way`; Python: `os.close`, `os.closerange`, `os.dup2`)
+- The runtime's own descriptors (the trace, the live picture, the hooks' events): written without the C library's streams, numbered from 1000 (or just under the limit) so that the program gets the numbers it would get untraced, closed on `exec`, not there for the program to close or replace (`cgt_own_fd`, `cgt_make_way`; Python: `os.close`, `os.closerange`, `os.dup2`)
 - A `vfork` child runs on its parent's memory: what it does to its descriptors is not written down there (`cgt_guest`)
 - `runProgram` (`program.ts`): the program in a process group of its own (`taskkill`'s tree on Windows), its processes marked by a variable of their environment (`CODE_GRAPH_RUN`)
   - Over when the program has ended, its output is closed and no traced process runs any more (a trace without its last record whose process is there)
@@ -790,13 +793,15 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - Endpoints per machine (`TraceProcess.machine`: the container, `''` here): processes on one share its addresses, loopback included
 
 **Live** (`live.ts`)
-- `CODE_GRAPH_LIVE=1`: a `live` record every 200 ms from the runtimes
-  - Each thread's call stack (C: the flusher thread reading the shadow stacks; Python: the tracer's own)
-  - Cumulative call counts, caller → callee counts (C: lock-free table in live mode)
+- `CODE_GRAPH_LIVE=1`: each process keeps a picture of itself in a file beside its trace (`trace.jsonl.live`; `cgt_picture`, `Tracer.picture`)
+  - Each thread's call stack, read by a thread of the runtime's own, and the calls so far, by function and by caller → callee
+  - The latest one alone, written over the one before every 200 ms (later when one takes long: a twentieth of a processor at most; not at all when nothing has happened since): however long a run is followed, its trace says no more than the trace of one that is not
+  - Behind the text a tab, its CRC-32 and a line end. A reader that comes in the middle of a write finds no picture with its own checksum, and looks again later; no file is renamed, as that would take a descriptor among the program's
+  - The last one when the trace ends (`"end":true`), so that a process shorter than 50 ms is seen too
 - `LiveTail`
-  - Trace files followed (C/C++: only the newly added tail, the latest record enough; Python: full read for function records)
+  - Looks at every process every 250 ms; of the traces it reads the functions Python's say the numbers of, no more
   - Functions mapped to entities
-  - Every 250 ms: threads, stacks, calls since the previous update
+  - An update: threads, stacks, calls since the previous one
   - Several processes: calls tagged with their process; per process its calls, calls since the previous update, threads, end state
   - `liveForProc`: one process cut out for a view of its own, fed by the host during the run
 - Webview: stacks lit, those calls pulsed, busy functions labelled

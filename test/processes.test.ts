@@ -87,9 +87,9 @@ const C_FAMILY = (cpp: boolean): string[] => {
     '  int out = open(log, O_CREAT | O_TRUNC | O_WRONLY, 0644);',
     '  char b[32];',
     `  int n = ${std}snprintf(b, sizeof b, "descriptor %d\\n", out);`,
-    '  usleep(400000);',
-    '  if (write(out, b, (size_t)n) != n) return 1;',
-    '  return work(4);',
+    '  int s = work(4);',
+    '  usleep(600000);', // a few live updates long
+    '  return write(out, b, (size_t)n) == n ? s : 1;',
     '}',
     'static int forever(void) {',
     '  if (fork() == 0 && fork() == 0) setsid();',
@@ -157,9 +157,10 @@ const SAMPLES: Sample[] = [
       '        except OSError:',
       '            pass',
       '    out = os.open(log, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)',
-      '    time.sleep(0.4)',
+      '    s = work(4)',
+      '    time.sleep(0.6)',
       '    os.write(out, b"descriptor %d\\n" % out)',
-      '    return work(4)',
+      '    return s',
       'def forever():',
       '    if os.fork() == 0 and os.fork() == 0:',
       '        os.setsid()',
@@ -291,12 +292,17 @@ for (const s of SAMPLES) {
       assert.equal(b.name, `${a.name} (2)`);
     });
 
-    it('a daemon is followed to its end, and gets the descriptors it would get untraced', async () => {
+    it('a daemon is followed to its end, live too, and gets the descriptors it would get untraced', async () => {
       const log = path.join(tmp('log'), 'log.txt');
-      const { tr } = await traced(s, ['background', log]);
+      const updates: LiveUpdate[] = [];
+      const { tr } = await traced(s, ['background', log], () => ({ live: (u) => updates.push(u) }));
       assert.equal(fs.readFileSync(log, 'utf8'), 'descriptor 0\n');
       assert.equal(tr.exit.code, 0, "the program's own end, not its daemon's");
       assert.deepEqual(byProcess(tr).map((p) => [p.code, p.calls.work ?? 0]), [[0, 0], [told(0), 0], [told(6), 1]]);
+      // it closed every descriptor there may be: the runtime's files are none of the program's
+      const daemon = tr.procs!.at(-1)!.name;
+      const shown = updates.flatMap((u) => u.procs?.filter((p) => p.name === daemon) ?? []);
+      assert.ok(shown.some((p) => p.calls > 0 && p.threads === 1 && !p.ended), JSON.stringify(shown));
     });
 
     it('a stop reaches every one of them, whatever session it is in', async () => {

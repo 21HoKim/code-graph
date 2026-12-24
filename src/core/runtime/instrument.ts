@@ -130,7 +130,7 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
         const params = head.varies ? [] : paramsOf(fn.node.childForFieldName('parameters'));
         const early = cStyle ? undefined : initializerProbe(fd, fid, params, text);
         if (early) edits.push(...early, { at: body.startIndex + 1, text: ` ::cgt::scope cgt_s_(${fid}u, this, ::cgt::entered());` });
-        else edits.push({ at: body.startIndex + 1, text: entryProbe(fid, params, cStyle, !cStyle && isMember(fd, head.meaning, ent)) });
+        else edits.push({ at: body.startIndex + 1, text: entryProbe(`${fid}u`, params, cStyle, !cStyle && isMember(fd, head.meaning, ent)) });
         if (!head.varies) edits.push(...returnEdits(text, fd, fn, body, cStyle, head));
         if (!isHeader && isMain(fd, fn) && !mains.some((m) => m.file === f.rel)) mains.push({ file: f.rel, cStyle });
       }
@@ -142,10 +142,9 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
     for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.end ?? e.at);
     outs.set(f.rel, out);
   }
-  // the calibration's id is the one after the program's last function (the runtime's CGT_NFN): known once all are
   for (const m of mains) {
     const out = outs.get(m.file)!;
-    outs.set(m.file, out + (out.endsWith('\n') ? '' : '\n') + calibration(fns.length, m.cStyle) + '\n');
+    outs.set(m.file, out + (out.endsWith('\n') ? '' : '\n') + calibration(m.cStyle) + '\n');
   }
   for (const [rel, out] of outs) {
     const dest = path.join(o.outDir, ...rel.split('/'));
@@ -255,15 +254,15 @@ function endsChain(part: string): boolean {
  * The probe at the top of a function body: the call (its id, `this` for a member), each argument summarised, then
  * `cgt_at`: the arguments are in, where a hook stops the call (runtime/c/cg_trace.c "hooks").
  */
-function entryProbe(fid: number, params: ParamProbe[], cStyle: boolean, member: boolean): string {
+function entryProbe(fid: string, params: ParamProbe[], cStyle: boolean, member: boolean): string {
   if (cStyle) {
     const args = params.filter((p) => p.c).map((p) => ', ' + p.c);
-    return ` __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(${fid}u, 0)${args.join('')}, cgt_at(${fid}u));`;
+    return ` __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(${fid}, 0)${args.join('')}, cgt_at(${fid}));`;
   }
   return (
-    ` ::cgt::scope cgt_s_(${fid}u${member ? ', this' : ''});` +
+    ` ::cgt::scope cgt_s_(${fid}${member ? ', this' : ''});` +
     params.map((p) => ` ::cgt::arg("${p.name}", ${p.name}, ${p.ref ? 1 : 0});`).join('') +
-    ` (void)cgt_at(${fid}u);`
+    ` (void)cgt_at(${fid});`
   );
 }
 
@@ -314,14 +313,14 @@ function isMain(fd: Node, fn: FnDeclarator): boolean {
  * handed to the runtime before `main` runs; without them it calibrates with its own. One line after the program's
  * last, so every line of the program keeps its number.
  */
-function calibration(fid: number, cStyle: boolean): string {
+function calibration(cStyle: boolean): string {
   const x: ParamProbe = { name: 'x', ref: false, c: cPut('arg', 'i', 'x') };
   const ret = cStyle ? cReturn('cgt_ll', (v) => cPut('ret', 'i', v), 'x') : 'CGT_RETURN_NAME(0,x);';
   const attrs = '__attribute__((noinline, used))';
   return [
     "/* CodeGraph Run & Trace: the tracer's calibration, compiled as the program is (not part of your sources) */",
     `static cgt_ll ${attrs} cgt_cal_plain_(cgt_ll x) { __asm__ __volatile__("" ::: "memory"); return x; }`,
-    `static cgt_ll ${attrs} cgt_cal_probed_(cgt_ll x) {${entryProbe(fid, [x], cStyle, false)} __asm__ __volatile__("" ::: "memory"); ${ret} }`,
+    `static cgt_ll ${attrs} cgt_cal_probed_(cgt_ll x) {${entryProbe('CGT_CAL_FN', [x], cStyle, false)} __asm__ __volatile__("" ::: "memory"); ${ret} }`,
     // the constructor between the header's guards: no warning for it (runtime/c/cg_trace.h CGT_OWN_CTOR_BEGIN_)
     'CGT_OWN_CTOR_BEGIN_ static void __attribute__((constructor, used)) cgt_cal_mine_(void) { cgt_cal_set(cgt_cal_plain_, cgt_cal_probed_); } CGT_OWN_CTOR_END_',
   ].join(' ');

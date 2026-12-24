@@ -31,7 +31,7 @@ interface Part {
   /** The commands bin/cg-<family> stands in for, as the patterns of an sh `case`. */
   readonly commands: readonly string[];
   /** That shim. `tag` names what it builds and keeps in the container (see ccShim). */
-  readonly shim: (base: string, nfn: number, tag: string) => string;
+  readonly shim: (base: string, tag: string) => string;
   /** What the entrypoint does for them, before it wraps any command: lines of sh, `$CG` being the folder. */
   readonly enter: (ioTag: string) => string;
 }
@@ -41,6 +41,7 @@ const PARTS: Readonly<Record<Family, Part>> = {
     files: {
       'c/cg_trace.h': 'cg_trace.h',
       'c/cg_trace.c': 'cg_trace.c',
+      'c/cg_count.c': 'cg_count.c',
       'c/cg_hook.c': 'cg_hook.c',
       'c/cg_proc.c': 'cg_proc.c',
       'c/cg_io.c': 'cg_io.c',
@@ -51,7 +52,7 @@ const PARTS: Readonly<Record<Family, Part>> = {
       'cc', 'c++', 'gcc', 'g++', 'clang', 'clang++', 'gcc-[0-9]*', 'g++-[0-9]*', 'clang-[0-9]*', 'clang++-[0-9]*',
       '*-*-gcc', '*-*-g++', '*-*-gcc-[0-9]*', '*-*-g++-[0-9]*', '*-*-clang', '*-*-clang++', '*-*-c++', '*-*-cc',
     ],
-    shim: (base, nfn, tag) => ccShim(nfn, base, tag),
+    shim: ccShim,
     enter: enterCc,
   },
   py: {
@@ -180,12 +181,10 @@ find_real() {
 /**
  * Compiler shim (cg-cc), run under the name of the compiler it stands in for.
  *
- * `tag` names the runtime build cached in the container (/tmp/codegraph-rt-<tag>): it changes with the
- * runtime's source and the number of functions, so a container kept from an earlier run (or another
- * CodeGraph version) does not link a stale runtime.
+ * `tag` names the runtime built and kept in the container (/tmp/codegraph-rt-<tag>): it changes with the runtime's
+ * source, so a container kept from another version of CodeGraph does not link a stale one.
  */
-export function ccShim(nfn: number, base = MOUNT, tag = String(Math.max(1, nfn))): string {
-  const n = Math.max(1, nfn);
+export function ccShim(base = MOUNT, tag = 'runtime'): string {
   return `#!/bin/sh
 # CodeGraph Run & Trace — stands in for the compiler of the same name. Compiles with the tracer header
 # and links the tracer runtime into every program, then runs the real compiler.
@@ -226,8 +225,8 @@ if [ $cxx = 1 ]; then rtc="$rt/cg_trace_cpp"; lang=-DCGT_LANG_CPP; else rtc="$rt
 # a static program has no dynamic loader to find the real pthread_create with: no thread-start trampoline
 if [ $static = 1 ]; then rtc="$rtc-static.o"; alone=-DCGT_NO_INTERPOSE; else rtc="$rtc.o"; alone=; fi
 if [ ! -f "$rtc" ]; then
-  if [ -n "$cc" ]; then "$cc" -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" -DCGT_NFN=${n} \${lang:+"$lang"} \${alone:+"$alone"}
-  else "$real" -x c -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" -DCGT_NFN=${n} \${lang:+"$lang"} \${alone:+"$alone"}; fi && mv -f "$rtc.$$" "$rtc"
+  if [ -n "$cc" ]; then "$cc" -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" \${lang:+"$lang"} \${alone:+"$alone"}
+  else "$real" -x c -O2 -c "$CG/rt/cg_trace.c" -o "$rtc.$$" \${lang:+"$lang"} \${alone:+"$alone"}; fi && mv -f "$rtc.$$" "$rtc"
 fi
 rtx=
 if [ $cxx = 1 ]; then
@@ -403,7 +402,7 @@ exec "$@"
  * `base` is where it will be seen by the build (/codegraph in containers, the folder itself locally);
  * `own`: the workspace's own functions named like the runtime's (ownStandIns), not exported.
  */
-export function writeCodegraphDir(dir: string, runtimeDir: string, nfn: number, services: string[], base = MOUNT, own: Iterable<string> = []): void {
+export function writeCodegraphDir(dir: string, runtimeDir: string, services: string[], base = MOUNT, own: Iterable<string> = []): void {
   const rt = path.join(dir, 'rt');
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(rt, { recursive: true });
@@ -420,7 +419,7 @@ export function writeCodegraphDir(dir: string, runtimeDir: string, nfn: number, 
       fs.mkdirSync(path.dirname(path.join(rt, to)), { recursive: true });
       fs.copyFileSync(path.join(runtimeDir, from), path.join(rt, to));
     }
-    scripts.push([`cg-${f}`, shim(base, nfn, `${Math.max(1, nfn)}-${digest(Object.values(files))}`)]);
+    scripts.push([`cg-${f}`, shim(base, digest(Object.values(files)))]);
   }
   fs.writeFileSync(path.join(rt, 'cgt.dynlist'), dynamicList(own));
   scripts.push(['cg-setup', setupScript(base)], ['cg-run', runScript(base, `io-${digest(['cg_io.c'])}`)]);

@@ -45,6 +45,12 @@ extern "C" {
 #define CGT_IMPORT
 #endif
 
+/* The numbers there are for functions (fid): the program's from 0 on, and near the end the calibration's, that of its function
+ * and that of the loop calling it (cg_trace.c cgt_calibrate). 24 bits, as a caller and its callee are one number (cg_count.c). */
+#define CGT_FNS (1u << 24)
+#define CGT_CAL_FN (CGT_FNS - 4)
+#define CGT_CAL_LOOP (CGT_FNS - 3)
+
 /* The integers the probes take, also in the probes the instrumenter writes (src/core/runtime/instrument.ts).
  * `long long` is C99 and C++11: a C89 or C++98 build with -pedantic would warn about the tracer's use of it. */
 #pragma GCC diagnostic push

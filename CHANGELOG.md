@@ -103,6 +103,10 @@
   - The thread of all extensions held by a run for 1.4–1.8 → 0.04–0.11 s with a C program of 240 files and 80,000 calls, for 1.2 → 0.01–0.03 s with one of Django and 100,000 calls; at most 0.02 s at a time (before: 0.5 and 0.8 s)
   - A finished run in the view 0.02–0.03 s after its trace was read (before: 0.4–0.5 s), as 2–5 MB of bytes instead of 26–33 MB of text; what a call passed and gave back is read when it is looked at
   - The page takes a run in a few milliseconds at a time, as it does a graph
+- Run & Trace of C and C++: a traced program runs closer to its own speed
+  - A call recorded in detail costs half (C 900 → 460 ns, C++ 820 → 420 ns), one past `run.maxEvents`, only counted, a third less (236 → 167 ns)
+  - Threads that call the same functions at the same time no longer wait for each other: 1,360 → 165 ns for a counted call with four of them, as each thread counts for itself
+  - No longer a limit of 65,536 pairs of caller and callee, past which the wires of a run showed too few calls
 - A workspace opened again is not read again: what was read of its files, what language servers said and the last graph stay from one session to the next, in the folder VS Code has on this machine for the workspace
   - Nothing changed since: the circuit there 0.9 s after it was asked for in a workspace of 2,761 files of Python (before: 6.5 s, every time), 0.6 s in one of 761 files of C (5.2 s)
   - Files changed since: only those read, and the circuit shown once, up to date (with one of them 2.1 s and 1.4 s)
@@ -196,6 +200,7 @@
   - C and C++: past `run.maxEvents` calls, a wire showed only those recorded in detail, and heat took too little out for what tracing cost; now every call, whichever thread made it
   - C and C++: what a thread runs as it ends to clean up its own data was missing (`pthread_key_create`) or, on Windows, shown as a new thread's (C++ `thread_local`)
   - C and C++: a program that starts one thread after another kept 21 KB of memory for each of them (over 80 KB on Windows), and those past the 1,024th were missing from the live view, from a crash's stacks and, if they still ran at the end, from the trace; now a thread that has ended leaves nothing in memory, and any number of them is recorded
+- Run & Trace of a program that runs for long, in every language: what the view shows of it live was added to its trace five times a second, so that the trace grew by over 1 GB an hour in a large program, until it could not be read when the program ended. Now each process keeps the latest picture of itself in a small file of its own; processes too short-lived for the view to see are shown too, with all their calls
 - Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
 - Circuit view: a search being typed was lost when a file was saved
 - C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`
