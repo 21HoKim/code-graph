@@ -189,10 +189,10 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 
 | 폴더 | 내용 | 규칙 |
 | --- | --- | --- |
-| `src/core/` | 분석기와 VS Code 없이 실행되는 모든 것, 폴더별: `analysis/`(언어마다 한 파일인 `extract/`의 추출기, C/C++ 이름과 라이브러리 API의 `cppnames.ts`, 네트워크·파일 API의 `net-*-apis.ts`, `link/`의 링커, 변경 영향), `verify/`(컴파일 검사), `runtime/`(실행 & 추적: 빌드, 실행, 추적 모델, 실시간, 발열), `docker/`(Compose, Dockerfile), `source/`(패널과 미리보기에 보이는 코드), `config.ts` | `vscode` import 금지: CLI, 워커 스레드, 테스트에서 실행, 언어에 따라 다른 것은 계열별 파일(`link/`, `verify/checkers/`, `runtime/runners/`)에, 그 옆의 파일은 공용 |
+| `src/core/` | 분석기와 VS Code 없이 실행되는 모든 것, 폴더별: `analysis/`(언어마다 한 파일인 `extract/`의 추출기, C/C++ 이름과 라이브러리 API의 `cppnames.ts`, 네트워크·파일 API의 `net-*-apis.ts`, `link/`의 링커, 변경 영향), `workspace/`(워크스페이스 하나에 대한 이 모든 일, 자기 스레드에서 확장의 요청에 응답), `verify/`(컴파일 검사), `runtime/`(실행 & 추적: 빌드, 실행, 추적 모델, 실시간, 발열), `docker/`(Compose, Dockerfile), `source/`(패널과 미리보기에 보이는 코드), `config.ts` | `vscode` import 금지: CLI, 워커 스레드, 테스트에서 실행, 언어에 따라 다른 것은 계열별 파일(`link/`, `verify/checkers/`, `runtime/runners/`)에, 그 옆의 파일은 공용 |
 | `src/host/` | VS Code 쪽: 명령, 회로도 패널, 실행 & 추적과 안내 메시지, 프로젝트 설정 | |
 | `src/webview/` | 회로도: 투영, 배치, 그리기, 타임라인, 실시간 레인, 컨테이너 카드. `main.ts`가 앱이고 큰 영역은 `details.ts`, `replay.ts`, `heatpanel.ts`, `tooltip.ts`(앱의 메서드, docs/ARCHITECTURE.md 참고) | 브라우저 코드, Node API 금지, 화면 문구는 `i18n.ts`(영어와 한국어) |
-| `src/shared/` | 호스트, 화면, 분석기가 함께 쓰는 것: CodeGraph가 읽는 언어(`langs.ts`), 호스트와 화면 사이의 메시지(`protocol.ts`, `graphpatch.ts`), 코드의 이름을 키로 쓰는 표(`table.ts`) | 언어 추가: [ARCHITECTURE § 10(영문)](docs/ARCHITECTURE.md#10-adding-a-language) |
+| `src/shared/` | 호스트, 화면, 분석기가 함께 쓰는 것: CodeGraph가 읽는 언어(`langs.ts`), 호스트와 화면 사이의 메시지(`protocol.ts`, `graphpatch.ts`), 데이터의 바이트 변환(`pack.ts`), 스레드 사이의 호출(`calls.ts`), 코드의 이름을 키로 쓰는 표(`table.ts`) | 언어 추가: [ARCHITECTURE § 10(영문)](docs/ARCHITECTURE.md#10-adding-a-language) |
 | `src/extension.ts`, `src/cli.ts` | 확장과 명령줄 `code-graph`의 진입점 | |
 | `runtime/` | 사용자 프로그램 안에서 실행되는 추적기: `c/`(C99 + pthreads, C++11 부분), `python/`(표준 라이브러리만) | 의존성 금지, 추적을 끄면 추적기가 없을 때와 똑같이 동작 |
 | `examples/` | 모든 기능을 언어별로 써 보는 프로그램: 점검 목록이 있는 `features/<feature>/` 폴더와 실제 코드에 가까운 프로그램 몇 개 — [examples/README.ko.md](examples/README.ko.md) 참고 | README의 모든 설명을 `test/examples.test.ts`에서 검사, 범용적인 이름만 사용 |

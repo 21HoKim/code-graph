@@ -1,12 +1,12 @@
 /** Messages between the extension host and the webview. */
 import type { ChangeSet } from '../core/analysis/impact';
-import type { CodeGraph, Diagnostic, VerifyInfo } from '../core/analysis/model';
+import type { Diagnostic, VerifyInfo } from '../core/analysis/model';
 import type { Hook } from '../core/runtime/hooks';
 import type { LiveUpdate } from '../core/runtime/live';
 import type { PauseState } from '../core/runtime/pauses';
 import type { Peek } from '../core/source/peek';
 import type { RunTrace } from '../core/runtime/trace';
-import type { GraphPatch } from './graphpatch';
+import type { GraphSent } from './graphpatch';
 import type { Lang } from './langs';
 
 export type { VerifyInfo };
@@ -38,11 +38,12 @@ export interface CodeAsk {
   file: string;
   line: number;
   endLine?: number;
-  /** stmt: the statement at `line` · returns: the return statements at `lines` · text: colour `text` as `lang` */
+  /** stmt: the statement at `line` · returns: the return statements at `lines` · text: `text` itself, in colour */
   what: 'stmt' | 'returns' | 'text';
   /** returns: the lines of the function's own return statements (`Entity.rets`). */
   lines?: number[];
   text?: string;
+  /** What the file, or `text`, is written in. */
   lang?: Lang;
 }
 
@@ -55,10 +56,8 @@ export interface CodeSnip {
 }
 
 export type HostMessage =
-  /** `seq`: the graph's number, which a later 'graphPatch' names as its base (set by the host when it sends one). */
-  | { type: 'graph'; graph: CodeGraph; settings: ViewSettings; reason: 'initial' | 'update'; seq?: number }
-  /** A graph as what changed since the graph numbered `patch.base` (shared/graphpatch.ts). */
-  | { type: 'graphPatch'; patch: GraphPatch; seq: number; settings: ViewSettings; reason: 'initial' | 'update' }
+  /** The newest graph, told by the one the view holds where that is shorter (shared/graphpatch.ts), and the settings. */
+  | ({ type: 'graph'; settings: ViewSettings; reason: 'initial' | 'update' } & GraphSent)
   | { type: 'progress'; done: number; total: number }
   | { type: 'cursor'; file: string; line: number }
   | { type: 'focusFile'; file: string }
@@ -90,7 +89,7 @@ export type HostMessage =
 
 export type WebviewMessage =
   | { type: 'ready' }
-  /** A 'graphPatch' for a graph the view does not hold: the whole graph, please. */
+  /** A graph came as a change of one the view does not hold: all of it, please. */
   | { type: 'needGraph' }
   | { type: 'open'; file: string; line: number }
   /** A few source lines for the tooltip: a definition (`count` lines, up to `endLine`) or a call site (`count: 1`). */

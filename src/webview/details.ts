@@ -687,7 +687,8 @@ export function askCode(this: App, node: string, asks: CodeSlot[], fresh = true)
   const req = ++this.codeReq;
   if (fresh) this.codeAsked.clear(); // a new panel: earlier answers have nowhere to go
   this.codeAsked.set(req, { node, slots: asks.map((a) => ({ slot: a.slot, file: a.ask.file })) });
-  api.postMessage({ type: 'code', req, items: asks.map((a) => a.ask) });
+  const langs = new Map(this.staticGraph?.files.map((f) => [f.path, f.lang]));
+  api.postMessage({ type: 'code', req, items: asks.map(({ ask }) => ({ ...ask, lang: ask.lang ?? langs.get(ask.file) })) });
 }
 
 export function gotCode(this: App, req: number, items: (CodeSnip[] | null)[]): void {

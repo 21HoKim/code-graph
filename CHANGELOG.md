@@ -74,7 +74,8 @@
 - Language servers: what the analysis had to guess asked of the language server already installed, and the wires made exact (optional, never required)
   - C/C++: clangd or Microsoft C/C++; Python: Pylance, Pyright or basedpyright; whichever is installed answers, through VS Code
   - What is asked: whether a name is a value or a type (C++ `T x(a)`), where a call goes when several functions could be meant
-  - The circuit shown at once as before, redrawn when the answers arrive; asked again a few times while a server is still indexing
+  - The first answers waited for a moment (2 s at most), so that the circuit opens with them; a server still indexing asked again a few times, the wires redrawn when it says something new
+  - A save waits for no server: what one said stays, on the lines the code is on now, and is asked again in the background; kept with the workspace for the next time it is opened
   - Without one: the circuit as before and a notice once naming what to install; clangd without `compile_commands.json`: a notice once on how to make one
   - Off: `codeGraph.languageServer.enabled`; the command line never asks one
 - Hooks: a run stopped at a function, or at one call (a wire), when a condition on the call's arguments holds
@@ -93,6 +94,11 @@
   - One that goes on in the background (a daemon) is followed to its end, or to ■ Stop, and a stop reaches every process of the run (before: only the one started; a child holding its output kept the run waiting)
   - The view per container is now called **A view per process**; a thread stopped by a hook says which process it is in
 - `code-graph trace`: Ctrl+C stops the program and keeps what it recorded (before: both ended, with nothing written)
+- The workspace read, linked and compiled on a thread of its own, no longer on the one VS Code has for all extensions together: completions, formatting and saving go on while CodeGraph works
+  - A file saved: that thread held for 1.3–2.1 s in a workspace of 2,761 files of Python and 0.9–1.2 s in one of 761 files of C → 0.02 s at most, and the circuit up to date sooner (1.8–2.8 → 0.8–1.0 s, 1.4–1.7 → 0.5–0.6 s)
+  - The circuit opened: held for 3.9 → 0.2–0.4 s, at most 0.08 s at a time (before: 2.6 s); with the compile check, in the workspace of C, 13.3 → 1.3 s
+  - The graph handed to the view as bytes, a third of the size: VS Code's window hardly stands still for it (the workspace of Python: 0.8 → 0.08 s)
+  - The files of the workspace looked for again only when some may have come or gone, no longer at every save
 - Circuit view drawn on canvases by a web worker, no longer as elements of the page: a frame costs what changed in it, not what the whole picture holds, so a large view keeps up like a small one. The same look, text sharp at every scale
   - Pan and zoom: what is drawn moves with the hand in the next frame, and is drawn again at its new scale when a zoom pauses (large view, a wheel notch at a time without a GPU: 154 → 41 ms behind the hand)
   - Dashed wires (`#include`, `import`) as light to draw as solid ones (a view of 1,500 wires, half of them dashed, at each new scale without a GPU: 253 → 56 ms)
@@ -157,7 +163,7 @@
   - Compact wiring of large views: wires go around the blocks in their way instead of straight across them, where a simple path does (wires passing a block: 81% → 4% at Redis's file level, 83% → 22% at Django's)
   - Cut wires' sparks under the same particle budget as the other charges: a view with thousands of them (a workspace with many problems) took seconds a frame
   - Linking large workspaces: Python imports of modules outside the workspace no longer scan every module (about 25 s → 2 s on 10,000 files); C files skip gathering `using namespace` from their headers when no file has one
-  - Saving a file: the view gets what changed instead of the whole graph (a workspace of 3,000 files: about 0.1–0.2 MB instead of 40 MB, which was serialized, copied and read again on every save), and a picture that did not change is not laid out again (0.6–0.8 s at the file level of such a workspace); linking about 8% faster
+  - Saving a file: the view gets what changed instead of the whole graph (a workspace of 2,800 files: 0.03 MB instead of 38 MB, which was serialized, copied and read again on every save), and a picture that did not change is not laid out again (0.6–0.8 s at the file level of such a workspace); linking about 8% faster
   - Linking, done again at every save: 761 files of C 0.85 → 0.23 s, 2,761 files of Python 1.4 → 0.6 s, results unchanged. Sockets and files followed only through the calls that can hand them on, no longer through every call of the program
   - Many small programs in one workspace, alike in the names of their files and functions (exercises, examples, tests): linked in time that grows with their number, no longer with its square (1,000 programs: C 0.8 → 0.05 s, C++ 1.4 → 0.1 s, Python 0.15 → 0.05 s)
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
@@ -199,6 +205,8 @@
 - Change impact, C and C++: `static` functions with overloads, and names defined in several files, showed as removed and added when their file was only renamed
 - Live view: a thread running an overloaded function was called after its parameters (`string)`) instead of the function
 - Focus: a container counted calls and problems of functions that are not in the picture, depending on what had been shown before; now the blocks that are left show what they show in the whole picture
+- A circuit view closed and opened again showed files saved in between as they had been, until the next save
+- `codeGraph.cpp.includePaths`: a change of the setting had no effect until VS Code was started again
 - Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
 - Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen
 - Run & Trace: a program stopped at an unlucky moment (**■ Stop**, the time limit, a `SIGTERM`) crashed, hung until it was killed, or left a trace without its last calls and its end, as the stop had landed while the tracer was recording a call. Now one thread ends the trace once the others are out of its way: the run ends at once, whatever it was doing, with everything recorded (C, C++, Python)

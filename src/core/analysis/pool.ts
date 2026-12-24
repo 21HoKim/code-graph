@@ -1,11 +1,11 @@
 /**
- * Parses files on worker threads so big workspaces don't block the
- * extension host. Falls back to in-process parsing for tiny batches or if
- * workers cannot start.
+ * Parses files on worker threads, several at once. A few files are parsed here, when no worker is running yet, and so is
+ * whatever the workers cannot do.
  */
 import * as fs from 'fs';
 import * as os from 'os';
 import { Worker } from 'worker_threads';
+import { talk, type Line } from '../../shared/calls';
 import { blankFacts, extractFile, loadParsers, type Parsers } from './extract';
 import type { FileFacts } from './model';
 
@@ -16,20 +16,26 @@ export interface ParseJob {
   text?: string;
 }
 
+/** What a parse worker does (parseWorker.ts). */
+export interface ParseCalls {
+  parse(jobs: ParseJob[]): Promise<FileFacts[]>;
+}
+
 export type Progress = (done: number, total: number) => void;
 
-interface Slot {
+interface Reader {
   worker: Worker;
-  busy: boolean;
+  line: Line<ParseCalls>;
+  /** Batches it has not answered yet. */
+  batches: number;
 }
 
-interface Pending {
-  resolve: (f: FileFacts[]) => void;
-  reject: (e: unknown) => void;
-}
-
-const CHUNK = 24;
-const IN_PROCESS_THRESHOLD = 12;
+/** Files a worker is given at once. */
+const BATCH = 24;
+/** Fewer files than this do not wait for a worker to start. */
+const FEW = 12;
+/** After this long with nothing to parse, one worker is kept for the next save and the others give their memory back. */
+const REST_MS = 20_000;
 
 export function defaultWorkerCount(requested?: number): number {
   if (requested && requested > 0) return Math.min(requested, 16);
@@ -38,11 +44,10 @@ export function defaultWorkerCount(requested?: number): number {
 }
 
 export class ParsePool {
-  private slots: Slot[] = [];
-  private pending = new Map<number, Pending>();
-  private seq = 0;
+  private readers: Reader[] = [];
   private parsers?: Promise<Parsers>;
   private broken = false;
+  private rest?: NodeJS.Timeout;
 
   constructor(
     private wasmDir: string,
@@ -52,37 +57,32 @@ export class ParsePool {
 
   async parse(jobs: ParseJob[], onProgress?: Progress): Promise<FileFacts[]> {
     if (!jobs.length) return [];
-    if (this.broken || !this.workerScript || this.size <= 0 || jobs.length < IN_PROCESS_THRESHOLD) {
-      return this.parseInProcess(jobs, onProgress);
-    }
+    if (this.broken || !this.workerScript || this.size <= 0 || (jobs.length < FEW && !this.readers.length)) return this.parseHere(jobs, onProgress);
+    const batches: ParseJob[][] = [];
+    for (let i = 0; i < jobs.length; i += BATCH) batches.push(jobs.slice(i, i + BATCH));
     try {
-      this.ensureWorkers(Math.min(this.size, Math.ceil(jobs.length / CHUNK)));
+      while (this.readers.length < Math.min(this.size, batches.length)) this.readers.push(this.start(this.workerScript));
     } catch {
       this.broken = true;
-      return this.parseInProcess(jobs, onProgress);
+      return this.parseHere(jobs, onProgress);
     }
-    const chunks: ParseJob[][] = [];
-    for (let i = 0; i < jobs.length; i += CHUNK) chunks.push(jobs.slice(i, i + CHUNK));
-    const results = new Array<FileFacts[]>(chunks.length);
+    const results = new Array<FileFacts[]>(batches.length);
     let next = 0;
     let done = 0;
-    const runSlot = async (slot: Slot): Promise<void> => {
-      while (next < chunks.length) {
-        const idx = next++;
-        try {
-          results[idx] = await this.send(slot, chunks[idx]);
-        } catch {
-          results[idx] = await this.parseInProcess(chunks[idx]);
-        }
-        done += chunks[idx].length;
+    const work = async (reader: Reader): Promise<void> => {
+      while (next < batches.length) {
+        const i = next++;
+        results[i] = await this.ask(reader, batches[i]).catch(() => this.parseHere(batches[i]));
+        done += batches[i].length;
         onProgress?.(done, jobs.length);
       }
     };
-    await Promise.all(this.slots.map(runSlot));
+    await Promise.all(this.readers.map(work));
+    this.restLater();
     return results.flat();
   }
 
-  async parseInProcess(jobs: ParseJob[], onProgress?: Progress): Promise<FileFacts[]> {
+  private async parseHere(jobs: ParseJob[], onProgress?: Progress): Promise<FileFacts[]> {
     this.parsers ??= loadParsers(this.wasmDir);
     const parsers = await this.parsers;
     const out: FileFacts[] = [];
@@ -98,46 +98,42 @@ export class ParsePool {
   }
 
   dispose(): void {
-    for (const s of this.slots) void s.worker.terminate();
-    this.slots = [];
-    for (const p of this.pending.values()) p.reject(new Error('pool disposed'));
-    this.pending.clear();
+    clearTimeout(this.rest);
+    this.end(this.readers);
   }
 
-  private ensureWorkers(n: number): void {
-    while (this.slots.length < n) {
-      const worker = new Worker(this.workerScript!, { workerData: { wasmDir: this.wasmDir } });
-      const slot: Slot = { worker, busy: false };
-      worker.on('message', (msg: { id: number; facts?: FileFacts[]; error?: string }) => {
-        const p = this.pending.get(msg.id);
-        if (!p) return;
-        this.pending.delete(msg.id);
-        if (msg.facts) p.resolve(msg.facts);
-        else p.reject(new Error(msg.error ?? 'worker error'));
-      });
-      worker.on('error', (e) => {
-        this.slots = this.slots.filter((s) => s !== slot);
-        for (const [id, p] of this.pending) {
-          p.reject(e);
-          this.pending.delete(id);
-        }
-      });
-      worker.unref(); // idle workers must not keep the process alive…
-      this.slots.push(slot);
+  private start(script: string): Reader {
+    const worker = new Worker(script, { workerData: { wasmDir: this.wasmDir } });
+    const reader: Reader = { worker, line: talk<ParseCalls>(worker, () => ({})), batches: 0 };
+    const gone = (why: Error) => {
+      this.readers = this.readers.filter((r) => r !== reader);
+      reader.line.hangUp(why);
+    };
+    worker.on('error', gone);
+    worker.on('exit', () => gone(new Error('the parse worker ended')));
+    worker.unref(); // idle workers must not keep the process alive…
+    return reader;
+  }
+
+  private async ask(reader: Reader, jobs: ParseJob[]): Promise<FileFacts[]> {
+    if (!reader.batches++) reader.worker.ref(); // …but busy ones must
+    try {
+      return await reader.line.theirs.parse(jobs);
+    } finally {
+      if (!--reader.batches) reader.worker.unref();
     }
   }
 
-  private send(slot: Slot, jobs: ParseJob[]): Promise<FileFacts[]> {
-    const id = ++this.seq;
-    slot.busy = true;
-    slot.worker.ref(); // …but busy ones must
-    return new Promise<FileFacts[]>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      slot.worker.postMessage({ id, jobs });
-    }).finally(() => {
-      slot.busy = false;
-      slot.worker.unref();
-    });
+  private restLater(): void {
+    clearTimeout(this.rest);
+    this.rest = setTimeout(() => {
+      if (this.readers.every((r) => !r.batches)) this.end(this.readers.slice(1));
+    }, REST_MS).unref();
+  }
+
+  private end(readers: readonly Reader[]): void {
+    this.readers = this.readers.filter((r) => !readers.includes(r));
+    for (const r of readers) void r.worker.terminate();
   }
 }
 

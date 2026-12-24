@@ -93,7 +93,8 @@
 - **Optional, never required**: CodeGraph reads the code itself; where it had to guess, it asks the language server you already have, and the wires become exact
   - C/C++: clangd or Microsoft C/C++; Python: Pylance, Pyright or basedpyright; whichever is installed answers, through VS Code (nothing configured, nothing installed by CodeGraph)
   - What it asks: whether a name is a value or a type (`T x(a)` in C++), and where a call goes when several functions could be meant (a name defined in two programs of the workspace, a call by name only)
-  - When: the first answers waited for up to 2 s, so the circuit opens with them; a server still indexing is asked again a few times in the background, and the wires are redrawn when it answers
+  - When: the first answers waited for up to 2 s, so the circuit opens with them; a server still indexing is asked again a few times in the background, and the wires are redrawn when it says something new
+  - Saving never waits for a server: what it said before stays, on the lines the code is on now, and is asked again in the background
   - Kept: the answers saved with the workspace and used from the next opening on, for the files that have not changed since (a changed file is asked again)
   - Without one: the circuit as before, the guesses dashed; a notice once naming what to install
   - clangd without `compile_commands.json`: a notice once (CMake: `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`; make: `bear -- make`), CodeGraph's own reading kept where clangd has none

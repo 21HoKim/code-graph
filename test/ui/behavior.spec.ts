@@ -13,7 +13,7 @@ import path from 'node:path';
 import { apart, blockOf, circuit, containerOf, pixels, seen } from './circuit';
 import { clickOn, openDemo, relayout, ROOT, SAMPLE, settle } from './demo.mjs';
 import type { CodeGraph } from '../../src/core/analysis/model';
-import { diffGraph } from '../../src/shared/graphpatch';
+import { sendGraph, type GraphSent } from '../../src/shared/graphpatch';
 
 let errors: string[] = [];
 
@@ -730,9 +730,12 @@ test.describe('a file saved: the graph comes as what changed', () => {
   });
 
   test('the view shows the graph the change makes, and asks for the whole graph when it holds another', async ({ page }) => {
-    const post = (m: unknown) => relayout(page, () => page.evaluate((x) => window.postMessage(x, '*'), m));
+    // as the extension posts it: the bytes arrive as an ArrayBuffer
+    const post = ({ bytes, ...m }: GraphSent & { reason: string }) =>
+      page.evaluate(([x, numbers]) => window.postMessage({ ...x, bytes: Uint8Array.from(numbers).buffer }, '*'), [{ type: 'graph', settings: SETTINGS, ...m }, [...new Uint8Array(bytes!)]] as const);
     const a = (await page.evaluate(() => (window as unknown as { __CODE_GRAPH_DEMO__: { graph: CodeGraph } }).__CODE_GRAPH_DEMO__.graph)) as CodeGraph;
-    await post({ type: 'graph', graph: a, settings: SETTINGS, reason: 'initial', seq: 1 });
+    const first = { seq: 1, graph: a };
+    await relayout(page, () => post({ ...sendGraph(first), reason: 'initial' }));
     const fns = a.stats.functions;
     const holds = (name: string) => page.evaluate((n) => (window as unknown as { codeGraph: { staticGraph: CodeGraph } }).codeGraph.staticGraph.entities.some((e) => e.name === n), name);
     await expect(page.locator('.status')).toContainText(`${fns} functions`);
@@ -745,15 +748,15 @@ test.describe('a file saved: the graph comes as what changed', () => {
       relations: [...a.relations, { id: 'r' + a.relations.length, kind: 'call', from: main.id, to: added.id, conf: 'exact', count: 1 }],
       stats: { ...a.stats, functions: fns + 1 },
     };
-    const patch = diffGraph(a, b, 1);
-    expect(patch, 'a small change goes as a patch').toBeTruthy();
-    expect(JSON.stringify(patch).length).toBeLessThan(JSON.stringify(b).length / 4);
-    await post({ type: 'graphPatch', patch, seq: 2, settings: SETTINGS, reason: 'update' });
+    const second = { seq: 2, graph: b };
+    const change = sendGraph(second, first);
+    expect(change.base, 'a small change goes as what changed').toBe(1);
+    await relayout(page, () => post({ ...change, reason: 'update' }));
     await expect(page.locator('.status')).toContainText(`${fns + 1} functions`);
     expect(await holds('added_on_save')).toBe(true);
     expect(await page.evaluate(() => (window as unknown as { __posted: { type: string }[] }).__posted.some((m) => m.type === 'needGraph'))).toBe(false);
-    // a patch of a graph this view does not hold (it was reloaded in between): nothing changes, the whole graph is asked for
-    await page.evaluate((x) => window.postMessage(x, '*'), { type: 'graphPatch', patch: { ...diffGraph(b, a, 7), base: 7 }, seq: 8, settings: SETTINGS, reason: 'update' });
+    // a change of a graph this view does not hold (it was reloaded in between): nothing changes, the whole graph is asked for
+    await post({ ...sendGraph({ seq: 8, graph: a }, { seq: 7, graph: b }), reason: 'update' });
     await expect.poll(() => page.evaluate(() => (window as unknown as { __posted: { type: string }[] }).__posted.some((m) => m.type === 'needGraph'))).toBe(true);
     await expect(page.locator('.status')).toContainText(`${fns + 1} functions`);
     expect(await holds('added_on_save')).toBe(true);

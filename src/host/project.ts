@@ -98,8 +98,7 @@ export async function createConfigCommand(svc: AnalysisService): Promise<void> {
   const file = path.join(root, CONFIG_FILE);
   if (!(await hasConfigFile(root))) {
     const content = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'CodeGraph' }, async () => {
-      const graph = svc.graph ?? (await svc.analyze());
-      const entries = findEntries(graph);
+      const entries = findEntries(await svc.wholeGraph());
       const { targets } = await svc.buildTargets();
       const composeFiles = findComposeFiles(root);
       let services: string[] = [];
@@ -107,7 +106,7 @@ export async function createConfigCommand(svc: AnalysisService): Promise<void> {
         try {
           const docker = vscode.workspace.getConfiguration('codeGraph').get<string>('run.compose.docker', 'docker') || 'docker';
           const project = await composeConfig(docker, composeFiles);
-          const planned = planServices(project, root, { sources: svc.sourceFiles() }).plans.map((p) => p.name);
+          const planned = planServices(project, root, { sources: await svc.sourceFiles() }).plans.map((p) => p.name);
           services = planned.length ? planned : Object.keys(project.services);
         } catch {
           /* docker not here: leave the example */

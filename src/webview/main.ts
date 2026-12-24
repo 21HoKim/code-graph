@@ -7,7 +7,7 @@ import { attachDiagnostics, computeHealth, type Health } from '../core/verify/he
 import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact } from '../core/analysis/impact';
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
-import { applyGraphPatch } from '../shared/graphpatch';
+import { receiveGraph, type GraphSent } from '../shared/graphpatch';
 import { familyOf, languageOf } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { Ahead } from './ahead';
@@ -193,7 +193,7 @@ export class App {
   task?: { task: string; state: string; message?: string; done?: number; total?: number };
   /** Graph as analysed; `graph` adds the calls only a run revealed. */
   staticGraph?: CodeGraph;
-  /** The number the host gave `staticGraph`, which its next 'graphPatch' names (shared/graphpatch.ts). */
+  /** The number the host gave `staticGraph`, which the next one may be told by (shared/graphpatch.ts). */
   graphSeq?: number;
   trace?: TraceModel;
   rtmap?: RuntimeMap;
@@ -354,26 +354,12 @@ export class App {
         this.status.textContent = `${t('analyzing')} ${m.done}/${m.total}`;
         break;
       }
-      case 'graph':
-        this.setGraph(m.graph, m.settings, m.reason);
-        this.graphSeq = m.seq;
-        break;
-      case 'graphPatch': {
+      case 'graph': {
+        const g = this.received(m);
+        this.graphSeq = g && m.seq;
+        if (g) this.setGraph(g, m.settings, m.reason);
         // a change of a graph this view does not hold (it was reloaded in between): the whole one again
-        const base = this.staticGraph;
-        let g: CodeGraph | undefined;
-        try {
-          g = base && this.graphSeq === m.patch.base ? applyGraphPatch(base, m.patch) : undefined;
-        } catch {
-          g = undefined;
-        }
-        if (!g) {
-          this.graphSeq = undefined;
-          api.postMessage({ type: 'needGraph' });
-          break;
-        }
-        this.setGraph(g, m.settings, m.reason);
-        this.graphSeq = m.seq;
+        else api.postMessage({ type: 'needGraph' });
         break;
       }
       case 'cursor':
@@ -444,6 +430,16 @@ export class App {
       case 'showFolder':
         this.setFolder(m.path || null);
         break;
+    }
+  }
+
+  private received(sent: GraphSent): CodeGraph | undefined {
+    const { staticGraph: graph, graphSeq: seq } = this;
+    try {
+      return receiveGraph(sent, graph && seq !== undefined ? { graph, seq } : undefined);
+    } catch (e) {
+      console.error(e);
+      return undefined;
     }
   }
 

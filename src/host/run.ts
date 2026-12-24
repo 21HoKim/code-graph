@@ -270,7 +270,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
     return;
   }
   const panel = CircuitPanel.show(ctx, svc);
-  const graph = svc.graph ?? (await svc.analyze());
+  const graph = await svc.wholeGraph();
   const entries = findEntries(graph);
   if (!entries.length) {
     void vscode.window.showInformationMessage(vscode.l10n.t('No entry point found: {0}', ALL_FAMILIES.map((f) => ENTRY[f]()).join(', ')));
@@ -309,6 +309,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
     panel.post({ type: 'task', task: kind, state, message, done, total });
   task('start', label, undefined, undefined, built ? 'build' : 'run');
+  const [files, toolchain, { includePaths }] = await Promise.all([svc.sourceFiles(), svc.toolchain(), svc.analyzed()]);
   const pauses = startPauses(graph, true);
   try {
     const r = await vscode.window.withProgress(
@@ -317,13 +318,13 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
         runAndTrace({
           root: svc.root,
           graph,
-          files: svc.sourceFiles(),
+          files,
           entry,
           args: o.args,
           cwd: o.cwd,
           env: o.env,
-          toolchain: svc.toolchainFor(),
-          includePaths: svc.includePaths,
+          toolchain,
+          includePaths,
           compileCommands: cfg.get<boolean>('verify.useCompileCommands', true) ? loadCompileCommands(svc.root) : undefined,
           buildFlags: o.buildFlags,
           linkFlags: o.linkFlags,
@@ -381,7 +382,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
     return;
   }
   const panel = CircuitPanel.show(ctx, svc);
-  const graph = svc.graph ?? (await svc.analyze());
+  const graph = await svc.wholeGraph();
   const { ctl, fin } = begin();
   const out = lastRunOutput();
   out.clear();
@@ -391,6 +392,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
   const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
     panel.post({ type: 'task', task: kind, state, message, done, total });
   task('start', label, undefined, undefined, 'build');
+  const files = await svc.sourceFiles();
   const pauses = startPauses(graph, false);
   try {
     const r = await vscode.window.withProgress(
@@ -400,7 +402,7 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
         return runComposeTrace({
           root: svc.root,
           graph,
-          files: svc.sourceFiles(),
+          files,
           composeFiles: o.compose.files,
           profiles: o.compose.profiles,
           services: o.compose.services,
@@ -465,7 +467,7 @@ export async function loadTraceCommand(ctx: vscode.ExtensionContext, svc: Analys
   });
   if (!pick?.length) return;
   const panel = CircuitPanel.show(ctx, svc);
-  const graph = svc.graph ?? (await svc.analyze());
+  const graph = await svc.wholeGraph();
   const parts: { name: string; trace: RunTrace }[] = [];
   for (const uri of pick) {
     const text = await fs.promises.readFile(uri.fsPath, 'utf8');

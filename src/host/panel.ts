@@ -7,9 +7,7 @@ import { returnStatements, statementAt } from '../core/source/snippets';
 import { inContainers, processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { normalizePath } from '../core/analysis/partial';
-import { diffGraph } from '../shared/graphpatch';
 import { languageNames, languageOf, type Lang } from '../shared/langs';
-import type { CodeGraph } from '../core/analysis/model';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
 import { currentTheme } from './theme';
@@ -105,11 +103,11 @@ export class CircuitPanel implements vscode.Disposable {
   private scope?: string;
   private disposables: vscode.Disposable[] = [];
   private ready = false;
-  private queue: HostMessage[] = [];
-  /** The graph the view holds (as sent, numbered), which the next one is sent as a change of; the last graph sent. */
-  private held?: { seq: number; graph: CodeGraph };
-  private lastGraph?: Extract<HostMessage, { type: 'graph' }>;
-  private graphSeq = 0;
+  private queue: Exclude<HostMessage, { type: 'graph' }>[] = [];
+  /** The number of the graph the view holds: the next one is sent as what changed since. */
+  private held?: number;
+  /** The graphs asked for so far are sent. */
+  private graphs: Promise<void> = Promise.resolve();
   private pendingFocus?: string;
   /** A folder to show once the first graph is there (picked in the explorer while the view opened). */
   private pendingReveal?: string;
@@ -136,9 +134,8 @@ export class CircuitPanel implements vscode.Disposable {
       }
       if (!sources.has(a.file)) {
         const abs = this.service.abs(a.file);
-        const lang = this.service.graph?.files.find((f) => f.path === a.file)?.lang;
-        const text = abs && lang ? await sourceText(abs) : undefined;
-        sources.set(a.file, text === undefined || !lang ? undefined : codeLines(text, lang));
+        const text = abs && a.lang ? await sourceText(abs) : undefined;
+        sources.set(a.file, text === undefined || !a.lang ? undefined : codeLines(text, a.lang));
       }
       const src = sources.get(a.file);
       if (!src) {
@@ -211,12 +208,14 @@ export class CircuitPanel implements vscode.Disposable {
   static publishTrace(service: AnalysisService): void {
     const last = service.lastTrace;
     CircuitPanel.current?.post({ type: 'trace', trace: last?.trace ?? null, notes: last?.notes });
-    for (const p of CircuitPanel.scoped.values()) p.postScopedTrace(); // a panel that closes leaves the map as it goes
+    for (const p of CircuitPanel.scoped.values()) void p.postScopedTrace();
   }
 
-  private postScopedTrace(): void {
+  private async postScopedTrace(): Promise<void> {
     const last = this.service.lastTrace;
-    const part = last && this.service.graph ? processTrace(last.trace, this.scope!, this.service.graph) : undefined;
+    const part = last && processTrace(last.trace, this.scope!, await this.service.wholeGraph());
+    // another trace meanwhile: its part is on the way
+    if (this.service.lastTrace !== last) return;
     // opened while the run is followed live: its trace comes when the run ends
     if (!part && CircuitPanel.liveNow) return;
     if (!part) {
@@ -267,41 +266,35 @@ export class CircuitPanel implements vscode.Disposable {
     return this.panel.visible;
   }
 
-  post(m: HostMessage): void {
-    if (!this.ready) {
-      // keep only the latest message of each kind while the webview boots
-      const key = (x: HostMessage) =>
-        x.type === 'diagnostics' ? 'diagnostics:' + x.set : x.type === 'task' ? 'task:' + x.task : x.type === 'live' ? 'live:' + x.state : x.type;
-      this.queue = this.queue.filter((q) => key(q) !== key(m) || m.type === 'error');
-      this.queue.push(m);
-      return;
-    }
-    this.send(m);
-  }
-
-  /** Post to the view; a graph goes as what changed since the one the view holds when that is smaller. */
-  private send(m: HostMessage): void {
-    if (m.type !== 'graph') {
+  post(m: Exclude<HostMessage, { type: 'graph' }>): void {
+    if (this.ready) {
       void this.panel.webview.postMessage(m);
       return;
     }
-    this.lastGraph = m;
-    // what only the host uses (the language servers' questions) stays here
-    const { questions: _q, ...graph } = m.graph;
-    const seq = ++this.graphSeq;
-    const patch = this.held && diffGraph(this.held.graph, graph, this.held.seq);
-    const held = { seq, graph };
-    this.held = held;
-    const out: HostMessage = patch ? { type: 'graphPatch', patch, seq, settings: m.settings, reason: m.reason } : { ...m, graph, seq };
+    // keep only the latest message of each kind while the webview boots
+    const key = (x: HostMessage) =>
+      x.type === 'diagnostics' ? 'diagnostics:' + x.set : x.type === 'task' ? 'task:' + x.task : x.type === 'live' ? 'live:' + x.state : x.type;
+    this.queue = this.queue.filter((q) => key(q) !== key(m) || m.type === 'error');
+    this.queue.push(m);
+  }
+
+  /** The newest graph with the settings as they are now, once the view is there to take it (it gets it as it starts). */
+  postGraph(reason: 'initial' | 'update'): Promise<void> {
+    // one after the other: each is told by the one before
+    this.graphs = this.graphs.then(() => this.sendGraph(reason)).catch((e: unknown) => this.note(`the graph could not be shown: ${String(e)}`));
+    return this.graphs;
+  }
+
+  private async sendGraph(reason: 'initial' | 'update'): Promise<void> {
+    if (!this.ready) return;
+    const { held } = this;
+    const graph = await this.service.graph(held);
+    // the view started anew meanwhile: it holds none, and has asked for one
+    if (this.held !== held) return;
+    this.held = graph.seq;
     // not delivered (the view is being disposed): the next one goes whole
-    void this.panel.webview.postMessage(out).then(
-      (ok) => {
-        if (!ok && this.held === held) this.held = undefined;
-      },
-      () => {
-        if (this.held === held) this.held = undefined;
-      },
-    );
+    const delivered = await this.panel.webview.postMessage({ type: 'graph', ...graph, settings: viewSettings(), reason } satisfies HostMessage);
+    if (!delivered && this.held === graph.seq) this.held = undefined;
   }
 
   /** Remember a saved file so the next refresh re-checks only the units it affects. */
@@ -315,15 +308,15 @@ export class CircuitPanel implements vscode.Disposable {
       this.post({ type: 'task', task: 'verify', state: 'error', message: vscode.l10n.t('Compile checks are disabled in untrusted workspaces.') });
       return;
     }
-    if (!this.service.graph) await this.service.analyze();
     this.verifyAbort?.abort();
     const ctl = (this.verifyAbort = new AbortController());
-    this.post({ type: 'task', task: 'verify', state: 'start' });
     try {
+      await this.service.analyzed();
+      this.post({ type: 'task', task: 'verify', state: 'start' });
       const r = await this.service.verify({
         units,
         signal: ctl.signal,
-        onProgress: (done, total) => this.post({ type: 'task', task: 'verify', state: 'progress', done, total }),
+        onProgress: ({ done, total }) => this.post({ type: 'task', task: 'verify', state: 'progress', done, total }),
       });
       if (ctl.signal.aborted) return;
       this.post({ type: 'diagnostics', set: 'compile', diagnostics: r.diagnostics, info: r.info });
@@ -344,18 +337,17 @@ export class CircuitPanel implements vscode.Disposable {
     this.post({ type: 'diagnostics', set: 'editor', diagnostics: on ? this.service.editorDiagnostics() : [] });
   }
 
-  private afterGraph(reason: 'initial' | 'update'): void {
-    const mode = verifyMode();
-    if (mode === 'manual' || !vscode.workspace.isTrusted) {
-      this.saved.clear();
-      return;
-    }
-    if (reason === 'initial' || !this.service.verified) void this.verify();
-    else if (mode === 'onOpenAndSave' && this.saved.size) {
-      const units = this.service.unitsAffectedBy([...this.saved]);
-      if (units.length) void this.verify(units);
-    }
+  /** Compile-checks what is new to the view: everything at first, then the files saved and those that include them. */
+  private async checkSaved(reason: 'initial' | 'update'): Promise<void> {
+    const saved = [...this.saved];
     this.saved.clear();
+    const mode = verifyMode();
+    if (mode === 'manual' || !vscode.workspace.isTrusted) return;
+    if (reason === 'initial' || !this.service.verified) await this.verify();
+    else if (mode === 'onOpenAndSave' && saved.length) {
+      const units = await this.service.affectedBy(saved);
+      if (units.length) await this.verify(units);
+    }
   }
 
   /** Change impact: compare with a git version (asked for when `pick`, or the one chosen before). */
@@ -406,15 +398,14 @@ export class CircuitPanel implements vscode.Disposable {
   }
 
   focusFile(rel: string): void {
-    if (this.service.graph) this.post({ type: 'focusFile', file: rel });
+    if (this.service.analysis) this.post({ type: 'focusFile', file: rel });
     else this.pendingFocus = rel;
   }
 
   /** Focus on a file; in a workspace analyzed in part, the file (with its folder) is analyzed first when it is not. */
   async showFile(rel: string): Promise<void> {
     this.service.wantFile(rel);
-    const g = this.service.graph;
-    if (!g?.partial || !g.files.find((f) => f.path === rel)?.partial) {
+    if (await this.service.isRead(rel)) {
       this.focusFile(rel);
       return;
     }
@@ -429,7 +420,7 @@ export class CircuitPanel implements vscode.Disposable {
    */
   showFolder(path: string): void {
     const rel = normalizePath(path);
-    if (this.service.graph) this.post({ type: 'showFolder', path: rel });
+    if (this.service.analysis) this.post({ type: 'showFolder', path: rel });
     else this.pendingFolder = rel;
   }
 
@@ -440,7 +431,7 @@ export class CircuitPanel implements vscode.Disposable {
    */
   async analyzePath(path: string, explorer = false): Promise<void> {
     const rel = normalizePath(path);
-    if (!this.service.graph) {
+    if (!this.service.analysis) {
       // the view is opening: its first analysis takes the path in
       this.service.addAnalyzedPath(rel);
       this.pendingReveal = rel;
@@ -468,17 +459,15 @@ export class CircuitPanel implements vscode.Disposable {
   async refresh(reason: 'initial' | 'update', invalidate = false): Promise<void> {
     if (invalidate) this.service.invalidate();
     try {
-      const g = await vscode.window.withProgress(
+      const { partial } = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: 'CodeGraph' },
         (progress) =>
-          this.service.analyze({
-            onProgress: (done, total) => {
-              progress.report({ message: `${done}/${total}` });
-              this.post({ type: 'progress', done, total });
-            },
+          this.service.analyze(({ done, total }) => {
+            progress.report({ message: `${done}/${total}` });
+            this.post({ type: 'progress', done, total });
           }),
       );
-      this.post({ type: 'graph', graph: g, settings: viewSettings(), reason });
+      await this.postGraph(reason);
       if (this.pendingFolder !== undefined) {
         this.post({ type: 'showFolder', path: this.pendingFolder });
         this.pendingFolder = undefined;
@@ -489,9 +478,9 @@ export class CircuitPanel implements vscode.Disposable {
         this.pendingFocus = undefined;
       }
       // analyzed in part, the view opens the newest part itself
-      if (this.pendingReveal !== undefined && !g.partial) this.post({ type: 'revealPath', path: this.pendingReveal });
+      if (this.pendingReveal !== undefined && !partial) this.post({ type: 'revealPath', path: this.pendingReveal });
       this.pendingReveal = undefined;
-      this.afterGraph(reason);
+      await this.checkSaved(reason);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       this.service.log.appendLine('analysis failed: ' + ((e as Error)?.stack ?? msg));
@@ -509,22 +498,24 @@ export class CircuitPanel implements vscode.Disposable {
         void warmPreview(this.note);
         const q = this.queue;
         this.queue = [];
-        for (const msg of q) this.send(msg);
-        // an analysis under way (asked from elsewhere): its graph as it is shown, with the servers' first answers
-        if (this.service.graph) await this.service.settled();
-        if (this.service.graph) {
-          this.post({ type: 'graph', graph: this.service.graph, settings: viewSettings(), reason: 'initial' });
+        for (const msg of q) this.post(msg);
+        if (this.service.analysis) {
+          // (one under way, asked for from elsewhere: as it ends)
+          await this.service.analyzed();
+          await this.postGraph('initial');
           if (this.pendingFocus) {
             this.post({ type: 'focusFile', file: this.pendingFocus });
             this.pendingFocus = undefined;
           }
           const v = this.service.verified;
           if (v) this.post({ type: 'diagnostics', set: 'compile', diagnostics: v.diagnostics, info: v.info });
-          else if (!this.scope) this.afterGraph('initial');
+          else if (!this.scope) void this.checkSaved('initial');
           const tr = this.service.lastTrace;
-          if (this.scope) this.postScopedTrace();
+          if (this.scope) void this.postScopedTrace();
           else if (tr) this.post({ type: 'trace', trace: tr.trace, notes: tr.notes });
           if (this.changeBase) void this.postChanges();
+          // files saved while no view was open
+          if (this.service.behind) await this.refresh('update');
         } else await this.refresh('initial');
         this.postEditorDiagnostics();
         this.post({ type: 'hooks', ...hooksNow() });
@@ -532,7 +523,7 @@ export class CircuitPanel implements vscode.Disposable {
       }
       case 'needGraph':
         this.held = undefined;
-        if (this.lastGraph) this.send({ ...this.lastGraph, reason: 'update' });
+        await this.postGraph('update');
         break;
       case 'changes':
         // off: the view turned it off itself (perhaps for a what-if of its own), nothing to send back

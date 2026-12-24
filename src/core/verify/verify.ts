@@ -110,15 +110,16 @@ export async function verifyWorkspace(o: VerifyInput): Promise<VerifyResult> {
   // one after the other: each uses the whole machine
   for (const check of checks) if (!o.signal?.aborted) await check?.();
 
-  // the same header error reported by several translation units
+  return { diagnostics: once(diags), units, checked, notes, ms: Date.now() - t0 };
+}
+
+/** Each problem once: all units that include a header report what is wrong in it. */
+export function once(problems: readonly Diagnostic[]): Diagnostic[] {
   const seen = new Set<string>();
-  const unique = diags.filter((d) => {
+  return problems.filter((d) => {
     const k = `${d.file}:${d.line}:${d.col ?? 0}:${d.severity}:${d.message}`;
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
+    return !seen.has(k) && seen.add(k);
   });
-  return { diagnostics: unique, units, checked, notes, ms: Date.now() - t0 };
 }
 
 /** What a check covered, in words: `12 C/C++ units, 3 Python files`. */
