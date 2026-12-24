@@ -13,6 +13,8 @@
  *               sets them, against the baseline (scripts/lint/baseline.mjs)
  *   work        how much is done to read and link a program, to lay it out and to draw it, and how large the extension
  *               is, counted, against scripts/lint/work.json (work.mjs)
+ *   excuses     a finding excused in a file says which rule and why (text.mjs)
+ *   private     no path of a home folder, none of the words in your own `.git/private-words` (text.mjs)
  *   ruff        the Python (ruff.toml)
  *   vermin      the Python tracer and the examples run on Python 3.8, the oldest one supported
  *   shellcheck  the shell scripts
@@ -30,6 +32,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { compare, lowered, withRule } from './baseline.mjs';
+import { bareExcuses, privateIn, wordsOf } from './text.mjs';
 import { compareWork, loweredWork, sizesOf } from './work.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -266,6 +269,32 @@ async function checkWork() {
   return grown.length || shrunk.length || fresh.length ? 'fail' : 'pass';
 }
 
+/** Looks through the text of every file git has with `find(file, text)`, which gives the lines to report. */
+function checkText(name, find) {
+  let found = 0;
+  for (const file of gitFiles('.')) {
+    const at = path.join(ROOT, file);
+    if (!fs.existsSync(at)) continue; // deleted, and not committed yet
+    const text = fs.readFileSync(at, 'utf8');
+    if (text.includes('\0')) continue; // a picture
+    for (const f of find(file, text)) {
+      found++;
+      console.log(`  ${file}:${f.line}  ${f.message}`);
+      annotate(file, f.line, 1, name, f.message);
+    }
+  }
+  return found ? 'fail' : 'pass';
+}
+
+const checkExcuses = () => checkText('excuses', (file, text) => (file.startsWith('scripts/lint/text.') ? [] : bareExcuses(file, text)));
+
+function checkPrivate() {
+  const own = path.resolve(ROOT, run('git', ['rev-parse', '--git-common-dir']).stdout.trim(), 'private-words');
+  const words = fs.existsSync(own) ? wordsOf(fs.readFileSync(own, 'utf8')) : [];
+  if (words.length) console.log(`${words.length} words of your own`);
+  return checkText('private', (file, text) => privateIn(text, words));
+}
+
 /** Says which version of a Python-side tool runs, and when it is not the one CI uses (its package's version). */
 function pythonTool(cmd, pipName = cmd) {
   const version = toolVersion(cmd);
@@ -385,6 +414,8 @@ await check('versions', checkVersions);
 await check('ui types', checkUiTypes);
 await check('oxlint', checkOxlint);
 await check('work', checkWork);
+await check('excuses', checkExcuses);
+await check('private', checkPrivate);
 await check('ruff', checkRuff);
 await check('vermin', checkVermin);
 await check('shellcheck', checkShellcheck);

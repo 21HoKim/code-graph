@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { privateIn, titleProblem, wordsOf } from './lint/text.mjs';
 
 const WINDOWS = process.platform === 'win32';
 /** Where changes go; the one a commit left last is what it is compared with. */
@@ -100,6 +101,22 @@ function left(root, commit) {
 
 /** The checks the changed files call for: every one when it is not known what changed. */
 export const calledFor = (files) => CHECKS.filter((c) => !c.of || !files || files.some(c.of));
+
+/**
+ * What is wrong with the messages of the commits a branch adds, which are public the moment they are pushed and which no
+ * workflow reads: a title without its area, something private. Looked at every time, as a new message is no new content.
+ */
+function messageProblems(root, from, commit) {
+  const own = path.resolve(root, git(root, 'rev-parse', '--git-common-dir'), 'private-words');
+  const words = fs.existsSync(own) ? wordsOf(fs.readFileSync(own, 'utf8')) : [];
+  const commits = git(root, 'rev-list', ...(from ? [`${from}..${commit}`] : ['-1', commit]))?.split('\n').filter(Boolean) ?? [];
+  return commits.flatMap((c) => {
+    const text = git(root, 'log', '-1', '--format=%B', c);
+    const title = titleProblem(text.split('\n')[0]);
+    const problems = [...(title ? [title] : []), ...privateIn(text, words).map((f) => `line ${f.line}: ${f.message}`)];
+    return problems.map((p) => `${git(root, 'log', '-1', '--format=%h %s', c)}\n  ${p}`);
+  });
+}
 
 /** The notes on what passed, by the content (git's tree) of a commit: `{ tree: { check: 'passed' or why it was left } }`. */
 function notes(root) {
@@ -269,6 +286,11 @@ export async function checkCommit(root, { only = [], meant = [] } = {}) {
   if (from === commit) from = git(root, 'rev-parse', 'HEAD^1');
   const files = changedSince(root, from, commit);
   const checks = only.length ? CHECKS.filter((c) => only.includes(c.name)) : calledFor(files);
+  const unfit = messageProblems(root, from, commit);
+  if (unfit.length) {
+    console.error(`The message of a commit (git commit --amend, git rebase -i):\n${unfit.join('\n')}`);
+    return false;
+  }
   const results = notes(root);
   const passed = results.of(tree);
   const logs = path.join(root, 'out', 'checks');
@@ -309,7 +331,7 @@ export async function checkCommit(root, { only = [], meant = [] } = {}) {
 
 /**
  * For the hook before a push: of the lines git gives it (`<local ref> <commit> <remote ref> <commit there>`), the commits
- * that no remote has yet and whose checks did not all pass, each with the names of what is left.
+ * that no remote has yet and that are not ready, each with what is left to do.
  */
 export function pushed(root, lines) {
   const results = notes(root);
@@ -319,8 +341,10 @@ export function pushed(root, lines) {
     if (!commit || /^0+$/.test(commit) || !ref?.startsWith('refs/heads/')) continue; // a branch deleted, a tag
     if (git(root, 'branch', '-r', '--contains', commit)) continue;
     const done = results.of(git(root, 'rev-parse', `${commit}^{tree}`));
-    const checks = calledFor(changedSince(root, left(root, commit), commit)).filter((c) => !done[c.name]).map((c) => c.name);
-    if (checks.length) missing.push({ commit: git(root, 'log', '-1', '--format=%h %s', commit), checks });
+    const from = left(root, commit);
+    const checks = calledFor(changedSince(root, from, commit)).filter((c) => !done[c.name]).map((c) => c.name);
+    if (checks.length) missing.push(`${git(root, 'log', '-1', '--format=%h %s', commit)}\n  not checked on this machine: ${checks.join(', ')}`);
+    missing.push(...messageProblems(root, from, commit));
   }
   return missing;
 }

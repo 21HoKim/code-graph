@@ -331,17 +331,19 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     const mk = spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', 'make node-a node-b'], { cwd: path.join(mirror, 'src'), env, encoding: 'utf8' });
     assert.equal(mk.status, 0, mk.stderr);
     assert.ok(fs.existsSync(path.join(cg, 'trace', 'node-a', '.compiled')), 'the shim saw the compiles');
-    const run = (node: string) =>
-      new Promise<void>((resolve) => {
-        const p = spawn(`../build/${node}`, [], {
-          cwd: path.join(mirror, 'src'),
-          env: { ...process.env, CODE_GRAPH_TRACE: path.join(cg, 'trace', node, '{host}-{pid}.jsonl') },
-          stdio: 'ignore',
-        });
-        const t = setTimeout(() => p.kill('SIGTERM'), 4000);
-        p.on('close', () => (clearTimeout(t), resolve()));
+    const run = (node: string) => {
+      const p = spawn(`../build/${node}`, [], {
+        cwd: path.join(mirror, 'src'),
+        env: { ...process.env, CODE_GRAPH_TRACE: path.join(cg, 'trace', node, '{host}-{pid}.jsonl') },
+        stdio: 'ignore',
+        timeout: 60_000, // should it hang
       });
-    await Promise.all([run('node-b'), new Promise((r) => setTimeout(r, 200)).then(() => run('node-a'))]);
+      return { p, ended: new Promise((resolve) => p.on('close', resolve)) };
+    };
+    const server = run('node-b');
+    await run('node-a').ended; // tries again until the server listens, and ends once every message is answered
+    server.p.kill('SIGTERM');
+    await server.ended;
     const parts: { name: string; trace: RunTrace }[] = [];
     for (const node of ['node-a', 'node-b']) {
       const traces = fs.readdirSync(path.join(cg, 'trace', node)).filter((f) => f.endsWith('.jsonl'));

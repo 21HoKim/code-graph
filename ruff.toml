@@ -11,10 +11,17 @@ extend-exclude = ["examples/python/features/problems"]
 # warnings; PERF: slow patterns, which matter in code that runs on every traced call; BLE001: an exception caught
 # whatever it is, as the tracer does on purpose so as never to break the program, so each one says why; FA102: an
 # annotation that the oldest Python cannot evaluate (`list[int]`), as it does without the __future__ import; RUF100: an
-# excuse that excuses nothing.
+# excuse that excuses nothing; TID251: what is banned below.
 # An excused line says why: `# noqa: PERF203 - <reason>`.
-select = ["F", "E9", "B", "PLE", "PLW", "PERF", "BLE001", "FA102", "RUF100"]
+select = ["F", "E9", "B", "PLE", "PLW", "PERF", "BLE001", "FA102", "RUF100", "TID251"]
 
 [lint.per-file-ignores]
 # programs written to show what the extension makes of a construct, a loop or a lambda just so included
-"examples/**" = ["PLW", "PERF"]
+"examples/**" = ["PLW", "PERF", "TID251"]
+# (a program the tests trace, and none of the tracer)
+"test/**" = ["TID251"]
+
+# What the tracer does not use, and why. Each entry is a defect it had.
+[lint.flake8-tidy-imports.banned-api]
+"threading.current_thread".msg = "in a thread that threading did not start, this adds a dummy one that the program can see: threading.get_ident()"
+"sys.setswitchinterval".msg = "it is the program's own setting, and changing it while a trace ended hung the program"

@@ -124,6 +124,7 @@ CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
 - Title of a commit and of a pull request: the area, a colon, what is true now — in English, since a release without changelog entries uses the commit titles as its notes
   - Areas: a language (`Python`), a part of the product (`Circuit view`, `Run & Trace`, `Outside`, `Heat`), or `Docs`, `Tests`, `Lint`, `CI`
   - No issue number and no `feat:` / `fix:` prefix needed: the issue goes in the description (`Closes #123`)
+  - Checked by `./scripts/dev.mjs check`, with the hook also before a push
 - Body of a commit: why, and what is not obvious from the diff; none for a small change
 - A commit for each step that stands on its own, tests included
 
@@ -226,6 +227,12 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
   - clang-tidy (`runtime/c/.clang-tidy`) on the C and C++ tracer runtime, on Linux, where its every part builds; the runtime's warnings with strict flags and `-Werror`, by every compiler found, in `npm test` (`test/runtime-hygiene.test.ts`)
   - The Python-side tools at the versions CI uses: `python -m pip install -r scripts/lint/requirements.txt` (clang-tidy too); a tool not installed skipped with a note (a failure in CI)
 - TypeScript and oxlint-tsgolint updated together: tsgolint reads the types with a TypeScript of its own, `7.0.2009` made for TypeScript `7.0.2` (checked first by `npm run lint`)
+- A thing not to do, once learnt: a check, not a sentence in a comment — the check says why where it is broken
+  - A function the Python tracer must not call: an entry in `ruff.toml` (`banned-api`), with the reason
+  - A function the C runtime calls in one place alone: an entry in `runtime/c/.clang-tidy` (`CustomFunctions`), with what to call instead
+  - A pattern in TypeScript or JavaScript: a rule of the repository (below); what no reading of the code can tell (the order of locks, a signal in the middle of a probe): a test
+- Text of every file (`scripts/lint/text.mjs`): no path of somebody's home folder; an excuse names its rule and says why
+  - Your own list of words that must not get out (the names of a private project): one a line in `.git/private-words`, never committed; `./scripts/dev.mjs check` looks for them in the files and in the commit messages
 - A finding the rule is wrong about: excused on its line, with the reason
   - TypeScript, JavaScript: `// oxlint-disable-next-line <rule> -- <reason>`; an excuse no longer needed fails
   - Python: `# noqa: <code> - <reason>`; a line that runs only on a newer Python, after a version check: `# novermin - <reason>`

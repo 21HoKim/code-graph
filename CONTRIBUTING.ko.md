@@ -124,6 +124,7 @@ CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
 - 커밋과 풀 리퀘스트의 제목: 영역, 콜론, 이제 달라진 사실 순서 — 변경 기록이 없는 릴리스는 커밋 제목을 노트로 쓰므로 영어로 작성
   - 영역: 언어(`Python`), 제품의 부분(`Circuit view`, `Run & Trace`, `Outside`, `Heat`), 또는 `Docs`, `Tests`, `Lint`, `CI`
   - 이슈 번호와 `feat:` / `fix:` 접두어 불필요, 이슈는 설명에 기재(`Closes #123`)
+  - 확인: `./scripts/dev.mjs check`, 훅을 켰다면 푸시 전에도
 - 커밋 본문: 이유와 diff만으로 알기 어려운 내용, 작은 변경은 생략
 - 테스트까지 포함해 따로 설 수 있는 단계마다 커밋 하나
 
@@ -226,6 +227,12 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
   - C·C++ 추적기 런타임에 clang-tidy(`runtime/c/.clang-tidy`), 모든 부분이 빌드되는 Linux에서 실행. 엄격한 플래그와 `-Werror`로 보는 런타임의 경고는 `npm test`(`test/runtime-hygiene.test.ts`)에서 찾은 모든 컴파일러로 확인
   - Python으로 설치하는 도구는 CI와 같은 버전: `python -m pip install -r scripts/lint/requirements.txt`(clang-tidy 포함), 없는 도구는 안내와 함께 건너뜀(CI에서는 실패)
 - TypeScript와 oxlint-tsgolint는 함께 갱신: tsgolint는 자체 TypeScript로 타입을 읽음, `7.0.2009`는 TypeScript `7.0.2`용(`npm run lint`가 가장 먼저 검사)
+- 하면 안 되는 것을 알게 되면 주석의 문장이 아니라 검사로 작성 — 이유는 어긴 곳에서 검사가 설명
+  - Python 추적기가 호출하면 안 되는 함수: `ruff.toml`의 `banned-api`에 이유와 함께 추가
+  - C 런타임이 한 곳에서만 호출하는 함수: `runtime/c/.clang-tidy`의 `CustomFunctions`에 대신 호출할 함수와 함께 추가
+  - TypeScript, JavaScript의 패턴: 저장소 자체 규칙(아래). 코드를 읽어서는 알 수 없는 것(잠금 순서, 프로브 도중의 시그널): 테스트
+- 모든 파일의 텍스트(`scripts/lint/text.mjs`): 누군가의 홈 폴더 경로 금지, 예외 표시에는 규칙과 이유 필수
+  - 밖으로 나가면 안 되는 나만의 단어 목록(비공개 프로젝트의 이름 등): `.git/private-words`에 한 줄에 하나, 커밋되지 않음. `./scripts/dev.mjs check`가 파일과 커밋 메시지에서 확인
 - 규칙이 틀린 지적: 그 줄에 이유와 함께 예외 표시
   - TypeScript, JavaScript: `// oxlint-disable-next-line <rule> -- <reason>`, 더는 필요 없는 예외는 실패
   - Python: `# noqa: <code> - <reason>`, 버전 확인 뒤 새 Python에서만 실행되는 줄은 `# novermin - <reason>`

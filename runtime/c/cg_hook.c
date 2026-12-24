@@ -486,9 +486,8 @@ static int g_ctl_seen;
 static void *cgt_ctl_loop(void *arg) {
   (void)arg;
   t_busy = 1; /* its own reads are not the program's (cg_io.c) */
-  struct timespec pause = {0, 50 * 1000 * 1000};
   for (;;) {
-    nanosleep(&pause, 0);
+    cgt_sleep(50 * CGT_MS);
     if (!g_on) return 0;
     if (!cgt_ctl_read(g_ctl_path, &g_ctl_seen)) break; /* everyone goes on */
   }

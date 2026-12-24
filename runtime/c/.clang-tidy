@@ -22,6 +22,11 @@ Checks: >
 WarningsAsErrors: '*'
 HeaderFilterRegex: 'runtime/c/'
 CheckOptions:
+  # What the runtime calls in one place alone, as `function,what to call instead,why` with `;` between. An entry is a
+  # defect it had; the place itself is excused with a NOLINT.
+  bugprone-unsafe-functions.CustomFunctions: >-
+    ^(nanosleep|usleep|sleep)$,cgt_sleep,is no pause at all under a millisecond on Windows;
+    ^pthread_create$,cgt_own_thread,starts a thread that takes the signals the program waits for
   # getenv: the POSIX list counts it as unsafe because a setenv may run at the same time; it is safe beside
   # other readers in the C libraries the runtime runs on, and the glibc list counts it so
   concurrency-mt-unsafe.FunctionSet: glibc
