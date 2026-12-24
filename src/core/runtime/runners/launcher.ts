@@ -3,8 +3,8 @@
  * ready to run under its tracer. A new family: a launcher in a file of its own here, listed in runner.ts.
  */
 import type { CodeGraph, Diagnostic } from '../../analysis/model';
+import type { FunctionTable } from '../functiontable';
 import type { EntryPoint, RunInput } from '../runner';
-import type { TraceFn } from '../trace';
 
 /** A program ready to run: what is started, and with what its tracer needs. */
 export interface Launch {
@@ -15,7 +15,7 @@ export interface Launch {
   /** What runs, for the log and the run's title; the user's arguments follow it. */
   title: string;
   /** The functions its trace numbers (`FamilyTraits.functions`). */
-  fns?: TraceFn[];
+  functions?: FunctionTable;
   /** Where it runs unless the user says, when that is not the workspace's folder. */
   dir?: string;
   /** The traced copy of the workspace it runs in instead; the user's folder is one of the copy then. */

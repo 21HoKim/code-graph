@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { CodeGraph } from '../src/core/analysis/model';
-import { outermost, parseTrace, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
+import { FunctionTable } from '../src/core/runtime/functiontable';
+import { outermost, parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { atOnce } from '../src/shared/slices';
 import { ALL_KINDS, project, type ProjectOptions, type Projection } from '../src/webview/projection';
 import { augmentGraph, modelOf, type RuntimeMap } from '../src/webview/traceview';
@@ -41,8 +42,8 @@ function run(graph: CodeGraph, calls: number, more: unknown[] = []): RunTrace {
     made++;
   }
   out.push(...more, { k: 'end', t: t + 100, exit: 0, events: 2 * calls, dropped: 0 });
-  const fns = FUNCTIONS.map((e): TraceFn => ({ id: e.id, name: e.qname, file: e.def!.file, line: e.def!.line }));
-  return parseTrace(out.map((r) => JSON.stringify(r)).join('\n'), graph, { fns });
+  const functions = new FunctionTable(FUNCTIONS.map((e) => ({ id: e.id, name: e.qname, file: e.def!.file, line: e.def!.line })));
+  return parseTrace(out.map((r) => JSON.stringify(r)).join('\n'), graph, { functions });
 }
 
 const inOrder = (threads: Iterable<number>) => [...new Set(threads)].sort((a, b) => a - b);

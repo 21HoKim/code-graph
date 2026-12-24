@@ -13,9 +13,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CodeGraph } from '../analysis/model';
 import { langNamed, type Lang } from '../../shared/langs';
+import type { FunctionTable } from './functiontable';
 import { controlText, placeHooks, type ControlHook, type Hook } from './hooks';
 import { processName, type TraceHeader } from './processes';
-import { EntityLocator, numbersFunctions, textOf, type ArgVal, type TraceFn } from './trace';
+import { EntityLocator, numbersFunctions, textOf, type ArgVal } from './trace';
 
 export interface PauseFrame {
   /** The function (entity id, '' when not in the graph) and the line it is at. */
@@ -90,8 +91,8 @@ interface EvFile {
 export interface PauseOptions {
   graph: CodeGraph;
   hooks: readonly Hook[];
-  /** The instrumenter's function table, for programs whose functions are its numbers (`setFunctions` when it is known later). */
-  fns?: TraceFn[];
+  /** The functions of a program built with probes, which names them by number (`setFunctions` when they are known later). */
+  functions?: FunctionTable;
   /** The files a process's records name → workspace paths, from its hello record (its root). */
   mapFile?: (hello: Record<string, unknown>) => ((file: string) => string) | undefined;
   /** Whether the run has several processes, or this container has: a stopped thread then says which one it is in. */
@@ -102,7 +103,7 @@ export interface PauseOptions {
 
 export class PauseSession {
   private hooks: Hook[];
-  private fns?: TraceFn[];
+  private functions?: FunctionTable;
   private placed: ControlHook[] = [];
   private unplaced: string[] = [];
   private seq = 0;
@@ -126,7 +127,7 @@ export class PauseSession {
 
   constructor(private o: PauseOptions) {
     this.hooks = [...o.hooks];
-    this.fns = o.fns;
+    this.functions = o.functions;
     this.locator = EntityLocator.of(o.graph);
     this.place();
   }
@@ -174,8 +175,8 @@ export class PauseSession {
     this.changed();
   }
 
-  setFunctions(fns: TraceFn[] | undefined): void {
-    this.fns = fns;
+  setFunctions(functions: FunctionTable | undefined): void {
+    this.functions = functions;
     this.place();
     this.write();
     this.changed();
@@ -280,7 +281,7 @@ export class PauseSession {
       }
     }
     const numbered = numbersFunctions(proc.lang);
-    const ent = (fid: unknown): string => (numbered ? this.fns?.[Number(fid)]?.id : proc.told.get(Number(fid))) ?? '';
+    const ent = (fid: unknown): string => (numbered ? this.functions?.entity(Number(fid)) : proc.told.get(Number(fid))) ?? '';
     const stack = Array.isArray(r.stack) ? (r.stack as number[]).map(ent) : [];
     const at = r.at === 'enter' || r.at === 'leave' ? r.at : 'call';
     const fn = ent(r.fid);
@@ -320,11 +321,11 @@ export class PauseSession {
   }
 
   private place(): void {
-    const p = placeHooks(this.hooks, this.o.graph, this.fns);
+    const p = placeHooks(this.hooks, this.o.graph, this.functions);
     this.placed = p.hooks;
     // a function the instrumenter numbers can only be found once the build's table is known: until then nothing is said of it
     const lang = new Map(this.hooks.map((h) => [h.id, this.o.graph.entities.find((e) => e.id === h.fn)?.lang]));
-    this.unplaced = this.fns ? p.unplaced : p.unplaced.filter((id) => !numbersFunctions(lang.get(id)));
+    this.unplaced = this.functions ? p.unplaced : p.unplaced.filter((id) => !numbersFunctions(lang.get(id)));
   }
 
   /** Writes the control file, if it does not say how things stand; when that fails, the next `tick` tries again. */

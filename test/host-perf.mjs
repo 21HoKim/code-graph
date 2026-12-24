@@ -21,8 +21,10 @@ const MODULES = 400;
 const CALLS = 10_000;
 /** What a call may cost at most (ns), written to the trace or only counted: about three times what it does, as machines differ. */
 const MOST = { built: { written: 2_500, counted: 600 }, interpreted: { written: 10_000, counted: 3_200 } };
-/** How long a small program may take at most (ms), from the command to its trace. */
-const MOST_START = 4_000;
+/** How long a program may take at most (ms), from the command to its trace: a small one, and one of this many modules. */
+const MOST_START = 2_000;
+const PARTS = 40;
+const MOST_AGAIN = 5_000;
 /** The threads that make them at once. */
 const THREADS = 4;
 /** The messages it times at once, and what sending and receiving one may cost at most (ns), the system's part included. */
@@ -49,11 +51,11 @@ function cli(repo, ...argv) {
   if (r.status !== 0) throw new Error(`cli.js ${argv.join(' ')}: ${r.stderr || r.stdout}`);
 }
 
-/** Measures one thing on both sides, `runs` times in turns, and judges it. */
-function compare(name, measure, judged) {
+/** Measures one thing on both sides, `runs` times in turns (or as often as `times` says), and judges it. */
+function compare(name, measure, { times = 1, ...judged }) {
   const got = { before: [], after: [] };
   const errors = [];
-  for (let r = 0; r < runs; r++)
+  for (let r = 0; r < runs * times; r++)
     for (const [side, repo] of [
       ['before', base],
       ['after', here],
@@ -71,14 +73,19 @@ try {
   // the made-up programs of the counts (programs.ts), larger
   const programs = path.join(work, 'programs.mjs');
   await esbuild.build({ absWorkingDir: ROOT, entryPoints: ['test/programs.ts'], outfile: programs, bundle: true, platform: 'node', format: 'esm', logLevel: 'warning' });
-  const { ALL_LANGS, crowdIn, isBuilt, loopIn, messagesIn, programIn } = await import(programs);
-  for (const lang of ALL_LANGS) {
-    const dir = path.join(work, `program-${lang}`);
-    const files = programIn(lang, MODULES);
+  const { ALL_LANGS, crowdIn, isBuilt, loopIn, messagesIn, programIn, startedIn } = await import(programs);
+  /** A folder with these files alone. */
+  const folderOf = (name, files) => {
+    const folder = path.join(work, name);
     for (const f of files) {
-      fs.mkdirSync(path.dirname(path.join(dir, f.rel)), { recursive: true });
-      fs.writeFileSync(path.join(dir, f.rel), f.text);
+      fs.mkdirSync(path.dirname(path.join(folder, f.rel)), { recursive: true });
+      fs.writeFileSync(path.join(folder, f.rel), f.text);
     }
+    return folder;
+  };
+  for (const lang of ALL_LANGS) {
+    const files = programIn(lang, MODULES);
+    const dir = folderOf(`program-${lang}`, files);
     const timed = (...argv) => (repo) => {
       const t0 = performance.now();
       cli(repo, ...argv);
@@ -86,19 +93,23 @@ try {
     };
     compare(`${lang}: ${files.length} files read and linked`, timed(dir, '-o', path.join(work, 'graph.json'), '--quiet'), { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
 
-    /** A folder with this program alone. */
-    const alone = (name, program) => {
-      const folder = path.join(work, `${name}-${lang}`);
-      fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, program.rel), program.text);
-      return folder;
+    const small = folderOf(`small-${lang}`, [loopIn(lang, 1)]);
+    compare(`${lang}: a small program run, from the command to its trace`, timed('trace', small, '-o', path.join(work, 'run.json')), { times: 2, unit: ' ms', ratio: 1.1, slack: 40, most: MOST_START });
+
+    const parts = startedIn(lang, PARTS);
+    const large = folderOf(`large-${lang}`, parts);
+    const changed = parts[parts.length - 2];
+    let changes = 0;
+    const again = timed('trace', large, '-o', path.join(work, 'run.json'));
+    const afterOne = (repo) => {
+      fs.writeFileSync(path.join(large, changed.rel), changed.text + '\n'.repeat(++changes));
+      return again(repo);
     };
-    const small = alone('small', loopIn(lang, 1));
-    compare(`${lang}: a small program run, from the command to its trace`, timed('trace', small, '-o', path.join(work, 'run.json')), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_START });
+    compare(`${lang}: a program of ${PARTS} modules run again after one has changed`, afterOne, { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_AGAIN });
 
     /** What each of `n` costs a program that says how long all of them took. */
     const traced = (name, program, n) => {
-      const folder = alone(name, program);
+      const folder = folderOf(`${name}-${lang}`, [program]);
       return (maxEvents) => (repo) => {
         const run = path.join(work, 'run.json');
         cli(repo, 'trace', folder, '-o', run, '--max-events', String(maxEvents));
@@ -120,5 +131,5 @@ try {
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
-const how = `Starting the command-line tool, reading ${MODULES} modules and linking them; a small program built, run and its trace written; what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each, taking turns. Slower: past the base × 1.15 + 150 ms, × 1.1 + 25 ns a call, × 1.1 + 300 ns a message.`;
+const how = `Starting the command-line tool, reading ${MODULES} modules and linking them; a program built, run and its trace written; what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each (of a small program run, ${2 * runs}), taking turns. Slower: past the base × 1.15 + 150 ms, × 1.1 + 40 ms a small program, + 25 ns a call, + 300 ns a message.`;
 process.exit(write(out, 'host', { title: 'Speed of the analysis and of the tracers', how, results, allow }));

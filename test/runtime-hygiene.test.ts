@@ -24,12 +24,11 @@ import { AnalysisSession, sourceFiles, walk } from '../src/core/analysis/analyze
 import { loadParsers } from '../src/core/analysis/extract';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import { instrumentSources } from '../src/core/runtime/instrument';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import { COMPILED_AS } from '../src/core/verify/compiler';
 import { LANGS, langsOf, type LangOf } from '../src/shared/langs';
 import { sourceName, tc } from './toolchain';
-import { CACHE } from './traced';
+import { CACHE, withProbes } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -176,15 +175,10 @@ const analysis = () =>
 
 async function instrument(): Promise<string> {
   const { graph, files } = await analysis();
-  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hygiene-'));
-  const r = await instrumentSources({
-    files: sourceFiles(files, graph),
-    outDir: out,
-    graph,
-    parsers: await loadParsers(WASM),
-  });
-  assert.ok(r.instrumented >= 2 && r.fns.length > 20, `probes in both samples (${r.fns.length} functions)`);
-  return out;
+  const sources = await withProbes(graph, sourceFiles(files, graph));
+  const { fns } = sources.functions();
+  assert.ok(new Set(fns.map((f) => f.file)).size >= 2 && fns.length > 20, `probes in both samples (${fns.length} functions)`);
+  return sources.root;
 }
 
 const found = compilers();

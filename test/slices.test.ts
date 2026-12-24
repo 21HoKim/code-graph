@@ -1,11 +1,12 @@
 /**
  * Long work in slices: a generator that gives way every so often (src/shared/slices.ts), kept and shared by whoever asks
  * for it, and gone on with between everything else the page (src/webview/giveway.ts) or a thread of Node's
- * (src/core/giveway.ts) has to do.
+ * (src/core/giveway.ts) has to do. And work that others do, several at a time (src/core/several.ts).
  */
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 import { inSlices as inSlicesOfAThread } from '../src/core/giveway';
+import { several } from '../src/core/several';
 import { atOnce, onceFor, Shared } from '../src/shared/slices';
 import { inSlices, inTurn, whenIdle } from '../src/webview/giveway';
 
@@ -136,5 +137,56 @@ describe('giving way', () => {
     // nothing waits any more: the next one is taken in at once
     take({ name: 'alone', steps: 0 });
     assert.equal(taken.at(-1), 'alone');
+  });
+});
+
+describe('several at a time', () => {
+  /** Work that goes on until it is told how it ends, and what of it has begun. */
+  function held() {
+    const begun: number[] = [];
+    const ends = new Map<number, { well: () => void; badly: () => void }>();
+    const work = (n: number) => {
+      begun.push(n);
+      return new Promise<void>((well, fail) => ends.set(n, { well, badly: () => fail(new Error(`no ${n}`)) }));
+    };
+    const end = async (n: number, how: 'well' | 'badly') => {
+      ends.get(n)![how]();
+      await later();
+    };
+    return { begun, work, end };
+  }
+
+  it('in their order, and no more than that', async () => {
+    const { begun, work, end } = held();
+    const all = several([1, 2, 3, 4, 5], 2, work);
+    assert.deepEqual(begun, [1, 2]);
+    await end(2, 'well');
+    assert.deepEqual(begun, [1, 2, 3]);
+    await end(3, 'well');
+    assert.deepEqual(begun, [1, 2, 3, 4]);
+    for (const n of [1, 4, 5]) await end(n, 'well');
+    assert.deepEqual(begun, [1, 2, 3, 4, 5]);
+    await all;
+    await several([], 2, work);
+  });
+
+  it('none is begun once one has failed, and that is told when the others are over', async () => {
+    const { begun, work, end } = held();
+    let told = false;
+    const all = several([1, 2, 3, 4, 5], 2, work).catch((e: unknown) => {
+      told = true;
+      return e;
+    });
+    await end(2, 'badly');
+    assert.equal(told, false);
+    await end(1, 'well');
+    assert.match(String(await all), /no 2/);
+    assert.deepEqual(begun, [1, 2]);
+  });
+
+  it('as long as it is wanted', async () => {
+    const begun: number[] = [];
+    await several([1, 2, 3, 4, 5], 1, async (n) => begun.push(n), () => begun.length < 3);
+    assert.deepEqual(begun, [1, 2, 3]);
   });
 });

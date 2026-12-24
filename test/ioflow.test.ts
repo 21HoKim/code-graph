@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { CodeGraph } from '../src/core/analysis/model';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { ioMoves, ioWires, overlayIo } from '../src/core/runtime/runio';
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
@@ -51,7 +52,7 @@ function part(name: string, ep: [string, string, string, string, string, string,
     JSON.stringify(io),
     '{"k":"end","t":1000,"events":2,"dropped":0}',
   ].join('\n');
-  return { name, trace: parseTrace(text, graph(), { fns: FNS.map((n) => ({ id: `cc:${n}`, name: n })) }) };
+  return { name, trace: parseTrace(text, graph(), { functions: new FunctionTable(FNS.map((n) => ({ id: `cc:${n}`, name: n }))) }) };
 }
 
 const client = (conns: Conn[], flow: Flow[], more?: [number, string, number][]) => part('web', ['tcp', 'client', '10.0.0.3:7000', 'api', '10.0.0.2', '', ''], conns, flow, more);

@@ -20,13 +20,14 @@
  *   ["e", t, th]                         thread finished
  *   {"k":"exc", t, th, type, msg, frames:[[fid,line]…], uncaught}   uncaught exception with its traceback
  *   {"k":"stack", th, fids:[…]}         shadow stack of every thread at a crash (C/C++)
- *   {"k":"agg", threads:[[th,cpu,tracer,run?,wait?]…], edges:[[from,to,th,n]…]}
+ *   {"k":"agg", threads:[[th,cpu,tracer,run?,wait?,counted?,spent?]…], edges:[[from,to,th,n]…]}
  *                                        what a thread did, once it or the trace has ended, past the event cap too: its
  *                                        CPU time, the time the tracer timed of itself, its time on a CPU and waiting
- *                                        for one as the scheduler has it (ns); the calls it made
+ *                                        for one as the scheduler has it (ns); how many of its events were only
+ *                                        counted, and the time the tracer timed of itself for them; the calls it made
  *   {"k":"agg", calls:[[fid,n]…]}        the calls of every function, past the event cap too
  *   {"k":"prof", fns:[[fid,calls,self,total,outer,outerInner,max,maxInner,cpu,written,min]…],
- *    edges:[[from,to,calls,total,inner,written]…], cpu, every, cal?:[in,all,inW?,allW?]}
+ *    edges:[[from,to,calls,total,inner,written]…], cpu, every, cal?:[in,all,inW?,allW?,event?]}
  *                                        time per function over the whole run (ns, what the tracer timed of
  *                                        itself taken out): self (callees excluded), total and number of its
  *                                        outermost calls, its longest and shortest call, CPU time (where `cpu`:
@@ -34,8 +35,9 @@
  *                                        and their time; `inner`: traced calls made inside; `written`: calls
  *                                        whose events were written. `cal`: what one traced call costs beyond
  *                                        what the tracer timed of itself, inside the callee and in all (ns; then
- *                                        for written calls) — taken out here, per call; a `fork`ed process writes
- *                                        none, its parent's holds for it (see processes.ts)
+ *                                        for written calls) — taken out here, per call; then what it times of
+ *                                        itself for an event it only counts. A `fork`ed process writes none,
+ *                                        its parent's holds for it (see processes.ts)
  *   {"k":"io", eps:[[kind,role,addr,host,local,peer,mode]…], rows:[[fid,th,op,ep,n,bytes,first,last,errors]…], ips, lost}
  *                                        what the program talked to outside itself: the sockets and files it used
  *                                        (endpoints) and, per function, thread and operation on each, the calls,
@@ -43,8 +45,7 @@
  *                                        Also conns:[[ep,own,other,outAt,inAt,flags,fid,th,t]…],
  *                                        flow:[[conn,dir,fid,th,n,bytes,first,last]…]: the sockets' connections and the
  *                                        order of the bytes of each (see IoConn, ioflow.ts; absent in older traces)
- *   {"k":"end", t, wall, exit?, events, dropped, stopped?, crash?, held?}   wall: the time of day then, as in the
- *                                        header; stopped: the signal that asked for it (Python);
+ *   {"k":"end", t, exit?, events, dropped, stopped?, crash?, held?}   stopped: the signal that asked for it (Python);
  *                                        crash: the exception no one caught (Python); held: [how often, ns] hooks held
  *                                        the program, which no time of the trace counts
  *
@@ -55,6 +56,7 @@ import { isStopSignal, signalName, type ExitInfo } from './ending';
 import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 import { familyTraits, langNamed, languageOf, LANGS, type Lang } from '../../shared/langs';
 import { atOnce } from '../../shared/slices';
+import type { FunctionTable } from './functiontable';
 
 export type ValKind = 'i' | 'd' | 'b' | 's' | 'n' | 'c' | 'o';
 /** [kind, repr, identity?, size?] */
@@ -150,6 +152,8 @@ export interface TraceProfile {
   cal?: [number, number];
   /** How much a busy machine stretched the calls (see `busyStretch`): 1 on a machine to itself; absent: not known. */
   stretch?: number;
+  /** How much longer a call's cost took in the run than when it was calibrated, but for those waits (see `paceOf`); absent: not known. */
+  pace?: number;
 }
 
 /** Something a program talked to outside itself, as the runtime saw it (a socket's other end, a file). */
@@ -358,16 +362,15 @@ export interface RunTrace extends Run {
 }
 
 export interface ParseTraceOptions {
-  /** C/C++: function table produced by the instrumenter (fid → entity). */
-  fns?: TraceFn[];
+  /** The functions of a program built with probes, whose trace names them by number. */
+  functions?: FunctionTable;
   /** Python: maps the tracer's root-relative paths to workspace paths (a container's root is elsewhere). */
   mapFile?: (file: string) => string;
   /** The absolute paths of the files the program used → workspace-relative ones, for files in the workspace. */
   mapPath?: (abs: string) => string;
   command?: string;
+  /** How its runner saw it end: `stopped` and `timedOut` say so of a process that still ran then. */
   exit?: ExitInfo;
-  /** When the run was stopped (`exit.stopped`, `exit.timedOut`), in ms since 1970: a process that had ended by then ended by itself. */
-  stoppedAt?: number;
   output?: string;
   started?: string;
   /** What a traced call costs, for a trace that does not say it itself: its parent's (`calibrationOf`). */
@@ -603,12 +606,8 @@ export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   }
   const lang = langNamed(header.lang);
   const numbered = numbersFunctions(lang);
-  const fns = numbered ? (opts.fns ?? []) : told;
-  const F = (fid: unknown): number => {
-    const n = Number(fid);
-    if (!numbered) return toldAt.get(n) ?? -1;
-    return n >= 0 && n < fns.length ? n : -1;
-  };
+  const fns = numbered ? (opts.functions?.fns ?? []) : told;
+  const F = (fid: unknown): number => (numbered ? opts.functions?.places[Number(fid)] : toldAt.get(Number(fid))) ?? -1;
   const self = receiverArg(lang);
   for (const [id, fid] of startedBy) {
     const th = threads.get(id);
@@ -694,9 +693,6 @@ export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     }
   }
   const endT = Math.max(tMax, Number(end?.t ?? 0));
-  // by the time of day, the only clock that the process has in common with who stopped it: the trace's own goes a little
-  // faster or slower, and stands still while a hook holds the program
-  const before = opts.stoppedAt !== undefined && typeof end?.wall === 'number' && end.wall / 1e6 < opts.stoppedAt;
   for (let i = 0; i < spans.t.length; i++) if (spans.end[i] < 0) spans.end[i] = endT;
   if (inherited.length) spans.inherited = inherited;
   for (const th of threads.values()) {
@@ -767,7 +763,6 @@ export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     durationNs: endT,
     exit: {
       ...opts.exit,
-      ...(before ? { stopped: undefined, timedOut: undefined } : {}),
       // as the process's runner knows it, else as the runtime wrote it (Python; one of several processes of a container)
       code: opts.exit?.code ?? (typeof end?.exit === 'number' && !opts.exit?.signal ? end.exit : null),
       crash: crash ?? opts.exit?.crash,
@@ -897,9 +892,10 @@ function readIo(l: Record<string, unknown>, F: (fid: unknown) => number, mapPath
 /**
  * The runtime's "prof" record, its ids mapped to the trace's tables, with what tracing cost taken out of every
  * call: beyond what the tracer timed of itself, a traced call costs `in` ns inside the callee and `all` − `in` in
- * its caller (calibrated by the runtime; Python tells calls whose events were written from the others), so a
+ * its caller (calibrated by the runtime; calls whose events were written told from the others), so a
  * function loses `in` per call and `all` − `in` per call it made, and a total loses `in` and then `all` per traced
- * call inside it. CPU time loses as much as self time, and never exceeds it.
+ * call inside it, each of them as much longer as the run took for it (`paceOf`). CPU time loses as much as self time
+ * but for the waits, and never exceeds it.
  */
 function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, threadCalls: Map<number, number>, parents?: number[]): TraceProfile | undefined {
   const rows = (v: unknown, min: number): number[][] =>
@@ -911,18 +907,18 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
   const edgeRows = rows(l.edges, 5);
   if (!fnRows.length) return undefined;
   const cal = readCalibration(l) ?? parents;
-  // a call is never shorter than what tracing adds inside it: a shorter call than the calibration's means the
-  // machine ran slower while calibrating (a busy core, a lower clock), by at least that much
-  const shortest = Math.min(...fnRows.map((r) => (r.length > 10 && r[10] >= 0 ? r[10] : Infinity)));
-  const slower = cal && shortest < cal[0] ? Math.max(0.5, shortest / cal[0]) : 1;
-  // threads: [id, CPU time, tracer's time, time on a CPU, time waiting for one] (the last two: Linux schedstat)
+  const [inN, allN, inW = inN, allW = allN, event] = cal ?? [0, 0];
+  // threads: [id, CPU time, tracer's time, time on a CPU and waiting for one (Linux schedstat), events only counted, tracer's time for them]
   const threadRows = rows(l.threads, 2);
   const stretch = busyStretch(threadRows, threadCalls);
-  const [inN, allN, inW = inN, allW = allN] = (cal ?? [0, 0]).map((x) => x * slower * stretch);
-  const outN = Math.max(0, allN - inN);
-  const outW = Math.max(0, allW - inW);
+  const pace = paceOf(threadRows, event);
+  // not known: as fast as while calibrating, or faster. A call is never shorter than what tracing adds inside it, so where
+  // one was, the machine went slower while calibrating, by at least that much
+  const shortest = Math.min(...fnRows.map((r) => (r.length > 10 && r[10] >= 0 ? r[10] : Infinity)));
+  const onCpu = pace ?? (shortest < inN ? Math.max(0.5, shortest / inN) : 1);
+  const longer = onCpu * stretch;
   const inOf = (calls: number, written: number) => (calls - written) * inN + written * inW;
-  const outOf = (calls: number, written: number) => (calls - written) * outN + written * outW;
+  const outOf = (calls: number, written: number) => (calls - written) * Math.max(0, allN - inN) + written * Math.max(0, allW - inW);
   // the calls inside a call are not told apart: they were written as often as the run's calls were
   let calls = 0;
   let written = 0;
@@ -930,7 +926,7 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
     calls += r[1];
     written += r[9] ?? 0;
   }
-  const allInside = allN + (allW - allN) * (calls ? written / calls : 0);
+  const allInside = longer * (allN + (allW - allN) * (calls ? written / calls : 0));
   const made = new Map<number, number>();
   for (const r of edgeRows) made.set(r[0], (made.get(r[0]) ?? 0) + outOf(r[2], r[5] ?? 0));
   const sampled = l.cpu === true;
@@ -938,23 +934,23 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
   for (const [fid, n, self, total, outer, outerIn, max, maxIn, cpu, w = 0] of fnRows) {
     const f = F(fid);
     if (f < 0) continue;
-    const s = Math.max(0, self - inOf(n, w) - (made.get(fid) ?? 0));
-    const each = n ? inOf(n, w) / n : inN;
+    const cost = inOf(n, w) + (made.get(fid) ?? 0);
+    const s = Math.max(0, self - longer * cost);
+    const each = longer * (n ? inOf(n, w) / n : inN);
     fns.push([
       f,
       n,
       s,
       Math.max(0, total - outer * each - outerIn * allInside),
       Math.max(0, max - each - maxIn * allInside),
-      // on the CPU the tracer's cost is what the calibration measured: a busy machine stretches wall time, not CPU time
-      sampled ? Math.min(s, Math.max(0, cpu - (inOf(n, w) + (made.get(fid) ?? 0)) / stretch)) : -1,
+      sampled ? Math.min(s, Math.max(0, cpu - onCpu * cost)) : -1,
     ]);
   }
   const edges: number[][] = [];
   for (const [a, b, n, time, inner, w = 0] of edgeRows) {
     const to = F(b);
     if (to < 0) continue;
-    edges.push([a < 0 ? -1 : F(a), to, n, Math.max(0, time - inOf(n, w) - inner * allInside)]);
+    edges.push([a < 0 ? -1 : F(a), to, n, Math.max(0, time - longer * inOf(n, w) - inner * allInside)]);
   }
   const threads = threadRows.map(([th, cpu, tracer = 0]) => [th, cpu, tracer + (threadCalls.get(th) ?? 0) * allInside] as [number, number, number]);
   return {
@@ -963,12 +959,13 @@ function readProfile(l: Record<string, unknown>, F: (fid: unknown) => number, th
     threads,
     cpu: sampled,
     every: typeof l.every === 'number' ? l.every : undefined,
-    cal: cal ? [inN, allN] : undefined,
+    cal: cal ? [longer * inN, longer * allN] : undefined,
     ...(threadRows.some((r) => (r[3] ?? 0) > 0) ? { stretch } : {}),
+    ...(pace !== undefined ? { pace } : {}),
   };
 }
 
-/** What the runtime's "prof" record says a traced call costs: [in, all, inW?, allW?]. */
+/** What the runtime's "prof" record says a traced call costs: [in, all, inW?, allW?, event?]. */
 function readCalibration(l: Record<string, unknown>): number[] | undefined {
   const raw = items(l.cal).map(Number);
   return raw.length >= 2 && raw.every((x) => Number.isFinite(x) && x >= 0) ? raw : undefined;
@@ -987,11 +984,31 @@ export function calibrationOf(text: string): number[] | undefined {
   }
 }
 
+/** Fewer events than this say little. */
+const ENOUGH = 10_000;
+
 /**
- * How much a busy machine stretched the traced calls: the calibration times the tracer's cost on a CPU it has to
- * itself (the shortest of several rounds), while every call of the program also waits its turn for a CPU, in
- * proportion to its length, the tracer's part included. A thread that waited W for a CPU while it ran for R had each
- * of its calls stretched by (R + W) / R. The threads' factors are weighed by their calls; 1 when the scheduler's
+ * How much longer a call's cost took in the run than when it was calibrated, waits for a CPU left out (`busyStretch`).
+ * The calibration is over in a few milliseconds after the run, while a processor goes faster at one moment and slower at
+ * the next, by half as much again where others share it, and a large program leaves the tracer colder caches. But the
+ * tracer times most of what it costs itself, at every call, and an event it only counts is the same work each time: what
+ * these took in the run, over what one takes in the calibration (`event`), is what the rest of the cost grew by too.
+ * Undefined when there were too few of them.
+ */
+function paceOf(threads: readonly number[][], event = 0): number | undefined {
+  let events = 0;
+  let took = 0;
+  for (const [, , , , , counted = 0, spent = 0] of threads) {
+    events += counted;
+    took += spent;
+  }
+  return events >= ENOUGH && event > 0 ? took / events / event : undefined;
+}
+
+/**
+ * How much a busy machine stretched the traced calls, by the scheduler's account: every call of the program waits its
+ * turn for a CPU in proportion to its length, the tracer's part included. A thread that waited W for a CPU while it ran
+ * for R had each of its calls stretched by (R + W) / R. The threads' factors are weighed by their calls; 1 when the
  * account is not known (not Linux) or no thread waited.
  */
 export function busyStretch(threads: readonly number[][], callsOf: ReadonlyMap<number, number>): number {

@@ -193,6 +193,28 @@ const TALKERS: Readonly<Record<Lang, (m: Module, next: Module, after: Module) =>
   },
 };
 
+/**
+ * What starts a program of such modules. It is made of all of them, as each needs others, but calls one only when it is
+ * given an argument: they would never come to an end.
+ */
+const STARTS: Readonly<Record<Lang, SourceFile>> = {
+  c: {
+    rel: 'src/main.c',
+    text: lines('#include "part0/unit0.h"', 'int main(int argc, char **argv) {', '  struct unit0 o = {0, argv[0]};', '  return argc > 1 ? unit0_step0(&o, argc) : 0;', '}'),
+  },
+  cpp: {
+    rel: 'src/main.cpp',
+    text: lines('#include "part0/unit0.hpp"', 'int main(int argc, char **) {', '  part0::Unit0 o;', '  return argc > 1 ? o.step0(argc) : 0;', '}'),
+  },
+  python: {
+    rel: 'src/main.py',
+    text: lines(['import sys', '', '', 'def main():', '    if len(sys.argv) > 1:', '        from part0.unit0 import Unit0', '        Unit0().step0(len(sys.argv))'], ['', '', 'if __name__ == "__main__":', '    main()']),
+  },
+};
+
+/** The same with a start, so that it can be run. */
+export const startedIn = (lang: Lang, modules: number): SourceFile[] => [...programIn(lang, modules), STARTS[lang]];
+
 /** The files of a program of `modules` modules in a language; `talking`: every how many of them talk to the outside. */
 export function programIn(lang: Lang, modules: number, talking = Infinity): SourceFile[] {
   const all = modulesOf(modules);

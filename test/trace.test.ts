@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
-import { instrumentSources } from '../src/core/runtime/instrument';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { libraryDirs, readMakeTargets } from '../src/core/verify/buildinfo';
@@ -17,7 +17,7 @@ import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { noToolchain, sourceName } from './toolchain';
-import { CACHE } from './traced';
+import { CACHE, withProbes } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -88,7 +88,7 @@ describe('trace parsing', () => {
       '{"k":"end","t":120,"events":6,"dropped":0}',
     ].join('\n');
     const g: CodeGraph = { schema: 1, root: 'x', generatedAt: '', files: [], entities: [], relations: [], stats: {} as CodeGraph['stats'] };
-    const tr = parseTrace(text, g, { fns: [{ id: 'cc:main', name: 'main' }, { id: 'cc:work', name: 'work' }] });
+    const tr = parseTrace(text, g, { functions: new FunctionTable([{ id: 'cc:main', name: 'main' }, { id: 'cc:work', name: 'work' }]) });
     assert.deepEqual(tr.spans.t, [10, 20, 60]);
     assert.deepEqual(tr.spans.end, [100, 30, 90]);
     assert.deepEqual(tr.spans.parent, [-1, 0, -1]);
@@ -146,10 +146,10 @@ describe('trace parsing', () => {
 
 describe('traces of several processes', () => {
   const g: CodeGraph = { root: '/x', files: [], entities: [], relations: [] } as unknown as CodeGraph;
-  const fns = [
+  const functions = new FunctionTable([
     { id: 'a', name: 'main' },
     { id: 'b', name: 'serve' },
-  ];
+  ]);
   const one = (pid: number, mono: number, self: string) =>
     parseTrace(
       [
@@ -163,7 +163,7 @@ describe('traces of several processes', () => {
         '["r",60,1,0]',
       ].join('\n'),
       g,
-      { fns },
+      { functions },
     );
 
   it('lines processes up on one clock and keeps their threads and objects apart', () => {
@@ -279,9 +279,8 @@ describe('C/C++ instrumentation', () => {
       ].join('\n'),
     );
     const { g, files } = await analyze(dir);
-    const out = path.join(dir, 'out');
-    const r = await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'cpp' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
-    const text = fs.readFileSync(path.join(out, 'a.cpp'), 'utf8');
+    const sources = await withProbes(g, files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'cpp' as const })));
+    const text = fs.readFileSync(sources.copyOf('a.cpp'), 'utf8');
     const lines = text.split('\n');
     // the program keeps its 10 lines; the tracer's calibration (compiled as the program is) follows on one line
     assert.equal(lines.length, 12, 'line numbers are preserved');
@@ -297,9 +296,10 @@ describe('C/C++ instrumentation', () => {
     assert.match(lines[2], /CGT_RETURN\(0, \( o\.v \+ \*p \+ \(int\)d\)\);/);
     assert.match(lines[7], /^  CGT_RETURN_NAME\(0, n\);$/, 'a name: returned as written, so it can still be moved');
     assert.match(lines[3], /return 3;/, 'constexpr: left alone');
-    assert.equal(r.fns.length, 4);
-    assert.ok(r.skipped.some((s) => s.why === 'constexpr'));
-    assert.ok(r.fns.every((f) => f.id), 'every probe maps to an entity');
+    const { fns } = sources.functions();
+    assert.equal(fns.length, 4);
+    assert.ok(sources.skipped().some((s) => s.why === 'constexpr'));
+    assert.ok(fns.every((f) => f.id), 'every probe maps to an entity');
   });
 
   it('adds the tracer\'s calibration once, to the file with the program\'s main, in the style of its language', async () => {
@@ -308,13 +308,12 @@ describe('C/C++ instrumentation', () => {
     fs.writeFileSync(path.join(dir, 'main.c'), 'int twice(int n);\nint main(void) { return twice(0); }\n');
     fs.writeFileSync(path.join(dir, 'other.c'), 'static int main_like(void) { return 0; }\n');
     const { g, files } = await analyze(dir);
-    const out = path.join(dir, 'out');
-    await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
-    const main = fs.readFileSync(path.join(out, 'main.c'), 'utf8').split('\n');
+    const sources = await withProbes(g, files.map((f) => ({ abs: f.abs, rel: f.rel, lang: 'c' as const })));
+    const main = fs.readFileSync(sources.copyOf('main.c'), 'utf8').split('\n');
     assert.equal(main.length, 4, 'two lines of the program, the calibration, the final newline');
     assert.match(main[2], /cgt_cal_probed_\(cgt_ll x\) \{ __attribute__\(\(cleanup\(cgt_cleanup_\), unused\)\) unsigned cgt_f_ = \(cgt_enter\(CGT_CAL_FN, 0\), cgt_arg_i\(/);
     assert.match(main[2], /do \{ cgt_ll cgt_r_ = \(x\); cgt_ret_i\(/, 'the C return probe');
-    for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(path.join(out, f), 'utf8'), /cgt_cal/, f);
+    for (const f of ['util.c', 'other.c']) assert.doesNotMatch(fs.readFileSync(sources.copyOf(f), 'utf8'), /cgt_cal/, f);
   });
 
   it('functions whose head has macros or an #if get probes that compile, whatever the macros stand for', async () => {
@@ -322,13 +321,13 @@ describe('C/C++ instrumentation', () => {
       const dir = tmp('inst-heads');
       fs.writeFileSync(path.join(dir, file), source.join('\n') + '\n');
       const { g, files } = await analyze(dir);
-      const out = path.join(dir, 'out');
       const lang = file.endsWith('.c') ? ('c' as const) : ('cpp' as const);
-      const r = await instrumentSources({ files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang })), outDir: out, graph: g, parsers: await loadParsers(WASM) });
-      const lines = fs.readFileSync(path.join(out, file), 'utf8').split('\n');
-      assert.deepEqual(r.fns.filter((f) => !f.id), [], 'every probe maps to an entity');
+      const sources = await withProbes(g, files.map((f) => ({ abs: f.abs, rel: f.rel, lang })));
+      const { fns } = sources.functions();
+      const lines = fs.readFileSync(sources.copyOf(file), 'utf8').split('\n');
+      assert.deepEqual(fns.filter((f) => !f.id), [], 'every probe maps to an entity');
       // each function by the name in its probe's line, without the file's own text
-      return new Map([...r.fns.map((f) => [f.name, lines[f.line! - 1]] as const), ...r.skipped.map((s) => [source[s.line - 1], `skipped: ${s.why}`] as const)]);
+      return new Map([...fns.map((f) => [f.name, lines[f.line! - 1]] as const), ...sources.skipped().map((s) => [source[s.line - 1], `skipped: ${s.why}`] as const)]);
     };
     const c = await probes('a.c', [
       '#define API __attribute__((visibility("default")))',

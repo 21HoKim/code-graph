@@ -1,22 +1,22 @@
 /**
- * Source instrumentation for Run & Trace (C and C++).
+ * Source instrumentation for Run & Trace (C and C++): a file's text with probes in it. The copies of a workspace's files
+ * that a build reads instead of them are kept by tracedsources.ts.
  *
- * Copies the workspace's C/C++ sources and headers into a build directory and
- * inserts one statement right after the `{` of every function body — on the
+ * One statement goes right after the `{` of every function body — on the
  * same line, so compiler diagnostics keep their line numbers:
  *
  *   C++   ::cgt::scope cgt_s_(7u, this); ::cgt::arg("cfg", cfg, 1); (void)cgt_at(7u);
  *   C     __attribute__((cleanup(cgt_cleanup_), unused)) unsigned cgt_f_ = (cgt_enter(7u, 0), cgt_arg_i("n", (long long)(n)), cgt_at(7u));
  *
- * and rewrites the function's own `return e;` so the value is recorded before it
+ * and the function's own `return e;` is rewritten so the value is recorded before it
  * is returned, on the same lines (see `returnEdits`):
  *
  *   C++   CGT_RETURN(0, (e));   CGT_RETURN_NAME(0, x);
  *   C     do { int cgt_r_ = (e); cgt_ret_i((long long)(cgt_r_)); return cgt_r_; } while (0);
  *
  * The runtime (runtime/c/cg_trace.{h,c}) turns those into per-thread call
- * events. Every inserted id (fid) is recorded with the static entity it belongs
- * to, so the trace needs no symbol lookup. Files are read and written as latin1:
+ * events. Every number put into a probe is told with the function it stands for
+ * (functiontable.ts), so the trace needs no symbol lookup. Files are read and written as latin1:
  * byte-exact whatever their encoding, and parsed as the analysis parses them (extract/newer-syntax.ts): what a
  * function is and where it starts is the same in both.
  *
@@ -24,34 +24,39 @@
  * blocks, bodies the parser could not read cleanly, bodies that an #if chain
  * begun before them ends in (the `{` is only one of several).
  */
-import * as fs from 'fs';
-import * as path from 'path';
+import type { Parser } from 'web-tree-sitter';
 import { rootOf, type SyntaxNode as Node } from '../source/syntaxtree';
-import { ofFamily, roleOf, type LangOf } from '../../shared/langs';
-import type { SourceFile } from '../analysis/analyze';
-import type { Parsers } from '../analysis/extract';
+import type { LangOf } from '../../shared/langs';
 import { named, ownReturnNodes } from '../analysis/extract/common';
 import { CPP_RETURNS, fnDeclarator, type FnDeclarator } from '../analysis/extract/cpp';
-import { attributeMacros } from '../analysis/extract/macros';
 import { parseNewer } from '../analysis/extract/newer-syntax';
-import type { CodeGraph, Entity } from '../analysis/model';
-import { giveWay } from '../giveway';
-import type { TraceFn } from './trace';
 
-export interface InstrumentInput {
-  /** The workspace's source files: its C and C++ sources and headers get probes, the others none. */
-  files: readonly SourceFile[];
-  outDir: string;
-  graph: CodeGraph;
-  parsers: Parsers;
+/** A file to put probes into. */
+export interface Uninstrumented {
+  /** Byte by byte, one character each. */
+  text: string;
+  lang: LangOf<'cc'>;
+  isHeader: boolean;
+  /** Its probes have to be valid C: a C compiler reads it. */
+  cStyle: boolean;
 }
 
-export interface InstrumentResult {
-  fns: TraceFn[];
-  /** Files copied / files that received probes. */
-  files: number;
-  instrumented: number;
-  skipped: { file: string; line: number; why: string }[];
+/** What that takes to know of the rest of the workspace. */
+export interface Surroundings {
+  /** What a name stands for that the workspace defines as a macro for the head of a function: an attribute, a keyword or nothing. */
+  macro(name: string): string | undefined;
+  /** Whether the function whose definition starts there is called on an object, as its declaration in a class says. */
+  isMethod(line: number, col: number): boolean;
+  /** Numbers for so many functions. */
+  numbers(count: number): readonly number[];
+}
+
+export interface Instrumented {
+  text: string;
+  /** The functions that have a probe, in the order of their definitions, with the numbers in them. */
+  fns: { number: number; line: number; col: number; name: string }[];
+  /** Those that have none, and why. */
+  skipped: { line: number; why: string }[];
 }
 
 const INT_TYPEDEF = /^(s?size_t|ptrdiff_t|u?intptr_t|off_t|pid_t|time_t|clock_t|u?int(8|16|32|64)_t|u?int_(fast|least)(8|16|32|64)_t|u?intmax_t|uint|ulong|ushort|uchar|u8|u16|u32|u64|i8|i16|i32|i64|BOOL|DWORD|WORD|BYTE|LONG|ULONG)$/;
@@ -64,103 +69,84 @@ interface ParamProbe {
   c?: string;
 }
 
-/** Built by a C compiler: probes in C, without the runtime's C++ classes. */
-const BUILT_AS_C: Readonly<Record<LangOf<'cc'>, boolean>> = { c: true, cpp: false };
-
-/** Where a definition starts; without a column (a graph from an older version), the first one on its line. */
-function defKey(file: string, line: number, col?: number): string {
-  return col === undefined ? `${file}:${line}` : `${file}:${line}:${col}`;
+/** A function definition that takes a probe. */
+interface Definition {
+  fd: Node;
+  fn: FnDeclarator;
+  body: Node;
+  head: Head;
+  line: number;
+  col: number;
 }
 
-export async function instrumentSources(o: InstrumentInput): Promise<InstrumentResult> {
-  // definitions by where they start: file, line and column, so that several on one line (`void a() {} void b() {}`,
-  // overloads, macros expanding to several) each get their own
-  const defs = new Map<string, Entity>();
-  for (const e of o.graph.entities) if (e.kind === 'function' && e.def) defs.set(defKey(e.def.file, e.def.line, e.def.col), e);
-  const cHeaders = headersIncludedByC(o.graph);
-  const fns: TraceFn[] = [];
-  const skipped: InstrumentResult['skipped'] = [];
-  let instrumented = 0;
-  const mains: { file: string; cStyle: boolean }[] = [];
-  const outs = new Map<string, string>();
-  const files = ofFamily(o.files, 'cc');
-  const macros = new HeadMacros(files);
+export function instrument(parser: Parser, file: Uninstrumented, around: Surroundings): Instrumented {
+  const { text, lang, cStyle } = file;
+  const parsed = parseNewer(parser, lang, text);
+  if (!parsed) return { text, fns: [], skipped: [] };
+  const { tree, text: read } = parsed;
+  const { definitions, skipped } = definitionsIn(rootOf(tree, read), text, read, around);
+  const numbers = around.numbers(definitions.length);
+  const fns = definitions.map(({ fn, line, col }, i) => ({ number: numbers[i], line, col, name: fn.parts.join('::') }));
+  let out = edited(text, definitions.flatMap((d, i) => probes(d, numbers[i], text, cStyle, around)));
+  if (!file.isHeader && definitions.some(isMain)) out += `${out.endsWith('\n') ? '' : '\n'}${calibration(cStyle)}\n`;
+  tree.delete();
+  return { text: out, fns, skipped };
+}
 
-  for (const f of files) {
-    await giveWay();
-    const text = readSource(f);
-    if (text === undefined) continue;
-    const isHeader = roleOf(f.rel) === 'header';
-    // a header that any C file includes must stay valid C
-    const cStyle = BUILT_AS_C[f.lang] || (isHeader && cHeaders.has(f.rel));
-    const parsed = parseNewer(await o.parsers.of(f.lang), f.lang, text);
-    const edits: Edit[] = [];
-    if (parsed) {
-      const { tree, text: read } = parsed;
-      for (const fd of rootOf(tree, read).descendantsOfType('function_definition')) {
-        if (insideFunction(fd)) continue;
-        const line = fd.startPosition.row + 1;
-        const body = fd.childForFieldName('body');
-        if (!body || body.type !== 'compound_statement') {
-          if (body) skipped.push({ file: f.rel, line, why: 'function-try-block' });
-          continue;
-        }
-        if (fd.hasError) {
-          skipped.push({ file: f.rel, line, why: 'parse error' });
-          continue;
-        }
-        const fn = fnDeclarator(fd.childForFieldName('declarator'));
-        if (!fn) continue;
-        const head = headOf(fd, fn, body, text, read, macros);
-        if (FIXED_BODY.test(head.meaning)) {
-          skipped.push({ file: f.rel, line, why: 'constexpr' });
-          continue;
-        }
-        if (/\bco_(await|yield|return)\b/.test(body.text)) {
-          skipped.push({ file: f.rel, line, why: 'coroutine' });
-          continue;
-        }
-        if (endsChain(text.slice(body.startIndex, body.endIndex))) {
-          skipped.push({ file: f.rel, line, why: '#if around its {' });
-          continue;
-        }
-        const ent = defs.get(defKey(f.rel, line, fd.startPosition.column)) ?? defs.get(defKey(f.rel, line));
-        const fid = fns.length;
-        fns.push({ id: ent?.id ?? '', name: ent?.qname ?? fn.parts.join('::'), file: f.rel, line });
-        const params = head.varies ? [] : paramsOf(fn.node.childForFieldName('parameters'));
-        const early = cStyle ? undefined : initializerProbe(fd, fid, params, text);
-        if (early) edits.push(...early, { at: body.startIndex + 1, text: ` ::cgt::scope cgt_s_(${fid}u, this, ::cgt::entered());` });
-        else edits.push({ at: body.startIndex + 1, text: entryProbe(`${fid}u`, params, cStyle, !cStyle && isMember(fd, head.meaning, ent)) });
-        if (!head.varies) edits.push(...returnEdits(text, fd, fn, body, cStyle, head));
-        if (!isHeader && isMain(fd, fn) && !mains.some((m) => m.file === f.rel)) mains.push({ file: f.rel, cStyle });
-      }
-      tree.delete();
+function definitionsIn(root: Node, text: string, read: string, around: Surroundings): { definitions: Definition[] } & Pick<Instrumented, 'skipped'> {
+  const definitions: Definition[] = [];
+  const skipped: Instrumented['skipped'] = [];
+  for (const fd of root.descendantsOfType('function_definition')) {
+    if (insideFunction(fd)) continue;
+    const line = fd.startPosition.row + 1;
+    const skip = (why: string) => void skipped.push({ line, why });
+    const body = fd.childForFieldName('body');
+    if (!body || body.type !== 'compound_statement') {
+      if (body) skip('function-try-block');
+      continue;
     }
-    if (edits.length) instrumented++;
-    edits.sort((a, b) => b.at - a.at);
-    let out = text;
-    for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.end ?? e.at);
-    outs.set(f.rel, out);
+    if (fd.hasError) {
+      skip('parse error');
+      continue;
+    }
+    const fn = fnDeclarator(fd.childForFieldName('declarator'));
+    if (!fn) continue;
+    const head = headOf(fd, fn, body, text, read, around);
+    if (FIXED_BODY.test(head.meaning)) skip('constexpr');
+    else if (/\bco_(await|yield|return)\b/.test(body.text)) skip('coroutine');
+    else if (endsChain(text.slice(body.startIndex, body.endIndex))) skip('#if around its {');
+    else definitions.push({ fd, fn, body, head, line, col: fd.startPosition.column });
   }
-  for (const m of mains) {
-    const out = outs.get(m.file)!;
-    outs.set(m.file, out + (out.endsWith('\n') ? '' : '\n') + calibration(m.cStyle) + '\n');
-  }
-  for (const [rel, out] of outs) {
-    const dest = path.join(o.outDir, ...rel.split('/'));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, out, 'latin1');
-  }
-  return { fns, files: files.length, instrumented, skipped };
+  return { definitions, skipped };
 }
 
-/** A source file byte by byte, one character each; undefined when it cannot be read. */
-function readSource(f: SourceFile): string | undefined {
-  try {
-    return fs.readFileSync(f.abs, 'latin1');
-  } catch {
-    return undefined;
+/** The probes of a function: where its body begins, or before a constructor's first initializer, and at its returns. */
+function probes({ fd, fn, body, head, line, col }: Definition, number: number, text: string, cStyle: boolean, around: Surroundings): Edit[] {
+  const params = head.varies ? [] : paramsOf(fn.node.childForFieldName('parameters'));
+  const at = body.startIndex + 1;
+  const early = cStyle ? undefined : initializerProbe(fd, number, params, text);
+  const entry = early
+    ? [...early, { at, text: ` ::cgt::scope cgt_s_(${number}u, this, ::cgt::entered());` }]
+    : [{ at, text: entryProbe(`${number}u`, params, cStyle, !cStyle && isMember(fd, head.meaning, () => around.isMethod(line, col))) }];
+  return head.varies ? entry : [...entry, ...returnEdits(text, fd, fn, body, cStyle, head)];
+}
+
+/** Text inserted at `at`, or put in place of `at`…`end`. */
+interface Edit {
+  at: number;
+  end?: number;
+  text: string;
+}
+
+/** None of the edits lies within another; those at one place follow each other as they are given. */
+function edited(text: string, edits: Edit[]): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (const e of edits.sort((a, b) => a.at - b.at)) {
+    parts.push(text.slice(from, e.at), e.text);
+    from = e.end ?? e.at;
   }
+  return parts.join('') + text.slice(from);
 }
 
 /** What stands before a function's body. */
@@ -176,18 +162,38 @@ interface Head {
 }
 
 /** `read`: the text as it was parsed, where spaces stand for the macros of a declaration (extract/macros.ts). */
-function headOf(fd: Node, fn: FnDeclarator, body: Node, text: string, read: string, macros: HeadMacros): Head {
+function headOf(fd: Node, fn: FnDeclarator, body: Node, text: string, read: string, around: Surroundings): Head {
   let from = fd.startIndex;
   while (from > 0 && /\s/.test(read[from - 1])) from--;
   // a macro stands on the lines before it, not before the last directive on them
   const directive = text.slice(from, fd.startIndex).split('\n').findLastIndex((l) => /^\s*#/.test(l));
   for (let i = 0; i <= directive; i++) from = text.indexOf('\n', from) + 1;
   const written = text.slice(from, body.startIndex);
-  const { bodies, unknown } = macros.of(written, read.slice(from, body.startIndex));
+  const { bodies, unknown } = macrosIn(written, read.slice(from, body.startIndex), around);
   const stand = bodies.join('\n');
   // (an #if that begins behind the parameters is one among a constructor's initializers)
   const varies = hasDirective(text, from, fn.node.endIndex) || endsChain(text.slice(fn.node.endIndex, body.startIndex));
   return { meaning: `${written}\n${stand}`, macros: stand, unknown, varies };
+}
+
+/** What the macros in a head stand for, and those in that. `written`: the head; `read`: the same with spaces for the macros in it. */
+function macrosIn(written: string, read: string, around: Surroundings): { bodies: string[]; unknown: boolean } {
+  const bodies = new Map<string, string>();
+  let unknown = false;
+  const look = (text: string, leftOut: (at: number) => boolean) => {
+    for (const { 0: word, index } of text.matchAll(/[A-Za-z_]\w*/g)) {
+      const macro = leftOut(index);
+      if (bodies.has(word) || (!macro && !/^[A-Z_][A-Z\d_]+$/.test(word))) continue;
+      const body = around.macro(word);
+      if (body === undefined) unknown ||= macro;
+      else {
+        bodies.set(word, body);
+        look(body, () => false); // `#define SHAPE_API EXPORT`
+      }
+    }
+  };
+  look(written, (at) => read[at] === ' ' && written[at] !== ' ');
+  return { bodies: [...bodies.values()], unknown };
 }
 
 /** Whether a preprocessor line starts in `text[from, to)`. */
@@ -200,44 +206,6 @@ function hasDirective(text: string, from: number, to: number): boolean {
  * run by another processor. The macros of libraries outside the workspace tell by their names.
  */
 const FIXED_BODY = /\b(?:constexpr|consteval|naked|__device__|__global__|__kernel|[A-Z\d_]*(?:CONSTEXPR|CONSTEVAL|NAKED)[A-Z\d_]*)\b/;
-
-/** What the macros in the heads of functions stand for: read from the workspace's files when the first head has one. */
-class HeadMacros {
-  private defined?: Map<string, string>;
-
-  constructor(private readonly files: readonly SourceFile[]) {}
-
-  /** `written`: a head; `read`: the same with spaces for the macros in it. */
-  of(written: string, read: string): { bodies: string[]; unknown: boolean } {
-    const bodies = new Map<string, string>();
-    let unknown = false;
-    const look = (text: string, leftOut: (at: number) => boolean) => {
-      for (const { 0: word, index } of text.matchAll(/[A-Za-z_]\w*/g)) {
-        const macro = leftOut(index);
-        if (bodies.has(word) || (!macro && !/^[A-Z_][A-Z\d_]+$/.test(word))) continue;
-        this.defined ??= this.read();
-        const body = this.defined.get(word);
-        if (body === undefined) unknown ||= macro;
-        else {
-          bodies.set(word, body);
-          look(body, () => false); // `#define SHAPE_API EXPORT`
-        }
-      }
-    };
-    look(written, (at) => read[at] === ' ' && written[at] !== ' ');
-    return { bodies: [...bodies.values()], unknown };
-  }
-
-  /** Each macro that stands for an attribute, a keyword or nothing, with all that it is defined as. */
-  private read(): Map<string, string> {
-    const out = new Map<string, string>();
-    for (const f of this.files) {
-      const text = readSource(f);
-      if (text) for (const [name, body] of attributeMacros(text)) out.set(name, `${out.get(name) ?? ''} ${body}`);
-    }
-    return out;
-  }
-}
 
 /** Whether an #if chain begun before `part` of a text goes on or ends in it. */
 function endsChain(part: string): boolean {
@@ -301,7 +269,7 @@ function cReturn(type: string, put: (v: string) => string, e: string): string {
 }
 
 /** `int main(…)` of the program, outside any class or namespace. */
-function isMain(fd: Node, fn: FnDeclarator): boolean {
+function isMain({ fd, fn }: Definition): boolean {
   return fn.parts.join('::') === 'main' && fd.parent?.type === 'translation_unit';
 }
 
@@ -324,13 +292,6 @@ function calibration(cStyle: boolean): string {
     // the constructor between the header's guards: no warning for it (runtime/c/cg_trace.h CGT_OWN_CTOR_BEGIN_)
     'CGT_OWN_CTOR_BEGIN_ static void __attribute__((constructor, used)) cgt_cal_mine_(void) { cgt_cal_set(cgt_cal_plain_, cgt_cal_probed_); } CGT_OWN_CTOR_END_',
   ].join(' ');
-}
-
-/** Text inserted at `at`, or put in place of `at`…`end`. */
-interface Edit {
-  at: number;
-  end?: number;
-  text: string;
 }
 
 /** `0`, `NULL`, `(0)`: what a pointer can be returned as, but not from a variable that holds it. */
@@ -428,16 +389,15 @@ function insideFunction(n: Node): boolean {
 
 /**
  * Can the body use `this`? Methods, constructors and destructors that are not static or friends. `static` is written
- * where a method is declared: of one defined outside its class, that has to be known.
+ * where a method is declared: of one defined outside its class, that has to be known (`declared`).
  */
-function isMember(fd: Node, head: string, ent: Entity | undefined): boolean {
+function isMember(fd: Node, head: string, declared: () => boolean): boolean {
   if (/\b(static|friend)\b/.test(head) || fd.parent?.type === 'friend_declaration') return false;
   for (let p = fd.parent; p; p = p.parent) {
     if (p.type === 'field_declaration_list') return true;
     if (p.type === 'namespace_definition') break;
   }
-  if (ent?.sub === 'method') return !!ent.decl && !ent.flags?.includes('static');
-  return ent?.sub === 'ctor' || ent?.sub === 'dtor';
+  return declared();
 }
 
 function paramsOf(list: Node | null): ParamProbe[] {
@@ -526,26 +486,4 @@ function cPut(to: 'arg' | 'ret', kind: CKind, v: string): string {
     case 'i':
       return `${head}(cgt_ll)(${v}))`;
   }
-}
-
-/** Headers reachable through #include from any C translation unit. */
-function headersIncludedByC(g: CodeGraph): Set<string> {
-  const lang = new Map(g.files.map((f) => [f.path, f.lang]));
-  const out = new Map<string, string[]>();
-  for (const r of g.relations) {
-    if (r.kind !== 'include' || !r.from.startsWith('f:') || !r.to.startsWith('f:')) continue;
-    const a = r.from.slice(2);
-    (out.get(a) ?? out.set(a, []).get(a)!).push(r.to.slice(2));
-  }
-  const seen = new Set<string>();
-  const stack = ofFamily(g.files, 'cc').filter((f) => BUILT_AS_C[f.lang] && roleOf(f.path) === 'source').map((f) => f.path);
-  while (stack.length) {
-    const f = stack.pop()!;
-    for (const h of out.get(f) ?? []) {
-      if (seen.has(h)) continue;
-      seen.add(h);
-      if (lang.get(h) !== undefined) stack.push(h);
-    }
-  }
-  return seen;
 }

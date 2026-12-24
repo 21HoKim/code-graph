@@ -42,6 +42,7 @@ import { readChanges } from './core/analysis/changes';
 import { graphJson } from './core/analysis/graphfile';
 import { findComposeFiles, runComposeTrace } from './core/docker/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
+import { folderAmong } from './core/files';
 import { endingOf, type Ending } from './core/runtime/ending';
 import { ioSummary } from './core/runtime/runio';
 import { recordedCalls } from './core/runtime/trace';
@@ -175,8 +176,8 @@ function listForRun(root: string): FileEntry[] {
 }
 
 /**
- * Where what is built for every program alike stays for the next run: CODE_GRAPH_CACHE, or the folder this system has
- * for what programs can make again. With an empty CODE_GRAPH_CACHE it does not stay.
+ * Where what is built stays for the next run: CODE_GRAPH_CACHE, or the folder this system has for what programs can make
+ * again. With an empty CODE_GRAPH_CACHE it does not stay.
  */
 function cacheFolder(): string | undefined {
   const { CODE_GRAPH_CACHE: given, LOCALAPPDATA: local, XDG_CACHE_HOME: xdg } = process.env;
@@ -238,6 +239,8 @@ async function traceMain(argv: string[]): Promise<void> {
   const fileList = sourceFiles(files, graph);
   const t0 = Date.now();
   const workDir = path.join(os.tmpdir(), `code-graph-run-${process.pid}`);
+  const cacheDir = cacheFolder();
+  const buildDir = cacheDir && folderAmong(path.join(cacheDir, 'build'), root);
   let r: Omit<RunResult, 'stage'>;
   let label: string;
   // Ctrl+C stops what runs, as Stop does in the editor, and its trace is kept; a second one ends this too
@@ -261,6 +264,7 @@ async function traceMain(argv: string[]): Promise<void> {
       config: cc,
       runtimeDir: path.join(__dirname, 'runtime'),
       workDir,
+      buildDir,
       parsers: () => loadParsers(path.join(__dirname, 'wasm')),
       timeoutMs: (timeoutArg ?? secs(cc.timeoutSeconds) ?? secs(run.timeoutSeconds) ?? 20) * 1000,
       startTimeoutMs: (secs(cc.startTimeoutSeconds) ?? 600) * 1000,
@@ -310,7 +314,8 @@ async function traceMain(argv: string[]): Promise<void> {
       customBuild,
       runtimeDir: path.join(__dirname, 'runtime'),
       workDir,
-      cacheDir: cacheFolder(),
+      cacheDir,
+      buildDir,
       parsers: () => loadParsers(path.join(__dirname, 'wasm')),
       timeoutMs: (timeoutArg ?? secs(run.timeoutSeconds) ?? 20) * 1000,
       maxEvents,

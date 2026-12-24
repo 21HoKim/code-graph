@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import { run } from '../exec';
 import { runningTimer } from './pauses';
-import { headerOf } from './processes';
+import { hasEnded, headerOf } from './processes';
 
 /** How much of what a program prints is kept: its end. */
 export const OUTPUT_MAX = 64 * 1024;
@@ -52,8 +52,8 @@ export interface ProgramEnd {
   signal: string | null;
   timedOut: boolean;
   stopped?: boolean;
-  /** When it was stopped (ms since 1970), at the time limit or by the user. */
-  stoppedAt?: number;
+  /** The traces that were whole when it was stopped, at the time limit or by the user: these processes had ended by themselves. */
+  endedBefore: ReadonlySet<string>;
   /** What it printed (the end of it). */
   output: string;
   /** It could not be started. */
@@ -77,13 +77,13 @@ export function runProgram(cmd: string, args: string[], o: ProgramOptions): Prom
     let output = '';
     let timedOut = false;
     let stopped = false;
-    let stoppedAt: number | undefined;
+    let endedBefore: ReadonlySet<string> = new Set();
     let child: ChildProcess;
     const mark = `${process.pid}-${Date.now()}`;
     try {
       child = spawn(cmd, args, { cwd: o.cwd, env: { ...o.env, [MARK]: mark }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: GROUPED });
     } catch (e) {
-      resolve({ code: null, signal: null, timedOut, output, error: String(e) });
+      resolve({ code: null, signal: null, timedOut, endedBefore, output, error: String(e) });
       return;
     }
     const take = (d: Buffer) => {
@@ -105,11 +105,13 @@ export function runProgram(cmd: string, args: string[], o: ProgramOptions): Prom
       for (const p of await inBackground.running()) if (p.group !== child.pid) sendTo(p.pid, signal);
     };
 
+    let asked = false;
     let given = false;
     const waiting: NodeJS.Timeout[] = [];
     const stop = () => {
-      if (stoppedAt !== undefined) return;
-      stoppedAt = Date.now();
+      if (asked) return;
+      asked = true;
+      endedBefore = new Set(o.traces?.().filter(hasEnded));
       if (!ask(o.stopFile)) void reach('SIGTERM');
       waiting.push(
         setTimeout(() => {
@@ -152,7 +154,7 @@ export function runProgram(cmd: string, args: string[], o: ProgramOptions): Prom
       o.running?.(undefined);
       o.signal?.removeEventListener('abort', finish);
       o.finish?.removeEventListener('abort', finish);
-      resolve({ ...r, timedOut, stopped, stoppedAt, output: output.length > OUTPUT_MAX ? '…' + output.slice(-OUTPUT_MAX) : output });
+      resolve({ ...r, timedOut, stopped, endedBefore, output: output.length > OUTPUT_MAX ? '…' + output.slice(-OUTPUT_MAX) : output });
     };
     child.on('error', (e) => end({ code: null, signal: null, error: String(e) }));
     // the program has ended and its output is closed
@@ -206,22 +208,6 @@ class Background {
       else out.push({ pid, group });
     }
     return out;
-  }
-}
-
-/** Whether a trace has its last record. */
-function hasEnded(file: string): boolean {
-  try {
-    const fd = fs.openSync(file, 'r');
-    try {
-      const buf = Buffer.alloc(4096);
-      const from = Math.max(0, fs.fstatSync(fd).size - buf.length);
-      return /^\{"k": ?"end".*\n$/m.test(buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, from)));
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return true; // no such file
   }
 }
 

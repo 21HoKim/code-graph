@@ -10,6 +10,10 @@ export function run(
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    if (opts.signal?.aborted) {
+      resolve({ code: null, stdout, stderr, timedOut });
+      return;
+    }
     let child;
     try {
       child = spawn(cmd, args, { cwd: opts.cwd, windowsHide: true, env: opts.env ?? process.env });

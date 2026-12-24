@@ -4,22 +4,23 @@
  * copy with the compilers wrapped (run.build), or from the units the static graph follows from `main`.
  */
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
-import { LANGS, ofFamily, roleOf, type LangOf } from '../../../shared/langs';
-import type { CodeGraph, Diagnostic, Entity } from '../../analysis/model';
+import { ofFamily, roleOf, type LangOf } from '../../../shared/langs';
+import { push } from '../../../shared/table';
+import { entitiesOf, relationsFrom } from '../../analysis/lookup';
+import type { CodeGraph, Diagnostic, Entity, Relation } from '../../analysis/model';
 import { run } from '../../exec';
-import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type LibraryGuess } from '../../verify/buildinfo';
-import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles } from '../../verify/buildflags';
-import type { CompileCommand } from '../../verify/compiledb';
-import { COMPILED_AS, diagFlags, parseCompilerOutput, parseLinkerErrors, placeElsewhere } from '../../verify/compiler';
-import { instrumentSources } from '../instrument';
-import { mirrorWorkspace } from '../mirror';
+import { relativeTo } from '../../paths';
+import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type BuildTarget, type LibraryGuess } from '../../verify/buildinfo';
+import { parseCompilerOutput, parseLinkerErrors, placeElsewhere } from '../../verify/compiler';
+import type { FunctionTable } from '../functiontable';
+import { tracedCopy } from '../mirror';
 import type { RunInput } from '../runner';
 import { tracerObjects } from '../runtimeparts';
 import { dynamicList, ownStandIns, writeCodegraphDir } from '../shims';
-import type { TraceFn } from '../trace';
+import { TracedSources } from '../tracedsources';
 import type { Launcher } from './launcher';
+import { Units, type Unit } from './units';
 
 const MAIN = /^(main|wmain)$/;
 
@@ -33,7 +34,7 @@ export const ccLauncher: Launcher = {
     o.onStage?.('build', 'instrumenting');
     const b = o.customBuild ? await buildCustom(o, o.customBuild) : await buildNative(o);
     b.notes.forEach(note);
-    if (!b.exe) return { problems: b.diagnostics, output: b.log };
+    if (!b.exe) return { problems: dedupe(b.diagnostics), output: b.log };
     const added: NodeJS.ProcessEnv = { CODE_GRAPH_TRACE: traceFile, CODE_GRAPH_MAX_EVENTS: String(o.maxEvents), CODE_GRAPH_VALUES: o.values ? '1' : '0' };
     if (b.libDirs?.length && process.platform !== 'win32') {
       // `-Wl,-rpath` is a RUNPATH on most distributions: it finds libboost_json, but not the
@@ -42,7 +43,7 @@ export const ccLauncher: Launcher = {
       added[name] = [...b.libDirs, ...(env[name] ? [env[name]] : [])].join(':');
       o.log?.(`run: ${name} += ${b.libDirs.join(':')}   (the link's library folders)`);
     }
-    return { cmd: b.exe, args: o.args, env: added, title: `${o.entry.file} ▸ ./${path.basename(b.exe)}`, fns: b.fns, dir: o.target?.dir, copy: b.copy };
+    return { cmd: b.exe, args: o.args, env: added, title: `${o.entry.file} ▸ ./${path.basename(b.exe)}`, functions: b.functions, dir: o.target?.dir, copy: b.copy };
   },
 };
 
@@ -59,8 +60,9 @@ const LINKED: Readonly<Record<LangOf<'cc'>, Linked>> = {
 };
 
 interface NativeBuild {
+  /** The program, unless it could not be built. */
   exe?: string;
-  fns: TraceFn[];
+  functions?: FunctionTable;
   diagnostics: Diagnostic[];
   notes: string[];
   log: string;
@@ -73,12 +75,10 @@ interface NativeBuild {
 /** `.codegraph.json` run.build: the project's own build command, in a traced copy, compilers wrapped. */
 async function buildCustom(o: RunInput, b: { command: string; program: string }): Promise<NativeBuild> {
   const notes: string[] = [];
-  if (process.platform === 'win32') return { fns: [], diagnostics: [], notes: ['run.build needs a POSIX shell (Linux, macOS)'], log: '' };
-  const mirror = path.join(o.workDir, 'src');
+  if (process.platform === 'win32') return { diagnostics: [], notes: ['run.build needs a POSIX shell (Linux, macOS)'], log: '' };
+  const { folder: mirror, functions, probes } = await tracedCopy(o);
+  o.log?.(`build: probes in ${probes}`);
   const cg = path.join(o.workDir, 'codegraph');
-  mirrorWorkspace(o.root, mirror, [o.workDir]);
-  const inst = await instrumentSources({ files: o.files, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
-  o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files`);
   writeCodegraphDir(cg, o.runtimeDir, ['local'], cg, ownStandIns(o.graph));
   o.log?.(`build: ${b.command}   (in a traced copy of the workspace, compilers wrapped)`);
   o.onStage?.('build', b.command);
@@ -87,25 +87,21 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
   const r = await run(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', b.command], { cwd: mirror, timeoutMs: 900_000, signal: o.signal, env });
   const out = (r.stdout + '\n' + r.stderr).trim();
   let log = `$ ${b.command}\n${clip(out, 80)}\n`;
-  const inMirror = (abs: string) => {
-    const rel = path.relative(mirror, abs);
-    return rel.startsWith('..') || path.isAbsolute(rel) ? undefined : rel.split(path.sep).join('/');
-  };
   if (r.code !== 0) {
-    const parsed = parseCompilerOutput(out, mirror, mirror, 'compiler', inMirror);
+    const { diags, elsewhere } = parseCompilerOutput(out, mirror, mirror);
     notes.push(`the build command failed (exit ${r.code ?? r.error})`);
-    return { fns: inst.fns, diagnostics: dedupe([...parsed.diags, ...placeElsewhere(parsed.elsewhere, { exact: true })]), notes, log };
+    return { diagnostics: [...diags, ...placeElsewhere(elsewhere, { exact: true })], notes, log };
   }
   if (!fs.existsSync(path.join(cg, 'trace', 'local', '.compiled'))) notes.push('the build compiled nothing through CodeGraph (already built, or compilers called by full path?): the program may not be traced');
   const exe = path.join(mirror, ...b.program.split('/').filter(Boolean));
   if (!fs.existsSync(exe)) {
     notes.push(`run.program ${b.program} is not there after the build`);
     log += `(no ${b.program})\n`;
-    return { fns: inst.fns, diagnostics: [], notes, log };
+    return { diagnostics: [], notes, log };
   }
   const ioNote = ioCaptureNote(process.platform, false, o.io);
   if (ioNote) notes.push(ioNote);
-  return { exe, fns: inst.fns, diagnostics: [], notes, log, copy: mirror };
+  return { exe, functions, diagnostics: [], notes, log, copy: mirror };
 }
 
 /**
@@ -121,52 +117,54 @@ export function ioCaptureNote(platform: NodeJS.Platform, isStatic: boolean, io: 
 }
 
 async function buildNative(o: RunInput): Promise<NativeBuild> {
-  const tc = o.toolchain;
+  const main = o.graph.entities.find((e) => e.id === o.entry.entity);
+  if (!main) return { diagnostics: [], notes: ['entry point not found — re-analyze the workspace'], log: '' };
+  const sources = await TracedSources.open(o);
+  try {
+    const units = new Units(o, sources);
+    // the build system says which sources make the program; otherwise follow the static graph from main
+    units.add(o.target ? unitsOf(o, o.target) : selectUnits(o.graph, main, ofFamily(o.files, 'cc')));
+    const { diagnostics, notes, log, ...built } = await link(o, main, units);
+    o.log?.(`build: ${units.summary()}`);
+    return {
+      ...built,
+      functions: built.exe === undefined ? undefined : sources.functions(),
+      diagnostics: [...units.diagnostics, ...diagnostics],
+      notes: [...units.notes, ...notes],
+      log: units.log + log,
+    };
+  } finally {
+    await sources.close();
+  }
+}
+
+/** The sources of a program that the project's build makes, in the order it links them. */
+function unitsOf(o: RunInput, target: BuildTarget): Unit[] {
+  const known = new Set(ofFamily(o.files, 'cc').map((f) => f.rel));
+  const relOf = relativeTo(o.root);
+  o.log?.(`build: ${target.from} program ${target.name} in ${relOf(target.dir) || '.'} · ${target.units.length} sources${target.linkFlags.length ? ` · ${target.linkFlags.join(' ')}` : ''}`);
+  return target.units.map((u) => {
+    const rel = relOf(path.resolve(u.directory, u.file));
+    return rel && known.has(rel) ? rel : u; // generated or out-of-tree sources: built as they are
+  });
+}
+
+/** Windows takes no longer command line than 32,767 characters. */
+const LONGEST_COMMAND = 30_000;
+
+/**
+ * Compiles the units and links them. When symbols are missing, again with the units of the workspace that define them,
+ * where no build system says which there are, or with the libraries that usually do (OpenSSL, Boost.JSON, libm, …).
+ */
+async function link(o: RunInput, main: Entity, units: Units): Promise<Omit<NativeBuild, 'functions' | 'copy'>> {
+  const { target, toolchain: tc } = o;
   const notes: string[] = [];
   const diagnostics: Diagnostic[] = [];
   let log = '';
-  const srcDir = path.join(o.workDir, 'src');
-  const objDir = path.join(o.workDir, 'obj');
-  fs.mkdirSync(objDir, { recursive: true });
-  const main = o.graph.entities.find((e) => e.id === o.entry.entity);
-  if (!main) return { fns: [], diagnostics, notes: ['entry point not found — re-analyze the workspace'], log };
+  const stopped = (...why: string[]) => ({ diagnostics, notes: [...notes, ...why], log });
 
-  const native = ofFamily(o.files, 'cc');
-  const parsers = await o.parsers();
-  const inst = await instrumentSources({ files: o.files, outDir: srcDir, graph: o.graph, parsers });
-  o.log?.(`instrumented ${inst.fns.length} functions in ${inst.instrumented} files${inst.skipped.length ? ` (${inst.skipped.length} skipped)` : ''}`);
-
-  const byRel = new Map(native.map((f) => [f.rel, f]));
-  const target = o.target;
-  const rootRel = (abs: string): string | undefined => {
-    const rel = path.relative(o.root, abs).split(path.sep).join('/');
-    return rel.startsWith('..') || path.isAbsolute(rel) ? undefined : rel;
-  };
-  // the build system says which sources make the program; otherwise follow the static graph from main
-  const outside: CompileCommand[] = [];
-  let units: string[] = [];
-  if (target) {
-    for (const u of target.units) {
-      const rel = rootRel(path.resolve(u.directory, u.file));
-      if (rel && byRel.has(rel)) units.push(rel);
-      else outside.push(u); // generated or out-of-tree sources: built as they are
-    }
-    o.log?.(`build: ${target.from} program ${target.name} in ${rootRel(target.dir) || '.'} · ${units.length + outside.length} sources${target.linkFlags.length ? ` · ${target.linkFlags.join(' ')}` : ''}`);
-  } else units = selectUnits(o.graph, main, native);
-  const ccdb = new Map([...(o.compileCommands ?? []), ...(target?.units ?? [])].map((c) => [path.normalize(path.resolve(c.directory, c.file)), c]));
-  const rt = path.join(o.runtimeDir, 'c');
-  const hdr = path.join(rt, 'cg_trace.h');
-  const relOf = (abs: string): string | undefined => {
-    for (const base of [srcDir, o.root]) {
-      const rel = path.relative(base, abs).split(path.sep).join('/');
-      if (!rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
-    }
-    return undefined;
-  };
-  const objects = new Map<string, string>();
-  /** What a program of these units is linked with, by their languages. */
-  const linkedWith = (rels: Iterable<string>) => [...new Set([...rels].flatMap((u) => byRel.get(u)?.lang ?? []))].map((l) => LINKED[l]);
-  const isCxx = (rels: Iterable<string>) => linkedWith(rels).some((l) => l.cxx);
+  /** What the program is linked with, by the languages of its units. */
+  const linked = () => units.langs().map((l) => LINKED[l]);
   const userLinkFlags = [...(target?.linkFlags ?? []), ...o.linkFlags];
   const isStatic = userLinkFlags.some((f) => f === '-static' || f === '-static-pie');
   const tracers = new Map<boolean, ReturnType<typeof tracerObjects>>();
@@ -175,131 +173,17 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     if (!tracer) tracers.set(cxx, (tracer = tracerObjects(o, { cxx, isStatic, staticCxx: userLinkFlags.includes('-static-libstdc++') })));
     return tracer;
   };
-  // for sources without the build's own command: the flags the build files ask for (buildflags.ts)
-  const unexact = (rel: string) => !ccdb.get(path.normalize(byRel.get(rel)!.abs))?.args.length;
-  const buildFiles = units.some(unexact) ? readBuildFiles(o.root) : [];
-  const derived = buildFiles.length ? buildFileFlags(o.root, { files: buildFiles }) : { flags: [], from: [] };
-  const named = buildFiles.flatMap((b) => packagesIn(b.text));
-  if (derived.from.length) o.log?.(`build: flags from the build files: ${derived.from.join(', ')}`);
-
-  const compile = async (rel: string, instrumented = true): Promise<boolean> => {
-    const f = byRel.get(rel)!;
-    const as = COMPILED_AS[f.lang];
-    const obj = path.join(objDir, `${objects.size}-${path.basename(rel).replace(/\W/g, '_')}.o`);
-    const src = instrumented ? path.join(srcDir, ...rel.split('/')) : f.abs;
-    const entry = ccdb.get(path.normalize(f.abs));
-    let cmd = tc[as.compiler];
-    let args: string[];
-    let cwd = o.root;
-    if (entry && entry.args.length) {
-      cmd = entry.args[0];
-      cwd = entry.directory;
-      args = fromCompileCommand(entry, src, obj, o.root, instrumented ? srcDir : undefined);
-    } else {
-      args = [
-        '-c',
-        src,
-        '-o',
-        obj,
-        as.std,
-        '-g',
-        '-O0',
-        ...diagFlags(tc[`${as.compiler}Kind`]),
-        ...o.includePaths.flatMap((d) => [...(instrumented ? ['-I' + path.join(srcDir, d)] : []), '-I' + path.join(o.root, d)]),
-        ...derived.flags,
-        '-iquote',
-        path.dirname(f.abs),
-      ];
-    }
-    if (!cmd) {
-      notes.push(`no ${LANGS[f.lang].name} compiler found (set codeGraph.verify.${as.compiler})`);
-      return false;
-    }
-    if (instrumented) args.push('-include', hdr);
-    args.push(...o.buildFlags);
-    let r = await run(cmd, args, { cwd, timeoutMs: 180_000, signal: o.signal });
-    if (r.error) {
-      notes.push(`${path.basename(cmd)}: ${r.error}`);
-      return false;
-    }
-    if (r.code !== 0 && !entry?.args.length) {
-      // a header not found with CodeGraph's own command may be in a folder the real build adds: find it and build again
-      const compiler = cmd;
-      const rec = await compileFindingHeaders(
-        async (extra) => {
-          const again = await run(compiler, [...args, ...extra], { cwd, timeoutMs: 180_000, signal: o.signal });
-          return again.error ? undefined : { result: again, output: again.stderr + '\n' + again.stdout };
-        },
-        { compiler, lang: as.x, args, cwd, prefer: named },
-        { result: r, output: r.stderr + '\n' + r.stdout },
-      );
-      if (rec?.flags.length) {
-        r = rec.result;
-        args.push(...rec.flags);
-        o.log?.(`build: ${rel}: ${rec.found.join(', ')}`);
-      }
-    }
-    if (r.code !== 0) {
-      log += `$ ${cmd} ${args.join(' ')}\n${r.stderr}\n`;
-      if (instrumented) {
-        // never let a probe break the build: retry this unit untouched (it just won't be traced)
-        const ok = await compile(rel, false);
-        if (ok) {
-          notes.push(`${rel}: built without probes (the instrumented copy did not compile)`);
-          return true;
-        }
-      }
-      const parsed = parseCompilerOutput(r.stderr + '\n' + r.stdout, cwd, o.root, 'compiler', relOf);
-      // a library header's error on the line that includes it; a build that stops is an error either way
-      const placed = placeElsewhere(parsed.elsewhere, { exact: true });
-      diagnostics.push(...parsed.diags, ...placed);
-      if (!parsed.diags.length && !placed.length) diagnostics.push({ file: rel, line: 1, severity: 'error', source: 'compiler', message: (r.stderr.trim().split('\n')[0] ?? 'compile failed').slice(0, 300) });
-      return false;
-    }
-    objects.set(rel, obj);
-    return true;
-  };
-
-  const compileAll = async (list: string[]): Promise<boolean> => {
-    const queue = list.filter((u) => !objects.has(u));
-    let done = 0;
-    let ok = true;
-    const workers = Math.max(1, Math.min(os.cpus().length, 8));
-    await Promise.all(
-      Array.from({ length: Math.min(workers, queue.length) }, async () => {
-        while (queue.length && !o.signal?.aborted) {
-          const u = queue.shift()!;
-          if (!(await compile(u))) ok = false;
-          o.onStage?.('build', u, ++done, list.length);
-        }
-      }),
-    );
-    return ok && !o.signal?.aborted;
-  };
-
   // the runtime beside them: where it has to be built, that takes longer than most of them
-  const [compiled] = await Promise.all([compileAll(units), tracerFor(isCxx(units))]);
-  if (!compiled) return { fns: inst.fns, diagnostics: dedupe(diagnostics), notes, log };
-  for (const u of outside) {
-    const obj = path.join(objDir, `x${objects.size}-${path.basename(u.file).replace(/\W/g, '_')}.o`);
-    const r0 = await run(u.args[0], fromCompileCommand(u, path.resolve(u.directory, u.file), obj, o.root), { cwd: u.directory, timeoutMs: 180_000, signal: o.signal });
-    if (r0.code !== 0) {
-      log += `$ ${u.args[0]} … ${u.file}\n${clip(r0.stderr)}\n`;
-      notes.push(`${path.basename(u.file)} (outside the workspace) did not compile: ${r0.stderr.trim().split('\n')[0] ?? ''}`);
-      return { fns: inst.fns, diagnostics: dedupe(diagnostics), notes, log };
-    }
-    objects.set('\0' + u.file, obj);
-  }
+  const [compiled] = await Promise.all([units.compile(), tracerFor(linked().some((l) => l.cxx))]);
+  if (!compiled) return stopped();
 
-  // link; when symbols are missing, retry with the workspace units that define them (no build
-  // system info) or with the libraries that usually do (OpenSSL, Boost.JSON, libm, …)
   const stem = (target?.name ?? path.basename(o.entry.file).replace(/\.[^.]+$/, '')).replace(/[^\w.-]/g, '_') || 'program';
   const exe = path.join(o.workDir, process.platform === 'win32' ? `${stem}.exe` : stem);
   // -ldl: dlsym for the runtime's pthread_create (part of libc since glibc 2.34, libdl before); the dynamic list
   // exports the runtime's socket and file functions, so the libraries the program loads call them too
   const rtFlags = process.platform === 'win32' ? [] : ['-pthread'];
   if (process.platform === 'linux' && !isStatic) {
-    const list = path.join(objDir, 'cgt.dynlist');
+    const list = path.join(o.workDir, 'cgt.dynlist');
     fs.writeFileSync(list, dynamicList(ownStandIns(o.graph)));
     rtFlags.push('-ldl', `-Wl,--dynamic-list=${list}`);
   }
@@ -310,30 +194,35 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
   const guesses: LibraryGuess[] = [];
   const notInstalled = new Set<string>();
   for (let attempt = 0; attempt < 8; attempt++) {
-    const cxx = isCxx(objects.keys());
+    const cxx = linked().some((l) => l.cxx);
     const tracer = await tracerFor(cxx);
-    if ('problem' in tracer) return { fns: inst.fns, diagnostics, notes: [...notes, tracer.problem], log: log + tracer.log };
+    if ('problem' in tracer) {
+      log += tracer.log;
+      return stopped(tracer.problem);
+    }
     const linker = target?.linker ?? (cxx ? tc.cxx : tc.cc);
-    if (!linker) return { fns: inst.fns, diagnostics, notes: [...notes, 'no linker'], log };
-    const linkArgs = [...objects.values(), ...tracer.objects, '-o', exe, ...baseFlags, ...guessed, ...linkedWith(objects.keys()).flatMap((l) => l.libs)];
-    const r = await run(linker, linkArgs, { cwd: o.workDir, timeoutMs: 180_000, signal: o.signal });
+    if (!linker) return stopped('no linker');
+    const objects = units.objects();
+    const rest = [...tracer.objects, '-o', exe, ...baseFlags, ...guessed, ...linked().flatMap((l) => l.libs)];
+    const inFile = [linker, ...objects, ...rest].join(' ').length > LONGEST_COMMAND;
+    const r = await run(linker, [...(inFile ? [`@${listOf(objects, o.workDir)}`] : objects), ...rest], { cwd: o.workDir, timeoutMs: 180_000, signal: o.signal });
     if (r.code === 0) {
       if (guessed.length) {
         const msg = `linked with ${guessed.join(' ')} (${guesses.map((g) => g.label).join(', ')}, guessed from the undefined symbols) — add them to codeGraph.run.linkFlags to skip the guess`;
         notes.push(msg);
         o.log?.('link: ' + msg);
       }
-      return { exe, fns: inst.fns, diagnostics, notes, log, libDirs: libraryDirs([...baseFlags, ...guessed], path.dirname(target?.output ?? exe)) };
+      return { exe, diagnostics, notes, log, libDirs: libraryDirs([...baseFlags, ...guessed], path.dirname(target?.output ?? exe)) };
     }
-    log += `$ ${path.basename(linker)} ${linkArgs.map((a) => (a.startsWith(o.workDir) ? path.relative(o.workDir, a) : a)).join(' ')}\n${clip(r.stderr)}\n`;
+    log += `$ ${path.basename(linker)} ${[...objects.map((f) => path.basename(f)), ...rest].map((a) => (a.startsWith(o.workDir) ? path.relative(o.workDir, a) : a)).join(' ')}\n${clip(r.stderr)}\n`;
     const missing = parseLinkerErrors(r.stderr + r.stdout);
     if (!target) {
       // each unit added can need more (link.cpp → proto.cpp): repeat while new ones turn up
-      const extra = unitsDefining(o.graph, missing, byRel).filter((u) => !objects.has(u));
+      const extra = unitsDefining(o, missing).filter((u) => !units.has(u));
       if (extra.length) {
         o.log?.(`link: adding ${extra.join(', ')}`);
-        units = [...units, ...extra];
-        if (await compileAll(extra)) continue;
+        units.add(extra);
+        if (await units.compile()) continue;
         break;
       }
     }
@@ -344,7 +233,7 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
       guessed = guessed.filter((f) => !notFound.includes(f.slice(2)));
       continue;
     }
-    const external = missing.filter((sym) => !unitsDefining(o.graph, [sym], byRel).length);
+    const external = missing.filter((sym) => !unitsDefining(o, [sym]).length);
     const fresh = guessLibraries(external).filter((g) => !guesses.some((x) => x.label === g.label));
     const more = libraryFlags(fresh, [...baseFlags, ...guessed]);
     if (more.length && attempt < 7) {
@@ -362,48 +251,67 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     }
     break;
   }
-  return { fns: inst.fns, diagnostics: dedupe(diagnostics), notes, log };
+  return stopped();
 }
 
-/** Translation units needed by `main`: its own file plus every unit defining something it (transitively) uses. */
+/** A file with these words, for compilers to read in the place of `@<file>`. */
+function listOf(files: readonly string[], folder: string): string {
+  const list = path.join(folder, 'objects.txt');
+  // (their names have nothing that would have to be told in an encoding, unlike the folders above them)
+  fs.writeFileSync(list, files.map((f) => `"${path.relative(folder, f).replace(/[\\"]/g, '\\$&')}"`).join('\n'));
+  return list;
+}
+
+/** What brings what it names into the program. */
+const NEEDS: Readonly<Partial<Record<Relation['kind'], true>>> = { call: true, spawn: true, instantiate: true, inherit: true };
+/** The class it names is made: with everything that belongs to each of its objects. */
+const MAKES: Readonly<Partial<Record<Relation['kind'], true>>> = { instantiate: true, inherit: true };
+
+/** The units of `main`'s program: its own, and each with something that these use, themselves or by what they include. */
 export function selectUnits(g: CodeGraph, main: Entity, files: { rel: string }[]): string[] {
-  const tus = new Set(files.map((f) => f.rel).filter((r) => roleOf(r) === 'source'));
-  const defFile = new Map<string, string>();
-  const methodsOf = new Map<string, string[]>();
+  const units = new Set(files.flatMap((f) => (roleOf(f.rel) === 'source' ? f.rel : [])));
+  const entities = entitiesOf(g);
+  const relations = relationsFrom(g);
+  const written = new Map<string, Entity[]>();
+  const methods = new Map<string, Entity[]>();
   const otherMains = new Set<string>();
   for (const e of g.entities) {
-    if (e.def && tus.has(e.def.file)) defFile.set(e.id, e.def.file);
-    if (e.parent && e.kind === 'function' && e.def) (methodsOf.get(e.parent) ?? methodsOf.set(e.parent, []).get(e.parent)!).push(e.def.file);
-    if (e.kind === 'function' && MAIN.test(e.name) && e.def && e.id !== main.id) otherMains.add(e.def.file);
+    if (!e.def) continue;
+    push(written, e.def.file, e);
+    if (e.kind !== 'function') continue;
+    if (e.parent) push(methods, e.parent, e);
+    if (MAIN.test(e.name) && e.id !== main.id) otherMains.add(e.def.file);
   }
-  const fileOf = (id: string) => g.entities.find((e) => e.id === id)?.def?.file;
-  const deps = new Map<string, Set<string>>();
-  const add = (a: string | undefined, b: string | undefined) => {
-    if (!a || !b || a === b || !tus.has(b)) return;
-    (deps.get(a) ?? deps.set(a, new Set()).get(a)!).add(b);
-  };
-  const fromFile = new Map<string, string | undefined>();
-  for (const r of g.relations) {
-    if (r.conf === 'guess' || (r.kind !== 'call' && r.kind !== 'spawn' && r.kind !== 'instantiate' && r.kind !== 'inherit')) continue;
-    let a = fromFile.get(r.from);
-    if (a === undefined && !fromFile.has(r.from)) fromFile.set(r.from, (a = fileOf(r.from)));
-    add(a, defFile.get(r.to));
-    // using a class needs the units that implement its methods
-    if (r.kind === 'instantiate' || r.kind === 'inherit') for (const f of methodsOf.get(r.to) ?? []) add(a, f);
-  }
+
   const start = main.def!.file;
-  const seen = new Set<string>([start]);
-  const stack = [start];
-  while (stack.length) {
-    const f = stack.pop()!;
-    for (const d of deps.get(f) ?? []) {
-      if (seen.has(d) || otherMains.has(d)) continue;
-      seen.add(d);
-      stack.push(d);
+  const needed = new Set([start]);
+  const stack = [...(written.get(start) ?? [])];
+  /** What headers define that is needed: compiled with the units that use it. */
+  const inHeaders = new Set<Entity>();
+  const need = (e: Entity | undefined) => {
+    const file = e?.def?.file;
+    if (!file) return;
+    if (!units.has(file)) {
+      if (!inHeaders.has(e)) stack.push(e);
+      inHeaders.add(e);
+    } else if (!needed.has(file) && !otherMains.has(file)) {
+      needed.add(file);
+      stack.push(...written.get(file)!);
+    }
+  };
+  for (let e = stack.pop(); e; e = stack.pop()) {
+    for (const r of relations(e.id)) {
+      if (r.conf === 'guess' || !NEEDS[r.kind]) continue;
+      need(entities.get(r.to));
+      // (of what a header defines, compilers leave out the methods that nothing calls)
+      if (MAKES[r.kind]) for (const m of methods.get(r.to) ?? []) if (units.has(m.def!.file) || isWithEach(m)) need(m);
     }
   }
-  return [...seen].filter((f) => tus.has(f));
+  return [...needed];
 }
+
+/** A method that is there with each object, called or not. */
+const isWithEach = (m: Entity): boolean => m.sub === 'ctor' || m.sub === 'dtor' || !!m.flags?.includes('virtual');
 
 /** "ns::C::f[abi:cxx11](int) const" → "ns::C::f" (what the static graph calls it). */
 function symbolName(s: string): string {
@@ -414,11 +322,12 @@ function symbolName(s: string): string {
     .trim();
 }
 
-function unitsDefining(g: CodeGraph, symbols: string[], byRel: Map<string, unknown>): string[] {
+function unitsDefining({ graph, files }: RunInput, symbols: string[]): string[] {
+  const sources = new Set(ofFamily(files, 'cc').flatMap((f) => (roleOf(f.rel) === 'source' ? f.rel : [])));
   const out = new Set<string>();
   for (const s of symbols) {
     const q = symbolName(s);
-    for (const e of g.entities) if (e.def && (e.qname === q || e.name === q) && byRel.has(e.def.file) && roleOf(e.def.file) === 'source') out.add(e.def.file);
+    for (const e of graph.entities) if (e.def && (e.qname === q || e.name === q) && sources.has(e.def.file)) out.add(e.def.file);
   }
   return [...out];
 }
@@ -461,42 +370,6 @@ function linkerDiagnostics(g: CodeGraph, symbols: string[], stderr: string): Dia
     if (first) out.push({ file: '', line: 1, severity: 'error', source: 'linker', message: first.trim().slice(0, 300) });
   }
   return out.filter((d) => d.file);
-}
-
-/** Reuse a compile_commands.json entry for the instrumented copy: same flags, our source, our object. */
-function fromCompileCommand(entry: CompileCommand, src: string, obj: string, root: string, copyRoot?: string): string[] {
-  const out: string[] = [];
-  const a = entry.args;
-  const inRoot = (d: string) => {
-    const rel = path.relative(root, d);
-    return !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : undefined;
-  };
-  const pushInclude = (flag: string, dir: string) => {
-    const abs = path.resolve(entry.directory, dir);
-    const rel = copyRoot ? inRoot(abs) : undefined;
-    if (rel !== undefined) out.push(flag + path.join(copyRoot!, rel));
-    out.push(flag + abs);
-  };
-  for (let i = 1; i < a.length; i++) {
-    const x = a[i];
-    if (x === '-o' || x === '-MF' || x === '-MT' || x === '-MQ') {
-      i++;
-      continue;
-    }
-    if (x === '-c' || /^-M{1,2}D?$/.test(x) || x === '-MP' || (/^-o[./\w]/.test(x) && !/^-o(bjc|penmp)/.test(x))) continue;
-    if (path.resolve(entry.directory, x) === entry.file) continue;
-    if (x === '-I' || x === '-iquote') {
-      pushInclude(x === '-I' ? '-I' : '-iquote', a[++i] ?? '');
-      continue;
-    }
-    if (x.startsWith('-I') && x.length > 2) {
-      pushInclude('-I', x.slice(2));
-      continue;
-    }
-    out.push(x);
-  }
-  out.push('-c', src, '-o', obj, '-iquote', path.dirname(entry.file));
-  return out;
 }
 
 function dedupe(d: Diagnostic[]): Diagnostic[] {

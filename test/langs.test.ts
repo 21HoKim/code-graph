@@ -12,10 +12,11 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph, Entity, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { planServices, type ComposeProject } from '../src/core/docker/compose';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import { placeHooks, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession } from '../src/core/runtime/pauses';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
-import { parseTrace, savedRun, traceDiagnostics, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
+import { parseTrace, savedRun, traceDiagnostics, type RunTrace } from '../src/core/runtime/trace';
 import { ALL_LANGS, EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, langsOf, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
 import { atOnce } from '../src/shared/slices';
 import { folderGraph } from '../src/webview/folderscope';
@@ -279,9 +280,9 @@ describe('a run of programs in two languages', () => {
   const at = (id: string) => entities.find((e) => e.id === id)!.def!;
 
   /** The same program in each language, as its runtime writes it: `take` is given a text and gives it to `send`, which ends the program. */
-  const programs: Record<'cpp' | 'python', { lines: string[]; fns?: TraceFn[] }> = {
+  const programs: Record<'cpp' | 'python', { lines: string[]; functions?: FunctionTable }> = {
     cpp: {
-      fns: ['cc:net::Node::take', 'cc:net::Node::send'].map((id) => ({ id, name: id.slice(3), file: 'node.cpp', line: at(id).line })),
+      functions: new FunctionTable(['cc:net::Node::take', 'cc:net::Node::send'].map((id) => ({ id, name: id.slice(3), file: 'node.cpp', line: at(id).line }))),
       lines: [
         '{"k":"h","schema":"code-graph-trace/1","lang":"cpp","clock":"ns","pid":7,"mono":100}',
         `["c",10,1,0,"0x10",[["text","s","it's"],["self","o","const net::Node&","0x20"]]]`,
@@ -303,7 +304,7 @@ describe('a run of programs in two languages', () => {
       ],
     },
   };
-  const run = (lang: 'cpp' | 'python') => parseTrace(programs[lang].lines.join('\n'), g, { fns: programs[lang].fns });
+  const run = (lang: 'cpp' | 'python') => parseTrace(programs[lang].lines.join('\n'), g, { functions: programs[lang].functions });
   // whichever comes first: neither program's language is the run's
   const both = (order: readonly ('cpp' | 'python')[]) =>
     mergeTraces(
@@ -407,10 +408,10 @@ describe('hooks in a workspace of several languages', () => {
     relations: [],
     entities: [fn('py1', 'python', 'a.py'), fn('py2', 'python', 'a.py'), fn('c1', 'c', 'a.c'), fn('c2', 'cpp', 'a.cpp')],
   } as unknown as CodeGraph;
-  const fns: TraceFn[] = [{ id: 'c1', name: 'c1' }, { id: 'c2', name: 'c2' }];
+  const functions = new FunctionTable([{ id: 'c1', name: 'c1' }, { id: 'c2', name: 'c2' }]);
 
   it('a call is watched where both functions run in the same program: C and C++ together, Python on its own', () => {
-    const placed = (callee: string, caller: string) => placeHooks([{ id: 'h', fn: callee, from: caller }], g, fns).hooks.length;
+    const placed = (callee: string, caller: string) => placeHooks([{ id: 'h', fn: callee, from: caller }], g, functions).hooks.length;
     assert.equal(placed('py1', 'py2'), 1);
     assert.equal(placed('c1', 'c2'), 1);
     assert.equal(placed('py1', 'c1'), 0);
@@ -426,7 +427,7 @@ describe('hooks in a workspace of several languages', () => {
     ];
     const s = new PauseSession({ graph: g, hooks, onChange: () => undefined });
     assert.deepEqual(s.state().unplaced, ['py', 'gone']);
-    s.setFunctions([{ id: 'c1', name: 'c1' }]);
+    s.setFunctions(new FunctionTable([{ id: 'c1', name: 'c1' }]));
     assert.deepEqual(s.state().unplaced, ['cpp', 'py', 'gone'], 'c2 is not part of this build');
   });
 });

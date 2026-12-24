@@ -4,22 +4,46 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { AnalysisSession, sourceFiles, walk, type SourceFile } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
 import type { RunTrace } from '../src/core/runtime/trace';
+import { TracedSources } from '../src/core/runtime/tracedsources';
 import { recordedRun, type ShownRun } from '../src/core/runtime/values';
 import { unpack } from '../src/shared/pack';
 import { tc } from './toolchain';
 
 export const ROOT = path.resolve(__dirname, '..');
-const WASM = path.join(ROOT, 'dist', 'wasm');
+export const WASM = path.join(ROOT, 'dist', 'wasm');
 export const tmp = (name: string): string => fs.mkdtempSync(path.join(os.tmpdir(), `cc-test-${name}-`));
 
 /** Where all the tests' runs keep the runtime's own parts (`RunInput.cacheDir`): built once, not for each program. */
 export const CACHE = path.join(os.tmpdir(), 'cc-test-cache');
+
+/** What Run & Trace is asked for to run the first program there is, as it is run by default. */
+export function askedOf(root: string, graph: CodeGraph, files: SourceFile[], includePaths: string[]): Omit<RunInput, 'workDir'> {
+  const entry = findEntries(graph)[0];
+  assert.ok(entry, `a program in ${files.map((f) => f.rel).join(', ')}`);
+  return {
+    root,
+    graph,
+    files,
+    entry,
+    args: [],
+    toolchain: tc,
+    includePaths,
+    buildFlags: [],
+    linkFlags: [],
+    runtimeDir: path.join(ROOT, 'runtime'),
+    cacheDir: CACHE,
+    parsers: () => loadParsers(WASM),
+    timeoutMs: 20000,
+    maxEvents: 200000,
+    values: true,
+  };
+}
 
 /** The program `text`, in a folder of its own, analyzed and run. */
 export async function traced(name: string, file: string, text: string, extra: Partial<RunInput> = {}): Promise<{ r: RunResult; g: CodeGraph }> {
@@ -28,29 +52,17 @@ export async function traced(name: string, file: string, text: string, extra: Pa
   const session = new AnalysisSession(dir, new ParsePool(WASM, undefined, 0));
   const { files } = walk(dir);
   const g = await session.analyze(files);
-  const entry = findEntries(g)[0];
-  assert.ok(entry, `entry point in ${file}`);
-  const r = await runAndTrace({
-    root: dir,
-    graph: g,
-    files: files.map((f) => ({ abs: f.abs, rel: f.rel, lang: g.files.find((x) => x.path === f.rel)!.lang })),
-    entry,
-    args: [],
-    toolchain: tc,
-    includePaths: session.includePaths,
-    buildFlags: [],
-    linkFlags: [],
-    runtimeDir: path.join(ROOT, 'runtime'),
-    workDir: tmp(`${name}-run`),
-    cacheDir: CACHE,
-    parsers: () => loadParsers(WASM),
-    timeoutMs: 20000,
-    maxEvents: 200000,
-    values: true,
-    ...extra,
-  });
+  const r = await runAndTrace({ ...askedOf(dir, g, sourceFiles(files, g), session.includePaths), workDir: tmp(`${name}-run`), ...extra });
   assert.ok(r.ok, `${file} ran: ${r.notes.join('; ')}\n${r.output}`);
   return { r, g };
+}
+
+/** Copies of a workspace's files with probes in them, as a build would read them. */
+export async function withProbes(graph: CodeGraph, files: SourceFile[]): Promise<TracedSources> {
+  const sources = await TracedSources.open({ graph, files, parsers: () => loadParsers(WASM), workDir: tmp('probes') });
+  await sources.addAll();
+  await sources.close();
+  return sources;
 }
 
 /** Whether a process goes on. One that has ended may stay in the system's table, when nobody asks how it ended (a zombie). */

@@ -17,10 +17,10 @@ import {
   type ComposeRunInput,
 } from '../src/core/docker/compose';
 import type { ProjectConfig } from '../src/core/config';
+import { folderAmong } from '../src/core/files';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { LiveUpdate } from '../src/core/runtime/live';
-import { instrumentSources } from '../src/core/runtime/instrument';
-import { mirrorWorkspace } from '../src/core/runtime/mirror';
+import { mirrorWorkspace, tracedCopy } from '../src/core/runtime/mirror';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
@@ -324,8 +324,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     const dir = tmp('shim');
     const mirror = path.join(dir, 'src');
     const cg = path.join(dir, 'codegraph');
-    mirrorWorkspace(PAIR, mirror);
-    const inst = await instrumentSources({ files, outDir: mirror, graph: g, parsers: await loadParsers(WASM) });
+    const { functions } = await tracedCopy({ root: PAIR, graph: g, files, parsers: () => loadParsers(WASM), workDir: dir });
     writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['node-a', 'node-b'], cg);
     const env = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims'), CODE_GRAPH_SERVICE: 'node-a' };
     // the service command, as the container would run it (make calls plain `g++`)
@@ -347,7 +346,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     for (const node of ['node-a', 'node-b']) {
       const traces = fs.readdirSync(path.join(cg, 'trace', node)).filter((f) => f.endsWith('.jsonl'));
       assert.equal(traces.length, 1, `${node} wrote one trace`);
-      const tr = parseTrace(fs.readFileSync(path.join(cg, 'trace', node, traces[0]), 'utf8'), g, { fns: inst.fns });
+      const tr = parseTrace(fs.readFileSync(path.join(cg, 'trace', node, traces[0]), 'utf8'), g, { functions });
       assert.equal(tr.exe, node);
       assert.ok(tr.clock?.mono && tr.clock.wall, 'clock anchors in the header');
       assert.match(traces[0], new RegExp(`^.+-${tr.pid}\\.jsonl$`));
@@ -458,6 +457,8 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
 
 // Real containers: slow (builds the sample images), so only where asked for (CI sets it).
 describe('Compose: Run & Trace with Docker', { skip: !(dockerUp && process.env.CODE_GRAPH_DOCKER_TEST === '1') }, () => {
+  // as in the editor: what is built for a workspace stays for its next run
+  const built = tmp('docker-built');
   const traceIt = async (root: string, composeFiles: string[], extra: Partial<ComposeRunInput> = {}) => {
     const { g, files } = await analyze(root);
     const lines: string[] = [];
@@ -468,6 +469,7 @@ describe('Compose: Run & Trace with Docker', { skip: !(dockerUp && process.env.C
       composeFiles,
       runtimeDir: path.join(ROOT, 'runtime'),
       workDir: tmp('docker'),
+      buildDir: folderAmong(built, root),
       parsers: () => loadParsers(WASM),
       timeoutMs: 30_000,
       startTimeoutMs: 600_000,

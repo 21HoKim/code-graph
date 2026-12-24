@@ -45,14 +45,14 @@ export interface RunParts {
   wasmDir: string;
   /** What a traced program is linked with or runs under, shipped with them. */
   runtimeDir: string;
-  /** Where programs are built and run: the folders in it are emptied for each. */
+  /** Where programs are built and run: a folder for each kind of run, emptied for each, and one with what was built, which stays. */
   scratch: string;
   /** What the runtimes build once is kept here, for every workspace. */
   cache: string;
 }
 
 /** What a run on this machine and one in containers have in common: how it is ended, and how it says how it goes. */
-type Shared = Pick<RunInput, 'signal' | 'finish' | 'pauses' | 'live' | 'log' | 'onStage' | 'runtimeDir' | 'parsers'>;
+type Shared = Pick<RunInput, 'signal' | 'finish' | 'pauses' | 'live' | 'log' | 'onStage' | 'runtimeDir' | 'buildDir' | 'parsers'>;
 
 /** A run in progress. */
 interface Going {
@@ -163,6 +163,7 @@ export class Runs implements RunCalls {
           log: (line) => news({ is: 'log', line }),
           onStage: (stage, message, done, total) => news({ is: 'stage', stage, message, done, total }),
           runtimeDir: this.parts.runtimeDir,
+          buildDir: path.join(this.parts.scratch, 'built'),
           parsers: () => loadParsers(this.parts.wasmDir),
         });
         if (signal.aborted) return undefined;

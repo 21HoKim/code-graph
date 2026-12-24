@@ -86,6 +86,21 @@ describe('heat: the profile a runtime writes', () => {
     assert.equal(p.fns.find((r) => r[0] === 1)![2], 100_000 - 1000 * 25);
   });
 
+  it('what tracing costs a call took longer in the run than when it was calibrated: the time of the events that were only counted tells by how much', () => {
+    // one takes 40 ns when calibrated, `each` in the run, whose thread waited for a CPU for `waited` of the time it had one
+    const leaf = (each: number, waited = 0, events = 20_000) => {
+      const threads = [[1, 120_000, 5000, 100_000, 100_000 * waited, events, events * each]];
+      const { fns, cal, pace } = parseTrace(sample({ ...PROF, cal: [...PROF.cal, 40], threads }), EMPTY).prof!;
+      const [, , self, , , cpu] = fns.find((r) => r[0] === 1)!;
+      return { self, cpu, cal, pace };
+    };
+    assert.deepEqual(leaf(40), { self: 50_000, cpu: 40_000, cal: [60, 100], pace: 1 }, 'at the same speed');
+    assert.deepEqual(leaf(60), { self: 25_000, cpu: 15_000, cal: [90, 150], pace: 1.5 }, 'a slower processor: more is taken out of both');
+    assert.deepEqual(leaf(30), { self: 62_500, cpu: 52_500, cal: [45, 75], pace: 0.75 }, 'a faster one: less');
+    assert.deepEqual(leaf(40, 0.5), { self: 25_000, cpu: 25_000, cal: [90, 150], pace: 1 }, 'waits for a CPU: more, but not of the CPU time (which is never more than all of it)');
+    assert.deepEqual(leaf(60, 0, 100), { self: 50_000, cpu: 40_000, cal: [60, 100], pace: undefined }, 'too few events to tell');
+  });
+
   it('heat: shares of the run, fixed levels, CPU and waiting, the path the time takes', () => {
     const h = buildHeat(parseTrace(sample(PROF), EMPTY))!;
     assert.equal(h.exact, true);

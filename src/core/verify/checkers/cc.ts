@@ -4,11 +4,11 @@
  * header still not found looked up on this machine (buildflags.ts).
  */
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { LANGS, langsOf, roleOf } from '../../../shared/langs';
 import { commandDefines, configurationGuard, type ConfigurationGuard } from '../../analysis/preproc';
 import { run } from '../../exec';
+import { PROCESSES, several } from '../../several';
 import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles, type BuildFile } from '../buildflags';
 import { COMPILED_AS, DIAG, diagFlags, parseCompilerOutput, placeElsewhere, syntaxOnly } from '../compiler';
 import type { Check, Checker, FileOf } from './checker';
@@ -18,16 +18,11 @@ export const ccChecker: Checker<'cc'> = {
   steps: (units) => units.length,
   async check(units, c) {
     const checked = new UnitCheck(units, c);
-    const queue = [...units];
-    const workers = Math.max(1, Math.min(c.concurrency ?? Math.max(1, os.cpus().length), 8));
-    await Promise.all(
-      Array.from({ length: Math.min(workers, queue.length) }, async () => {
-        while (queue.length && !c.signal?.aborted) {
-          await checked.one(queue.shift()!);
-          c.step();
-        }
-      }),
-    );
+    const one = async (unit: Unit) => {
+      await checked.one(unit);
+      c.step();
+    };
+    await several(units, c.concurrency ?? PROCESSES, one, () => !c.signal?.aborted);
     checked.notes();
     return checked.done || undefined;
   },

@@ -164,8 +164,8 @@ class _Thread:
     the innermost one; the outermost is in one of nobody's, whose function has the number -1. As long as nothing is called
     or ends, the thread's time goes on from `last`: `run` is brought up to date when something does, and leaves out what
     the tracer takes."""
-    __slots__ = ("begun", "book", "cpu", "cpu_at", "cpu_seen", "due", "extra", "fns", "id", "last", "name", "over", "rows",
-                 "run", "sched", "sched0", "slot", "top")
+    __slots__ = ("begun", "book", "cpu", "cpu_at", "cpu_seen", "due", "extra", "fns", "id", "last", "name", "other", "over",
+                 "plain", "rows", "run", "sched", "sched0", "slot", "top")
 
     def __init__(self, number, book, at):
         self.id, self.name = number, "thread-%d" % number
@@ -175,6 +175,9 @@ class _Thread:
         self.fns, self.rows = {}, []
         self.top = _Row(-1, _Code(None, -1, ()), _Function()), 0.0, 0, None
         self.run, self.over = 0.0, 0  # the time the program had, the calls that are over
+        # how many were over when the tracer had nothing left to do for them but to count (None: it still has), and what of its
+        # time was not for these
+        self.plain, self.other = None, 0.0
         # the scheduler's account of it at its start (native id, time on a CPU, time waiting for one) and over its life:
         # how much a busy machine stretched its calls (src/core/runtime/trace.ts readProfile)
         self.sched0 = self.sched = None
@@ -188,6 +191,10 @@ class _Thread:
         self.cpu_at = now = _clock()  # (what the tracer did since `at` is no wait)
         self.due = now + _STALE if _cpu else _NEVER
 
+    def spent(self):
+        """The time the tracer took."""
+        return self.last - self.begun - self.run
+
     def shift(self, d):
         """The process stood still for `d` seconds (`_Control`): no part of the trace."""
         self.last += d
@@ -197,7 +204,11 @@ class _Thread:
 
     def look(self, was, a, b, row, cpu=None):
         """The program ran from `was` to `a`, in the function of `row`, and the tracer from there to `b`: reads the thread's
-        CPU clock (`cpu`, where that has been done) for how much of the program's part it waited."""
+        CPU clock (`cpu`, where that has been done) for how much of the program's part it waited. A callback takes far less
+        than `_LONG`: one that took more saw a function for the first time, or waited, or the whole process stood still,
+        which tells nothing of what others cost."""
+        if b - a > _LONG:
+            self.other += b - a
         if cpu is None:
             cpu = _cpu()
         waited, ran = (b - self.cpu_at) - (cpu - self.cpu), a - was
@@ -261,7 +272,8 @@ class _Local(_thread._local):
 
 # -- calibration: a function doing nothing called in a loop (fids -2 and -3 while it runs); it takes an argument and
 #    returns it, as most functions do, so the events written for it are like theirs ----------------------------------
-_CAL_N = 2000
+_CAL_N = 250  # calls in one go: over before the machine interrupts it, most of the time
+_CAL_GOES = 6  # the first only warms up
 
 
 def _cal_empty(x):
@@ -277,7 +289,7 @@ def _cal_loop(n):
 class _Trial:
     """Where the calibration's events go (as the program's go to the `Tracer`): nowhere, once they are made."""
     zero = 0.0
-    room = 4000
+    room = 2 * _CAL_N
     max_events = sys.maxsize
 
     def __init__(self):
@@ -594,10 +606,10 @@ def _after_import(name, fn):
     if name in sys.modules:
         fn()
         return
-    import importlib.abc
     import importlib.util
 
-    class Finder(importlib.abc.MetaPathFinder):
+    # (not of importlib.abc's class: that takes 20 ms to import, and brings 40 modules the program may never ask for)
+    class Finder:
         busy = False
 
         def find_spec(self, fullname, path=None, target=None):
@@ -2472,7 +2484,8 @@ class Tracer:
         self.roots = tuple(os.path.realpath(r).rstrip(os.sep) + os.sep for r in roots if r)
         # file paths are relative to the one root, or to / when there are several
         self.root = self.roots[0] if len(self.roots) == 1 else os.sep
-        self.self_file = os.path.realpath(__file__)
+        here = os.path.dirname(os.path.realpath(__file__))
+        self.own_files = {os.path.join(here, name) for name in ("cg_tracer.py", "cg_start.py")}
         self.program = None  # what `main` ran
         self.limit = max_events
         self.values = values
@@ -2819,7 +2832,7 @@ class Tracer:
     def place(self, name):
         """A file of code as the trace names it, from the root on; None when it is under none, or is a library's there."""
         real = os.path.realpath(name)
-        if real == self.self_file or not real.startswith(self.roots):
+        if real in self.own_files or not real.startswith(self.roots):
             return None
         file = real[len(self.root):].replace(os.sep, "/")
         return None if any(part in _SKIP_DIRS for part in file.split("/")[:-1]) else file
@@ -3011,6 +3024,10 @@ class Tracer:
             self.extra = extra = (0 if now[0] else 1) + (2 if now[1] else 0) + (4 if now[2] or now[3] else 0)
             for s in list(self.states.values()):
                 s.extra = extra
+                if not now[0] or now[1]:
+                    s.plain = None
+                elif s.plain is None:
+                    s.plain, s.other = s.over, s.spent()
             if now == (self.full, bool(self.hooked), self.halt, self.ending or self.done):
                 return
 
@@ -3065,9 +3082,12 @@ class Tracer:
 
     def did(self, s, calls):
         """What a thread did, as the trace has it once it or the trace has ended: its time (CPU, callbacks, the scheduler's
-        account) and the calls it made (`_Thread.counted`)."""
+        account), the events the callbacks only counted and their time for them, and the calls it made
+        (`_Thread.counted`)."""
         cpu = sum(n.time for (by, _, _), n in calls.items() if by < 0) - sum(n.waited for n in calls.values())
-        return {"k": "agg", "threads": [[s.id, _ns(cpu) if _cpu else 0, _ns(s.last - s.begun - s.run), *(s.sched or (0, 0))]],
+        spent, plain = s.spent(), s.plain is not None
+        return {"k": "agg", "threads": [[s.id, _ns(cpu) if _cpu else 0, _ns(spent), *(s.sched or (0, 0)),
+                                         2 * (s.over - s.plain) if plain else 0, _ns(spent - s.other) if plain else 0]],
                 "edges": [[by, fid, s.id, n.ended + n.open] for (by, fid, handed), n in calls.items() if not handed]}
 
     def gone(self, s):
@@ -3145,8 +3165,11 @@ class Tracer:
     def calibrate(self):
         """What a traced call costs beyond what the callbacks time of themselves (calling them, the interpreter's part,
         and caches cooled by writing events): an empty function called in a loop through the installed hooks, its
-        events not written, then written. Returns per mode the time of the empty calls and that of the loop (best of
-        five after a warm-up, seconds), or None; `calibrated` finishes it once the hooks are gone."""
+        events not written, then written. Returns per mode the time of the empty calls, that of the loop and that of the
+        callbacks (seconds, the best of all goes), or None; `calibrated` finishes it once the hooks are gone.
+
+        The processor may have gone faster or slower while the program ran than it does now, and its caches been colder. The
+        callbacks tell: what they time of themselves for an event they only count is measured here, and in the run (`did`)."""
         for fid, code in ((-2, _cal_empty.__code__), (-3, _cal_loop.__code__)):
             self.known[id(code)] = _Code(code, fid, _arguments(code) if self.values else ())
             if self.tool is not None:
@@ -3156,8 +3179,8 @@ class Tracer:
         had = self.local.__dict__.get("s")
         rounds = ([], [])
         try:
-            # the modes take turns (the machine's moods hit both alike); the first turn only warms up
-            for r in range(6):
+            # the modes take turns (the machine's moods hit both alike)
+            for r in range(_CAL_GOES):
                 for written in (0, 1):
                     self.trial = self.local.s = s = _Thread(0, _Trial(), _clock())
                     s.extra = written
@@ -3166,30 +3189,29 @@ class Tracer:
                     _cal_loop(_CAL_N)
                     took = {row.fid: row.time for row in s.rows}
                     if r and -2 in took and -3 in took:
-                        rounds[written].append((took[-2], took[-3]))
+                        rounds[written].append((took[-2], took[-3], s.spent()))
         finally:
             self.trial = None
             self.local.__dict__.clear()
             if had is not None:
                 self.local.s = had
-        modes = [(min(x[0] for x in rs), min(x[1] for x in rs)) if rs else (0, 0) for rs in rounds]
-        return modes if all(m[1] for m in modes) else None
+        return [[min(times) for times in zip(*goes)] for goes in rounds] if all(rounds) else None
 
     def calibrated(self, traced):
         """ns per call [inside the callee's own time, in all] for calls not written, then for calls written: the loop's
-        own time traced less its time untraced."""
+        own time traced less its time untraced. And what the callbacks time of themselves for an event not written."""
         plain = None
-        for r in range(6):
+        for r in range(_CAL_GOES):
             a = _now()
             _cal_loop(_CAL_N)
             d = _now() - a
             if r and (plain is None or d < plain):
                 plain = d
         out = []
-        for inside, whole in traced:
+        for inside, whole, _ in traced:
             everything = max(0.0, (whole * 1e9 - plain) / _CAL_N)
             out += [round(min(inside * 1e9 / _CAL_N, everything), 1), round(everything, 1)]
-        return out
+        return [*out, round(traced[0][2] * 1e9 / (2 * _CAL_N + 2), 1)]  # (the loop is a call too)
 
     def take_off(self):
         """Takes the hooks off, after measuring what they cost each call (None: not measured, or in the process this one
@@ -3384,7 +3406,7 @@ class Tracer:
             self.tell()
             if len(self.states) > 1:
                 _sleep(0.001)  # one that is in the middle of a callback comes to its end
-            ended, wall = _now(), time.time_ns()  # the run ends here: calibrating is not part of it
+            ended = _now()  # the run ends here: calibrating is not part of it
             did, every = self.wind_up(ended / 1e9)
             cal = self.take_off()
             prof, agg = self.profile_of(every)
@@ -3396,7 +3418,7 @@ class Tracer:
                 io = None
             n = sum(calls.ended if handed else 2 * calls.ended + calls.open for (_, _, handed), calls in every.items())
             events = min(n, self.max_events)
-            end = {"k": "end", "t": ended - _T0, "wall": wall, "exit": exit_code, "events": events, "dropped": n - events}
+            end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": n - events}
             if exit_code is None:  # the process goes on, as another program
                 del end["exit"]
             if stopped:

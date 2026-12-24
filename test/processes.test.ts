@@ -16,7 +16,7 @@ import { ParsePool } from '../src/core/analysis/pool';
 import type { Hook } from '../src/core/runtime/hooks';
 import type { LiveUpdate } from '../src/core/runtime/live';
 import { PauseSession } from '../src/core/runtime/pauses';
-import { findProcesses, headerOf, processNames, readProcesses, traceFiles } from '../src/core/runtime/processes';
+import { findProcesses, hasEnded, headerOf, processNames, readProcesses, traceFiles } from '../src/core/runtime/processes';
 import { findEntries, runAndTrace, type RunInput } from '../src/core/runtime/runner';
 import { PROCESS_FUNCTIONS } from '../src/core/runtime/shims';
 import { recordedCalls, type RunTrace } from '../src/core/runtime/trace';
@@ -38,7 +38,8 @@ const tmp = (name: string): string => fs.mkdtempSync(path.join(os.tmpdir(), `cg-
  * - `become`: runs itself again in its place, which ends with 3
  * - `background`: becomes a daemon (two forks, a session of its own, every descriptor closed), which works on after the
  *   program ended, and writes into the file named by the second argument which descriptor that file was given
- * - `forever`: a child, and a grandchild in a session of its own, all of which work until they are stopped
+ * - `forever`: a child that ends by itself, then another one, and a grandchild in a session of its own: these work until
+ *   they are stopped
  */
 interface Sample {
   lang: string;
@@ -92,6 +93,8 @@ const C_FAMILY = (cpp: boolean): string[] => {
     '  return write(out, b, (size_t)n) == n ? s : 1;',
     '}',
     'static int forever(void) {',
+    '  if (fork() == 0) { work(1); _exit(3); }',
+    '  wait(0);',
     '  if (fork() == 0 && fork() == 0) setsid();',
     '  for (;;) { work(5); usleep(2000); }',
     '}',
@@ -162,6 +165,10 @@ const SAMPLES: Sample[] = [
       '    os.write(out, b"descriptor %d\\n" % out)',
       '    return s',
       'def forever():',
+      '    if os.fork() == 0:',
+      '        work(1)',
+      '        os._exit(3)',
+      '    os.wait()',
       '    if os.fork() == 0 and os.fork() == 0:',
       '        os.setsid()',
       '    while True:',
@@ -306,16 +313,18 @@ for (const s of SAMPLES) {
       assert.ok(shown.some((p) => p.calls > 0 && p.threads === 1 && !p.ended), JSON.stringify(shown));
     });
 
-    it('a stop reaches every one of them, whatever session it is in', async () => {
+    it('a stop reaches every one that runs, whatever session it is in; one that had ended by itself was not stopped', async () => {
       const { tr, notes } = await traced(s, ['forever'], () => ({ timeoutMs: 1500 }));
       assert.ok(notes.some((n) => /stopped after/.test(n)), notes.join('; '));
-      assert.equal(tr.procs?.length, 3);
-      for (const p of tr.procs!) {
+      const [first, over, ...others] = tr.procs!;
+      assert.deepEqual([over.exit.code, over.exit.timedOut, over.exit.stopSignal], [3, undefined, undefined], JSON.stringify(over));
+      assert.equal(others.length, 2);
+      for (const p of [first, ...others]) {
         assert.equal(p.exit.timedOut, true, JSON.stringify(p));
         assert.equal(p.exit.stopSignal, 'SIGTERM', `ended by the runtime, its trace whole: ${JSON.stringify(p)}`);
         assert.ok(!lives(p.pid!), `${p.name} runs on`);
       }
-      assert.ok(byProcess(tr).every((p) => p.calls.work > 10), JSON.stringify(byProcess(tr)));
+      assert.ok(byProcess(tr).every((p) => p.code === 3 || p.calls.work > 10), JSON.stringify(byProcess(tr)));
     });
 
     it('the live view and hooks follow a child as they do its parent', async () => {
@@ -416,27 +425,16 @@ describe('the traces of several processes', () => {
     assert.deepEqual(read[1].trace.prof?.cal, read[0].trace.prof?.cal);
   });
 
-  it('one that ended by itself before the others were stopped was not stopped, whatever its own clock says', () => {
-    const dir = tmp('stops');
-    const ms = 1e6;
-    const wall = 1_000_000 * ms;
-    const one = (name: string, pid: number, after: number, end: Record<string, unknown>) =>
-      write(dir, name, [
-        header({ pid, ppid: 1, mono: pid, wall }),
-        f,
-        { k: 't', id: 1, name: 'main' },
-        ['c', 10, 1, 0],
-        ['r', 500, 1, 0],
-        { k: 'end', wall: wall + after * ms, exit: 0, ...end },
-      ]);
-    const files = [
-      one('trace.jsonl', 1, 100, { t: 100 * ms }), // ended 100 ms after it began
-      one('trace.jsonl.1', 2, 900, { t: 900 * ms }),
-      one('trace.jsonl.2', 3, 900, { t: 100 * ms, held: [1, 800 * ms] }), // its clock stood still for 800 ms
-      one('trace.jsonl.3', 4, 501, { t: 499 * ms }), // it went slower than the system's
-    ];
-    const read = atOnce(readProcesses(findProcesses(files), graph, () => ({ exit: { code: null, stopped: true }, stoppedAt: wall / ms + 500 })));
-    assert.deepEqual(read.map((p) => p.trace.exit.stopped ?? false), [false, true, true, true]);
+  it('a process has ended once its trace has its last record, by whichever runtime', () => {
+    const dir = tmp('ended');
+    const long = Array.from({ length: 400 }, (_, i) => ['c', i, 1, 0]);
+    const over = write(dir, 'trace.jsonl', [header({ pid: 1 }), ...long, { k: 'end', t: 500, exit: 0 }]);
+    assert.ok(hasEnded(over));
+    fs.writeFileSync(over, fs.readFileSync(over, 'utf8').replace('"k":"end"', '"k": "end"'));
+    assert.ok(hasEnded(over), 'as Python writes it');
+    assert.ok(!hasEnded(write(dir, 'trace.jsonl.1', [header({ pid: 2 }), ...long])));
+    fs.writeFileSync(over, fs.readFileSync(over, 'utf8').slice(0, -1));
+    assert.ok(!hasEnded(over), 'it is just writing it');
   });
 });
 

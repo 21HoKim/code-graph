@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import type { CodeGraph, Endpoint } from '../src/core/analysis/model';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import { ioCaptureNote } from '../src/core/runtime/runners/cc';
 import { ioMoves, ioSummary, ioWires, overlayIo, runEndpoints, runLinks } from '../src/core/runtime/runio';
 import { IO_FUNCTIONS, IO_STREAM_FUNCTIONS, dynamicList, ownStandIns, writeCodegraphDir } from '../src/core/runtime/shims';
@@ -33,7 +34,7 @@ function cTrace(io: string, o: { mono?: number; pid?: number } = {}, mapPath?: (
     `{"k":"io",${io}}`,
     '{"k":"end","t":100,"events":4,"dropped":0}',
   ].join('\n');
-  return parseTrace(text, empty(), { fns: [{ id: 'cc:main', name: 'main' }, { id: 'cc:talk', name: 'talk' }, { id: 'cc:serve', name: 'serve' }], mapPath });
+  return parseTrace(text, empty(), { functions: new FunctionTable([{ id: 'cc:main', name: 'main' }, { id: 'cc:talk', name: 'talk' }, { id: 'cc:serve', name: 'serve' }]), mapPath });
 }
 
 describe('the io record', () => {
@@ -281,7 +282,7 @@ describe('what flows during a replay', () => {
       '{"k":"io","eps":[["file","file","a.log","","","","w"]],"rows":[[1,1,"write",0,3,30,105,908,0]],"lost":0}',
       '{"k":"end","t":1000,"events":8,"dropped":0}',
     ].join('\n');
-    const tr = parseTrace(text, empty(), { fns: [{ id: 'cc:main', name: 'main' }, { id: 'cc:talk', name: 'talk' }] });
+    const tr = parseTrace(text, empty(), { functions: new FunctionTable([{ id: 'cc:main', name: 'main' }, { id: 'cc:talk', name: 'talk' }]) });
     const o = overlayIo(withOutside([{ fn: 'talk', ep: { role: 'file', access: 'w', label: 'a.log', path: { value: 'a.log', steps: [] }, conf: 'known' } }]), tr);
     const times = new IoTimes(ioMoves(o, tr), tr);
     const windows = [[99, 111], [111, 499], [499, 511], [511, 899], [899, 911]] as const;

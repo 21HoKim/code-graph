@@ -64,6 +64,22 @@ export function headerOf(file: string): TraceHeader | undefined {
   }
 }
 
+/** Whether a trace is whole: it has its last record, so the process has ended. */
+export function hasEnded(file: string): boolean {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(4096);
+      const from = Math.max(0, fs.fstatSync(fd).size - buf.length);
+      return /^\{"k": ?"end".*\n$/m.test(buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, from)));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return true; // no such file
+  }
+}
+
 /** What a process is called: its program and its number, under `label` (its container) where there is one. */
 export const processName = (label: string | undefined, h: TraceHeader | undefined): string =>
   `${label === undefined ? '' : label + '/'}${textOf(h?.exe) || textOf(h?.lang, 'program')}#${textOf(h?.pid, '?')}`;

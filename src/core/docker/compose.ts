@@ -34,21 +34,18 @@ import { LiveTail, type LiveUpdate } from '../runtime/live';
 import { heldNote, type PauseSession } from '../runtime/pauses';
 import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
-import { instrumentSources } from '../runtime/instrument';
-import { mirrorWorkspace } from '../runtime/mirror';
+import { tracedCopy } from '../runtime/mirror';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
 import { MOUNT, ownStandIns, writeCodegraphDir } from '../runtime/shims';
 import type { RunInput } from '../runtime/runner';
 import { traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces, type ProcessPart } from '../runtime/merge';
-import { findProcesses, processNames, readProcesses, traceFiles, type TraceHeader } from '../runtime/processes';
+import { findProcesses, hasEnded, processNames, readProcesses, traceFiles, type TraceHeader } from '../runtime/processes';
 import { run } from '../exec';
 import { inSlices } from '../giveway';
 import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
 import { ALL_FAMILIES, FAMILIES, languageNames, ofFamily, type Family } from '../../shared/langs';
 import { lookup, table } from '../../shared/table';
-
-export { mirrorWorkspace };
 
 import { COMPOSE_FILES, findComposeFiles } from './composeenv';
 
@@ -316,6 +313,8 @@ export interface ComposeRunInput {
   runtimeDir: string;
   /** Scratch folder for the traced copy, /codegraph and the override (wiped). */
   workDir: string;
+  /** As in `RunInput`. */
+  buildDir?: string;
   parsers: () => Promise<Parsers>;
   /** How long the programs may run, counted from the first traced program's start. */
   timeoutMs: number;
@@ -440,14 +439,10 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     workDir = `${o.workDir}-${Date.now()}`;
     log(`codegraph: could not clear ${o.workDir} (files from a container?) — using ${workDir}`);
   }
-  const mirror = path.join(workDir, 'src');
   const cgDir = path.join(workDir, 'codegraph');
   fs.mkdirSync(workDir, { recursive: true });
-  o.onStage?.('build', 'copying the workspace');
-  const copied = mirrorWorkspace(o.root, mirror, [o.workDir, workDir]);
-  o.onStage?.('build', 'instrumenting');
-  const inst = await instrumentSources({ files: o.files, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
-  log(`traced copy: ${copied.files} files (${(copied.bytes / 1048576).toFixed(1)} MB), probes in ${inst.fns.length} functions of ${inst.instrumented} files`);
+  const { folder: mirror, functions, ...copied } = await tracedCopy(o, workDir);
+  log(`traced copy: ${copied.files} files (${(copied.bytes / 1048576).toFixed(1)} MB), probes in ${copied.probes}`);
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,
   );
@@ -533,6 +528,8 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   let firstTrace = 0;
   let stopping: Promise<unknown> | undefined;
   let stopAsked: number | undefined;
+  /** The traces that were whole then: these processes had ended by themselves. */
+  let endedBefore: ReadonlySet<string> = new Set();
   let timedOut = false;
   let stoppedByYou = false;
   // `up` itself goes once the project was asked to stop and still runs two minutes later
@@ -541,13 +538,14 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     if (stopping) return;
     log(`codegraph: ${why} — stopping the project`);
     stopAsked = Date.now();
+    endedBefore = new Set(plans.flatMap((p) => tracesOf(p.name)).filter(hasEnded));
     stopping = run(docker, [...files, 'stop', '-t', '5'], { cwd, timeoutMs: 90_000 });
   };
   /** The trace files a service's programs have made by now. */
   const tracesOf = (service: string) => traceFiles(path.join(cgDir, 'trace', service));
   // hooks: the programs read the control file (each container sees it at /codegraph/control)
   if (o.pauses) {
-    o.pauses.setFunctions(inst.fns);
+    o.pauses.setFunctions(functions);
     o.pauses.begin(path.join(cgDir, 'control'), {
       mapFile: (hello) => {
         const p = plans.find((x) => x.name === hello.svc);
@@ -601,7 +599,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
             tracesOf(p.name).map((file) => ({
               file,
               proc: p.name,
-              fns: inst.fns,
+              functions,
               mapFile: (h: TraceHeader) => (typeof h.root === 'string' ? containerPaths(h.root, p.roots) : undefined),
             })),
           ),
@@ -663,12 +661,12 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     // files the programs used: workspace paths where the container sees the workspace
     const mapPath = containerPaths('/', p.roots);
     for (const [host, theirs] of byContainer) {
-      const read = readProcesses(findProcesses(theirs), o.graph, ({ header }) => ({
-        fns: inst.fns,
+      const stops = { timedOut, stopped: stoppedByYou || undefined };
+      const read = readProcesses(findProcesses(theirs), o.graph, ({ file, header }) => ({
+        functions,
         command: p.name,
         started,
-        exit: { code: null, timedOut, stopped: stoppedByYou || undefined },
-        stoppedAt: stopAsked,
+        exit: { code: null, ...(endedBefore.has(file) ? undefined : stops) },
         mapFile: typeof header?.root === 'string' ? containerPaths(header.root, p.roots) : undefined,
         mapPath,
       }));

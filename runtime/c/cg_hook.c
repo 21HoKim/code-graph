@@ -676,7 +676,7 @@ static void cgt_at_slow(unsigned fid) {
   if (d >= 0 && d < CGT_DEPTH) {
     uint64_t b = cgt_now(), spent = b > a ? b - a : 0;
     ts->frame[d].pin += spent;
-    ts->tov += spent;
+    cgt_other_took(ts, spent);
     ts->frame[d].t0 += spent;
   }
 }
