@@ -9,8 +9,9 @@ import { HEADER_H, labelOf, tagWidth, truncate, type Measure } from '../layout/l
 import type { Box, FlowDir, LayoutResult, LayoutStyle } from '../layout/model';
 import type { HeatOverlay, Overlay } from '../overlay';
 import { inputText, outputText, rowParts, rowText, typeClass, PIN_HEAD, type BlockPins, type PinGeometry, type RowPart } from '../pins';
-import type { PEdge, PNode, Projection, ViewKind } from '../projection';
+import type { PEdge, PNode, Projection } from '../projection';
 import type { RuntimeOverlay } from '../traceview';
+import type { ViewKind } from '../tree';
 import { wireWidth, type Wires } from './wire';
 
 /** What a button or badge of a block or container does. */
@@ -191,7 +192,10 @@ class Looks<T extends object> {
   }
 }
 
-export function pictureOf(input: PictureInput): Picture {
+/** How many blocks, or wires, are drawn before giving way (shared/slices.ts): a few tenths of a millisecond of it. */
+const STEP = { blocks: 50, wires: 500 };
+
+export function* pictureOf(input: PictureInput): Generator<void, Picture> {
   const { proj, layout } = input;
   const blockLooks = new Looks<BlockLook>();
   const zoneLooks = new Looks<ZoneLook>();
@@ -204,8 +208,9 @@ export function pictureOf(input: PictureInput): Picture {
   const zoneIn: number[] = [];
   const zoneAt = new Map<string, number>();
   const inside = (n: PNode) => (n.parent === null ? -1 : (zoneAt.get(n.parent) ?? -1));
-  const ordered = [...proj.nodes.values()].sort((a, b) => a.t.depth - b.t.depth);
-  for (const n of ordered) {
+  const ordered = [...proj.nodes.values()].sort((a, b) => a.depth - b.depth);
+  for (const [i, n] of ordered.entries()) {
+    if (i % STEP.blocks === 0) yield;
     const b = layout.boxes.get(n.id);
     if (!b) continue;
     if (n.container) {
@@ -219,6 +224,7 @@ export function pictureOf(input: PictureInput): Picture {
       blockBoxes.push(b.x, b.y, b.w, b.h);
     }
   }
+  const wires = yield* wiresOf(input, wireLooks);
   return {
     width: layout.width,
     height: layout.height,
@@ -231,14 +237,14 @@ export function pictureOf(input: PictureInput): Picture {
     zoneBoxes: Float32Array.from(zoneBoxes),
     blockIn: Int32Array.from(blockIn),
     zoneIn: Int32Array.from(zoneIn),
-    wires: wiresOf(input, wireLooks),
+    wires,
     blockLooks: blockLooks.list,
     zoneLooks: zoneLooks.list,
     wireLooks: wireLooks.list,
   };
 }
 
-function wiresOf(input: PictureInput, looks: Looks<WireLook>): Wires {
+function* wiresOf(input: PictureInput, looks: Looks<WireLook>): Generator<void, Wires> {
   const { proj, layout, runtime, overlay, heat } = input;
   const { ids, first, points } = layout.lines;
   // how much went along each wire: its calls in the run (bytes for a wire to the outside), else its call sites
@@ -268,7 +274,8 @@ function wiresOf(input: PictureInput, looks: Looks<WireLook>): Wires {
     points: new Float32Array(count * 2),
   };
   let at = 0;
-  drawn.forEach(({ e, line: l, ran, amount }, i) => {
+  for (const [i, { e, line: l, ran, amount }] of drawn.entries()) {
+    if (i % STEP.wires === 0) yield;
     out.start[i] = at;
     out.points.set(points.subarray(2 * first[l], 2 * first[l + 1]), 2 * at);
     at += first[l + 1] - first[l];
@@ -282,7 +289,7 @@ function wiresOf(input: PictureInput, looks: Looks<WireLook>): Wires {
     const hw = heat?.wires.get(e.id);
     if (hw?.level) look.heat = hw.level;
     out.look[i] = looks.add(look);
-  });
+  }
   out.start[drawn.length] = at;
   return out;
 }

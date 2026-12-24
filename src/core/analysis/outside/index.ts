@@ -835,7 +835,7 @@ class OutsideFinder {
     const k = `${from}|${to}`;
     let r = this.wires.get(k);
     if (!r) {
-      r = { id: '', kind: 'net', from, to, conf: 'exact', count: 0, sites: [], via: s.b.api };
+      r = { kind: 'net', from, to, conf: 'exact', count: 0, sites: [], via: s.b.api };
       this.wires.set(k, r);
     }
     r.count++;

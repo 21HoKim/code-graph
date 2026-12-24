@@ -7,9 +7,11 @@
  * `shop::billing::Address` before `shop::Address` or `Address`), then, if nothing matches, as the one class
  * with that name. Two classes called `Address` in different namespaces stay apart.
  */
-import { LANGS } from '../shared/langs';
-import { lookup } from '../shared/table';
+import { endsReady, entitiesOf, entitiesReady, relationsFrom, relationsTo } from '../core/analysis/lookup';
 import type { CodeGraph, Entity } from '../core/analysis/model';
+import { LANGS } from '../shared/langs';
+import { atOnce, onceFor } from '../shared/slices';
+import { lookup, push } from '../shared/table';
 
 export interface TypeUse {
   /** The class holding it, or the function taking / returning it. */
@@ -30,6 +32,10 @@ const NAME = /(?:::)?[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*/g;
 
 const sepOf = (e: Entity): string => LANGS[e.lang].separator;
 
+/** A file in relations: this, then its path. */
+const FILE = 'f:';
+const fileId = (path: string): string => FILE + path;
+
 /** Scopes a name written inside `qname` is looked up in, innermost first, ending with the global one (''). */
 export function scopesOf(qname: string, sep: string, includeSelf: boolean): string[] {
   const parts = qname.split(sep);
@@ -38,11 +44,21 @@ export function scopesOf(qname: string, sep: string, includeSelf: boolean): stri
   return out;
 }
 
-/** Where a name is written: the scopes to look it up in (innermost first) and the file, for imports and includes. */
-export interface Writer {
-  scopes: string[];
-  sep: string;
-  file?: string;
+/** Where an entity writes the types of its members (a class) or its parameters and return type (a function): a name is looked up from there. */
+export class Writer {
+  readonly sep: string;
+  /** The file, for imports and includes. */
+  readonly file?: string;
+  private around?: readonly string[];
+  constructor(private readonly e: Entity) {
+    this.sep = sepOf(e);
+    this.file = e.def?.file ?? e.decl?.file;
+  }
+
+  /** The scopes to look a name up in, innermost first: from inside a class, from the class or namespace of a function. */
+  get scopes(): readonly string[] {
+    return (this.around ??= scopesOf(this.e.qname, this.sep, this.e.kind === 'class'));
+  }
 }
 
 /**
@@ -52,36 +68,24 @@ export interface Writer {
  * wins, then one in a file it includes, then one in a file including it.
  */
 export class TypeIndex {
-  private byQname = new Map<string, string[]>();
-  private byName = new Map<string, string[]>();
-  private entities = new Map<string, Entity>();
-  private fileNames = new Map<string, Record<string, string>>();
-  private includes = new Map<string, Set<string>>();
-  private includedBy = new Map<string, Set<string>>();
-  private closures = new Map<string, Set<string>>();
+  private readonly entities: ReadonlyMap<string, Entity>;
+  private readonly byQname = new Map<string, string[]>();
+  private readonly byName = new Map<string, string[]>();
+  private readonly fileNames = new Map<string, Record<string, string>>();
+  private readonly closures = new Map<string, Set<string>>();
 
-  constructor(g: CodeGraph) {
-    const add = (m: Map<string, string[]>, k: string, id: string) => {
-      const list = m.get(k) ?? [];
-      if (!list.includes(id)) list.push(id);
-      m.set(k, list);
-    };
-    for (const e of g.entities) {
-      this.entities.set(e.id, e);
-      if (e.kind !== 'class') continue;
-      const sep = sepOf(e);
-      const scope = e.qname.includes(sep) ? e.qname.slice(0, e.qname.lastIndexOf(sep)) : '';
-      for (const n of [e.name, ...(e.aliases ?? [])]) {
-        add(this.byQname, scope ? scope + sep + n : n, e.id);
-        add(this.byName, n, e.id);
-      }
-    }
+  constructor(private readonly g: CodeGraph) {
+    this.entities = entitiesOf(g);
     for (const f of g.files) if (f.names) this.fileNames.set(f.path, f.names);
-    for (const r of g.relations) {
-      if (r.kind !== 'include') continue;
-      const [a, b] = [r.from.slice(2), r.to.slice(2)];
-      (this.includes.get(a) ?? this.includes.set(a, new Set()).get(a)!).add(b);
-      (this.includedBy.get(b) ?? this.includedBy.set(b, new Set()).get(b)!).add(a);
+  }
+
+  /** Takes in the names of one class; each is told of once, in the order of the graph. */
+  add(cls: Entity): void {
+    const sep = sepOf(cls);
+    const scope = cls.qname.includes(sep) ? cls.qname.slice(0, cls.qname.lastIndexOf(sep)) : '';
+    for (const n of new Set([cls.name, ...(cls.aliases ?? [])])) {
+      push(this.byQname, scope ? scope + sep + n : n, cls.id);
+      push(this.byName, n, cls.id);
     }
   }
 
@@ -116,7 +120,8 @@ export class TypeIndex {
     if (ids.length === 1) return ids[0];
     if (!file) return undefined;
     const inc = this.closure(file);
-    const tiers: ((f: string) => boolean)[] = [(f) => f === file, (f) => inc.has(f), (f) => !!this.includedBy.get(file)?.has(f)];
+    const includes = (f: string) => relationsTo(this.g)(fileId(file)).some((r) => r.kind === 'include' && r.from === fileId(f));
+    const tiers: ((f: string) => boolean)[] = [(f) => f === file, (f) => inc.has(f), includes];
     for (const tier of tiers) {
       const hit = ids.filter((id) => tier(this.entities.get(id)?.def?.file ?? ''));
       if (hit.length === 1) return hit[0];
@@ -125,16 +130,18 @@ export class TypeIndex {
     return undefined;
   }
 
+  /** Every file that a file includes, and those include. */
   private closure(file: string): Set<string> {
     let seen = this.closures.get(file);
     if (seen) return seen;
     seen = new Set();
-    const todo = [file];
+    const todo = [fileId(file)];
     while (todo.length) {
-      for (const n of this.includes.get(todo.pop()!) ?? []) {
-        if (seen.has(n)) continue;
-        seen.add(n);
-        todo.push(n);
+      for (const r of relationsFrom(this.g)(todo.pop()!)) {
+        const included = r.to.slice(FILE.length);
+        if (r.kind !== 'include' || seen.has(included)) continue;
+        seen.add(included);
+        todo.push(r.to);
       }
     }
     this.closures.set(file, seen);
@@ -152,29 +159,54 @@ export class TypeIndex {
   }
 }
 
-/** Where an entity writes the types of its members (a class) or its parameters and return type (a function). */
-export function writerOf(e: Entity): Writer {
-  const sep = sepOf(e);
-  return { scopes: scopesOf(e.qname, sep, e.kind === 'class'), sep, file: e.def?.file ?? e.decl?.file };
-}
+/** How many entities are gone through before giving way: a few tenths of a millisecond of it. */
+const STEP = 200;
 
-export function typeUsages(g: CodeGraph, target: Entity, index = new TypeIndex(g)): TypeUsages {
-  const out: TypeUsages = { holders: [], takers: [], givers: [] };
+/** The names of a graph's classes, worked out once for each graph (in slices: `typesReady`). */
+export const typesReady = onceFor(function* (g: CodeGraph): Generator<void, TypeIndex> {
+  yield* entitiesReady(g);
+  yield* endsReady(g);
+  const index = new TypeIndex(g);
+  let n = 0;
+  for (const e of g.entities) {
+    if (e.kind !== 'class') continue;
+    if (++n % STEP === 0) yield;
+    index.add(e);
+  }
+  return index;
+});
+export const typesOf = (g: CodeGraph): TypeIndex => atOnce(typesReady(g));
+
+/** Where the objects of every class live, by the class: all of them at once, as each asks for every type written anywhere. */
+export const usagesReady = onceFor(function* (g: CodeGraph): Generator<void, ReadonlyMap<string, TypeUsages>> {
+  const index = yield* typesReady(g);
+  yield;
+  const out = new Map<string, TypeUsages>();
+  const of = (cls: string): TypeUsages => {
+    let known = out.get(cls);
+    if (!known) out.set(cls, (known = { holders: [], takers: [], givers: [] }));
+    return known;
+  };
+  let n = 0;
   for (const x of g.entities) {
-    if (x.id === target.id) continue;
+    if (++n % STEP === 0) yield;
     if (x.kind === 'class') {
-      // member types are looked up from inside the class
-      const w = writerOf(x);
-      for (const f of x.fields ?? []) {
-        if (f.type && index.classesIn(f.type, w).has(target.id)) out.holders.push({ id: x.id, name: f.name, type: f.type });
-      }
-    } else if (x.kind === 'function' && x.parent !== target.id) {
-      // parameter and return types are looked up from the function's class / namespace
-      const w = writerOf(x);
-      const p = (x.params ?? []).find((pp) => pp.type && index.classesIn(pp.type, w).has(target.id));
-      if (p) out.takers.push({ id: x.id, name: p.name, type: p.type! });
-      if (x.returns && index.classesIn(x.returns, w).has(target.id)) out.givers.push({ id: x.id, type: x.returns });
+      const w = new Writer(x);
+      for (const f of x.fields ?? []) if (f.type) for (const cls of index.classesIn(f.type, w)) if (cls !== x.id) of(cls).holders.push({ id: x.id, name: f.name, type: f.type });
+    } else if (x.kind === 'function') {
+      const w = new Writer(x);
+      // (what a class's own methods take and give is not said of it; of several parameters the first is)
+      const taken = new Set([x.parent]);
+      for (const p of x.params ?? [])
+        for (const cls of p.type ? index.classesIn(p.type, w) : []) {
+          if (taken.has(cls)) continue;
+          taken.add(cls);
+          of(cls).takers.push({ id: x.id, name: p.name, type: p.type! });
+        }
+      for (const cls of x.returns ? index.classesIn(x.returns, w) : []) if (cls !== x.parent) of(cls).givers.push({ id: x.id, type: x.returns! });
     }
   }
   return out;
-}
+});
+
+export const typeUsages = (g: CodeGraph, target: Entity): TypeUsages => atOnce(usagesReady(g)).get(target.id) ?? { holders: [], takers: [], givers: [] };

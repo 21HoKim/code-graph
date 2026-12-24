@@ -7,6 +7,7 @@
  *
  * App methods (installed by main.ts).
  */
+import { relationsTo } from '../core/analysis/lookup';
 import type { Entity, Relation } from '../core/analysis/model';
 import { parseCondition, type ConditionError, type Hook } from '../core/runtime/hooks';
 import type { Pause } from '../core/runtime/pauses';
@@ -15,7 +16,8 @@ import type { RunPauses } from '../shared/protocol';
 import { api } from './common';
 import { t, type Strings } from './i18n';
 import { esc } from './html';
-import { threadColor, valText } from './traceview';
+import { threadColor } from './scene/color';
+import { valText } from './traceview';
 import type { App } from './main';
 
 const COND_ERROR: Record<ConditionError, keyof Strings> = {
@@ -129,7 +131,7 @@ export function hookSection(this: App, e: Entity): string {
   if (this.settings?.host === false || !hookable(e)) return '';
   const mine = this.hooks.filter((x) => x.fn === e.id);
   const unplaced = new Set(this.pauses?.unplaced ?? []);
-  const callers = [...new Set(this.graph!.relations.filter((r) => r.kind === 'call' && r.to === e.id && r.from !== e.id).map((r) => r.from))];
+  const callers = [...new Set(relationsTo(this.graph!)(e.id).filter((r) => r.kind === 'call' && r.from !== e.id).map((r) => r.from))];
   const params = paramNames(e);
   let html = `<div class="hooks-sec" data-fn="${esc(e.id)}"><h3>${esc(t('hooks'))}</h3>`;
   if (mine.length) {

@@ -4,6 +4,7 @@
  * change the view are in viewhistory.ts.
  */
 import { api } from './common';
+import { inSlices } from './giveway';
 import { t } from './i18n';
 import type { App } from './main';
 import { viewKey, onlySelection, type Lens, type PanelKind, type PanelRef, type ViewSnapshot } from './viewhistory';
@@ -84,6 +85,7 @@ export async function restoreView(this: App, s: ViewSnapshot): Promise<void> {
 
   const st = this.state;
   const regroup = st.mode !== s.mode || (st.folder ?? null) !== s.folder;
+  if (regroup && this.graph) await inSlices(this.ready(this.graph, { mode: s.mode, folder: s.folder }));
   const reheat = !!st.heat !== s.heat;
   Object.assign(st, { level: s.level, mode: s.mode, folder: s.folder, style: s.style, expand: [...s.expand], collapse: [...s.collapse], focus: s.focus, selected: s.selected, heat: s.heat });
   this.selectedEdge = s.edge;

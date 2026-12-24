@@ -133,9 +133,9 @@ test('a run and the outside: a block keeps its place under the address the run s
     entities: [fn('main', 1), fn('ask', 10)],
     outside: [{ id: 'net:0', label: '?', role: 'client', proto: 'tcp', conf: 'unknown' }],
     relations: [
-      { id: 'c', kind: 'call', from: 'cc:main', to: 'cc:ask', conf: 'exact', count: 1 },
-      { id: 'o', kind: 'net', from: 'cc:ask', to: 'net:0', conf: 'exact', count: 1 },
-      { id: 'i', kind: 'net', from: 'net:0', to: 'cc:ask', conf: 'exact', count: 1 },
+      { kind: 'call', from: 'cc:main', to: 'cc:ask', conf: 'exact', count: 1 },
+      { kind: 'net', from: 'cc:ask', to: 'net:0', conf: 'exact', count: 1 },
+      { kind: 'net', from: 'net:0', to: 'cc:ask', conf: 'exact', count: 1 },
     ],
     stats: { files: 1, functions: 2 } as unknown as CodeGraph['stats'],
   };

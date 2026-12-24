@@ -10,7 +10,7 @@ import type { Places } from '../src/webview/layout/places';
 import { ASIDE, AT_END, CONTAINER, RUN_ONLY, type Sheet } from '../src/webview/layout/sheet';
 import { GAP } from '../src/webview/layout/ways';
 import { holdingEnds, obstaclesOf, Wiring } from '../src/webview/layout/wires';
-import { atOnce } from '../src/webview/slices';
+import { atOnce } from '../src/shared/slices';
 
 /** A block: where it stands, what it holds when it is an open container, the row its title's pin is on. */
 export interface Block extends Box {

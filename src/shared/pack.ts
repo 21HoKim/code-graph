@@ -17,6 +17,8 @@
  * their size, the texts one after the other.
  */
 
+import { atOnce } from './slices';
+
 /** Where a column's values are. Those of a number, a text (its number) and a `pick` (its place among `of`) are in a row. */
 type Column =
   | { is: 'number' | 'text'; in: Room; at: number }
@@ -224,15 +226,18 @@ export function pack(value: unknown): ArrayBuffer {
   return new Packer().pack(value);
 }
 
-/** What was packed. Anything but bytes of `pack` is an error, or nonsense: files are checked by who reads them. */
-export function unpack<T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): T {
+/** How many texts, or items of a long list, are read before giving way: a few tenths of a millisecond of it. */
+const STEP = { texts: 500, items: 100 };
+
+/** What was packed, in slices. Anything but bytes of `pack` is an error, or nonsense: files are checked by who reads them. */
+export function* unpacked<T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): Generator<void, T> {
   // (rows of numbers start at multiples of their size)
-  const whole = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes.byteOffset % 8 ? bytes.slice() : bytes;
-  const { buffer, byteOffset } = whole;
+  const { buffer, byteOffset } = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes.byteOffset % 8 ? bytes.slice() : bytes;
   const sizes = new Uint32Array(buffer, byteOffset, ROOMS.length + 2);
   let at = byteOffset + up(sizes.length * 4);
   const utf8 = new TextDecoder();
   const head = JSON.parse(utf8.decode(new Uint8Array(buffer, at, sizes[0]))) as Head;
+  yield;
   at += up(sizes[0]);
   const rooms = ROOMS.map((room, i) => {
     const row = new room(buffer, at, sizes[i + 1]);
@@ -240,14 +245,36 @@ export function unpack<T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): T {
     return row;
   });
   const ascii = utf8.decode(new Uint8Array(buffer, at, sizes[ROOMS.length + 1]));
+  yield;
   const lengths = head.texts as Column & { is: 'number' };
   const texts: string[] = [];
   let [from, other] = [0, 0];
   for (const n of rooms[lengths.in].subarray(lengths.at)) {
-    texts.push(n ? ascii.slice(from, (from += n)) : head.others[other++]);
+    if (texts.push(n ? ascii.slice(from, (from += n)) : head.others[other++]) % STEP.texts === 0) yield;
     if (from === ascii.length && other === head.others.length) break;
   }
-  return reader(head.value, rooms, texts)() as T;
+  return (yield* whole(head.value, rooms, texts)) as T;
+}
+
+/** The same at once. */
+export const unpack = <T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): T => atOnce(unpacked<T>(bytes));
+
+/** The value of a column that holds one: what is large is a list, or an object with lists in it. */
+function* whole(c: Column, rooms: readonly ArrayLike<number>[], texts: readonly string[]): Generator<void, unknown> {
+  const of = (column: Column) => reader(column, rooms, texts);
+  if (c.is === 'list') {
+    const item = of(c.items);
+    const out = new Array<unknown>(of(c.sizes)() as number);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = item();
+      if (i % STEP.items === 0) yield;
+    }
+    return out;
+  }
+  if (c.is !== 'record') return of(c)();
+  const fields: [string, unknown][] = [];
+  for (const [name, column] of c.fields) fields.push([name, yield* whole(column, rooms, texts)]);
+  return Object.fromEntries(fields);
 }
 
 /** Gives the values of a column, one after the other. */

@@ -20,7 +20,7 @@ import { handle, type Camera, type SceneMessage } from './messages';
 import { durationFor, type Fit } from './motion';
 import { PLAIN, type Lit, type SceneState } from './paint';
 import { pick, type Hit } from './pick';
-import { pictureOf, type Picture, type PictureInput } from './picture';
+import type { Picture } from './picture';
 import type { PinValues } from './pinned';
 import { readTheme, type Theme } from './theme';
 import { valueOf } from './values';
@@ -142,21 +142,19 @@ export class Scene {
 
   // --- the picture --------------------------------------------------------
 
-  /** Another picture. After `slideFrom`, blocks move from their places in the one on the screen. */
-  draw(input: PictureInput): Picture {
+  /** Another picture (`heat`: its blocks glow). After `slideFrom`, blocks move from their places in the one on the screen. */
+  draw(pic: Picture, heat: boolean): void {
     const was = this.pic;
-    const pic = pictureOf(input);
     this.pic = pic;
     this.at.block = new Map(pic.blocks.map((b, i) => [b.id, i]));
     this.at.wire = new Map(pic.wires.ids.map((id, i) => [id, i]));
-    this.state = { ...PLAIN, heat: !!input.heat };
+    this.state = { ...PLAIN, heat };
     this.live = [];
     this.pinned = [];
     this.over = '';
     if (!was || this.theme.still) this.slide = undefined;
     this.slideMs = this.slide ? durationFor(pic.blocks.length + pic.zones.length) : 0;
     this.pass('picture');
-    return pic;
   }
 
   /** Another picture is being laid out: the engine gets ready to slide to it. */

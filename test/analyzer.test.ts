@@ -533,10 +533,10 @@ describe('where a class\'s objects live', () => {
     const users = typeUsages(g, cls('app/models.py', 'User'));
     assert.deepEqual(users.holders.map((h) => h.name), ['users'], 'list[User], re-exported by the package');
     // each parameter on its own: which file's Config it names
-    const { TypeIndex, writerOf } = await import('../src/webview/usage');
-    const index = new TypeIndex(g);
+    const { typesOf, Writer } = await import('../src/webview/usage');
+    const index = typesOf(g);
     const svc = g.entities.find((e) => e.qname.endsWith('Service.__init__'))!;
-    const fileOf = (type: string) => [...index.classesIn(type, writerOf(svc))].map((id) => g.entities.find((e) => e.id === id)!.def!.file);
+    const fileOf = (type: string) => [...index.classesIn(type, new Writer(svc))].map((id) => g.entities.find((e) => e.id === id)!.def!.file);
     assert.deepEqual(
       Object.fromEntries((svc.params ?? []).filter((p) => p.type).map((p) => [p.name, fileOf(p.type!)])),
       { cfg: ['app/models.py'], prev: ['app/legacy.py'], back: ['app/legacy.py'], opt: ['app/models.py'] },
@@ -547,8 +547,8 @@ describe('where a class\'s objects live', () => {
 
 describe('where members are read and written', () => {
   const sites = async (g: CodeGraph) => {
-    const { MemberIndex } = await import('../src/webview/members');
-    const mi = new MemberIndex(g);
+    const { memberUses } = await import('../src/webview/members');
+    const mi = memberUses(g);
     const q = (id: string) => g.entities.find((e) => e.id === id)!.qname;
     // "Class.member" → ["R fn", "W fn"]
     return (cls: string, member: string) => {

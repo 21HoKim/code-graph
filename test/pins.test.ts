@@ -14,7 +14,8 @@ import { langsOf } from '../src/shared/langs';
 import type { Measure } from '../src/webview/layout/labels';
 import { runLayout } from '../src/webview/layout/layout';
 import { MAX_PIN_ROWS, bindArgs, blockPins, pinGeometry, rowText, typeClass, type PinLookup } from '../src/webview/pins';
-import { ALL_KINDS, buildTree, project, type Projection } from '../src/webview/projection';
+import { ALL_KINDS, project, type Projection } from '../src/webview/projection';
+import { buildTree } from '../src/webview/tree';
 import { routesOf } from './made-up';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -138,7 +139,7 @@ describe('pins: a function block', () => {
   it('calls only a run showed (which override a virtual call reached) get rows of their own, last', () => {
     const route = cpp.entities.find((e) => e.qname === 'net::Router::route')!;
     const eth = cpp.entities.find((e) => e.qname === 'net::EthInterface::send')!;
-    const g: CodeGraph = { ...cpp, relations: [...cpp.relations, { id: 'rt:0', kind: 'call', from: route.id, to: eth.id, conf: 'exact', count: 74, via: 'runtime' }] };
+    const g: CodeGraph = { ...cpp, relations: [...cpp.relations, { kind: 'call', from: route.id, to: eth.id, conf: 'exact', count: 74, via: 'runtime' }] };
     const p = functionLevel(g);
     const rows = blockPins(nodeOf(p, 'net::Router::route'), p, lookup(g))!.rows;
     assert.equal(rowText(rows[rows.length - 1]), 'send(…) → bool ⟲ ×74');

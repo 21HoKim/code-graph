@@ -3,73 +3,55 @@
  * State → project() → layout/ (a worker) → the circuit (scene/) and its charges (flow.ts), each on a canvas.
  */
 import './style.css';
-import { attachDiagnostics, computeHealth, type Health } from '../core/verify/health';
-import { computeImpact, impactCounts, whatIfRemoved, type ChangeSet, type Impact } from '../core/analysis/impact';
+import { computeHealth, healthOf, type Health } from '../core/verify/health';
+import { computeImpact, impactCounts, impactOf, removalOf, whatIfRemoved, type ChangeSet, type Impact } from '../core/analysis/impact';
+import { entitiesOf, entitiesReady, membersOf } from '../core/analysis/lookup';
 import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '../core/analysis/model';
 import { isUnder } from '../core/analysis/partial';
-import { receiveGraph, type GraphSent } from '../shared/graphpatch';
+import { graphFrom, type GraphSent } from '../shared/graphpatch';
 import { familyOf, languageOf } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
+import { atOnce } from '../shared/slices';
 import { Ahead } from './ahead';
-import { currentsOf } from './currents';
 import { FlowLayer, type FlowMode } from './flow';
-import { langs, setLang, t } from './i18n';
+import { inSlices, inTurn } from './giveway';
+import { langNow, langs, setLang, t } from './i18n';
 import type { Measure } from './layout/labels';
 import { Layouts } from './layout/layouts';
 import { startMaker } from './layout/maker';
 import type { FlowDir, LayoutResult, LayoutStyle } from './layout/model';
 import { sheetOf, type NamedSheet } from './layout/sheet';
-import {
-  ALL_KINDS,
-  LEVELS,
-  OUTSIDE,
-  VIEW_LIMIT,
-  ancestorsOf,
-  availableLevels,
-  buildTree,
-  effectiveLevel,
-  hasSymbolsMode,
-  levelWord,
-  nodeOfPath,
-  overLimit,
-  pathOfNode,
-  pickLevel,
-  type GroupMode,
-  type PNode,
-  type Projection,
-  type TNode,
-  type ViewKind,
-  type ViewTree,
-} from './projection';
-import { buildHeatOverlay, buildImpactOverlay, buildOverlay, type HeatOverlay, type Overlay } from './overlay';
+import { ALL_KINDS, VIEW_LIMIT, effectiveLevel, overLimit, pickLevel, type PNode, type Projection } from './projection';
+import type { HeatOverlay, Overlay } from './overlay';
 import { esc } from './html';
-import { coversOf, type PinnedBlock } from './scene/picture';
+import { Paintings, type Look } from './painting';
+import { threadColor } from './scene/color';
+import type { PinnedBlock } from './scene/picture';
 import { Scene, type Hit } from './scene/scene';
 import { blockPins, pinGeometry, type PinLookup } from './pins';
 import { Timeline } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar } from './procbar';
 import { ReplayCards } from './replaycards';
-import { augmentGraph, threadColor, type RuntimeMap, type TraceModel } from './traceview';
+import { graphWithRun, type RuntimeMap, type TraceModel } from './traceview';
 import type { LiveUpdate } from '../core/runtime/live';
 import type { Peek } from '../core/source/peek';
 import type { RunTrace } from '../core/runtime/trace';
 import type { HeatMetric, HeatModel } from '../core/runtime/heat';
 import type { Hook } from '../core/runtime/hooks';
-import { MemberIndex } from './members';
-import { TypeIndex } from './usage';
 import { Viewport } from './viewport';
 import { api, KIND_ICON, epRoleText, readPalette, h } from './common';
 import * as details from './details';
 import * as replay from './replay';
 import * as heatpanel from './heatpanel';
 import * as folderview from './folderview';
-import { folderGraph } from './folderscope';
+import { folderGraph, folderPath } from './folderscope';
 import * as tooltip from './tooltip';
+import { LEVELS, OUTSIDE, hasSymbolsMode, levelWord, nodeOfPath, pathOfNode, type GroupMode, type TNode, type ViewKind, type ViewTree } from './tree';
 import * as hookpanel from './hookpanel';
 import * as history from './history';
 import { installHistory, ViewHistory } from './viewhistory';
-import { Views } from './views';
+import { Trees, Views, type Grouping } from './views';
 
 declare global {
   interface Window {
@@ -120,6 +102,9 @@ const DEFAULT_STATE: UIState = {
   health: true,
 };
 
+/** Before there is a graph. */
+const NO_ENTITIES: ReadonlyMap<string, Entity> = new Map();
+
 /** Threads listed in the legend; the rest are counted ("+3 more"). */
 const LEGEND_THREADS = 8;
 
@@ -157,16 +142,18 @@ export class App {
   tree?: ViewTree;
   proj?: Projection;
   layout?: LayoutResult;
-  entities = new Map<string, Entity>();
   gen = 0;
+  trees = new Trees();
+  /** Counts the parts and groupings asked for (`regroup`). */
+  regrouped = 0;
   views = new Views();
   layouts = new Layouts(startMaker);
+  paintings = new Paintings();
   ahead = new Ahead(this);
   measure: Measure;
   scene: Scene;
   flow: FlowLayer;
   vp: Viewport<Hit>;
-  fileCounts = new Map<string, number>();
   /** Top-level blocks only the run found: beside the circuit, which stays where the code alone puts it (rebuildTree). */
   aside?: ReadonlySet<string>;
   /** Level and open / closed blocks of the picture on screen (put back when a change would not fit, see refresh). */
@@ -201,8 +188,6 @@ export class App {
   heatOverlay?: HeatOverlay;
   /** Blocks of the current projection drawn with their pins. */
   pinned = new Map<string, PinnedBlock>();
-  /** Constructors by class id, for the arguments of objects made. */
-  ctors = new Map<string, Entity[]>();
   /** Replay: the trace's function index of each entity. */
   fnOfEntity = new Map<string, number>();
   timeline?: Timeline;
@@ -251,10 +236,6 @@ export class App {
   codeReq = 0;
   /** The next details panel opens at its "calls inside" list (the ↻ badge was clicked). */
   showInternal = false;
-  /** Class names as code may write them, for "where its objects live"; rebuilt with each graph. */
-  typeIndex?: TypeIndex;
-  /** Where each member of each class is read and written; rebuilt with each graph. */
-  memberIndex?: MemberIndex;
   codeAsked = new Map<number, { node: string; slots: { slot: string; file: string }[] }>();
   lastHover?: PointerEvent;
   /** What the tooltip shows and where it was put: it stays there while the pointer stays on that element. */
@@ -346,7 +327,10 @@ export class App {
   // host messages
   // -------------------------------------------------------------------------
 
-  onHost(m: HostMessage): void {
+  /** What the host sends is taken in one after the other, a large graph a few milliseconds at a time. */
+  readonly onHost = inTurn((m: HostMessage) => this.take(m));
+
+  private *take(m: HostMessage): Generator<void, void> {
     switch (m.type) {
       case 'progress': {
         const bar = this.empty.querySelector('.bar i') as HTMLElement | null;
@@ -355,30 +339,34 @@ export class App {
         break;
       }
       case 'graph': {
-        const g = this.received(m);
+        const g = yield* this.received(m);
+        if (g) {
+          yield* this.ready(yield* this.withRun(g), { pairSources: m.settings.headerWrapsSource !== false });
+          this.setGraph(g, m.settings, m.reason);
+          // a change of a graph this view does not hold (it was reloaded in between): the whole one again
+        } else api.postMessage({ type: 'needGraph' });
         this.graphSeq = g && m.seq;
-        if (g) this.setGraph(g, m.settings, m.reason);
-        // a change of a graph this view does not hold (it was reloaded in between): the whole one again
-        else api.postMessage({ type: 'needGraph' });
         break;
       }
       case 'cursor':
         this.onCursor(m.file, m.line);
         break;
       case 'focusFile':
+        if (!this.inFolder(m.file)) yield* this.showFolder(null);
         this.focusFile(m.file);
         break;
       case 'revealPath': {
-        if (!this.inFolder(m.path)) this.setFolder(null);
+        if (!this.inFolder(m.path)) yield* this.showFolder(null);
         const id = this.tree && nodeOfPath(this.tree, m.path);
         if (!id) break;
-        if (this.tree!.nodes.get(id)?.children.length) this.state.expand = [...new Set([...this.state.expand, id])];
+        if (this.tree!.get(id)?.children.length) this.state.expand = [...new Set([...this.state.expand, id])];
         this.state.collapse = this.state.collapse.filter((c) => c !== id);
         void this.reveal(id);
         break;
       }
       case 'diagnostics':
         this.diagSets.set(m.set, { diags: m.diagnostics, info: m.info });
+        if (this.graph) yield* healthOf(this.graph, this.mergedDiagnostics(this.graph));
         this.recomputeHealth();
         this.redraw();
         this.updateToolbarState();
@@ -390,6 +378,7 @@ export class App {
         this.updateToolbarState();
         break;
       case 'trace':
+        if (this.staticGraph) yield* this.ready(yield* this.withRun(this.staticGraph, m.trace));
         this.traceScope = m.trace ? m.scope : undefined;
         this.setTrace(m.trace, m.notes ?? []);
         break;
@@ -399,6 +388,7 @@ export class App {
       case 'changes':
         // nothing from the host while the view shows a what-if of its own (its error aside)
         if (!m.changes && !m.error && this.whatIfId) break;
+        if (this.graph && m.changes) yield* impactOf(this.graph, m.changes);
         this.changeView(() => {
           this.whatIfId = undefined;
           this.setChanges(m.changes, m.error);
@@ -428,19 +418,60 @@ export class App {
         this.showNotice(m.message, 8000);
         break;
       case 'showFolder':
-        this.setFolder(m.path || null);
+        yield* this.showFolder(m.path || null);
         break;
     }
   }
 
-  private received(sent: GraphSent): CodeGraph | undefined {
+  private *received(sent: GraphSent): Generator<void, CodeGraph | undefined> {
     const { staticGraph: graph, graphSeq: seq } = this;
     try {
-      return receiveGraph(sent, graph && seq !== undefined ? { graph, seq } : undefined);
+      return yield* graphFrom(sent, graph && seq !== undefined ? { graph, seq } : undefined);
     } catch (e) {
       console.error(e);
       return undefined;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // what a graph is shown by
+  // -------------------------------------------------------------------------
+
+  /** A graph with what a run adds to it: the one shown now, if none is given (null: none is). */
+  *withRun(g: CodeGraph, tr: RunTrace | null | undefined = this.trace?.tr): Generator<void, CodeGraph> {
+    return tr ? yield* graphWithRun(g, tr) : g;
+  }
+
+  /** What of a graph is shown, and how it is grouped. */
+  private grouping(g: CodeGraph): Grouping {
+    const { mode, folder } = this.state;
+    return { mode: mode === 'symbols' && hasSymbolsMode(g) ? mode : 'files', folder: folder ?? null, pairSources: this.settings?.headerWrapsSource !== false };
+  }
+
+  /**
+   * Works out in slices what the view needs to change to a graph, or to another part or grouping of it (`by`). It is
+   * kept where it is looked for then (`setGraph`, `rebuildTree` …), so that the change itself takes no time.
+   */
+  *ready(g: CodeGraph, by: Partial<Grouping> = {}): Generator<void, void> {
+    yield* entitiesReady(g);
+    yield* this.trees.of(g, { ...this.grouping(g), ...by });
+    yield* healthOf(g, this.mergedDiagnostics(g));
+    const changes = this.whatIfId === undefined ? this.changes : yield* removalOf(g, this.whatIfId);
+    if (changes) yield* impactOf(g, changes);
+  }
+
+  /** Changes the view to another part or grouping of the graph, unless another is asked for before that one is ready. */
+  regroup(by: Partial<Grouping>, change: () => void): void {
+    const turn = ++this.regrouped;
+    const wanted = () => turn === this.regrouped;
+    if (!this.graph) change();
+    else void inSlices(this.ready(this.graph, by), wanted).then(() => wanted() && change());
+  }
+
+  /** Shows one folder alone, or all there is, once that is worked out. */
+  private *showFolder(path: string | null): Generator<void, void> {
+    if (this.graph) yield* this.ready(this.graph, { folder: folderPath(path) });
+    this.setFolder(path);
   }
 
   /** Standalone demo: swap the whole dataset and reset the view. */
@@ -469,20 +500,10 @@ export class App {
     if (reason === 'initial') this.history.clear();
     const prev = this.staticGraph;
     this.staticGraph = g;
-    this.graph = this.trace ? augmentGraph(g, this.trace.tr) : g;
-    this.typeIndex = undefined;
-    this.memberIndex = undefined;
+    this.graph = atOnce(this.withRun(g));
     this.settings = settings;
     setLang(settings.lang);
     this.flow.maxParticles = settings.maxParticles;
-    this.entities = new Map(g.entities.map((e) => [e.id, e]));
-    this.ctors.clear();
-    for (const e of g.entities) {
-      if (e.kind !== 'function' || e.sub !== 'ctor' || !e.parent) continue;
-      const list = this.ctors.get(e.parent);
-      if (list) list.push(e);
-      else this.ctors.set(e.parent, [e]);
-    }
     if (g.compile && !this.diagSets.has('compile')) this.diagSets.set('compile', { diags: g.compile.diagnostics, info: g.compile.info });
     this.empty.hidden = g.files.length > 0;
     if (!g.files.length) this.empty.innerHTML = `<div>${esc(t('empty', { langs: langs() }))}</div>`;
@@ -530,6 +551,7 @@ export class App {
   async revealPart(p: string): Promise<void> {
     // a part outside the folder shown: the whole workspace again, to show it
     if (!this.inFolder(p)) {
+      if (this.graph) await inSlices(this.ready(this.graph, { folder: null }));
       this.state.folder = null;
       this.rebuildTree();
       this.buildToolbar();
@@ -537,13 +559,13 @@ export class App {
     const tree = this.tree;
     const id = tree && nodeOfPath(tree, p);
     if (!tree || !id) return this.refresh();
-    const chain = [id, ...ancestorsOf(tree, id)];
+    const chain = [id, ...tree.around(id)];
     const onChain = new Set(chain);
     const collapse = new Set<string>();
     for (const q of this.graph?.partial?.paths ?? []) {
       const other = q === p ? undefined : nodeOfPath(tree, q);
       // the outermost block of the other part that is not on the way to this one
-      const top = other ? [other, ...ancestorsOf(tree, other)].reverse().find((x) => !onChain.has(x)) : undefined;
+      const top = other ? [other, ...tree.around(other)].reverse().find((x) => !onChain.has(x)) : undefined;
       if (top) collapse.add(top);
     }
     // a level the new part reads at (unless one was chosen): its folders, or its files when they are few
@@ -601,29 +623,34 @@ export class App {
   }
 
   rebuildTree(): void {
-    if (!this.graph) return;
-    if (this.state.mode === 'symbols' && !hasSymbolsMode(this.graph)) this.state.mode = 'files';
-    const opts = { pairSources: this.settings?.headerWrapsSource !== false };
-    // a folder view draws the part of the graph in that folder; a folder with nothing left in it goes back to the whole
-    const folder = this.state.folder;
-    const shown = folder ? folderGraph(this.graph, folder) : this.graph;
-    if (!shown) {
-      this.state.folder = null;
+    const { graph, staticGraph } = this;
+    if (!graph) return;
+    const by = this.grouping(graph);
+    this.state.mode = by.mode;
+    let tree = atOnce(this.trees.of(graph, by));
+    if (!tree) {
+      // nothing is left in the folder: all there is again
+      this.showNotice(t('folderGone', { path: by.folder! }), 8000);
+      this.state.folder = by.folder = null;
       this.save();
-      this.showNotice(t('folderGone', { path: folder! }), 8000);
+      tree = atOnce(this.trees.of(graph, by))!;
     }
-    const part = (g: CodeGraph) => (this.state.folder ? (folderGraph(g, this.state.folder) ?? g) : g);
-    this.tree = buildTree(shown ?? this.graph, this.state.mode, opts);
+    this.tree = tree;
     // (what a run adds to the code besides wires is on the Outside block)
-    this.aside = this.staticGraph && this.graph !== this.staticGraph && !part(this.staticGraph).outside?.length ? new Set([OUTSIDE]) : undefined;
-    const out = this.tree.nodes.get(OUTSIDE);
+    const alone = staticGraph && by.folder !== null ? folderGraph(staticGraph, by.folder) : staticGraph;
+    this.aside = graph !== staticGraph && !alone?.outside?.length ? new Set([OUTSIDE]) : undefined;
+    const out = tree.get(OUTSIDE);
     if (out) out.label = t('outside');
-    for (const n of this.tree.nodes.values()) {
+    if (!graph.partial) return;
+    for (const n of tree.walk) {
       if (!n.rest) continue;
-      const dirs = n.children.filter((c) => this.tree!.nodes.get(c)?.kind === 'dir').length;
+      const dirs = n.children.filter((c) => tree.get(c)?.kind === 'dir').length;
       n.label = t(dirs === n.children.length ? 'restDirs' : dirs ? 'restMixed' : 'restFiles', { n: n.children.length.toLocaleString() });
     }
-    this.fileCounts.clear();
+  }
+
+  get entities(): ReadonlyMap<string, Entity> {
+    return this.graph ? entitiesOf(this.graph) : NO_ENTITIES;
   }
 
   /** Where the run's time went, if there is one and its trace tells. */
@@ -632,8 +659,8 @@ export class App {
   }
 
   /** Abstraction levels that exist for the languages in this graph (Namespace only for C++, …). */
-  levels(): ViewKind[] {
-    return this.tree && this.graph ? availableLevels(this.tree, this.graph) : LEVELS;
+  levels(): readonly ViewKind[] {
+    return this.tree?.levels ?? LEVELS;
   }
 
   // -------------------------------------------------------------------------
@@ -647,11 +674,11 @@ export class App {
     if (tn.partial && (tn.kind === 'dir' || tn.kind === 'file')) {
       const what = t(tn.partial === 'skipped' ? 'notAnalyzed' : 'dependency');
       if (tn.kind === 'file') return tn.partial === 'skipped' ? what : `${t('fns', { n: tn.fnCount })} · ${what}`;
-      return `${t('filesN', { n: this.fileCount(tn).toLocaleString() })} · ${what}`;
+      return `${t('filesN', { n: tn.fileCount.toLocaleString() })} · ${what}`;
     }
     switch (tn.kind) {
       case 'dir':
-        return `${t('filesN', { n: this.fileCount(tn) })} · ${t('fns', { n: tn.fnCount })}`;
+        return `${t('filesN', { n: tn.fileCount })} · ${t('fns', { n: tn.fnCount })}`;
       case 'file':
         return `${t('fns', { n: tn.fnCount })} · ${t('lines', { n: tn.file?.lines ?? 0 })}`;
       case 'class':
@@ -661,15 +688,6 @@ export class App {
         return t('fns', { n: tn.fnCount });
     }
   };
-
-  fileCount(tn: TNode): number {
-    let c = this.fileCounts.get(tn.id);
-    if (c !== undefined) return c;
-    c = tn.kind === 'file' ? 1 : 0;
-    for (const ch of tn.children) c += this.fileCount(this.tree!.nodes.get(ch)!);
-    this.fileCounts.set(tn.id, c);
-    return c;
-  }
 
   save(): void {
     api.setState(this.state);
@@ -687,11 +705,11 @@ export class App {
   }
 
   /** The sheet a projection is laid out on, at a level of the view, and its blocks drawn with their pins. */
-  sheet(proj: Projection, level: ViewKind): { named: NamedSheet; pinned: Map<string, PinnedBlock> } {
+  *sheet(proj: Projection, level: ViewKind): Generator<void, { named: NamedSheet; pinned: Map<string, PinnedBlock> }> {
     const { measure, counts, aside, layout } = this;
     const pinned = this.pinsOf(proj);
     const dir = this.direction();
-    const named = sheetOf(proj, {
+    const named = yield* sheetOf(proj, {
       style: this.state.style,
       dir,
       measure,
@@ -704,12 +722,13 @@ export class App {
     return { named, pinned };
   }
 
-  /** `opened`: the block just opened (or revealed); when the picture is too big, other blocks fold first. */
-  async refresh(anchor?: { id: string; sx: number; sy: number }, animate = true, opened?: string): Promise<void> {
-    if (!this.graph || !this.tree) return;
-    const gen = ++this.gen;
+  /**
+   * What the state of the view shows, and the sheet that is laid out on; none when it is too much for a picture: the one
+   * on screen stays. `opened`: the block just opened (or revealed); the others fold first when there is too much.
+   */
+  private *toShow(tree: ViewTree, graph: CodeGraph, opened?: string): Generator<void, { proj: Projection; named: NamedSheet; pinned: Map<string, PinnedBlock> } | undefined> {
     const s = this.state;
-    const { proj, folded, expand, collapse } = this.views.of(this.tree, this.graph, s, opened);
+    const { proj, folded, expand, collapse } = yield* this.views.of(tree, graph, s, opened);
     const n = (x: number) => x.toLocaleString();
     const tooBig = overLimit(proj);
     if (tooBig && this.proj && this.drawn) {
@@ -718,7 +737,7 @@ export class App {
       this.save();
       this.updateToolbarState();
       this.showNotice(t('tooMany', { n: n(proj.nodes.size), w: n(proj.edges.length) }), 8000);
-      return;
+      return undefined;
     }
     if (folded.length) {
       s.expand = [...expand];
@@ -728,26 +747,38 @@ export class App {
     // nothing on screen yet: drawn as it is, said so
     if (tooBig) this.showNotice(t('tooMany', { n: n(proj.nodes.size), w: n(proj.edges.length) }), 8000);
     else if (folded.length) this.showNotice(t('foldedToFit', { n: folded.length, b: n(VIEW_LIMIT.blocks), w: n(VIEW_LIMIT.wires) }), 7000);
+    return { proj, ...(yield* this.sheet(proj, s.level)) };
+  }
+
+  /** Draws what the state of the view shows. `anchor`: a block that keeps its place on screen; `opened`: as in `toShow`. */
+  async refresh(anchor?: { id: string; sx: number; sy: number }, animate = true, opened?: string): Promise<void> {
+    if (!this.graph || !this.tree) return;
+    const gen = ++this.gen;
+    const wanted = () => gen === this.gen;
+    const next = await inSlices(this.toShow(this.tree, this.graph, opened), wanted);
+    if (!next || !wanted()) return;
+    const { proj, named, pinned } = next;
+    const s = this.state;
     const busyTimer = setTimeout(() => {
       // (another picture was asked for since: that one says so itself, and may be there already)
-      if (gen !== this.gen) return;
+      if (!wanted()) return;
       this.busy.innerHTML = `<span class="spin"></span>${esc(t('layingOut', { n: proj.leaves }))}`;
       this.busy.hidden = false;
     }, 160);
-    const { named, pinned } = this.sheet(proj, s.level);
     if (animate) this.scene.expect();
     let layout: LayoutResult;
     try {
       layout = await this.layouts.get(named);
     } catch (err) {
       clearTimeout(busyTimer);
-      if (gen !== this.gen) return;
+      if (!wanted()) return;
       this.busy.hidden = true;
       this.showNotice(String((err as Error)?.message ?? err), 8000);
       return;
     }
+    await inSlices(this.paintings.of(layout, this.look(proj, pinned, named.sheet.dir)), wanted);
     clearTimeout(busyTimer);
-    if (gen !== this.gen) return;
+    if (!wanted()) return;
     this.busy.hidden = true;
     this.drawn = { level: s.level, expand: [...s.expand], collapse: [...s.collapse] };
     // the same picture, rearranged (open / close, level, focus): blocks slide to their new places
@@ -781,14 +812,14 @@ export class App {
   }
 
   /** Merge problem sets: the compiler / interpreter verdict replaces tree-sitter's coarse parse errors. */
-  mergedDiagnostics(): Diagnostic[] {
+  mergedDiagnostics(g: CodeGraph): Diagnostic[] {
     const checked = this.diagSets.get('compile')?.info?.checked;
     const checkedFile = (file: string) => {
       const lang = languageOf(file);
       return !!lang && checked?.[familyOf(lang)] !== undefined;
     };
     const out: Diagnostic[] = [];
-    for (const d of this.graph?.diagnostics ?? []) {
+    for (const d of g.diagnostics ?? []) {
       if (d.source === 'syntax' && checkedFile(d.file)) continue;
       out.push(d);
     }
@@ -804,7 +835,7 @@ export class App {
 
   recomputeHealth(): void {
     if (!this.graph) return;
-    this.health = computeHealth(this.graph, attachDiagnostics(this.graph, this.mergedDiagnostics()));
+    this.health = computeHealth(this.graph, this.mergedDiagnostics(this.graph));
   }
 
   /** Change impact on (a change set) or off (null), drawn at once; `error`: why the host has none. */
@@ -827,7 +858,7 @@ export class App {
   recomputeImpact(): void {
     if (this.graph && this.whatIfId) {
       // a what-if follows the code: made again from today's graph, gone with its block
-      this.changes = this.graph.entities.some((e) => e.id === this.whatIfId) ? whatIfRemoved(this.graph, this.whatIfId) : undefined;
+      this.changes = this.entities.has(this.whatIfId) ? whatIfRemoved(this.graph, this.whatIfId) : undefined;
       if (!this.changes) this.whatIfId = undefined;
     }
     this.impact = this.changes && this.graph ? computeImpact(this.graph, this.changes) : undefined;
@@ -848,26 +879,26 @@ export class App {
     this.setChanges(null);
   }
 
+  /** What a projection looks like now, once it is laid out. */
+  private look(proj: Projection, pinned: ReadonlyMap<string, PinnedBlock>, dir: FlowDir): Look {
+    const { state, measure, counts, health, impact, trace } = this;
+    return { proj, graph: this.graph!, pinned, dir, style: state.style, measure, counts, lang: langNow(), health: state.health ? health : undefined, impact, run: trace, heatBy: state.heat ? this.heatMetric() : undefined };
+  }
+
   /** Draw the current layout, as it was laid out: blocks, wires, overlay, flow. */
   paint(): void {
-    const proj = this.proj;
-    const layout = this.layout;
+    const { proj, layout } = this;
     if (!proj || !layout || !this.graph) return;
-    const s = this.state;
-    const had = this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '';
-    this.overlay = this.impact
-      ? buildImpactOverlay(proj, this.impact)
-      : s.health && this.health && (this.health.broken.size || this.health.affected.size)
-        ? buildOverlay(proj, this.graph, this.health)
-        : undefined;
-    if (had !== (this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '')) this.buildLegend();
-    this.rtmap = this.trace?.on(proj, this.graph);
-    const rt = this.rtmap?.overlay;
-    const rm = this.rtmap;
-    this.heatOverlay = s.heat && this.heat && rm ? buildHeatOverlay(proj, this.heat, this.heatMetric(), rm.fnNode, (a, b) => rm.edgeOf(a, b)) : undefined;
-    const pic = this.scene.draw({ proj, layout, style: s.style, dir: this.dir, measure: this.measure, counts: this.counts, overlay: this.overlay, runtime: rt, heat: this.heatOverlay, pinned: this.pinned });
-    this.flow.setWires(currentsOf(proj, pic, this.overlay, rt));
-    this.flow.setCovers(coversOf(pic));
+    const marked = () => this.overlay && (this.overlay.impact ? 'impact' : 'problems');
+    const had = marked();
+    const { pic, currents, covers, overlay, run, heat } = atOnce(this.paintings.of(layout, this.look(proj, this.pinned, this.dir)));
+    this.overlay = overlay;
+    this.rtmap = run;
+    this.heatOverlay = heat;
+    if (had !== marked()) this.buildLegend();
+    this.scene.draw(pic, !!heat);
+    this.flow.setWires(currents);
+    this.flow.setCovers(covers);
     // a soloed thread or chosen containers stay lit on the new picture
     if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
     else if (this.trace) this.applyReplay();
@@ -924,8 +955,18 @@ export class App {
   // toolbar & legend
   // -------------------------------------------------------------------------
 
+  /** The toolbar's buttons; built again only when they are others, as a search may be under way in it. */
   buildToolbar(): void {
     const tb = this.toolbar;
+    const { trace, graph, settings } = this;
+    const levelNames = this.levels().map((l) => [l, t(l), t(levelWord(l, graph))]);
+    const run = trace && [this.traceScope, trace.tr.threads.length, trace.timed, trace.tr.procs?.length, this.state.heat];
+    const shows = JSON.stringify([levelNames, !graph || hasSymbolsMode(graph), this.state.folder, run, settings?.host]);
+    if (tb.dataset.shows === shows) {
+      this.updateToolbarState();
+      return;
+    }
+    tb.dataset.shows = shows;
     tb.innerHTML = '';
     tb.append(h('span', { class: 'brand' }, `${LOGO}<span>CodeGraph</span>`));
     const back = h('button', { class: 'btn back', 'data-role': 'back', title: t('backHint'), 'aria-label': t('back') }, '←');
@@ -933,17 +974,16 @@ export class App {
     tb.append(back);
 
     const levels = h('div', { class: 'seg', role: 'group', 'data-role': 'levels' });
-    const avail = this.levels();
-    avail.forEach((l, i) => {
-      const b = h('button', { 'data-level': l, title: `${t(l)} (${i + 1})` }, esc(t(levelWord(l, this.graph))));
-      b.onclick = () => this.setLevel(l);
+    levelNames.forEach(([l, name, word], i) => {
+      const b = h('button', { 'data-level': l, title: `${name} (${i + 1})` }, esc(word));
+      b.onclick = () => this.setLevel(l as ViewKind);
       levels.append(b);
     });
     const modes = h('div', { class: 'seg', 'data-role': 'modes' });
     if (!this.graph || hasSymbolsMode(this.graph)) {
       for (const m of ['files', 'symbols'] as GroupMode[]) {
         const b = h('button', { 'data-mode': m }, esc(t(m)));
-        b.onclick = () => this.setMode(m);
+        b.onclick = () => this.regroup({ mode: m }, () => this.setMode(m));
         modes.append(b);
       }
     } else modes.hidden = true;
@@ -1120,7 +1160,7 @@ export class App {
     this.updateBackUi();
     const chip = this.toolbar.querySelector<HTMLElement>('[data-role=focus]');
     if (chip) {
-      const fnode = s.focus ? this.tree?.nodes.get(s.focus.id) : undefined;
+      const fnode = s.focus ? this.tree?.get(s.focus.id) : undefined;
       chip.hidden = !fnode;
       if (fnode) {
         chip.innerHTML = `${esc(t('focusOn', { name: fnode.label }))} <button title="${esc(t('clearFocus'))}">✕</button>`;
@@ -1317,7 +1357,7 @@ export class App {
   readonly pinLookup: PinLookup = {
     entity: (id) => this.entities.get(id),
     ctor: (cls, argc) => {
-      const list = this.ctors.get(cls.id) ?? [];
+      const list = this.graph ? membersOf(this.graph)(cls.id).filter((e) => e.kind === 'function' && e.sub === 'ctor') : [];
       return list.find((c) => (c.params?.length ?? 0) === argc) ?? list[0];
     },
   };
@@ -1351,7 +1391,7 @@ export class App {
     if (!this.tree) return;
     const expand = new Set(this.state.expand);
     const collapse = new Set(this.state.collapse);
-    for (const a of ancestorsOf(this.tree, id)) {
+    for (const a of this.tree.around(id)) {
       collapse.delete(a);
       expand.add(a);
     }
@@ -1367,13 +1407,13 @@ export class App {
   }
 
   revealEntity(entityId: string): void {
-    const id = this.tree?.entityNode.get(entityId);
+    const id = this.tree?.nodeFor(entityId)?.id;
     if (id) void this.reveal(id);
   }
 
   focusFile(file: string): void {
     if (!this.inFolder(file)) this.setFolder(null);
-    const id = this.tree?.fileNode.get('f:' + file);
+    const id = this.tree?.nodeFor('f:' + file)?.id;
     if (!id) return;
     this.state.focus = { id, hops: 1 };
     this.state.selected = id;
@@ -1385,7 +1425,7 @@ export class App {
     if (!this.tree || !this.proj) return;
     let best: TNode | undefined;
     let bestSpan = Infinity;
-    for (const n of this.tree.nodes.values()) {
+    for (const n of this.tree.walk) {
       const l = n.loc;
       if (!l || l.file !== file || n.kind === 'file' || n.kind === 'dir') continue;
       if (line < l.line || line > l.endLine) continue;
@@ -1395,10 +1435,10 @@ export class App {
         bestSpan = span;
       }
     }
-    const target = best?.id ?? this.tree.fileNode.get('f:' + file);
+    const target = best?.id ?? this.tree.nodeFor('f:' + file)?.id;
     if (!target) return;
     let vis: string | undefined = target;
-    while (vis && !this.proj.nodes.has(vis)) vis = this.tree.nodes.get(vis)?.parent ?? undefined;
+    while (vis && !this.proj.nodes.has(vis)) vis = this.tree.get(vis)?.parent ?? undefined;
     this.scene.pulse(vis ?? null);
   }
 
@@ -1406,7 +1446,8 @@ export class App {
     const query = q.trim().toLowerCase();
     if (!query || !this.tree) return [];
     const scored: { n: TNode; s: number }[] = [];
-    for (const n of this.tree.nodes.values()) {
+    const { walk, depth } = this.tree;
+    for (const [at, n] of walk.entries()) {
       if (n.fragment) continue;
       const label = n.label.toLowerCase();
       const qn = (n.entity?.qname ?? n.file?.path ?? '').toLowerCase();
@@ -1415,7 +1456,7 @@ export class App {
       else if (label.startsWith(query)) s = 3;
       else if (label.includes(query)) s = 2;
       else if (qn.includes(query)) s = 1;
-      if (s) scored.push({ n, s: s * 10 - n.depth * 0.1 + (n.kind === 'function' ? 0.5 : 0) });
+      if (s) scored.push({ n, s: s * 10 - depth[at] * 0.1 + (n.kind === 'function' ? 0.5 : 0) });
     }
     return scored
       .sort((a, b) => b.s - a.s)

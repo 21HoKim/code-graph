@@ -6,7 +6,8 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { isUnder } from '../src/core/analysis/partial';
 import { ParsePool } from '../src/core/analysis/pool';
 import { folderGraph, graphFolders } from '../src/webview/folderscope';
-import { ALL_KINDS, buildTree, project, type GroupMode } from '../src/webview/projection';
+import { ALL_KINDS, project } from '../src/webview/projection';
+import { buildTree, type GroupMode } from '../src/webview/tree';
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -42,7 +43,7 @@ function drawsOnlyFolder(g: CodeGraph, dir: string): void {
   for (const mode of ['files', 'symbols'] as GroupMode[]) {
     const tree = buildTree(g, mode);
     const p = project(tree, g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
-    for (const n of tree.nodes.values()) if (n.file) assert.ok(isUnder(n.file.path, dir), `${mode}: ${n.file.path}`);
+    for (const n of tree.walk) if (n.file) assert.ok(isUnder(n.file.path, dir), `${mode}: ${n.file.path}`);
     assert.ok(p.nodes.size > 0, mode);
   }
 }

@@ -13,8 +13,9 @@ import { hasRoom, narrow, ROOMY_BLOCK, ROOMY_WIRE, settle, START, WIRE_GAP, type
 import { layOut, wire as wireUp } from '../src/webview/layout/layout';
 import type { Box, Pt } from '../src/webview/layout/model';
 import { resultOf, sheetOf } from '../src/webview/layout/sheet';
-import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
-import { atOnce } from '../src/webview/slices';
+import { ALL_KINDS, project } from '../src/webview/projection';
+import { buildTree } from '../src/webview/tree';
+import { atOnce } from '../src/shared/slices';
 import { routesOf } from './made-up';
 import { box, inRows, made, wire, wired, type Blocks, type Wired } from './pictures';
 
@@ -317,7 +318,7 @@ describe('wire tracks: every language, however the blocks were placed', () => {
           return out;
         };
         for (const dir of ['RIGHT', 'DOWN'] as const) {
-          const named = sheetOf(p, { style: 'circuit', dir, measure, counts: () => '' });
+          const named = atOnce(sheetOf(p, { style: 'circuit', dir, measure, counts: () => '' }));
           const placed = { 'as the view places them': layOut(named.sheet), 'in rows': wireUp(named.sheet, inRows(named.sheet)) };
           for (const [how, laying] of Object.entries(placed)) {
             const l = resultOf(named, atOnce(laying));

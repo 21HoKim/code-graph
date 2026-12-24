@@ -13,8 +13,10 @@
  *
  * Pure functions over the CodeGraph: no Node or DOM dependencies (used by the webview, the CLI and tests).
  */
-import { LANGS, languageOf, sameFamily } from '../../shared/langs';
-import type { CodeGraph, Entity, Relation } from './model';
+import { familyOf, LANGS, languageOf } from '../../shared/langs';
+import { atOnce, onceFor } from '../../shared/slices';
+import { endsReady, entitiesOf, entitiesReady, membersOf, relationsTo } from './lookup';
+import type { CodeGraph, Relation } from './model';
 
 export type ChangeKind = 'added' | 'removed' | 'signature' | 'body';
 
@@ -58,7 +60,7 @@ export interface Reached {
   /** Wires back to the change. */
   dist: number;
   /** The relation leading to the next block on the way back to the change (none: a caller in the base version). */
-  via?: string;
+  via?: Relation;
   /** The change this impact comes from. */
   cause: string;
 }
@@ -67,7 +69,7 @@ export interface Impact {
   changed: Map<string, ChangedEntity>;
   reached: Map<string, Reached>;
   /** Wires from unchanged callers into a function called differently now. */
-  cut: Set<string>;
+  cut: Set<Relation>;
   /** Entry points (main, __main__, thread entry functions) that are changed or reached. */
   entries: string[];
 }
@@ -78,13 +80,18 @@ const DEPENDENCY: ReadonlySet<string> = new Set(['call', 'spawn', 'instantiate',
 const FITS: ReadonlySet<string> = new Set(['call', 'spawn', 'instantiate']);
 const RANK: Record<ImpactLevel, number> = { cut: 0, risk: 1, behavior: 2 };
 
-export function computeImpact(g: CodeGraph, cs: ChangeSet): Impact {
-  const ents = new Map(g.entities.map((e) => [e.id, e]));
+/** How many are gone through before giving way: a few tenths of a millisecond of it. */
+const STEP = 1000;
+
+/** Kept for a graph with the changes that were last asked about. */
+export const impactOf = onceFor(function* (g: CodeGraph, cs: ChangeSet): Generator<void, Impact> {
+  yield* entitiesReady(g);
+  yield* endsReady(g);
+  const ents = entitiesOf(g);
+  const into = relationsTo(g);
   const files = new Set(g.files.map((f) => 'f:' + f.path));
   const known = (id: string) => ents.has(id) || files.has(id);
   const changed = new Map(cs.changes.map((c) => [c.id, c]));
-  const reverse = new Map<string, Relation[]>();
-  for (const r of g.relations) if (DEPENDENCY.has(r.kind)) (reverse.get(r.to) ?? reverse.set(r.to, []).get(r.to)!).push(r);
   // a Python module and its file are one: importers point at the file, the module's code is the module entity
   const moduleOf = new Map<string, string>();
   const fileOf = new Map<string, string>();
@@ -94,10 +101,9 @@ export function computeImpact(g: CodeGraph, cs: ChangeSet): Impact {
       fileOf.set(e.id, 'f:' + e.def.file);
     }
   }
-  const subclasses = new Map<string, string[]>();
-  for (const r of g.relations) if (r.kind === 'inherit') (subclasses.get(r.to) ?? subclasses.set(r.to, []).get(r.to)!).push(r.from);
+  yield;
   const reached = new Map<string, Reached>();
-  const cut = new Set<string>();
+  const cut = new Set<Relation>();
   const offer = (id: string, r: Reached): boolean => {
     if (changed.has(id) || !known(id)) return false;
     const cur = reached.get(id);
@@ -106,39 +112,39 @@ export function computeImpact(g: CodeGraph, cs: ChangeSet): Impact {
     return true;
   };
   // breadth first from the given blocks: everything depending on them gets `level`, one wire further each step
-  const spread = (from: [string, number, string][], level: ImpactLevel) => {
+  const spread = function* (from: [string, number, string][], level: ImpactLevel): Generator<void> {
     const queue = [...from];
-    while (queue.length) {
-      const [cur, d, cause] = queue.shift()!;
-      const next = [cur, ...(moduleOf.has(cur) ? [moduleOf.get(cur)!] : []), ...(fileOf.has(cur) ? [fileOf.get(cur)!] : [])];
-      for (const n of next) {
-        for (const r of reverse.get(n) ?? []) {
-          if (offer(r.from, { level, dist: d + 1, via: r.id, cause })) queue.push([r.from, d + 1, cause]);
-        }
+    let n = 0;
+    for (const [cur, d, cause] of queue) {
+      if (++n % STEP === 0) yield;
+      for (const one of [cur, moduleOf.get(cur), fileOf.get(cur)]) {
+        if (one === undefined) continue;
+        for (const r of into(one)) if (DEPENDENCY.has(r.kind) && offer(r.from, { level, dist: d + 1, via: r, cause })) queue.push([r.from, d + 1, cause]);
       }
     }
   };
 
   // 1. what no longer fits: callers of removed code (as the base version had them) and of new signatures
+  const overrides = overridesIn(g);
   const cutNodes: [string, number, string][] = [];
   for (const c of cs.changes) {
     if (c.kind === 'removed') {
       for (const caller of c.callers ?? []) if (offer(caller, { level: 'cut', dist: 1, cause: c.id })) cutNodes.push([caller, 1, c.id]);
     } else if (c.kind === 'signature') {
-      for (const r of reverse.get(c.id) ?? []) {
+      for (const r of into(c.id)) {
         if (!FITS.has(r.kind) || changed.has(r.from)) continue; // a caller changed along with it is taken as adapted
-        cut.add(r.id);
-        if (offer(r.from, { level: 'cut', dist: 1, via: r.id, cause: c.id })) cutNodes.push([r.from, 1, c.id]);
+        cut.add(r);
+        if (offer(r.from, { level: 'cut', dist: 1, via: r, cause: c.id })) cutNodes.push([r.from, 1, c.id]);
       }
     }
     // an override of a method that changed its signature or went away no longer overrides it
     if (c.kind === 'removed' || c.kind === 'signature') {
-      for (const o of overrides(g, ents, subclasses, c)) if (offer(o, { level: 'cut', dist: 1, cause: c.id })) cutNodes.push([o, 1, c.id]);
+      for (const o of overrides(c)) if (offer(o, { level: 'cut', dist: 1, cause: c.id })) cutNodes.push([o, 1, c.id]);
     }
   }
-  spread(cutNodes, 'risk');
+  yield* spread(cutNodes, 'risk');
   // 2. what may behave differently: everything above changed code
-  spread(
+  yield* spread(
     cs.changes.filter((c) => c.kind !== 'removed' && known(c.id)).map((c) => [c.id, 0, c.id] as [string, number, string]),
     'behavior',
   );
@@ -148,51 +154,59 @@ export function computeImpact(g: CodeGraph, cs: ChangeSet): Impact {
     return !!f && (f.includes('entry') || f.includes('threadEntry'));
   });
   return { changed, reached, cut, entries };
-}
+});
 
-/** Methods of subclasses with the name of a changed or removed method of their base class. */
-function overrides(g: CodeGraph, ents: Map<string, Entity>, subclasses: Map<string, string[]>, c: ChangedEntity): string[] {
-  const m = ents.get(c.id);
-  const { name, owner } = m ? { name: m.name, owner: m.parent } : goneMethod(g, c);
-  if (!name || !owner || (m && m.kind !== 'function') || !subclasses.has(owner)) return [];
-  const subs = new Set<string>();
-  const queue = [owner];
-  while (queue.length) {
-    for (const s of subclasses.get(queue.shift()!) ?? []) {
-      if (subs.has(s)) continue;
-      subs.add(s);
-      queue.push(s);
+/** The same at once (tests, tools, and where there is nothing to give way to). */
+export const computeImpact = (g: CodeGraph, cs: ChangeSet): Impact => atOnce(impactOf(g, cs));
+
+/** Gives the methods of subclasses with the name of a changed or removed method of their base class. */
+function overridesIn(g: CodeGraph): (c: ChangedEntity) => string[] {
+  const ents = entitiesOf(g);
+  const into = relationsTo(g);
+  const membersIn = membersOf(g);
+  /** What a method that is gone was called, and the class it belonged to, by its qualified name (`net::Router::route`). */
+  let classes: Map<string, string> | undefined;
+  const goneMethod = (c: ChangedEntity): { name?: string; owner?: string } => {
+    const lang = languageOf(c.file);
+    if (!lang) return {};
+    if (!classes) {
+      classes = new Map();
+      for (const e of g.entities) if (e.kind === 'class' && !classes.has(`${familyOf(e.lang)} ${e.qname}`)) classes.set(`${familyOf(e.lang)} ${e.qname}`, e.id);
     }
-  }
-  return g.entities.filter((e) => e.kind === 'function' && e.name === name && e.parent && subs.has(e.parent)).map((e) => e.id);
-}
-
-/** What a method that is gone was called, and the class it belonged to, by its qualified name (`net::Router::route`). */
-function goneMethod(g: CodeGraph, c: ChangedEntity): { name?: string; owner?: string } {
-  const lang = languageOf(c.file);
-  if (!lang) return {};
-  const parts = c.qname.split(LANGS[lang].separator);
-  const name = parts.pop();
-  const cls = parts.join(LANGS[lang].separator);
-  return { name, owner: g.entities.find((e) => e.kind === 'class' && e.qname === cls && sameFamily(e.lang, lang))?.id };
+    const parts = c.qname.split(LANGS[lang].separator);
+    const name = parts.pop();
+    return { name, owner: classes.get(`${familyOf(lang)} ${parts.join(LANGS[lang].separator)}`) };
+  };
+  return (c) => {
+    const m = ents.get(c.id);
+    const { name, owner } = m ? { name: m.name, owner: m.parent } : goneMethod(c);
+    if (!name || !owner || (m && m.kind !== 'function')) return [];
+    const subs = new Set<string>();
+    const queue = [owner];
+    for (const base of queue)
+      for (const r of into(base)) {
+        if (r.kind !== 'inherit' || subs.has(r.from)) continue;
+        subs.add(r.from);
+        queue.push(r.from);
+      }
+    return [...subs].flatMap((sub) => membersIn(sub).filter((e) => e.kind === 'function' && e.name === name).map((e) => e.id));
+  };
 }
 
 /** From a reached block back to its change: [block, next, …, changed], with the relation leaving each step. */
-export function impactChain(imp: Impact, g: CodeGraph, id: string, max = 16): { node: string; rel?: Relation }[] {
-  const rels = new Map(g.relations.map((r) => [r.id, r]));
+export function impactChain(imp: Impact, id: string, max = 16): { node: string; rel?: Relation }[] {
   const out: { node: string; rel?: Relation }[] = [{ node: id }];
   let cur = id;
   for (let i = 0; i < max; i++) {
     const r = imp.reached.get(cur);
     if (!r) break;
-    const rel = r.via ? rels.get(r.via) : undefined;
-    if (!rel) {
+    if (!r.via) {
       out.push({ node: r.cause });
       break;
     }
-    out[out.length - 1].rel = rel;
+    out[out.length - 1].rel = r.via;
     // a relation into a Python file stands for its module
-    cur = rel.to;
+    cur = r.via.to;
     out.push({ node: cur });
     if (imp.changed.has(cur)) break;
   }
@@ -201,31 +215,28 @@ export function impactChain(imp: Impact, g: CodeGraph, id: string, max = 16): { 
 
 /**
  * "What if this were removed": the block (a function, a class with its methods) taken out of today's code, and
- * everything using it now as its callers.
+ * everything using it now as its callers. Kept for a graph with the block last asked about.
  */
-export function whatIfRemoved(g: CodeGraph, id: string): ChangeSet {
-  const ents = new Map(g.entities.map((e) => [e.id, e]));
-  const root = ents.get(id);
-  const gone = new Set<string>([id]);
+export const removalOf = onceFor(function* (g: CodeGraph, id: string): Generator<void, ChangeSet> {
+  yield* entitiesReady(g);
+  yield* endsReady(g);
+  const ents = entitiesOf(g);
+  const into = relationsTo(g);
+  const membersIn = membersOf(g);
   // a class goes with its methods (and nested classes); a function with its nested functions
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const e of g.entities) {
-      if (!e.parent || !gone.has(e.parent) || gone.has(e.id)) continue;
-      gone.add(e.id);
-      grew = true;
-    }
-  }
+  const gone = new Set<string>([id]);
+  for (const x of gone) for (const e of membersIn(x)) gone.add(e.id);
   const changes: ChangedEntity[] = [...gone].map((x) => {
     const e = ents.get(x);
     const loc = e?.def ?? e?.decl;
-    const callers = [
-      ...new Set(g.relations.filter((r) => r.to === x && (FITS.has(r.kind) || r.kind === 'inherit') && !gone.has(r.from)).map((r) => r.from)),
-    ];
+    const callers = [...new Set(into(x).filter((r) => (FITS.has(r.kind) || r.kind === 'inherit') && !gone.has(r.from)).map((r) => r.from))];
     return { id: x, kind: 'removed', qname: e?.qname ?? x, file: loc?.file ?? '', line: loc?.line ?? 0, callers };
   });
-  return { base: 'what-if', label: root?.qname ?? id, files: [], changes, whatIf: true };
-}
+  return { base: 'what-if', label: ents.get(id)?.qname ?? id, files: [], changes, whatIf: true };
+});
+
+/** The same at once. */
+export const whatIfRemoved = (g: CodeGraph, id: string): ChangeSet => atOnce(removalOf(g, id));
 
 /** Counts for a summary line. */
 export function impactCounts(imp: Impact): { changed: number; cut: number; risk: number; behavior: number } {

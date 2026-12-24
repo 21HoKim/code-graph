@@ -9,8 +9,10 @@
  * Every step on the way is read; the last one is written when the code assigns to it, increments it or takes its
  * address.
  */
+import { entitiesOf, relationsFrom } from '../core/analysis/lookup';
 import type { CodeGraph, Entity, MemberUse, Param } from '../core/analysis/model';
-import { TypeIndex, writerOf } from './usage';
+import { atOnce, onceFor } from '../shared/slices';
+import { typesReady, usagesReady, Writer, type TypeIndex } from './usage';
 
 export interface MemberSite {
   /** The function using the member. */
@@ -22,15 +24,15 @@ export interface MemberSite {
 
 export class MemberIndex {
   /** class id → member name → sites */
-  private byClass = new Map<string, Map<string, MemberSite[]>>();
-  private entities = new Map<string, Entity>();
-  private bases = new Map<string, string[]>();
-  private fieldType = new Map<string, string | undefined>();
+  private readonly byClass = new Map<string, Map<string, MemberSite[]>>();
+  private readonly entities: ReadonlyMap<string, Entity>;
+  private readonly fieldType = new Map<string, string | undefined>();
 
-  constructor(g: CodeGraph, private index = new TypeIndex(g)) {
-    for (const e of g.entities) this.entities.set(e.id, e);
-    for (const r of g.relations) if (r.kind === 'inherit') (this.bases.get(r.from) ?? this.bases.set(r.from, []).get(r.from)!).push(r.to);
-    for (const e of g.entities) if (e.kind === 'function' && e.uses) for (const u of e.uses) this.walk(e, u);
+  constructor(
+    private readonly g: CodeGraph,
+    private readonly index: TypeIndex,
+  ) {
+    this.entities = entitiesOf(g);
   }
 
   /** Member name → where it is used, for one class. */
@@ -38,12 +40,17 @@ export class MemberIndex {
     return this.byClass.get(cls) ?? new Map<string, MemberSite[]>();
   }
 
+  /** Takes in what one function's body uses; each function is told of once. */
+  add(fn: Entity): void {
+    for (const u of fn.uses ?? []) this.walk(fn, u);
+  }
+
   private walk(fn: Entity, u: MemberUse): void {
     let cur = u.self ? this.classOf(fn) : u.type ? this.typeOf(u.type, fn) : undefined;
     for (let i = 0; i < u.path.length && cur; i++) {
       const hit = this.member(cur, u.path[i]);
       if (!hit) return; // a method, or a bare name that is not a member after all
-      this.add(hit.owner, u.path[i], fn.id, !!u.write && i === u.path.length - 1, u.lines);
+      this.note(hit.owner, u.path[i], fn.id, !!u.write && i === u.path.length - 1, u.lines);
       cur = hit.field.type ? this.memberClass(hit.owner, hit.field) : undefined;
     }
   }
@@ -57,7 +64,7 @@ export class MemberIndex {
   }
 
   private typeOf(type: string, writer: Entity): string | undefined {
-    return [...this.index.classesIn(type, writerOf(writer))][0];
+    return [...this.index.classesIn(type, new Writer(writer))][0];
   }
 
   /** The class a member's type names, looked up from inside the class holding it. */
@@ -75,20 +82,43 @@ export class MemberIndex {
     const field = this.entities.get(cls)?.fields?.find((f) => f.name === name);
     if (field) return { owner: cls, field };
     if (depth > 5) return undefined;
-    for (const b of this.bases.get(cls) ?? []) {
-      const hit = this.member(b, name, depth + 1);
+    for (const r of relationsFrom(this.g)(cls)) {
+      const hit = r.kind === 'inherit' ? this.member(r.to, name, depth + 1) : undefined;
       if (hit) return hit;
     }
     return undefined;
   }
 
-  private add(cls: string, name: string, fn: string, write: boolean, lines: number[]): void {
+  private note(cls: string, name: string, fn: string, write: boolean, lines: number[]): void {
     const members = this.byClass.get(cls) ?? this.byClass.set(cls, new Map()).get(cls)!;
     const sites = members.get(name) ?? members.set(name, []).get(name)!;
-    const same = sites.find((s) => s.fn === fn && s.write === write);
+    // (a function's are the last ones)
+    const same = sites.slice(-2).find((s) => s.fn === fn && s.write === write);
     if (same) {
       for (const l of lines) if (!same.lines.includes(l)) same.lines.push(l);
       same.lines.sort((a, b) => a - b);
     } else sites.push({ fn, write, lines: [...lines] });
   }
+}
+
+/** How many functions are gone through before giving way: a few tenths of a millisecond of it. */
+const STEP = 100;
+
+/** Where the members of a graph's classes are used, worked out once for each graph (in slices: `memberUsesReady`). */
+export const memberUsesReady = onceFor(function* (g: CodeGraph): Generator<void, MemberIndex> {
+  const index = new MemberIndex(g, yield* typesReady(g));
+  let n = 0;
+  for (const e of g.entities) {
+    if (e.kind !== 'function' || !e.uses) continue;
+    if (++n % STEP === 0) yield;
+    index.add(e);
+  }
+  return index;
+});
+export const memberUses = (g: CodeGraph): MemberIndex => atOnce(memberUsesReady(g));
+
+/** Works out all that is told of the uses of any class: where its objects live, and where its members are used. */
+export function* usesReady(g: CodeGraph): Generator<void, void> {
+  yield* usagesReady(g);
+  yield* memberUsesReady(g);
 }

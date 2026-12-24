@@ -400,7 +400,7 @@ export function overlayIo(g: CodeGraph, tr: RunTrace): CodeGraph {
     const e = byId.get(w.from.startsWith('net:') ? w.to : w.from);
     const d = e?.def ?? e?.decl;
     const sites = d ? [{ file: d.file, line: d.line, args: [w.text] }] : undefined;
-    relations.push({ id: `rt:net:${relations.length}`, kind: 'net', from: w.from, to: w.to, conf: w.sure ? 'exact' : 'likely', count: w.n, via: 'runtime', ...(sites ? { sites } : {}) });
+    relations.push({ kind: 'net', from: w.from, to: w.to, conf: w.sure ? 'exact' : 'likely', count: w.n, via: 'runtime', ...(sites ? { sites } : {}) });
   }
   // the two ends of a connection between traced processes know of each other
   for (const { client, server } of links) {

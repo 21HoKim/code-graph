@@ -9,7 +9,7 @@ import { Layouts, type Maker } from '../src/webview/layout/layouts';
 import type { LayoutResult } from '../src/webview/layout/model';
 import { LayoutQueue, type Answer, type Ask } from '../src/webview/layout/queue';
 import type { NamedSheet, Sheet } from '../src/webview/layout/sheet';
-import { atOnce } from '../src/webview/slices';
+import { atOnce } from '../src/shared/slices';
 import { madeUp, routesOf, shown, type Shape, type Showing } from './made-up';
 
 const SMALL: Shape = { folders: 2, files: 4, methods: 4 };
@@ -70,7 +70,7 @@ describe('layouts kept on the page', () => {
     const found: CodeGraph = {
       ...graph,
       files: [...graph.files, { id: 'f:found.cpp', path: 'found.cpp', lang: 'cpp', lines: 1 }],
-      relations: [...graph.relations, { ...graph.relations[0], id: 'found', to: graph.relations.at(-1)!.to, via: 'runtime' }],
+      relations: [...graph.relations, { ...graph.relations[0], to: graph.relations.at(-1)!.to, via: 'runtime' }],
     };
     const { boxes, lines } = await layouts.get(shown(found, 'function', { collapse, aside: new Set(['f:found.cpp']) }).named);
     assert.equal(lines.ids.length, still.lines.ids.length + 1);

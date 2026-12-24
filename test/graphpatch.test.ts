@@ -62,18 +62,18 @@ describe('graph patches: a saved file sent as what changed (every language)', ()
     });
   }
 
-  it('a call removed: the relations after it keep their numbers right', async () => {
+  it('a call removed: only the relations of its function are sent', async () => {
     const { before, after } = await saved('cpp/features', (d) => {
       const f = path.join(d, 'calls/main.cpp');
       const lines = fs.readFileSync(f, 'utf8').split('\n');
-      // a call of an overload (the only call to it) made a comment
+      // a call of an overload made a comment
       const i = lines.findIndex((l) => l.includes('g::distance(p, 3.0)'));
       assert.ok(i > 0);
       lines[i] = '//' + lines[i];
       fs.writeFileSync(f, lines.join('\n'));
     });
-    const p = roundTrip(before, after);
-    assert.equal(p.relationIds, 'index');
+    const sent = roundTrip(before, after).relations.flatMap((r) => ('add' in r ? r.add : []));
+    assert.deepEqual([...new Set(sent.map((r) => r.from))], ['cc:main@calls/main.cpp']);
   });
 
   it('nothing changed: all kept, in a few runs', async () => {
@@ -91,7 +91,7 @@ const graph = (ents: string[], rels: [string, string][]): CodeGraph => ({
   generatedAt: 't',
   files: [{ path: 'a.c', lang: 'c', lines: 1 } as CodeGraph['files'][number]],
   entities: ents.map((id) => ({ id, kind: 'function', name: id, qname: id, lang: 'c' }) as CodeGraph['entities'][number]),
-  relations: rels.map(([from, to], i) => ({ id: 'r' + i, kind: 'call', from, to, conf: 'exact', count: 1 })),
+  relations: rels.map(([from, to]) => ({ kind: 'call', from, to, conf: 'exact', count: 1 })),
   stats: {} as CodeGraph['stats'],
 });
 
@@ -130,15 +130,6 @@ describe('graph patches: the rules', () => {
     assert.deepEqual(p.entities, [{ from: 100, keep: 300 }, { from: 0, keep: 100 }]);
   });
 
-  it('relations not numbered by place keep the ids they have', () => {
-    const a = graph(['a', 'b'], [['a', 'b'], ['b', 'a']]);
-    const b = graph(['a', 'b'], [['a', 'b'], ['b', 'a']]);
-    b.relations[0].id = 'own';
-    const p = diffGraph(a, b)!;
-    assert.equal(p.relationIds, undefined);
-    assert.deepEqual(wire(applyGraphPatch(wire(a), wire(p))), wire(b));
-  });
-
   it('a patch beyond the graph it is applied to is refused', () => {
     const a = graph(['a', 'b', 'c', 'd'], []);
     const p = diffGraph(a, graph(['a', 'b', 'c', 'd', 'e'], []))!;
@@ -152,7 +143,6 @@ describe('graph patches: the rules', () => {
     assert.ok(!same({ a: 1 }, { a: 1, b: 2 }));
     assert.ok(!same({ a: null }, { a: {} }));
     assert.ok(!same([], {}));
-    assert.ok(same({ id: 'r1', n: 1 }, { id: 'r2', n: 1 }, 'id'));
   });
 });
 

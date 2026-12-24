@@ -14,8 +14,9 @@ import type { Box, FlowDir, LayoutStyle } from '../src/webview/layout/model';
 import { Placing } from '../src/webview/layout/place';
 import { AT_END, CONTAINER, sheetOf, type Sheet, type Standing } from '../src/webview/layout/sheet';
 import { GAP } from '../src/webview/layout/ways';
-import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
-import { atOnce } from '../src/webview/slices';
+import { ALL_KINDS, project } from '../src/webview/projection';
+import { buildTree } from '../src/webview/tree';
+import { atOnce } from '../src/shared/slices';
 import { measure } from './made-up';
 import { box, made, sheetOfPicture, wire, type Block, type Blocks, type Wire } from './pictures';
 
@@ -218,7 +219,7 @@ describe('blocks stand apart, inside what holds them', () => {
       for (const level of ['file', 'class', 'function'] as const) {
         const p = project(buildTree(g, 'files'), g, { level, expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
         for (const [style, dir] of WAYS) {
-          const { sheet, blocks } = sheetOf(p, { style, dir, measure, counts: () => '2 fn' });
+          const { sheet, blocks } = atOnce(sheetOf(p, { style, dir, measure, counts: () => '2 fn' }));
           const at = place(sheet);
           assert.deepEqual(misplaced(sheet, at, 2 * GAP), [], `${level}, ${style} ${dir}`);
           const begins = (i: number) => (dir === 'RIGHT' ? at.boxes[i].x : at.boxes[i].y);

@@ -151,9 +151,9 @@ describe('what the run talked to', () => {
         { id: 'net:3', label: '10.0.0.1:9', role: 'client', proto: 'udp', host: { value: '10.0.0.1', steps: [] }, port: { value: '9', steps: [] }, conf: 'known' },
       ],
       relations: [
-        { id: 'r0', kind: 'net', from: 'cc:talk', to: 'net:0', conf: 'exact', count: 1, via: 'connect' },
-        { id: 'r1', kind: 'net', from: 'net:1', to: 'cc:serve', conf: 'exact', count: 1, via: 'recv' },
-        { id: 'r2', kind: 'net', from: 'cc:main', to: 'net:2', conf: 'exact', count: 1, via: 'fopen' },
+        { kind: 'net', from: 'cc:talk', to: 'net:0', conf: 'exact', count: 1, via: 'connect' },
+        { kind: 'net', from: 'net:1', to: 'cc:serve', conf: 'exact', count: 1, via: 'recv' },
+        { kind: 'net', from: 'cc:main', to: 'net:2', conf: 'exact', count: 1, via: 'fopen' },
       ],
     };
     const tr = merged([

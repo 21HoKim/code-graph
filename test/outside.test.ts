@@ -13,7 +13,8 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { ALL_LANGS, LANGS } from '../src/shared/langs';
 import { runLayout } from '../src/webview/layout/layout';
-import { ALL_KINDS, buildTree, OUTSIDE, project } from '../src/webview/projection';
+import { ALL_KINDS, project } from '../src/webview/projection';
+import { buildTree, OUTSIDE } from '../src/webview/tree';
 import { routesOf } from './made-up';
 import { programIn } from './programs';
 

@@ -7,6 +7,7 @@
  * what changes from frame to frame: blocks called just now, the threads' call stacks, values passed, what is under
  * the pointer; and only the places where something of that changed.
  */
+import { atOnce } from '../../shared/slices';
 import { BLOCK_REACH, drawBlocks, type Shown } from './blocks';
 import { css, parseColor, type Color } from './color';
 import { Fronts, type Placed } from './fronts';
@@ -14,7 +15,6 @@ import { blinkPaint, type BlockState } from './looks';
 import type { Camera } from './messages';
 import { planMotion, type Fit } from './motion';
 import { drawHooks, drawLabels } from './marks';
-import { atOnce } from '../slices';
 import { atRest, paint, PLAIN, restOf, worldOf, type Over, type SceneState } from './paint';
 import type { Picture } from './picture';
 import { RET, type PinValues } from './pinned';

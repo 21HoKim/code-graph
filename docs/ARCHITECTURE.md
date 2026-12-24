@@ -45,7 +45,9 @@
 | `analysis/preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check; for the parser, which chains cut a statement and the branch to read of each |
 | `analysis/changes.ts` | what changed since a git version, entity by entity (base versions parsed and linked with the rest of the workspace) |
 | `analysis/impact.ts` | a change set → changed / cut / at risk / may behave differently blocks, cut wires; "what if this were removed" |
+| `analysis/lookup.ts` | what is looked up in a graph again and again: files by path, entities by id and scope, relations by their ends; worked out once for a graph |
 | `analysis/model.ts` | shared types |
+| `analysis/graphfile.ts` | a graph as it is written to a file: format 1 (`docs/VERSIONING.md`), whatever the graph is held as |
 | **verify/** | *the compile check and what it breaks* |
 | `verify/verify.ts`, `verify/checkers/` | the compile check: the compilers and interpreters found, each family's files checked, the results together; in `checkers/` what a check is for a family (`cc.ts`: `gcc`/`clang -fsyntax-only`, `python.ts`: `compile()`; `checker.ts`: what a family has to answer) |
 | `verify/checks.ts` | the problems found, kept file by file, so that a save has only the files it touches checked again (`CompileChecks`); which files those are (`unitsAffectedBy`) |
@@ -98,8 +100,11 @@
 
 | file | role |
 | --- | --- |
-| `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires; open containers folded to keep a picture under the view limit |
-| `views.ts` | what each state of the view shows, kept: a level or a block come back to is not worked out again |
+| `tree.ts` | containment tree (files or symbols, plus the Outside container), what a file holds taken from the tree before when a save did not change it |
+| `projection.ts` | tree + level → visible blocks and merged wires; open containers folded to keep a picture under the view limit |
+| `views.ts` | the tree of a graph for how it is grouped, and what each state of the view shows, kept: a level or a block come back to is not worked out again |
+| `painting.ts` | what is painted of a picture laid out: its blocks and wires with what is marked on them, what flows along the wires; made before the picture goes on the screen |
+| `giveway.ts` | when the page goes on with long work: between everything else it has to do (§ 3, Cost) |
 | `home.ts`, `home.css` | the sidebar page: open the view, a folder box (type a path, walk the folders inside it, show one alone), Verify and Run & Trace |
 | `folderscope.ts` | the view of one folder: the part of the graph living in a workspace folder (files, symbols defined there and what holds them, relations between them, outside endpoints they reach), the folders to pick from |
 | `layout/` | where every block and wire stands, worked out in a web worker (its files below) |
@@ -114,15 +119,14 @@
 | `procbar.ts` | container cards (live and replay), shown containers |
 | `scene/` | the circuit, drawn on canvases by a web worker (its files below) |
 | `offpage.ts` | canvases handed to a painter in a web worker, or drawn on by the same painter on the page where none can start; the worker's side of it |
-| `slices.ts` | long work that gives way every few milliseconds (a generator), done at once where nothing waits |
 | `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
 | `flow.ts` | canvas layer: moving charges, replay pulses, drawn by a web worker of their own (`flow-worker.ts`) |
 | `currents.ts` | what flows along each wire of a picture, in columns: what the charges are told of it |
 | `flow-engine.ts` | what draws the charges, in the worker or on the page (sprites, culling, particle budget, frame rate) |
 | `viewport.ts` | pan, zoom, pinch, tap |
 | `wheel.ts` | wheel and trackpad rules shared by the circuit and the timeline (Shift + wheel, Ctrl + wheel, sideways scrolls) |
-| `usage.ts` | type names → classes (scopes, imports, includes): where a class's objects live |
-| `members.ts` | where each member of a class is read and written, from the functions' member chains |
+| `usage.ts` | type names → classes (scopes, imports, includes): where the objects of every class live |
+| `members.ts` | where the members of every class are read and written, from the functions' member chains |
 | `main.ts` | the `App`: state, host messages, the pipeline (project → sheet → layout → draw), toolbar and legend, view changes, the replay loop; the areas below are its methods, kept in files of their own and installed on its prototype (`this` is the App) |
 | `details.ts` | (App) selection and the details panel: functions, classes, member uses, calls inside, outside endpoints, problems, change impact, the code asked from the host |
 | `replay.ts` | (App) a run on the circuit: live view, container cards, swimlanes, replay (play, seek, step), threads and containers chosen, views of other containers kept in step, data trails |
@@ -167,7 +171,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 | `fronts.ts` | the canvases on the page: two that take turns, and the map under them |
 | `paint.ts` | a part of the picture on a canvas, from the grid of dots up: `zones.ts`, `wires.ts`, `blocks.ts`, `pinned.ts` (the inside of a block with pins), `marks.ts`, `values.ts` draw one kind of thing each |
 | `dashes.ts` | dashed wires: filled with a tile that has the dashes on it, as light as a line without any |
-| `theme.ts`, `color.ts`, `looks.ts` | the colours and fonts of `style.css` read for the canvases, mixed as CSS mixes them; how each kind of block and wire is painted in every state |
+| `theme.ts`, `color.ts`, `looks.ts` | the colours and fonts of `style.css` read for the canvases, mixed as CSS mixes them, and those of threads; how each kind of block and wire is painted in every state |
 | `prepared.ts`, `surface.ts` | what all drawings of a picture share, worked out once; canvases and their contexts |
 | `motion.ts`, `slide.ts` | opening, closing, another level: where everything goes, and each moment of it drawn |
 
@@ -184,6 +188,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 | `graphpatch.ts` | a graph on its way to the view, as what changed since the one it holds (see "Opening the view") |
 | `pack.ts` | plain data as bytes, for another thread, the view or a file: a list of objects field by field, each text once |
 | `calls.ts` | calls from one thread to another that read like calls of functions, with progress and a signal to stop |
+| `slices.ts` | long work that gives way every few tenths of a millisecond (a generator), done at once where nothing waits (`atOnce`), or once for an object whoever asks for it (`onceFor`) |
 | `table.ts` | tables keyed by names from the code (see the end of this document) |
 
 **Opening the view**
@@ -191,9 +196,10 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 1. `host/service.ts`: the source files listed (`findFiles`), again only when some may have come or gone, and given to the workspace's thread with the settings (`analyze`); those that changed parsed on worker threads of its own (`extract/`)
 2. `link/`: names resolved across files, endpoints outside the program (`outside/`) → `CodeGraph`, asked for by the panel and posted to the webview
    - As bytes (`pack`): about a third of the size of its JSON and quicker to read, handed from thread to thread and to the view without a copy. The host's thread only passes them on
-   - Each graph numbered; after the first, what changed since the one the view holds (`sendGraph`: entities, relations and files as runs of the view's items kept and new items, everything else whole; relations numbered by place get their ids again), or the whole graph when most of it changed. A save in a workspace of 2,800 files: 33 kB instead of 11 MB
+   - Each graph numbered; after the first, what changed since the one the view holds (`sendGraph`: entities, relations and files as runs of the view's items kept and new items, everything else whole), or the whole graph when most of it changed. A save in a workspace of 2,800 files: 33 kB instead of 11 MB
    - The view rebuilds the graph from its own (`receiveGraph`), equal to the one sent; told by a graph it does not hold (reloaded in between) → `needGraph`, the whole graph again
    - What only the workspace uses (the questions for language servers) is not sent
+   - The view takes in one after the other what the host sends (`inTurn`), a graph in slices: all that a picture of it needs is worked out while the one before is still shown and used, then the graph changes at once (§ 3, Cost)
 3. Compile check (`verify.ts`) in the background → diagnostics posted; impact computed in the webview (`health.ts`), repaint
 4. Run & Trace (`host/run.ts` → `runner.ts`) → `RunTrace` posted, replayed by the webview on the same graph
 
@@ -390,16 +396,22 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - Left for the whole workspace when the folder holds no source file any more, when a file or path outside it is asked for (`focusFile`, `revealPath`, a part analyzed elsewhere)
   - From the host: the explorer command `codeGraph.showFolder` → `showFolder` message (held until the first graph)
 - *Focus*: k-hop neighbourhood of a node plus ancestors; *hide guesses*: confidence filter before lifting
-- *Cost*: worked out on the page, where whatever moves waits for it, so it goes by numbers and not by names
+- *Cost*: worked out on the page, where whatever moves waits for it, so it goes by numbers and not by names, does again only what changed, and holds the page for 5 ms at a time
   - `ViewTree.walk`: the nodes of the tree in the order of a walk, each with its place and the place after the last node inside it. A block stands for one stretch of the walk, so a view is one pass over it, and what stands for the end of a relation is a look-up in a list
-  - The ends of the relations: found in the tree once for a tree and a graph (`endsIn`), whatever the views of them
+  - The ends of the relations: found in the tree once for a tree and a graph (`endsIn`), whatever the views of them. Folding a picture that is too large goes by these numbers too; blocks and wires with names are made once, of the picture that fits
+  - A save: what every other file holds is taken from the tree before (`Held`), as the view's own entities stay the same objects (`graphpatch.ts`)
   - A state seen before, or laid out ahead (`ahead.ts`): kept (`Views`), up to 60,000 blocks and wires
+  - *Slices*: work that grows with the workspace is a generator that gives way every few tenths of a millisecond (`STEP` in each file). Whoever runs it decides when to stop: `inSlices` every 5 ms for what is waited for, `whenIdle` in the background for work ahead, `atOnce` in tests and where the work is known to be done
+    - `scheduler.postTask` and not idle callbacks: these come once a frame or every 50 ms, and work that takes 0.3 s would take 3 s
+  - *Ready first, then the change*: a new graph, folder, grouping, comparison or picture has everything worked out in slices before anything changes (`App.ready`, `toShow`, `Paintings`). The change itself is one step, as if all had been done at once, and finds it kept (`onceFor`); if something else changed meanwhile, what is missing is worked out there
+  - Look-ups for a click (who calls it, where a type is used, what goes on inside a block): tables of the whole graph made once (`analysis/lookup.ts`, `usage.ts`, `members.ts`), while the view rests, and no search through it at each click
+  - Held to it, in every language and two sizes: the steps of the page to show a graph, one saved, and what is worked out ahead, and the most in one slice ("steps that hold the page, at most"), counted in `npm run lint` (`test/host-work.ts`)
 - View limit (`VIEW_LIMIT`: 3,000 blocks, 10,000 wires; measured, a bigger picture stalls the view for seconds)
-  - `foldToFit`: open containers holding no open container folded, the most blocks and wire ends first, as many per round as the excess needs; those apart from the block just opened first, never it or its ancestors
+  - `fitted`: open containers holding no open container folded, the most blocks and wire ends first, as many per round as the excess needs; those apart from the block just opened first, never it or its ancestors
   - Still over: the picture on screen kept (`main.ts`)
 - Workspace analyzed in part (`CodeGraph.partial`)
   - Each node marked by what it holds: something analyzed (no mark), only dependencies (`dependency`), nothing read (`skipped`)
-  - A marked node: a block at every level, opened only on request (`isExpanded`)
+  - A marked node: a block at every level, opened only on request (`isOpen`)
   - In a folder holding something read: its folders and files with nothing read under one node (`rest:<folder>`)
   - Headers and sources paired among the analyzed files only
 
@@ -449,7 +461,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - No picture laid out twice (`Layouts`): kept by its sheet, so a block closed again, a level come back to, or a save that changes nothing on screen is there in the turn it is asked for
   - Ahead of being asked (`ahead.ts`), while nothing else is laid out: the block the pointer rests on, opened or closed, and the other levels once a picture has been still for a moment (not during a live run, which may add to the code at any time)
   - Held to it: the steps to place the blocks and to draw the wires, counted in `npm run lint` (`test/host-work.ts`, `scripts/lint/work.json`), `test/layouts.test.ts`, and in a browser `test/ui/view.spec.ts`
-- What is left to the page when the view changes: what it shows (§ 3), its sheet, the run on it (§ 7), the picture as data and what flows along its wires (`Currents`). A few milliseconds for the largest view, held to it by the steps counted in `npm run lint` ("steps of the page to show it")
+- What is left to the page when the view changes: what it shows (§ 3), its sheet, and once it is laid out what is painted of it (`painting.ts`): the run on it (§ 7), problems or change impact, the picture as data and what flows along its wires (`Currents`). In slices, before the picture before goes; held to it by the steps counted in `npm run lint` ("steps of the page to show it")
 - Drawing (`scene/`): canvases drawn on in a web worker, not elements of the page
   - Why: with an element for every line of every block, whatever changed on the screen cost what the whole picture holds (77,000 elements for 2,900 blocks): style, layers, hit testing and painting go over all of them, in a browser with a graphics card too. A frame now costs what changed in it
   - The page makes the picture as data (`pictureOf`) and says what is selected, lit or under the pointer; the engine draws. No element per block: a click asks the picture what is there (`pick.ts`)

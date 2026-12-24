@@ -7,17 +7,20 @@
  */
 import { impactPath } from '../core/verify/health';
 import { impactChain, impactCounts, type ChangeSet, type ImpactLevel } from '../core/analysis/impact';
+import { filesOf, relationsFrom, relationsTo } from '../core/analysis/lookup';
 import type { Diagnostic, Endpoint, Entity, Relation } from '../core/analysis/model';
 import { ALL_FAMILIES, FAMILIES, LANGS } from '../shared/langs';
 import type { CodeAsk, CodeSnip, VerifyInfo } from '../shared/protocol';
 import { t } from './i18n';
 import { signature } from './layout/labels';
-import { CONF_RANK, pathOfNode, type PEdge, type PNode, type TNode, type ViewKind } from './projection';
+import { relationsInside, type PEdge, type PNode } from './projection';
 import { esc } from './html';
 import { fmtBytes, opsText, someNames } from '../core/runtime/runio';
-import { MemberIndex } from './members';
+import { inSlices } from './giveway';
+import { memberUses, usesReady } from './members';
 import type { Hit } from './scene/scene';
-import { TypeIndex, typeUsages } from './usage';
+import { pathOfNode, type TNode, type ViewKind } from './tree';
+import { typeUsages, type TypeUse } from './usage';
 import { api, KIND_ICON, epRoleText } from './common';
 import type { App } from './main';
 import { backAction } from './viewhistory';
@@ -141,7 +144,7 @@ export function select(this: App, id: string | null, showPanel = true): void {
   );
   this.flow.setFocus(edges);
   this.timeline?.setHighlight(this.fnsOfNode(id));
-  if (showPanel) this.renderNodeDetails(p.nodes.get(id)!, touching);
+  if (showPanel) this.showNodeDetails(p.nodes.get(id)!, touching);
 }
 
 export function selectEdge(this: App, id: string, showPanel = true): void {
@@ -290,7 +293,7 @@ export function problemsSection(this: App, n: PNode): string {
   if (st.state === 'affected') {
     const id = [...this.idsUnder(n.id)].find((x) => h.affected.get(x)?.dist === st.dist);
     if (!id) return '';
-    const path = impactPath(h, this.graph, id);
+    const path = impactPath(h, id);
     const chain = path
       .map((p, i) => {
         const name = this.nameOf(p.node);
@@ -320,7 +323,7 @@ export function impactSection(this: App, n: PNode): string {
   const level = st.state as ImpactLevel;
   const id = [...ids].find((x) => imp.reached.get(x)?.level === level && imp.reached.get(x)?.dist === st.dist);
   if (!id) return '';
-  const chain = impactChain(imp, this.graph, id)
+  const chain = impactChain(imp, id)
     .map((p, i, all) => `<a data-entity="${esc(p.node)}" class="${i === all.length - 1 ? 'chg' : ''}">${esc(this.nameOf(p.node))}</a>` + (p.rel ? ` <span class="q">${esc(KIND_ICON[p.rel.kind])}</span> ` : i < all.length - 1 ? ' ← ' : ''))
     .join('');
   const cls = level === 'cut' ? 'bad' : level === 'risk' ? 'warn' : 'beh';
@@ -331,7 +334,7 @@ export function impactSection(this: App, n: PNode): string {
 
 export function changeItem(this: App, c: ChangeSet['changes'][number]): string {
   const kind = { body: 'chgBody', signature: 'chgSignature', added: 'chgAdded', removed: 'chgRemoved' }[c.kind] as 'chgBody';
-  const known = this.entities.has(c.id) || (c.id.startsWith('f:') && !!this.tree?.fileNode.get(c.id));
+  const known = this.entities.has(c.id) || !!this.tree?.nodeFor(c.id);
   const name = known ? `<a data-entity="${esc(c.id)}">${esc(this.nameOf(c.id))}</a>` : `<span>${esc(c.qname)}</span>`;
   let more = esc(t(kind));
   if (c.kind === 'signature' && c.before && c.after) more += `: <code>${esc(c.before)}</code> → <code>${esc(c.after)}</code>`;
@@ -384,15 +387,10 @@ export function showChanges(this: App): void {
 /** Entity / file ids represented by a visible node (itself and everything collapsed into it). */
 export function idsUnder(this: App, nodeId: string): Set<string> {
   const out = new Set<string>();
-  if (!this.tree) return out;
-  const walk = (id: string) => {
-    const tn = this.tree!.nodes.get(id);
-    if (!tn) return;
-    if (tn.entity) out.add(tn.entity.id);
-    if (tn.file) out.add(tn.file.id);
-    tn.children.forEach(walk);
-  };
-  walk(nodeId);
+  for (const { entity, file } of this.tree?.within(nodeId) ?? []) {
+    if (entity) out.add(entity.id);
+    if (file) out.add(file.id);
+  }
   return out;
 }
 
@@ -439,6 +437,16 @@ export function showProblems(this: App): void {
   this.details.querySelector<HTMLElement>('[data-act=verify]')?.addEventListener('click', () => api.postMessage({ type: 'verify' }));
   this.wireDetails(null);
   this.panelShown('problems');
+}
+
+/** The details of a block; of a class, once it is worked out where it is used. */
+export function showNodeDetails(this: App, n: PNode, touching: PEdge[]): void {
+  const { graph, proj } = this;
+  if (n.t.entity?.kind !== 'class') this.renderNodeDetails(n, touching);
+  else {
+    const wanted = () => this.state.selected === n.id && this.proj === proj && this.graph === graph;
+    void inSlices(usesReady(graph!), wanted).then(() => wanted() && this.renderNodeDetails(n, touching));
+  }
 }
 
 export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void {
@@ -503,10 +511,8 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
   html += '</div>';
 
   if (e && !n.container && !tn.children.length && e.kind === 'function') {
-    const inc = this.graph!.relations.filter((r) => r.to === e.id);
-    const out = this.graph!.relations.filter((r) => r.from === e.id);
-    html += this.relList(t('incoming'), inc, 'from', host ? asks : undefined);
-    html += this.relList(t('outgoing'), out, 'to', host ? asks : undefined);
+    html += this.relList(t('incoming'), relationsTo(this.graph!)(e.id), 'from', host ? asks : undefined);
+    html += this.relList(t('outgoing'), relationsFrom(this.graph!)(e.id), 'to', host ? asks : undefined);
   } else if (!(e?.kind === 'class' && !n.container && !tn.children.length)) {
     const inc = touching.filter((x) => !this.isInside(x.src, n.id));
     const out = touching.filter((x) => this.isInside(x.src, n.id) && !this.isInside(x.dst, n.id));
@@ -515,12 +521,7 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
   }
   if (tn.children.length) {
     const byKind = new Map<string, number>();
-    const walk = (id: string) => {
-      const c = this.tree!.nodes.get(id)!;
-      byKind.set(c.kind, (byKind.get(c.kind) ?? 0) + 1);
-      c.children.forEach(walk);
-    };
-    tn.children.forEach(walk);
+    for (const c of this.tree!.within(n.id).slice(1)) byKind.set(c.kind, (byKind.get(c.kind) ?? 0) + 1);
     html += `<h3>${esc(t('contains'))}</h3><div class="row">${[...byKind]
       .map(([kk, c]) => `<span class="pill" style="--k:var(--cc-${kk})">${esc(t(kk as ViewKind))} ${c}</span>`)
       .join(' ')}</div>`;
@@ -538,18 +539,10 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
 
 /** ↻: the calls that start and end inside this block, so they draw no wire out of it. */
 export function internalSection(this: App, n: PNode, asks?: CodeSlot[]): string {
-  const tree = this.tree!;
-  const inside = (id: string) => {
-    for (let c = id.startsWith('f:') ? tree.fileNode.get(id) : tree.entityNode.get(id); c; c = tree.nodes.get(c)?.parent ?? undefined) if (c === n.id) return true;
-    return false;
-  };
-  const kinds = new Set(this.state.kinds);
-  const minRank = CONF_RANK[this.state.minConf];
-  const rels = this.graph!.relations
-    .filter((r) => kinds.has(r.kind) && CONF_RANK[r.conf] >= minRank && inside(r.from) && inside(r.to))
-    .sort((a, b) => b.count - a.count);
-  if (!rels.length) return '';
-  const items = rels.slice(0, 60).map((r, k) => {
+  const { kinds, minConf } = this.state;
+  const { largest, count } = relationsInside(this.tree!, this.graph!, n.id, { kinds: new Set(kinds), minConf }, 60);
+  if (!largest.length) return '';
+  const items = largest.map((r, k) => {
     const site = r.sites?.[0];
     let code = '';
     if (asks && site && k < 15) {
@@ -566,13 +559,12 @@ export function internalSection(this: App, n: PNode, asks?: CodeSlot[]): string 
       `</li>`
     );
   });
-  const total = rels.reduce((s, r) => s + r.count, 0);
-  return `<h3 class="internal-calls">↻ ${esc(t('internalCalls'))} (${total})</h3><div class="row q">${esc(t('internalHint'))}</div><ul class="lst">${items.join('')}</ul>`;
+  return `<h3 class="internal-calls">↻ ${esc(t('internalCalls'))} (${count})</h3><div class="row q">${esc(t('internalHint'))}</div><ul class="lst">${items.join('')}</ul>`;
 }
 
 /** Class: its members, family, where its objects are made, and where they live. */
 export function classSection(this: App, e: Entity, asks?: CodeSlot[]): string {
-  const rels = this.graph!.relations;
+  const [into, out] = [relationsTo(this.graph!)(e.id), relationsFrom(this.graph!)(e.id)];
   let html = '';
   if (e.fields?.length) {
     const text = e.fields.map((f) => LANGS[e.lang].writes.member(f.name, f.type)).join('\n');
@@ -582,19 +574,18 @@ export function classSection(this: App, e: Entity, asks?: CodeSlot[]): string {
   }
   const link = (id: string, extra = '') =>
     `<li><span class="dot" style="background:var(--cc-inherit)"></span><a data-entity="${esc(id)}">${esc(this.nameOf(id))}</a>${extra ? `<span class="args">${extra}</span>` : ''}</li>`;
-  const bases = rels.filter((r) => r.kind === 'inherit' && r.from === e.id);
-  const derived = rels.filter((r) => r.kind === 'inherit' && r.to === e.id);
+  const bases = out.filter((r) => r.kind === 'inherit');
+  const derived = into.filter((r) => r.kind === 'inherit');
   if (bases.length) html += `<h3>${esc(t('bases'))} (${bases.length})</h3><ul class="lst">${bases.map((r) => link(r.to)).join('')}</ul>`;
   if (derived.length) html += `<h3>${esc(t('derived'))} (${derived.length})</h3><ul class="lst">${derived.map((r) => link(r.from)).join('')}</ul>`;
-  html += this.relList(t('createdAt'), rels.filter((r) => r.kind === 'instantiate' && r.to === e.id), 'from', asks);
+  html += this.relList(t('createdAt'), into.filter((r) => r.kind === 'instantiate'), 'from', asks);
   // where objects of it live: members of other classes, parameters, return values (types looked up by scope)
-  this.typeIndex ??= new TypeIndex(this.graph!);
-  const use = typeUsages(this.graph!, e, this.typeIndex);
+  const use = typeUsages(this.graph!, e);
   // one step further up: where each holder itself goes (click it to keep climbing)
   const onward = (id: string): string => {
-    const h = this.graph!.entities.find((x) => x.id === id);
+    const h = this.entities.get(id);
     if (!h) return '';
-    const up = typeUsages(this.graph!, h, this.typeIndex);
+    const up = typeUsages(this.graph!, h);
     const names = [...up.holders.map((u) => `${u.id}|${this.nameOf(u.id)}.${u.name}`), ...up.takers.map((u) => `${u.id}|${this.nameOf(u.id)}(${u.name ?? ''})`)];
     if (!names.length) return '';
     const shown = names.slice(0, 4).map((s) => {
@@ -603,19 +594,16 @@ export function classSection(this: App, e: Entity, asks?: CodeSlot[]): string {
     });
     return `<div class="onward">↳ ${esc(t('goesOn', { name: h.name }))} ${shown.join(', ')}${names.length > 4 ? ` +${names.length - 4}` : ''}</div>`;
   };
-  const holders = use.holders.map((u) => link(u.id, esc(`${u.name}: ${u.type}`)).replace(/<\/li>$/, `${onward(u.id)}</li>`));
-  const takers = use.takers.map((u) => link(u.id, esc(`${u.name ?? ''}: ${u.type}`)));
-  const givers = use.givers.map((u) => link(u.id, esc(`→ ${u.type}`)));
-  const list = (title: string, items: string[]) => (items.length ? `<h3>${esc(title)} (${items.length})</h3><ul class="lst">${items.slice(0, 40).join('')}</ul>` : '');
-  html += list(t('heldBy'), holders) + list(t('passedTo'), takers) + list(t('returnedBy'), givers);
+  const list = (title: string, uses: TypeUse[], item: (u: TypeUse) => string) => (uses.length ? `<h3>${esc(title)} (${uses.length})</h3><ul class="lst">${uses.slice(0, 40).map(item).join('')}</ul>` : '');
+  html += list(t('heldBy'), use.holders, (u) => link(u.id, esc(`${u.name}: ${u.type}`)).replace(/<\/li>$/, `${onward(u.id)}</li>`));
+  html += list(t('passedTo'), use.takers, (u) => link(u.id, esc(`${u.name ?? ''}: ${u.type}`)));
+  html += list(t('returnedBy'), use.givers, (u) => link(u.id, esc(`→ ${u.type}`)));
   return html;
 }
 
 /** Each member with how many functions read and write it; opening one lists them (filled by `wireMemberUses`). */
 export function memberUsesSection(this: App, e: Entity): string {
-  this.typeIndex ??= new TypeIndex(this.graph!);
-  this.memberIndex ??= new MemberIndex(this.graph!, this.typeIndex);
-  const used = this.memberIndex.of(e.id);
+  const used = memberUses(this.graph!).of(e.id);
   const rows = (e.fields ?? [])
     .filter((f) => f.name && used.has(f.name))
     .map((f) => {
@@ -630,8 +618,7 @@ export function memberUsesSection(this: App, e: Entity): string {
 
 /** Opening a member lists the functions using it, with the line of code, and lights them up on the circuit. */
 export function wireMemberUses(this: App, node: string, cls: Entity): void {
-  const used = this.memberIndex?.of(cls.id);
-  if (!used) return;
+  const used = memberUses(this.graph!).of(cls.id);
   const items = [...this.details.querySelectorAll<HTMLElement>('.mu')];
   for (const li of items) {
     li.querySelector<HTMLElement>('.mu-h')!.onclick = () => {
@@ -687,8 +674,8 @@ export function askCode(this: App, node: string, asks: CodeSlot[], fresh = true)
   const req = ++this.codeReq;
   if (fresh) this.codeAsked.clear(); // a new panel: earlier answers have nowhere to go
   this.codeAsked.set(req, { node, slots: asks.map((a) => ({ slot: a.slot, file: a.ask.file })) });
-  const langs = new Map(this.staticGraph?.files.map((f) => [f.path, f.lang]));
-  api.postMessage({ type: 'code', req, items: asks.map(({ ask }) => ({ ...ask, lang: ask.lang ?? langs.get(ask.file) })) });
+  const files = this.staticGraph && filesOf(this.staticGraph);
+  api.postMessage({ type: 'code', req, items: asks.map(({ ask }) => ({ ...ask, lang: ask.lang ?? files?.get(ask.file)?.lang })) });
 }
 
 export function gotCode(this: App, req: number, items: (CodeSnip[] | null)[]): void {
@@ -723,7 +710,7 @@ export function isInside(this: App, nid: string, container: string): boolean {
 }
 
 /** `asks`: also show the whole statement of each first call site (filled in when the host answers). */
-export function relList(this: App, title: string, rels: Relation[], end: 'from' | 'to', asks?: CodeSlot[]): string {
+export function relList(this: App, title: string, rels: readonly Relation[], end: 'from' | 'to', asks?: CodeSlot[]): string {
   if (!rels.length) return '';
   const sorted = [...rels].sort((a, b) => b.count - a.count).slice(0, 60);
   const items = sorted
@@ -805,8 +792,8 @@ export function wireDetails(this: App, nodeId: string | null, tn?: TNode): void 
     a.onclick = () => {
       const id = a.dataset.entity!;
       if (id.startsWith('f:')) {
-        const nid = this.tree?.fileNode.get(id);
-        if (nid) void this.reveal(nid);
+        const node = this.tree?.nodeFor(id);
+        if (node) void this.reveal(node.id);
       } else this.revealEntity(id);
     };
   }
@@ -820,7 +807,7 @@ export function wireDetails(this: App, nodeId: string | null, tn?: TNode): void 
     d.querySelector<HTMLElement>('[data-act=toggle]')?.addEventListener('click', () => this.toggle(nodeId));
     d.querySelector<HTMLElement>('[data-act=folder]')?.addEventListener('click', () => {
       const p = pathOfNode(tn);
-      if (p !== undefined) this.setFolder(p);
+      if (p !== undefined) this.chooseFolder(p);
     });
     d.querySelector<HTMLElement>('[data-act=analyze]')?.addEventListener('click', () => {
       const p = pathOfNode(tn);

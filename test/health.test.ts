@@ -89,9 +89,9 @@ describe('broken C++ sample', () => {
     assert.ok(h.affected.has('cc:main'));
     assert.ok(h.unpowered.has('cc:telemetry::clampRange'), 'only reachable through the broken calibrate()');
     assert.ok(!h.unpowered.has('cc:telemetry::movingAverage'));
-    const cut = g.relations.filter((r) => h.cut.has(r.id)).map((r) => `${r.from}>${r.to}`);
+    const cut = g.relations.filter((r) => h.cut.has(r)).map((r) => `${r.from}>${r.to}`);
     assert.ok(cut.includes('cc:telemetry::Sensor::read>cc:telemetry::Sensor::calibrate'));
-    const p = impactPath(h, g, 'cc:main');
+    const p = impactPath(h, 'cc:main');
     assert.ok(h.broken.has(p[p.length - 1].node));
   });
 });
@@ -165,6 +165,6 @@ describe('broken Python sample', () => {
     assert.ok(h.broken.has('f:report.py'));
     assert.ok(h.affected.has('f:app.py'), 'app.py imports the broken module');
     assert.ok(h.affected.has('py:app.py:main'), 'main calls broken functions');
-    assert.ok(g.relations.some((r) => h.cut.has(r.id) && r.to === 'py:report.py:render'), 'wire into a function of the broken module is cut');
+    assert.ok(g.relations.some((r) => h.cut.has(r) && r.to === 'py:report.py:render'), 'wire into a function of the broken module is cut');
   });
 });

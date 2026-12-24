@@ -7,9 +7,10 @@ import type { Measure } from '../src/webview/layout/labels';
 import { layOut } from '../src/webview/layout/layout';
 import type { LayoutResult, Pt } from '../src/webview/layout/model';
 import { resultOf, sheetOf, type NamedSheet, type SheetOptions } from '../src/webview/layout/sheet';
-import { ALL_KINDS, buildTree, project, type Projection, type ViewKind } from '../src/webview/projection';
+import { ALL_KINDS, project, type Projection } from '../src/webview/projection';
+import { buildTree, type ViewKind } from '../src/webview/tree';
 import { pictureOf, type Picture, type PictureInput } from '../src/webview/scene/picture';
-import { atOnce } from '../src/webview/slices';
+import { atOnce } from '../src/shared/slices';
 
 /** Every letter as wide as the next: what is tested does not depend on a font. */
 export const measure: Measure = (s) => s.length * 6.5;
@@ -58,7 +59,7 @@ export function madeUp({ folders, files, methods }: Shape): CodeGraph {
           const known = seen.get(key);
           if (known) known.count++;
           else {
-            const call: Relation = { id: `r${relations.length}`, kind: 'call', from: id, to, conf: 'exact', count: 1, sites: [{ file: path, line: 10 * m + 2, args: ['v'] }] };
+            const call: Relation = { kind: 'call', from: id, to, conf: 'exact', count: 1, sites: [{ file: path, line: 10 * m + 2, args: ['v'] }] };
             seen.set(key, call);
             relations.push(call);
           }
@@ -75,7 +76,7 @@ export type Showing = { collapse?: string[] } & Partial<SheetOptions>;
 /** What a program shows at a level, and the sheet it is laid out on. */
 export function shown(graph: CodeGraph, level: ViewKind, { collapse = [], ...options }: Showing = {}): { proj: Projection; named: NamedSheet } {
   const proj = project(buildTree(graph, 'files'), graph, { level, expand: new Set(), collapse: new Set(collapse), kinds: new Set(ALL_KINDS), minConf: 'guess' });
-  return { proj, named: sheetOf(proj, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn', ...options }) };
+  return { proj, named: atOnce(sheetOf(proj, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn', ...options })) };
 }
 
 /** The corners of every wire of a layout. */
@@ -97,5 +98,5 @@ export function drawn(graph: CodeGraph, level: ViewKind, showing: Showing = {}):
   const { proj, named } = shown(graph, level, showing);
   const layout = resultOf(named, atOnce(layOut(named.sheet)));
   const input: PictureInput = { proj, layout, style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' };
-  return { graph, proj, layout, input, pic: pictureOf(input) };
+  return { graph, proj, layout, input, pic: atOnce(pictureOf(input)) };
 }

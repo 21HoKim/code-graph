@@ -3,8 +3,8 @@
  * drawn around them (wires.ts). It works on plain lists of numbers (sheet.ts), away from the page: in a worker
  * (worker.ts), asked through `Layouts` (layouts.ts).
  */
+import { atOnce } from '../../shared/slices';
 import type { Projection } from '../projection';
-import { atOnce } from '../slices';
 import type { LayoutResult } from './model';
 import { Placing } from './place';
 import { PlacesKept, type Places } from './places';
@@ -43,6 +43,6 @@ export function* wire(s: Sheet, places: Places): Generator<void, Laid> {
 
 /** The layout of a projection, at once and here (tests, tools). */
 export function runLayout(p: Projection, o: SheetOptions): LayoutResult {
-  const named = sheetOf(p, o);
+  const named = atOnce(sheetOf(p, o));
   return resultOf(named, atOnce(layOut(named.sheet, named.standing)));
 }

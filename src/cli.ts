@@ -37,6 +37,7 @@ import { ParsePool, defaultWorkerCount } from './core/analysis/pool';
 import { loadParsers } from './core/analysis/extract';
 import { compileCommandsOf, readBuildTargets, targetsFor } from './core/verify/buildinfo';
 import { readChanges } from './core/analysis/changes';
+import { graphJson } from './core/analysis/graphfile';
 import { findComposeFiles, runComposeTrace } from './core/docker/compose';
 import { composeFilesOf, loadProjectConfig } from './core/config';
 import { endingOf, type Ending } from './core/runtime/ending';
@@ -137,7 +138,7 @@ async function main(): Promise<void> {
     }
     if (errors.length) exitCode = 2;
   }
-  const json = JSON.stringify(graph, null, out ? 0 : 2);
+  const json = graphJson(graph, out ? 0 : 2);
   if (out) {
     fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
     fs.writeFileSync(out, json);
@@ -373,7 +374,7 @@ async function impactMain(argv: string[]): Promise<void> {
       const order = { cut: 0, risk: 1, behavior: 2 };
       const reached = [...imp.reached].filter(([id]) => !id.startsWith('f:')).sort((a, b) => order[a[1].level] - order[b[1].level] || a[1].dist - b[1].dist);
       for (const [id, r] of reached.slice(0, 200)) {
-        const chain = impactChain(imp, graph, id).slice(1).map((s) => name(s.node));
+        const chain = impactChain(imp, id).slice(1).map((s) => name(s.node));
         console.log(`  ${r.level.padEnd(9)} +${r.dist} ${name(id)}  ← ${chain.join(' ← ')}`);
       }
       if (imp.entries.length) console.log(`entry points reached: ${imp.entries.map(name).join(', ')}`);

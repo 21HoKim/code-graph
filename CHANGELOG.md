@@ -99,6 +99,11 @@
   - The circuit opened: held for 3.9 → 0.2–0.4 s, at most 0.08 s at a time (before: 2.6 s); with the compile check, in the workspace of C, 13.3 → 1.3 s
   - The graph handed to the view as bytes, a third of the size: VS Code's window hardly stands still for it (the workspace of Python: 0.8 → 0.08 s)
   - The files of the workspace looked for again only when some may have come or gone, no longer at every save
+- Circuit view of a large workspace: the page takes in a new graph a few milliseconds at a time, between everything else it has to do, and no longer stands still for it
+  - A file saved: the page held for 0.5 s at a time, and again while it rested → 0.02 s, or 0.06 s where the browser clears its memory (a workspace of 2,761 files of Python); 0.2 → 0.05 s (761 files of C)
+  - Only what the saved file holds is worked out again
+  - A click on a type that many classes hold: its details at once (before: 1.5–4.4 s in the workspace of C, 0.3 s in that of Python)
+  - A folder shown alone, another grouping, a comparison with git: worked out while the view can still be used, then shown at once
 - Circuit view drawn on canvases by a web worker, no longer as elements of the page: a frame costs what changed in it, not what the whole picture holds, so a large view keeps up like a small one. The same look, text sharp at every scale
   - Pan and zoom: what is drawn moves with the hand in the next frame, and is drawn again at its new scale when a zoom pauses (large view, a wheel notch at a time without a GPU: 154 → 41 ms behind the hand)
   - Dashed wires (`#include`, `import`) as light to draw as solid ones (a view of 1,500 wires, half of them dashed, at each new scale without a GPU: 253 → 56 ms)
@@ -183,6 +188,7 @@
   - C and C++: what a thread runs as it ends to clean up its own data was missing (`pthread_key_create`) or, on Windows, shown as a new thread's (C++ `thread_local`)
   - C and C++: a program that starts one thread after another kept 21 KB of memory for each of them (over 80 KB on Windows), and those past the 1,024th were missing from the live view, from a crash's stacks and, if they still ran at the end, from the trace; now a thread that has ended leaves nothing in memory, and any number of them is recorded
 - Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
+- Circuit view: a search being typed was lost when a file was saved
 - C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks
 - A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too

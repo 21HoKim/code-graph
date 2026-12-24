@@ -72,7 +72,7 @@ describe('change impact', () => {
     assert.deepEqual(reach(imp, graph), { route: 'behavior 1', dispatch: 'behavior 2', main: 'behavior 3' });
     assert.deepEqual(imp.entries, ['cc:main']);
     assert.deepEqual(
-      impactChain(imp, graph, 'cc:main').map((s) => s.node),
+      impactChain(imp, 'cc:main').map((s) => s.node),
       ['cc:main', 'cc:dispatch', 'cc:route', 'cc:parse'],
     );
   });
@@ -101,7 +101,7 @@ describe('change impact', () => {
     assert.equal(r.total, 'risk 2');
     assert.equal(r.main, 'risk 3');
     assert.equal(r.thrice, undefined, 'changed itself');
-    const cutWires = graph.relations.filter((x) => imp.cut.has(x.id)).map((x) => `${x.from} → ${x.to}`);
+    const cutWires = graph.relations.filter((x) => imp.cut.has(x)).map((x) => `${x.from} → ${x.to}`);
     assert.deepEqual(cutWires, ['cc:twice → cc:scale']);
   });
 

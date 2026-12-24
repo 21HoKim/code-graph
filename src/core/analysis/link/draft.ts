@@ -199,7 +199,7 @@ export class Draft {
     if (!ends) starts.set(from, (ends = new Map<string, Relation>()));
     let r = ends.get(to);
     if (!r) {
-      r = { id: '', kind, from, to, conf, count: 0 };
+      r = { kind, from, to, conf, count: 0 };
       if (via) r.via = via;
       ends.set(to, r);
       this.relations.push(r);

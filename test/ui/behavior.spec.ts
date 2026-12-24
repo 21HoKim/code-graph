@@ -320,6 +320,8 @@ test.describe('wires pass under blocks', () => {
       const [id, bx] = [...boxes].find(([b]) => !app.proj.nodes.get(b)?.container && !lit.has(b) && b !== e.dst)!;
       const y = bx.y + bx.h / 2;
       for (let k = 0; k < lines.first[1]; k++) lines.points.set([k ? bx.x + bx.w + 60 : bx.x - 60, y], 2 * k);
+      // (another layout: how one looks is kept)
+      app.layout = { ...app.layout };
       app.paint();
       return { edge: e.id, from: e.src, block: id, x: bx.x + bx.w / 2, y };
     });
@@ -359,6 +361,7 @@ test.describe('wires pass under blocks', () => {
       const app = (window as unknown as { codeGraph: AppLike }).codeGraph;
       const { first, points } = app.layout.lines;
       points.fill(-1e6, 0, 2 * first[1]);
+      app.layout = { ...app.layout };
       app.paint();
     });
     await page.evaluate(select, c);
@@ -729,37 +732,79 @@ test.describe('a file saved: the graph comes as what changed', () => {
     await settle(page);
   });
 
-  test('the view shows the graph the change makes, and asks for the whole graph when it holds another', async ({ page }) => {
-    // as the extension posts it: the bytes arrive as an ArrayBuffer
-    const post = ({ bytes, ...m }: GraphSent & { reason: string }) =>
-      page.evaluate(([x, numbers]) => window.postMessage({ ...x, bytes: Uint8Array.from(numbers).buffer }, '*'), [{ type: 'graph', settings: SETTINGS, ...m }, [...new Uint8Array(bytes!)]] as const);
-    const a = (await page.evaluate(() => (window as unknown as { __CODE_GRAPH_DEMO__: { graph: CodeGraph } }).__CODE_GRAPH_DEMO__.graph)) as CodeGraph;
-    const first = { seq: 1, graph: a };
-    await relayout(page, () => post({ ...sendGraph(first), reason: 'initial' }));
-    const fns = a.stats.functions;
-    const holds = (name: string) => page.evaluate((n) => (window as unknown as { codeGraph: { staticGraph: CodeGraph } }).codeGraph.staticGraph.entities.some((e) => e.name === n), name);
-    await expect(page.locator('.status')).toContainText(`${fns} functions`);
-    // a function added to the file of main, called by main
-    const main = a.entities.find((e) => e.kind === 'function' && e.name === 'main')!;
-    const added = { ...main, id: main.id + '_added', name: 'added_on_save', qname: 'added_on_save', def: { ...main.def!, line: main.def!.endLine + 2, endLine: main.def!.endLine + 4 } };
-    const b: CodeGraph = {
-      ...a,
-      entities: [...a.entities, added],
-      relations: [...a.relations, { id: 'r' + a.relations.length, kind: 'call', from: main.id, to: added.id, conf: 'exact', count: 1 }],
-      stats: { ...a.stats, functions: fns + 1 },
+  // as the extension posts them: the bytes arrive as an ArrayBuffer
+  const post = (page: Page, ...sent: GraphSent[]) =>
+    page.evaluate(
+      (all) => {
+        for (const { numbers, ...m } of all) window.postMessage({ ...m, bytes: Uint8Array.from(numbers).buffer }, '*');
+      },
+      sent.map(({ bytes, ...m }) => ({ type: 'graph', settings: SETTINGS, reason: m.base === undefined ? 'initial' : 'update', ...m, numbers: [...new Uint8Array(bytes!)] })),
+    );
+  const demo = (page: Page): Promise<CodeGraph> => page.evaluate(() => (window as unknown as { __CODE_GRAPH_DEMO__: { graph: CodeGraph } }).__CODE_GRAPH_DEMO__.graph);
+  /** The graph once a function called by `main` was added at the end of its file. */
+  const withFunction = (g: CodeGraph, name: string): CodeGraph => {
+    const main = g.entities.find((e) => e.kind === 'function' && e.name === 'main')!;
+    const line = 2 + Math.max(...g.entities.filter((e) => e.def?.file === main.def!.file).map((e) => e.def!.endLine));
+    const added = { ...main, id: main.id + name, name, qname: name, def: { ...main.def!, line, endLine: line + 2 } };
+    return {
+      ...g,
+      entities: [...g.entities, added],
+      relations: [...g.relations, { kind: 'call', from: main.id, to: added.id, conf: 'exact', count: 1 }],
+      stats: { ...g.stats, functions: g.stats.functions + 1 },
     };
-    const second = { seq: 2, graph: b };
+  };
+  const holds = (page: Page, name: string) => page.evaluate((n) => (window as unknown as { codeGraph: { staticGraph: CodeGraph } }).codeGraph.staticGraph.entities.some((e) => e.name === n), name);
+  const askedForAll = (page: Page) => page.evaluate(() => (window as unknown as { __posted: { type: string }[] }).__posted.some((m) => m.type === 'needGraph'));
+
+  test('the view shows the graph the change makes, and asks for the whole graph when it holds another', async ({ page }) => {
+    const first = { seq: 1, graph: await demo(page) };
+    await relayout(page, () => post(page, sendGraph(first)));
+    const fns = first.graph.stats.functions;
+    await expect(page.locator('.status')).toContainText(`${fns} functions`);
+    const second = { seq: 2, graph: withFunction(first.graph, 'added_on_save') };
     const change = sendGraph(second, first);
     expect(change.base, 'a small change goes as what changed').toBe(1);
-    await relayout(page, () => post({ ...change, reason: 'update' }));
+    await relayout(page, () => post(page, change));
     await expect(page.locator('.status')).toContainText(`${fns + 1} functions`);
-    expect(await holds('added_on_save')).toBe(true);
-    expect(await page.evaluate(() => (window as unknown as { __posted: { type: string }[] }).__posted.some((m) => m.type === 'needGraph'))).toBe(false);
+    expect(await holds(page, 'added_on_save')).toBe(true);
+    expect(await askedForAll(page)).toBe(false);
     // a change of a graph this view does not hold (it was reloaded in between): nothing changes, the whole graph is asked for
-    await post({ ...sendGraph({ seq: 8, graph: a }, { seq: 7, graph: b }), reason: 'update' });
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __posted: { type: string }[] }).__posted.some((m) => m.type === 'needGraph'))).toBe(true);
+    await post(page, sendGraph({ seq: 8, graph: first.graph }, { seq: 7, graph: second.graph }));
+    await expect.poll(() => askedForAll(page)).toBe(true);
     await expect(page.locator('.status')).toContainText(`${fns + 1} functions`);
-    expect(await holds('added_on_save')).toBe(true);
+    expect(await holds(page, 'added_on_save')).toBe(true);
+  });
+
+  test('graphs that come faster than they are taken in are taken in one after the other', async ({ page }) => {
+    const names = ['first_save', 'second_save', 'third_save'];
+    let last = { seq: 1, graph: await demo(page) };
+    const fns = last.graph.stats.functions;
+    const sent = [sendGraph(last)];
+    for (const name of names) {
+      const next = { seq: last.seq + 1, graph: withFunction(last.graph, name) };
+      sent.push(sendGraph(next, last));
+      last = next;
+    }
+    await relayout(page, () => post(page, ...sent));
+    await expect(page.locator('.status')).toContainText(`${fns + names.length} functions`);
+    for (const name of names) expect(await holds(page, name), name).toBe(true);
+    expect(await askedForAll(page), 'each was the change of the one before').toBe(false);
+  });
+
+  test('a search being typed goes on while a file is saved', async ({ page }) => {
+    const first = { seq: 1, graph: await demo(page) };
+    await relayout(page, () => post(page, sendGraph(first)));
+    const input = page.locator('.search input');
+    await input.pressSequentially('added_on');
+    await relayout(page, () => post(page, sendGraph({ seq: 2, graph: withFunction(first.graph, 'added_on_save') }, first)));
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('added_on');
+    // and finds what the save brought
+    await page.keyboard.type('_save');
+    await expect(page.locator('.search .results')).toContainText('added_on_save');
+    await page.keyboard.press('Enter');
+    await settle(page);
+    await expect(page.locator('.details')).toContainText('added_on_save');
   });
 });
 

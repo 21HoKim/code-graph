@@ -8,7 +8,8 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { addPath, dependenciesOf, isUnder, normalizePath, planPartial } from '../src/core/analysis/partial';
 import { ParsePool } from '../src/core/analysis/pool';
-import { ALL_KINDS, buildTree, nodeOfPath, pathOfNode, pickLevel, project, type ViewKind, type ViewTree } from '../src/webview/projection';
+import { ALL_KINDS, pickLevel, project } from '../src/webview/projection';
+import { buildTree, nodeOfPath, pathOfNode, type ViewKind, type ViewTree } from '../src/webview/tree';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -198,7 +199,7 @@ describe('partial analysis: the view', () => {
   const node = (t: ViewTree, p: string) => {
     const id = nodeOfPath(t, p);
     assert.ok(id, p);
-    return t.nodes.get(id)!;
+    return t.get(id)!;
   };
 
   it('marks what holds nothing analyzed, and gathers in one block what a folder holds with nothing read', async () => {
@@ -211,11 +212,11 @@ describe('partial analysis: the view', () => {
     assert.equal(node(t, 'lib/util.c').partial, 'skipped');
     assert.equal(node(t, 'lib/util.c').parent, nodeOfPath(t, 'lib'), 'a source not read is not put inside its header');
     assert.equal(node(t, 'other').partial, 'skipped');
-    const rest = t.nodes.get('rest:pkg/core');
+    const rest = t.get('rest:pkg/core');
     assert.ok(rest?.rest && rest.partial === 'skipped');
-    assert.deepEqual(rest.children.map((id) => pathOfNode(t.nodes.get(id)!) ?? '').sort(), ['pkg/core/__init__.py', 'pkg/core/more.py', 'pkg/core/unused.py']);
+    assert.deepEqual(rest.children.map((id) => pathOfNode(t.get(id)!) ?? '').sort(), ['pkg/core/__init__.py', 'pkg/core/more.py', 'pkg/core/unused.py']);
     assert.equal(node(t, 'pkg/core/engine.py').parent, nodeOfPath(t, 'pkg/core'), 'what was read stays in its folder');
-    assert.ok(!t.nodes.has('rest:'), 'one folder with nothing read is not gathered');
+    assert.ok(!t.get('rest:'), 'one folder with nothing read is not gathered');
   });
 
   it('what holds nothing analyzed stays closed at every level until opened; calls reach the blocks read', async () => {
@@ -248,8 +249,8 @@ describe('partial analysis: the view', () => {
     const t = buildTree(g, 'files');
     assert.equal(nodeOfPath(t, 'deep'), 'd:deep/a/b');
     assert.equal(nodeOfPath(t, 'deep/a'), 'd:deep/a/b');
-    assert.equal(pathOfNode(t.nodes.get('d:deep/a/b')!), 'deep/a/b');
-    assert.equal(pathOfNode(t.nodes.get(nodeOfPath(t, 'top.c')!)!), 'top.c');
+    assert.equal(pathOfNode(t.get('d:deep/a/b')!), 'deep/a/b');
+    assert.equal(pathOfNode(t.get(nodeOfPath(t, 'top.c')!)!), 'top.c');
     assert.equal(nodeOfPath(t, 'nowhere'), undefined);
   });
 });

@@ -107,8 +107,11 @@ export interface SheetOptions {
   after?: { proj: Projection; layout: LayoutResult };
 }
 
+/** How many blocks (their texts are measured) and wires are gone through before giving way: a few tenths of a millisecond of it. */
+const [BLOCKS, WIRES] = [50, 500];
+
 /** The sheet of a projection: every text measured, every block and wire by its place. */
-export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
+export function* sheetOf(p: Projection, o: SheetOptions): Generator<void, NamedSheet> {
   const { measure, counts, pins, aside } = o;
   const blocks: string[] = [];
   const at = new Map<string, number>();
@@ -130,7 +133,8 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
   const w = new Float64Array(n);
   const h = new Float64Array(n);
   const entry = new Float64Array(n).fill(NaN);
-  nodes.forEach((node, i) => {
+  for (const [i, node] of nodes.entries()) {
+    if (i % BLOCKS === 0) yield;
     const { t } = node;
     if (parent[i] < 0) {
       if (t.outside && !t.endpoint) kind[i] |= AT_END;
@@ -150,7 +154,7 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
       w[i] = s.w;
       h[i] = s.h;
     }
-  });
+  }
 
   const edges = p.edges.filter((e) => at.has(e.src) && at.has(e.dst));
   const m = edges.length;
@@ -160,7 +164,8 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
   const weight = new Uint32Array(m);
   const row = new Float64Array(m).fill(NaN);
   const way = new Uint8Array(m);
-  edges.forEach((e, i) => {
+  for (const [i, e] of edges.entries()) {
+    if (i % WIRES === 0) yield;
     src[i] = at.get(e.src)!;
     dst[i] = at.get(e.dst)!;
     host[i] = e.lca === null ? -1 : (at.get(e.lca) ?? -1);
@@ -169,7 +174,7 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
     row[i] = pins?.get(e.src)?.ports.get(e.id) ?? NaN;
     if (runOnly(e)) way[i] |= RUN_ONLY;
     if (inward(p, e)) way[i] |= INWARD;
-  });
+  }
   const sheet: Sheet = { style: o.style, dir: o.dir, parent, kind, w, h, entry, src, dst, host, weight, row, way };
   return { sheet, blocks, wires: edges.map((e) => e.id), ...(o.after ? { standing: standingIn(o.after, nodes, o.dir) } : {}) };
 }

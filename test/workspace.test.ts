@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
-import type { CodeGraph } from '../src/core/analysis/model';
+import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { unitsAffectedBy } from '../src/core/verify/checks';
 import type { Analysis, CheckSettings, EditorCalls, Progress, Reading, WorkspaceCalls } from '../src/core/workspace/api';
@@ -242,6 +242,9 @@ describe('the workspace: read once, then what changes', () => {
     const file = path.join(disk.folder, 'graph.json');
     await workspace.exportTo(file);
     const g = JSON.parse(fs.readFileSync(file, 'utf8')) as CodeGraph;
+    const written = g.relations as (Relation & { id?: string })[];
+    assert.deepEqual(written.map((r) => r.id), written.map((_, i) => `r${i}`), 'each relation numbered, as in every file of this format');
+    for (const r of written) delete r.id;
     assert.deepEqual(saysThe(g), await atOnce(disk));
     assert.ok(g.questions?.some((q) => q.file === guess.call.file && q.line === guess.call.line));
   });
