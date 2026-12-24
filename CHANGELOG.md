@@ -99,6 +99,10 @@
   - The circuit opened: held for 3.9 → 0.2–0.4 s, at most 0.08 s at a time (before: 2.6 s); with the compile check, in the workspace of C, 13.3 → 1.3 s
   - The graph handed to the view as bytes, a third of the size: VS Code's window hardly stands still for it (the workspace of Python: 0.8 → 0.08 s)
   - The files of the workspace looked for again only when some may have come or gone, no longer at every save
+- Run & Trace on that thread too: completions, formatting and saving go on while a program is made ready and runs, and while its trace is read
+  - The thread of all extensions held by a run for 1.4–1.8 → 0.04–0.11 s with a C program of 240 files and 80,000 calls, for 1.2 → 0.01–0.03 s with one of Django and 100,000 calls; at most 0.02 s at a time (before: 0.5 and 0.8 s)
+  - A finished run in the view 0.02–0.03 s after its trace was read (before: 0.4–0.5 s), as 2–5 MB of bytes instead of 26–33 MB of text; what a call passed and gave back is read when it is looked at
+  - The page takes a run in a few milliseconds at a time, as it does a graph
 - A workspace opened again is not read again: what was read of its files, what language servers said and the last graph stay from one session to the next, in the folder VS Code has on this machine for the workspace
   - Nothing changed since: the circuit there 0.9 s after it was asked for in a workspace of 2,761 files of Python (before: 6.5 s, every time), 0.6 s in one of 761 files of C (5.2 s)
   - Files changed since: only those read, and the circuit shown once, up to date (with one of them 2.1 s and 1.4 s)
@@ -216,6 +220,9 @@
 - Change impact, C and C++: `static` functions with overloads, and names defined in several files, showed as removed and added when their file was only renamed
 - Live view: a thread running an overloaded function was called after its parameters (`string)`) instead of the function
 - Focus: a container counted calls and problems of functions that are not in the picture, depending on what had been shown before; now the blocks that are left show what they show in the whole picture
+- Run & Trace started again while a program was running: the folder that program ran in was emptied under it, and the live view of the new run ended as soon as the old one did. Now the program in progress is ended first, and the views follow the new run alone
+- A circuit view closed and opened again after a run showed the run, but no longer what had failed in it
+- **Load Trace File** with a file no tracer wrote: shown as a run without calls. Now it is refused by its name, and the trace shown before stays
 - A circuit view closed and opened again showed files saved in between as they had been, until the next save
 - A circuit view opened by **Show in Circuit View** or **Show Folder in CodeGraph**, with the code analyzed before: the file or folder was not brought into view
 - Problems of files saved while no circuit view was open: not checked again when one was opened

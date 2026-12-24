@@ -38,10 +38,12 @@ import { instrumentSources } from '../runtime/instrument';
 import { mirrorWorkspace } from '../runtime/mirror';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
 import { MOUNT, ownStandIns, writeCodegraphDir } from '../runtime/shims';
+import type { RunInput } from '../runtime/runner';
 import { traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces, type ProcessPart } from '../runtime/merge';
 import { findProcesses, processNames, readProcesses, traceFiles, type TraceHeader } from '../runtime/processes';
 import { run } from '../exec';
+import { inSlices } from '../giveway';
 import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
 import { ALL_FAMILIES, FAMILIES, languageNames, ofFamily, type Family } from '../../shared/langs';
 import { lookup, table } from '../../shared/table';
@@ -332,7 +334,7 @@ export interface ComposeRunInput {
   pauses?: PauseSession;
   /** Containers of this project are running: may CodeGraph recreate (and afterwards stop) them? */
   confirmRecreate?: (running: string[]) => Promise<boolean>;
-  onStage?: (stage: 'build' | 'run' | 'trace', message?: string) => void;
+  onStage?: RunInput['onStage'];
   log?: (line: string) => void;
 }
 
@@ -661,7 +663,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     // files the programs used: workspace paths where the container sees the workspace
     const mapPath = containerPaths('/', p.roots);
     for (const [host, theirs] of byContainer) {
-      const list = readProcesses(findProcesses(theirs), o.graph, ({ header }) => ({
+      const read = readProcesses(findProcesses(theirs), o.graph, ({ header }) => ({
         fns: inst.fns,
         command: p.name,
         started,
@@ -669,7 +671,8 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
         stoppedAt: stopAsked,
         mapFile: typeof header?.root === 'string' ? containerPaths(header.root, p.roots) : undefined,
         mapPath,
-      })).filter((l) => l.trace.spans.t.length > 0); // others: e.g. a Python helper that never touched workspace code
+      }));
+      const list = (await inSlices(read)).filter((l) => l.trace.spans.t.length > 0); // others: e.g. a Python helper that never touched workspace code
       const c = mine.find((s) => (s.id && host && s.id.startsWith(host)) || s.container === host) ?? (mine.length === 1 ? mine[0] : undefined);
       const label = mine.length > 1 && c?.container ? c.container.replace(new RegExp(`^${escapeRe(pname)}[-_]`), '') : p.name;
       const names = processNames(label, list.map((l) => l.header));

@@ -23,8 +23,8 @@ import { atOnce, called, DIST, Disk, linesOf, ONE_MORE, saysThe } from './disk';
 import { GUESSED, programIn, type Guessed } from './programs';
 import { noToolchain, sourceName } from './toolchain';
 
-/** (Without threads of its own to read files with.) */
-const PARTS: WorkspaceParts = { wasmDir: path.join(DIST, 'wasm'), parseWorker: path.join(DIST, 'parseWorker.js'), workers: 0 };
+/** (Its programs are run in runs.test.ts.) */
+const PARTS: WorkspaceParts = new Disk().parts;
 
 /** The extension's side: a language server that answers with `says`, and what it was told. */
 class Editor implements EditorCalls {
@@ -42,6 +42,9 @@ class Editor implements EditorCalls {
   }
   async refined(a: Analysis): Promise<void> {
     this.refinements.push(a);
+  }
+  async confirmRestart(): Promise<boolean> {
+    return false;
   }
   async log(): Promise<void> {}
 }
@@ -165,7 +168,7 @@ describe('the workspace: read once, then what changes', () => {
     assert.equal(await workspace.isRead(far), true);
     await view.show(workspace);
     assert.equal(view.graph.files.length, disk.files.length, 'every file is in the graph, by its path');
-    assert.ok((await workspace.sources()).every((f) => f.rel.startsWith('src/')));
+    assert.ok(workspace.code().files.every((f) => f.rel.startsWith('src/')));
   });
 
   it('exported: the graph and what was guessed in it', async (t) => {
@@ -453,7 +456,7 @@ describe('the workspace opened again', () => {
       assert.deepEqual([again.read, again.linked], [0, first.linked], 'the graph of the session before');
       assert.equal(JSON.stringify(analysis), JSON.stringify(first.analysis));
       assert.deepEqual(saysThe(view.graph), await atOnce(disk));
-      assert.deepEqual(await workspace.sources(), await first.workspace.sources());
+      assert.deepEqual(workspace.code().files, first.workspace.code().files);
 
       const source = sourceName('src/part0/unit3', lang);
       disk.add(source, ONE_MORE[lang].right);

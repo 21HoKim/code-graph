@@ -1,21 +1,19 @@
 /**
  * The workspace as the extension has it. Its files are found through VS Code and given, with the settings, to the
- * workspace's own thread (core/workspace/), which reads and links them, compiles them and keeps what came of it; here
- * is what is asked of it for the views, and what only the editor knows.
+ * workspace's own thread (core/workspace/), which reads and links them, compiles and runs them and keeps what came of
+ * it; here is what is asked of it for the views, and what only the editor knows.
  */
 import * as vscode from 'vscode';
-import { DEFAULT_EXCLUDE_DIRS, LIST_LIMIT, type SourceFile } from '../core/analysis/analyze';
+import { DEFAULT_EXCLUDE_DIRS, LIST_LIMIT } from '../core/analysis/analyze';
 import type { ChangeSet } from '../core/analysis/impact';
-import type { CodeGraph, Diagnostic } from '../core/analysis/model';
+import type { Diagnostic } from '../core/analysis/model';
 import { addPath, isUnder } from '../core/analysis/partial';
 import { defaultWorkerCount } from '../core/analysis/pool';
-import type { RunTrace } from '../core/runtime/trace';
 import type { Checked } from '../core/verify/checks';
-import type { Toolchain } from '../core/verify/verify';
-import type { Analysis, Build, CheckSettings, Progress, ToolSettings, WorkspaceCalls } from '../core/workspace/api';
+import type { Analysis, CheckSettings, Progress, Recorded, RunCalls, ToolSettings, WorkspaceCalls } from '../core/workspace/api';
 import { Folders } from '../core/workspace/folders';
 import { RemoteWorkspace } from '../core/workspace/remote';
-import { receiveGraph, type GraphSent, type NumberedGraph } from '../shared/graphpatch';
+import type { GraphSent } from '../shared/graphpatch';
 import { fileKind, SOURCE_ENDINGS } from '../shared/langs';
 import { LanguageServers } from './langserver';
 
@@ -23,6 +21,14 @@ import { LanguageServers } from './langserver';
 export const SOURCE_GLOB = `**/*.{${SOURCE_ENDINGS.join(',')}}`;
 /** Workspace state: the folders analyzed while the workspace has more source files than `codeGraph.maxFiles`. */
 const PATHS_KEY = 'codeGraph.analyzedPaths';
+
+/** What was recorded last, by a run or in the files opened. The trace itself is the workspace's (`RunCalls.trace`). */
+export interface LastTrace {
+  recorded: Recorded;
+  notes: string[];
+  /** What went wrong in it. */
+  problems: Diagnostic[];
+}
 
 export class AnalysisService implements vscode.Disposable {
   private readonly remote: RemoteWorkspace;
@@ -44,13 +50,12 @@ export class AnalysisService implements vscode.Disposable {
   private anew = false;
   private reading?: Promise<Analysis>;
   private closing?: Promise<void>;
-  private whole?: NumberedGraph;
   /** What the last analysis found; none yet, or the workspace's thread has ended since. */
   analysis?: Analysis;
   /** Latest compile-check result (of all files, those checked again and the others). */
   verified?: Checked;
-  /** Latest runtime trace (survives closing the panel). */
-  lastTrace?: { trace: RunTrace; notes: string[] };
+  /** The trace there is; it survives closing the panel. */
+  lastTrace?: LastTrace;
   readonly log = vscode.window.createOutputChannel('CodeGraph');
   private readonly servers: LanguageServers;
   private readonly refined = new vscode.EventEmitter<void>();
@@ -69,14 +74,24 @@ export class AnalysisService implements vscode.Disposable {
           this.analysis = a;
           this.refined.fire();
         },
+        confirmRestart,
         log: async (line) => this.log.appendLine(line),
       },
       dist('workspace.js'),
-      { wasmDir: dist('wasm'), parseWorker: dist('parseWorker.js'), workers: defaultWorkerCount(settings().get<number>('analysis.workers', 0)), storage: ctx.storageUri?.fsPath },
+      {
+        wasmDir: dist('wasm'),
+        parseWorker: dist('parseWorker.js'),
+        workers: defaultWorkerCount(settings().get<number>('analysis.workers', 0)),
+        storage: ctx.storageUri?.fsPath,
+        runtimeDir: dist('runtime'),
+        scratch: (ctx.storageUri ?? ctx.globalStorageUri).fsPath,
+        cache: vscode.Uri.joinPath(ctx.globalStorageUri, 'cache').fsPath,
+      },
       (why) => {
         this.log.appendLine(`the workspace's thread ended: ${why.message}`);
         this.analysis = undefined;
         this.given = undefined;
+        this.lastTrace = undefined;
       },
     );
     ctx.subscriptions.push(
@@ -247,7 +262,6 @@ export class AnalysisService implements vscode.Disposable {
       { news: onProgress },
     );
     this.analysis = a;
-    this.whole = undefined;
     // what no longer fits, or is gone, is forgotten
     if (a.partial) this.setPaths(a.partial.paths);
     this.servers.notices(a);
@@ -265,43 +279,25 @@ export class AnalysisService implements vscode.Disposable {
     return this.workspace.graph(held);
   }
 
-  /** The newest graph itself, for the runs and traces worked out here. */
-  async wholeGraph(): Promise<CodeGraph> {
-    const { seq } = await this.analyzed();
-    if (this.whole?.seq !== seq) {
-      const sent = await this.graph(undefined);
-      this.whole = { seq: sent.seq, graph: receiveGraph(sent)! };
-    }
-    return this.whole.graph;
-  }
-
   /** Whether a file's code was analyzed, not its path alone (a workspace over the limit). */
   async isRead(rel: string): Promise<boolean> {
     return !this.partial || this.workspace.isRead(rel);
-  }
-
-  /** The source files that can be checked and run. */
-  sourceFiles(): Promise<SourceFile[]> {
-    return this.workspace.sources();
   }
 
   exportTo(file: string): Promise<void> {
     return this.workspace.exportTo(file);
   }
 
-  // ---------------------------------------------------------------- compiling
+  // ---------------------------------------------------------------- compiling and running
 
-  /** The project's own programs (make dry run / CMake link files), as its build files are now. */
-  async buildTargets(): Promise<Build> {
-    return vscode.workspace.isTrusted ? this.workspace.build() : { targets: [] }; // make -n runs the makefile
+  /** Its programs, to be run: only in a workspace that is trusted. */
+  async runs(): Promise<RunCalls> {
+    await this.analyzed();
+    return this.workspace.runs;
   }
 
   invalidateBuildInfo(): void {
     if (this.analysis) void this.workspace.buildChanged();
-  }
-
-  toolchain(): Promise<Toolchain> {
-    return this.workspace.toolchain(toolSettings());
   }
 
   /** Compile-check the workspace (or only `units`) with the real toolchain. */
@@ -366,7 +362,8 @@ export class AnalysisService implements vscode.Disposable {
 
 const settings = () => vscode.workspace.getConfiguration('codeGraph');
 
-function toolSettings(): ToolSettings {
+/** The compilers and the interpreter to use, where they are not to be looked for. */
+export function toolSettings(): ToolSettings {
   const c = settings();
   const command = (key: string) => c.get<string>(key, '') || undefined;
   return { cc: command('verify.cc'), cxx: command('verify.cxx'), python: command('verify.python') };
@@ -380,6 +377,20 @@ function checkSettings(): CheckSettings {
     extraFlags: c.get<string[]>('verify.extraFlags', []),
     timeoutMs: Math.max(5, c.get<number>('verify.timeoutSeconds', 60)) * 1000,
   };
+}
+
+/** Asks before services of a Docker Compose project that are up are started again. */
+async function confirmRestart(services: string[]): Promise<boolean> {
+  const go = vscode.l10n.t('Restart with tracing');
+  const pick = await vscode.window.showWarningMessage(
+    vscode.l10n.t(
+      '{0} of this Compose project are running. A running program cannot be traced in place: CodeGraph recreates them with tracing, and starts them again as they were when the trace is done.',
+      services.join(', '),
+    ),
+    { modal: true },
+    go,
+  );
+  return pick === go;
 }
 
 /** The folders opened: in a workspace of several, each file's path begins with its folder's name. */

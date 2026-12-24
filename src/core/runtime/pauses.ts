@@ -127,7 +127,7 @@ export class PauseSession {
   constructor(private o: PauseOptions) {
     this.hooks = [...o.hooks];
     this.fns = o.fns;
-    this.locator = new EntityLocator(o.graph);
+    this.locator = EntityLocator.of(o.graph);
     this.place();
   }
 

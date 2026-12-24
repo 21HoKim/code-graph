@@ -3,10 +3,10 @@
  */
 import * as vscode from 'vscode';
 import { CircuitPanel, VIEW_TYPE, verifyMode } from './host/panel';
-import { COMPOSE_FILES } from './core/docker/compose';
+import { COMPOSE_FILES } from './core/docker/composeenv';
 import { CONFIG_FILE } from './core/config';
 import { createConfigCommand, options } from './host/project';
-import { clearTraceCommand, finishRun, loadTraceCommand, runComposeCommand, runTraceCommand, splitTraceCommand, stopRun } from './host/run';
+import { clearTraceCommand, finishRun, loadTraceCommand, runComposeCommand, runTraceCommand, splitTraceCommand } from './host/run';
 import { HOME_VIEW, HomeView } from './host/home';
 import { initHooks, removeHooks, resumeRun } from './host/hooks';
 import { AnalysisService, SOURCE_GLOB } from './host/service';
@@ -177,7 +177,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   ctx.subscriptions.push(
     onThemeChange(() => {
       void import('./core/source/highlight').then((h) => h.forgetThemes());
-      for (const p of [CircuitPanel.current, ...CircuitPanel.scoped.values()]) p?.post({ type: 'peekReset' });
+      for (const p of CircuitPanel.all) p.post({ type: 'peekReset' });
     }),
   );
 
@@ -225,7 +225,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
 /** (The editor waits for it, a few seconds at most.) */
 export async function deactivate(): Promise<void> {
-  stopRun();
   await service?.close();
   service = undefined;
 }

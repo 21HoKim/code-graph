@@ -4,10 +4,7 @@
  * is nothing else to do (`whenIdle`). So the page answers at once, however large the workspace is.
  */
 
-/** How long work goes on before it gives way (ms): a frame has 8 on a fast screen, and needs some of them for itself. */
-const SLICE_MS = 5;
-
-const always = (): boolean => true;
+import { always, inSlicesOf } from '../shared/slices';
 
 /** Goes on once what is due has been seen to; in the background, once there is nothing else to do. */
 const giveWay = (priority: TaskPriority): Promise<void> =>
@@ -17,28 +14,16 @@ const giveWay = (priority: TaskPriority): Promise<void> =>
     else void scheduler.postTask(goOn, { priority });
   });
 
-async function slices<T>(work: Generator<void, T>, wanted: () => boolean, priority: TaskPriority): Promise<T | undefined> {
-  for (;;) {
-    const until = performance.now() + SLICE_MS;
-    do {
-      const step = work.next();
-      if (step.done) return step.value;
-    } while (performance.now() < until);
-    await giveWay(priority);
-    if (!wanted()) return undefined;
-  }
-}
-
 /**
  * Does work that is waited for. The first slice is done at once, so little work is done when this returns; the rest goes
  * on as long as it is `wanted`, and else comes to nothing.
  */
-export const inSlices = <T>(work: Generator<void, T>, wanted = always): Promise<T | undefined> => slices(work, wanted, 'user-visible');
+export const inSlices = <T>(work: Generator<void, T>, wanted = always): Promise<T | undefined> => inSlicesOf(work, () => giveWay('user-visible'), wanted);
 
 /** Does work ahead of being asked for it, as long as it is `wanted`. */
 export async function whenIdle<T>(work: Generator<void, T>, wanted = always): Promise<T | undefined> {
   await giveWay('background');
-  return wanted() ? slices(work, wanted, 'background') : undefined;
+  return wanted() ? inSlicesOf(work, () => giveWay('background'), wanted) : undefined;
 }
 
 /** Takes in one after the other, in slices: what comes while one is taken in waits for its turn. */

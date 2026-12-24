@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CodeGraph } from '../analysis/model';
-import { calibrationOf, EntityLocator, parseTrace, textOf, type ParseTraceOptions, type RunTrace } from './trace';
+import { calibrationOf, readTrace, textOf, type ParseTraceOptions, type RunTrace } from './trace';
 
 /** The first line of a trace: what its process says of itself. */
 export type TraceHeader = Record<string, unknown>;
@@ -106,12 +106,12 @@ export function findProcesses(files: readonly string[]): TracedProcess[] {
  * Reads the traces of processes that ran on one machine (or in one container), as `findProcesses` has them. `how` says
  * how the files and functions one names are found, and how its runner saw it end.
  */
-export function readProcesses(list: readonly TracedProcess[], g: CodeGraph, how: (p: TracedProcess) => ParseTraceOptions): ProcessTrace[] {
+export function* readProcesses(list: readonly TracedProcess[], g: CodeGraph, how: (p: TracedProcess) => ParseTraceOptions): Generator<void, ProcessTrace[]> {
   const parents = new Set(list.map((p) => p.header?.ppid).filter((x) => typeof x === 'number'));
-  const locator = new EntityLocator(g);
   /** The processes read so far that others may come from: number → when it started, what a traced call costs in it. */
   const known = new Map<number, { from: number; cal?: number[] }[]>();
-  return list.map((p) => {
+  const out: ProcessTrace[] = [];
+  for (const p of list) {
     const { file, header } = p;
     const text = fs.readFileSync(file, 'utf8');
     // numbers are given again: the last process of that number before this one
@@ -120,6 +120,7 @@ export function readProcesses(list: readonly TracedProcess[], g: CodeGraph, how:
       const own = { from: at(header), cal: calibrationOf(text) ?? parent?.cal };
       (known.get(header.pid) ?? known.set(header.pid, []).get(header.pid)!).push(own);
     }
-    return { file, header, trace: parseTrace(text, g, { ...how(p), cal: parent?.cal, locator }), started: parent !== undefined };
-  });
+    out.push({ file, header, trace: yield* readTrace(text, g, { ...how(p), cal: parent?.cal }), started: parent !== undefined });
+  }
+  return out;
 }

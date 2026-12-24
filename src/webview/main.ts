@@ -10,6 +10,7 @@ import type { CodeGraph, Confidence, Diagnostic, Entity, RelationKind } from '..
 import { isUnder } from '../core/analysis/partial';
 import { graphFrom, type GraphSent } from '../shared/graphpatch';
 import { familyOf, languageOf } from '../shared/langs';
+import { unpacked } from '../shared/pack';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { atOnce } from '../shared/slices';
 import { Ahead } from './ahead';
@@ -32,11 +33,12 @@ import { blockPins, pinGeometry, type PinLookup } from './pins';
 import { Timeline } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar } from './procbar';
-import { ReplayCards } from './replaycards';
-import { graphWithRun, type RuntimeMap, type TraceModel } from './traceview';
+import { processesOf, type ReplayCards } from './replaycards';
+import { graphWithRun, modelOf, type RuntimeMap, type TraceModel } from './traceview';
 import type { LiveUpdate } from '../core/runtime/live';
 import type { Peek } from '../core/source/peek';
-import type { RunTrace } from '../core/runtime/trace';
+import type { Run, RunTrace } from '../core/runtime/trace';
+import type { ShownRun } from '../core/runtime/values';
 import type { HeatMetric, HeatModel } from '../core/runtime/heat';
 import type { Hook } from '../core/runtime/hooks';
 import { Viewport } from './viewport';
@@ -377,11 +379,14 @@ export class App {
         else if (m.state === 'progress' && m.message && m.task !== 'verify') this.status.dataset.task = m.message;
         this.updateToolbarState();
         break;
-      case 'trace':
-        if (this.staticGraph) yield* this.ready(yield* this.withRun(this.staticGraph, m.trace));
-        this.traceScope = m.trace ? m.scope : undefined;
-        this.setTrace(m.trace, m.notes ?? []);
+      case 'trace': {
+        const run = m.trace && (yield* unpacked<ShownRun>(m.trace));
+        if (run) yield* processesOf(yield* modelOf(run));
+        if (this.staticGraph) yield* this.ready(yield* this.withRun(this.staticGraph, run));
+        this.traceScope = run ? m.scope : undefined;
+        this.setTrace(run, m.notes ?? []);
         break;
+      }
       case 'showProblems':
         this.showProblems();
         break;
@@ -438,7 +443,7 @@ export class App {
   // -------------------------------------------------------------------------
 
   /** A graph with what a run adds to it: the one shown now, if none is given (null: none is). */
-  *withRun(g: CodeGraph, tr: RunTrace | null | undefined = this.trace?.tr): Generator<void, CodeGraph> {
+  *withRun(g: CodeGraph, tr: Run | null | undefined = this.trace?.tr): Generator<void, CodeGraph> {
     return tr ? yield* graphWithRun(g, tr) : g;
   }
 

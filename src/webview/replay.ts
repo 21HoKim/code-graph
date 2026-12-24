@@ -14,9 +14,11 @@ import { Timeline, replayRate } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar, type ProcCard } from './procbar';
 import { ReplayCards } from './replaycards';
-import { TraceModel, argsBesideSelf, argsText, augmentGraph, fmtNs, retText, valText } from './traceview';
+import { argsBesideSelf, argsText, augmentGraph, fmtNs, modelOf, retText, valText, type TraceModel } from './traceview';
 import type { LiveUpdate } from '../core/runtime/live';
-import { receiverArg, type RunTrace } from '../core/runtime/trace';
+import { receiverArg } from '../core/runtime/trace';
+import type { RunWithValues } from '../core/runtime/values';
+import { atOnce } from '../shared/slices';
 import { api, readPalette, h } from './common';
 import type { App } from './main';
 
@@ -45,12 +47,12 @@ export function clearTraceState(this: App): void {
   this.flow.setRunning(null);
 }
 
-export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void {
+export function setTrace(this: App, tr: RunWithValues | null, notes: string[]): void {
   if (tr) this.endLive();
   this.clearTraceState();
   this.traceNotes = notes;
   if (tr) {
-    this.trace = new TraceModel(tr);
+    this.trace = atOnce(modelOf(tr));
     this.fnOfEntity = new Map(tr.fns.flatMap((f, i) => (f.id ? [[f.id, i] as [string, number]] : [])));
     this.applyFlowMode();
     this.timeline = new Timeline(this.trace, {
@@ -77,7 +79,7 @@ export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void 
     this.replay.speed = this.timeline.speed;
   }
   if (tr?.procs && tr.procs.length > 1) {
-    this.replayCards = new ReplayCards(tr, this.trace!, (k, v) => t(k as never, v));
+    this.replayCards = new ReplayCards(this.trace!, (k, v) => t(k as never, v));
     this.ensureProcBar().update(this.replayCards.at(0, true));
     this.procBar!.select(this.procSel);
     this.procThreads = this.procSel.size ? new Set(tr.procs.filter((p) => this.procSel.has(p.name)).flatMap((p) => p.threads)) : null;
@@ -474,7 +476,7 @@ export function fire(this: App, t0: number, t1: number): void {
     }
     if (readable) {
       const node = rt.fnNode[f];
-      const txt = argsText(tr.args[i], m.langOf(i));
+      const txt = argsText(m.valuesOf(i).args, m.langOf(i));
       if (node && txt) passed.push({ node, text: txt, color });
     }
   }
@@ -495,7 +497,7 @@ export function fire(this: App, t0: number, t1: number): void {
   if (ends.length <= 6) {
     const ret = readPalette().ret;
     for (const i of ends) {
-      const v = retText(tr.rets[i], m.langOf(i));
+      const v = retText(m.valuesOf(i).ret, m.langOf(i));
       if (!v) continue;
       const p = s.parent[i];
       const edge = p >= 0 ? rt.edgeOf(s.fn[p], s.fn[i]) : undefined;
@@ -567,10 +569,10 @@ export function pinReplayValues(this: App, m: TraceModel, t: number): Map<string
     if (span < 0) continue;
     const args = new Map<string, string>();
     const lang = m.langOf(span);
-    for (const a of tr.args[span] ?? []) args.set(a[0], valText(a[1], a[2], lang, 40));
-    const self = tr.selfs[span];
-    if (self && receiverArg(lang) === undefined) args.set(m.selfName(span), valText('o', self, lang));
-    const ret = tr.spans.end[span] <= t ? retText(tr.rets[span], lang) : '';
+    const had = m.valuesOf(span);
+    for (const a of had.args ?? []) args.set(a[0], valText(a[1], a[2], lang, 40));
+    if (had.self && receiverArg(lang) === undefined) args.set(m.selfName(span), valText('o', had.self, lang));
+    const ret = tr.spans.end[span] <= t ? retText(had.ret, lang) : '';
     out.set(id, { args, ret: ret || undefined, color: threadColor(tr.spans.th[span]) });
   }
   return out;
@@ -610,7 +612,7 @@ export function step(this: App, dir: 1 | -1): void {
   const node = this.rtmap?.fnNode[s.fn[target]];
   if (node) this.scene.pulse(node);
   this.status.dataset.task = '';
-  const args = argsText(m.tr.args[target], m.langOf(target), 3);
+  const args = argsText(m.valuesOf(target).args, m.langOf(target), 3);
   this.showNotice(`${this.fnName(s.fn[target])}${args ? ` (${args})` : ''}`, 2500);
 }
 
@@ -767,17 +769,15 @@ export function runtimeSection(this: App, n: PNode): string {
     html += `<h3>${esc(t('recentCalls'))}</h3><ul class="lst">`;
     for (const i of recent) {
       const lang = m.langOf(i);
-      const args = argsBesideSelf(tr.args[i], lang);
-      const argHtml = args
+      const { args, ret: rv, self } = m.valuesOf(i);
+      const argHtml = argsBesideSelf(args, lang)
         .slice(0, 4)
         .map((a) => {
           const v = esc(valText(a[1], a[2], lang, 28));
           return `${esc(a[0])}=${a[3] && (a[1] === 'o' || a[1] === 'c') ? `<a data-follow="${esc(a[3])}">${v}</a>` : v}`;
         })
         .join(', ');
-      const rv = tr.rets[i];
       const ret = rv && rv[0] !== 'n' ? ` → ${rv[2] && (rv[0] === 'o' || rv[0] === 'c') ? `<a data-follow="${esc(rv[2])}">${esc(valText(rv[0], rv[1], lang, 28))}</a>` : esc(valText(rv[0], rv[1], lang, 28))}` : '';
-      const self = tr.selfs[i];
       html +=
         `<li><span class="dot" style="background:${threadColor(s.th[i])}"></span><span class="mono">(${argHtml || ''})${ret}</span>` +
         `<span class="cnt"><a data-span="${i}">${fmtNs(s.t[i])}</a></span>` +

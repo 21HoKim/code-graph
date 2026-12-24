@@ -75,7 +75,7 @@ export function isStopSignal(sig: string | undefined, extra: readonly (string | 
   return !!n && (STOP_SIGNALS.includes(n) || extra.some((x) => signalName(x) === n));
 }
 
-/** What a run's `exit` holds (see RunTrace.exit). */
+/** What a run's `exit` holds (see Run.exit). */
 export interface ExitInfo {
   code: number | null;
   /** The signal that ended the process, as its runner saw it. */

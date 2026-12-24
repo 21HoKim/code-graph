@@ -6,9 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { CONFIG_FILE, composeFilesOf, loadProjectConfig, starterConfig, type ProjectConfig } from '../core/config';
-import { composeConfig, findComposeFiles, planServices } from '../core/docker/compose';
-import { findEntries } from '../core/runtime/runner';
-import { targetsFor } from '../core/verify/buildinfo';
+import { findComposeFiles } from '../core/docker/composeenv';
 import type { AnalysisService } from './service';
 
 export interface Options {
@@ -98,23 +96,20 @@ export async function createConfigCommand(svc: AnalysisService): Promise<void> {
   const file = path.join(root, CONFIG_FILE);
   if (!(await hasConfigFile(root))) {
     const content = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'CodeGraph' }, async () => {
-      const entries = findEntries(await svc.wholeGraph());
-      const { targets } = await svc.buildTargets();
+      const runs = await svc.runs();
+      const entries = await runs.entries();
       const composeFiles = findComposeFiles(root);
-      let services: string[] = [];
-      if (composeFiles.length && vscode.workspace.isTrusted) {
-        try {
-          const docker = vscode.workspace.getConfiguration('codeGraph').get<string>('run.compose.docker', 'docker') || 'docker';
-          const project = await composeConfig(docker, composeFiles);
-          const planned = planServices(project, root, { sources: await svc.sourceFiles() }).plans.map((p) => p.name);
-          services = planned.length ? planned : Object.keys(project.services);
-        } catch {
-          /* docker not here: leave the example */
-        }
-      }
+      // both run what the project says (`make -n` its makefile)
+      const { isTrusted } = vscode.workspace;
+      const docker = vscode.workspace.getConfiguration('codeGraph').get<string>('run.compose.docker', 'docker') || 'docker';
+      const [programs, services] = await Promise.all([
+        Promise.all(entries.map(async (e) => (isTrusted ? runs.programs(e.file) : []))),
+        // (docker not here: the example is left)
+        isTrusted && composeFiles.length ? runs.services({ composeFiles, docker }).catch(() => []) : [],
+      ]);
       return starterConfig({
         entries: entries.map((e) => e.module ?? e.file),
-        targets: entries.map((e) => ({ entry: e.module ?? e.file, names: targetsFor(targets, path.join(root, ...e.file.split('/'))).map((t) => t.name) })),
+        targets: entries.map((e, i) => ({ entry: e.module ?? e.file, names: programs[i].map((p) => p.name) })),
         composeFiles: composeFiles.map((f) => path.relative(root, f).split(path.sep).join('/')),
         services,
       });

@@ -118,7 +118,7 @@ export class LiveTail {
       intervalMs?: number;
     },
   ) {
-    this.locator = new EntityLocator(o.graph);
+    this.locator = EntityLocator.of(o.graph);
   }
 
   begin(): void {

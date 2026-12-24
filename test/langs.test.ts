@@ -17,11 +17,12 @@ import { PauseSession } from '../src/core/runtime/pauses';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { parseTrace, savedRun, traceDiagnostics, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { ALL_LANGS, EDITOR_LANGUAGES, FAMILIES, fileKind, LANGS, langsOf, languageOf, SOURCE_ENDINGS, type Lang } from '../src/shared/langs';
+import { atOnce } from '../src/shared/slices';
 import { folderGraph } from '../src/webview/folderscope';
 import { ALL_KINDS, project as projectView } from '../src/webview/projection';
 import { buildTree } from '../src/webview/tree';
 import { blockPins, type BlockPins } from '../src/webview/pins';
-import { argsText, retText, TraceModel, valText } from '../src/webview/traceview';
+import { argsText, modelOf, retText, valText } from '../src/webview/traceview';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -313,7 +314,7 @@ describe('a run of programs in two languages', () => {
 
   /** What the view says of the calls of `lang`'s program. */
   const shown = (tr: RunTrace, lang: Lang) => {
-    const m = new TraceModel(tr);
+    const m = atOnce(modelOf(tr));
     const spans = tr.spans.t.map((_, i) => i).filter((i) => m.langOf(i) === lang);
     return {
       calls: spans.map((i) => `${tr.fns[tr.spans.fn[i]].name}(${argsText(tr.args[i], m.langOf(i))})`),
@@ -373,7 +374,7 @@ describe('a run of programs in two languages', () => {
     const tr = parseTrace(lines.join('\n'), g);
     assert.equal(tr.lang, undefined);
     assert.deepEqual(tr.fns.map((f) => f.name), ['Peer.take', 'Peer.send']);
-    assert.equal(argsText(tr.args[0], new TraceModel(tr).langOf(0)), `self=<Peer>, text="it's"`);
+    assert.equal(argsText(tr.args[0], atOnce(modelOf(tr)).langOf(0)), `self=<Peer>, text="it's"`);
   });
 });
 

@@ -34,8 +34,9 @@ type Room = 0 | 1 | 2 | 3;
 /** What fits in the last two. */
 const [SHORT, BYTE] = [0xffff, 0xff];
 
-/** More sets of field names than this: the names are data. */
+/** More sets of field names than this, or more names in one: the names are data. */
 const MOST_SHAPES = 64;
+const MOST_FIELDS = 64;
 
 interface Head {
   value: Column;
@@ -186,9 +187,11 @@ class Packer {
     const which: number[] = [];
     for (const v of values) {
       let step = start;
+      let named = 0;
       for (const name in v) {
         const value = v[name];
         if (value === undefined) continue;
+        if (++named > MOST_FIELDS) return this.maps(values);
         if (step.last?.name !== name) step.last = { name, to: this.step(step, name, fields) };
         step = step.last.to;
         step.values.push(value);
@@ -226,8 +229,8 @@ export function pack(value: unknown): ArrayBuffer {
   return new Packer().pack(value);
 }
 
-/** How many texts, or items of a long list, are read before giving way: a few tenths of a millisecond of it. */
-const STEP = { texts: 500, items: 100 };
+/** How many texts, items of a long list or numbers are read before giving way: a few tenths of a millisecond of it. */
+const STEP = { texts: 500, items: 100, numbers: 4_000 };
 
 /** What was packed, in slices. Anything but bytes of `pack` is an error, or nonsense: files are checked by who reads them. */
 export function* unpacked<T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): Generator<void, T> {
@@ -297,19 +300,29 @@ export class Packed<T> {
 /** The value of a column that holds one: what is large is a list, or an object with lists in it. */
 function* whole(c: Column, rooms: readonly ArrayLike<number>[], texts: readonly string[]): Generator<void, unknown> {
   const of = (column: Column) => reader(column, rooms, texts);
-  if (c.is === 'list') {
-    const item = of(c.items);
-    const out = new Array<unknown>(of(c.sizes)() as number);
-    for (let i = 0; i < out.length; i++) {
-      out[i] = item();
-      if (i % STEP.items === 0) yield;
+  if (c.is === 'record') {
+    const fields: [string, unknown][] = [];
+    for (const [name, column] of c.fields) fields.push([name, yield* whole(column, rooms, texts)]);
+    return Object.fromEntries(fields);
+  }
+  if (c.is !== 'list') return of(c)();
+  const { items } = c;
+  const out = new Array<unknown>(of(c.sizes)() as number);
+  if (items.is === 'number' || items.is === 'text') {
+    // (tens of thousands in a row: taken as they stand)
+    const row = rooms[items.in];
+    for (let i = 0; i < out.length; ) {
+      for (const until = Math.min(out.length, i + STEP.numbers); i < until; i++) out[i] = items.is === 'text' ? texts[row[items.at + i]] : row[items.at + i];
+      yield;
     }
     return out;
   }
-  if (c.is !== 'record') return of(c)();
-  const fields: [string, unknown][] = [];
-  for (const [name, column] of c.fields) fields.push([name, yield* whole(column, rooms, texts)]);
-  return Object.fromEntries(fields);
+  const item = of(items);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = item();
+    if (i % STEP.items === 0) yield;
+  }
+  return out;
 }
 
 /** Gives the values of a column, one after the other. */

@@ -11,18 +11,21 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { includeDirsFromCompileCommands } from '../src/core/analysis/analyze';
-import { extractFile, loadParsers } from '../src/core/analysis/extract';
+import { includeDirsFromCompileCommands, sourceFiles } from '../src/core/analysis/analyze';
+import { extractFile, loadParsers, type Parsers } from '../src/core/analysis/extract';
 import { link } from '../src/core/analysis/link';
 import type { CodeGraph, FileFacts } from '../src/core/analysis/model';
 import { entitiesReady } from '../src/core/analysis/lookup';
 import { buildHeat } from '../src/core/runtime/heat';
+import { instrumentSources } from '../src/core/runtime/instrument';
 import { exchangesOf } from '../src/core/runtime/ioflow';
-import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
+import { numbersFunctions, parseTrace, readTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
+import { shownRun, type ShownRun } from '../src/core/runtime/values';
 import { healthOf } from '../src/core/verify/health';
 import { Workspace } from '../src/core/workspace/workspace';
 import { graphFrom, receiveGraph, sendGraph, type GraphSent } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
+import { pack, unpacked } from '../src/shared/pack';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
 import { ROWS, TimeScale } from '../src/webview/lanes';
 import { layOut, wire } from '../src/webview/layout/layout';
@@ -32,10 +35,10 @@ import type { Places } from '../src/webview/layout/places';
 import { RUN_ONLY, sheetOf } from '../src/webview/layout/sheet';
 import { usesReady } from '../src/webview/members';
 import { Paintings } from '../src/webview/painting';
-import { ALL_KINDS, overLimit, project } from '../src/webview/projection';
+import { ALL_KINDS, overLimit, project, type Projection } from '../src/webview/projection';
 import { buildTree, type ViewKind, type ViewTree } from '../src/webview/tree';
 import { atOnce } from '../src/shared/slices';
-import { augmentGraph, TraceModel } from '../src/webview/traceview';
+import { graphWithRun, modelOf } from '../src/webview/traceview';
 import { Trees, Views } from '../src/webview/views';
 import { madeUp, measure, shown as sheetFor } from './made-up';
 import { programIn, programsAlikeIn, type SourceFile } from './programs';
@@ -97,19 +100,17 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
       yield { of, what: 'thousand steps of the page to show them', held, run: () => page.show(whole) };
       yield { of, what: 'thousand steps of the page ahead of a click', held, run: () => page.ahead() };
       yield { of, what: 'thousand steps of the page to show one saved', held, run: () => page.show(change) };
+      if (numbersFunctions(lang)) yield* madeReady(of, files, graph, parsers);
       const { text, fns } = recorded(lang, graph);
       let run!: RunTrace;
-      yield { of, what: `thousand steps to read a run of ${CALLS} calls`, run: () => (run = parseTrace(text, graph, { fns })) };
-      yield {
-        of,
-        what: 'thousand steps to show the run',
-        run: () => {
-          const model = new TraceModel(run);
-          buildHeat(run);
-          const ran = augmentGraph(graph, run);
-          return atOnce(model.shownOn(shown(ran), ran));
-        },
+      const reading = function* (): Generator<void> {
+        run = yield* readTrace(text, graph, { fns });
       };
+      yield { of, what: `thousand steps to read a run of ${CALLS} calls`, held: 'thousand steps of a run that hold the workspace, at most', run: reading };
+      let bytes!: ArrayBuffer;
+      yield { of, what: 'thousand steps to give the view the run', run: () => (bytes = pack(shownRun(run))) };
+      yield { of, what: 'thousand steps of the page to show the run', held: 'thousand steps of a run that hold the page, at most', run: () => page.showRun(bytes) };
+      yield { of, what: 'thousand steps to find where its time went', run: () => buildHeat(run) };
       yield { of, what: 'thousand steps to show its functions', run: () => shown(graph) };
       // connections and files are followed through the functions they are handed to, which are few of all there are
       const talking = programIn(lang, modules, TALKING);
@@ -130,14 +131,14 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
   }
   for (const calls of DEPTHS) {
     const run = deep(calls);
-    yield { of: `a run ${calls} calls deep`, what: 'thousand steps to show it', run: () => [new TraceModel(run), buildHeat(run)] };
+    yield { of: `a run ${calls} calls deep`, what: 'thousand steps to show it', run: () => [atOnce(modelOf(run)), buildHeat(run)] };
   }
   yield* pictures();
   yield* lanes();
 }
 
-/** A workspace on disk that was opened before: as it was left, when nothing of it has to be read, and with one file changed since. */
-async function* openedAgain(of: string, files: readonly SourceFile[], wasmDir: string): AsyncGenerator<Task> {
+/** Files on disk, in a folder of their own (`root`) with room beside it. */
+function onDisk(files: readonly SourceFile[]) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'code-graph-work-'));
   const root = path.join(folder, 'code');
   const write = ({ rel, text }: SourceFile) => {
@@ -145,10 +146,30 @@ async function* openedAgain(of: string, files: readonly SourceFile[], wasmDir: s
     fs.writeFileSync(path.join(root, rel), text);
   };
   files.forEach(write);
+  return { folder, root, write };
+}
+
+/** A program that is to be run, where the tracer does not find the functions by itself. */
+async function* madeReady(of: string, files: readonly SourceFile[], graph: CodeGraph, parsers: Parsers): AsyncGenerator<Task> {
+  const { folder, root } = onDisk(files);
+  const sources = sourceFiles(
+    files.map(({ rel }) => ({ rel, abs: path.join(root, rel) })),
+    graph,
+  );
+  yield { of, what: 'thousand steps to put a probe in each function', run: () => instrumentSources({ files: sources, outDir: path.join(folder, 'traced'), graph, parsers }) };
+  fs.rmSync(folder, { recursive: true });
+}
+
+/** A workspace on disk that was opened before: as it was left, when nothing of it has to be read, and with one file changed since. */
+async function* openedAgain(of: string, files: readonly SourceFile[], wasmDir: string): AsyncGenerator<Task> {
+  const { folder, root, write } = onDisk(files);
   const nothing = async () => undefined;
+  const editor = { tokenTypes: nothing, definition: nothing, refined: nothing, confirmRestart: async () => false, log: nothing };
+  // (nothing is run)
+  const parts = { wasmDir, parseWorker: __filename, workers: 0, storage: path.join(folder, 'kept'), runtimeDir: '', scratch: '', cache: '' };
   let workspace!: Workspace;
   const open = async () => {
-    workspace = new Workspace({ tokenTypes: nothing, definition: nothing, refined: nothing, log: nothing }, { wasmDir, parseWorker: __filename, workers: 0, storage: path.join(folder, 'kept') });
+    workspace = new Workspace(editor, parts);
     await workspace.analyze({ folders: [{ abs: root, prefix: '' }], files: files.map((f) => f.rel), includePaths: [], maxFiles: files.length, paths: [] });
     await workspace.graph(undefined);
   };
@@ -214,32 +235,46 @@ function* pictures(): Generator<Task> {
   }
 }
 
-/** What the page works out of a graph it is sent (src/webview/main.ts `ready`, `toShow`), and ahead of being asked for it (ahead.ts). */
+/** What the page works out of a graph or a run it is sent (src/webview/main.ts `take`, `toShow`), and ahead of being asked for it (ahead.ts). */
 class Page {
   private readonly trees = new Trees();
   private readonly views = new Views();
-  private on?: { seq: number; graph: CodeGraph; tree: ViewTree };
+  /** The graph as it was sent, and what is shown: that one, or with a run on it. */
+  private on?: { seq: number; graph: CodeGraph };
+  private shown?: { graph: CodeGraph; tree: ViewTree };
 
   *show(sent: GraphSent): Generator<void> {
     const graph = yield* graphFrom(sent, this.on);
     if (!graph) throw new Error('a change of another graph');
-    yield* entitiesReady(graph);
-    const tree = yield* this.trees.of(graph, { mode: 'files', folder: null, pairSources: true });
-    this.on = { seq: sent.seq, graph, tree: tree! };
-    yield* healthOf(graph, graph.diagnostics ?? []);
-    yield* this.sheet('file');
+    this.on = { seq: sent.seq, graph };
+    yield* this.look(graph);
+  }
+
+  *showRun(bytes: ArrayBuffer): Generator<void> {
+    const model = yield* modelOf(yield* unpacked<ShownRun>(bytes));
+    const graph = yield* graphWithRun(this.on!.graph, model.tr);
+    yield* model.shownOn(yield* this.look(graph), graph);
   }
 
   *ahead(): Generator<void> {
-    const { tree, graph } = this.on!;
+    const { tree, graph } = this.shown!;
     for (const level of tree.levels) if (level !== 'file') yield* this.sheet(level);
     yield* usesReady(graph);
   }
 
-  private *sheet(level: ViewKind): Generator<void> {
-    const { tree, graph } = this.on!;
+  private *look(graph: CodeGraph): Generator<void, Projection> {
+    yield* entitiesReady(graph);
+    const tree = yield* this.trees.of(graph, { mode: 'files', folder: null, pairSources: true });
+    this.shown = { graph, tree: tree! };
+    yield* healthOf(graph, graph.diagnostics ?? []);
+    return yield* this.sheet('file');
+  }
+
+  private *sheet(level: ViewKind): Generator<void, Projection> {
+    const { tree, graph } = this.shown!;
     const { proj } = yield* this.views.of(tree, graph, { level, expand: [], collapse: [], kinds: [...ALL_KINDS], minConf: 'guess', focus: null });
     if (!overLimit(proj)) yield* sheetOf(proj, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn' });
+    return proj;
   }
 }
 

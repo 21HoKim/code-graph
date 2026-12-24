@@ -1,52 +1,30 @@
 /**
- * Run & Trace inside VS Code: pick an entry point, compile-check, build (C/C++),
- * run with the tracer, and hand the trace + any build/runtime failures to the circuit.
+ * Run & Trace inside VS Code: pick an entry point and compile-check, then have the workspace's thread build it, run it
+ * and read what it recorded (core/workspace/runs.ts). The views follow it while it goes on, and what came of it is shown
+ * on the circuit: its trace, and what failed in the build or while it ran.
  */
-import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { targetsFor, type BuildTarget } from '../core/verify/buildinfo';
-import { runComposeTrace } from '../core/docker/compose';
-import { endedBadly, endingOf, type Ending } from '../core/runtime/ending';
 import { CONFIG_FILE } from '../core/config';
-import { loadParsers } from '../core/analysis/extract';
+import { endedBadly, endingOf, type Ending, type ExitInfo } from '../core/runtime/ending';
+import type { Hook } from '../core/runtime/hooks';
 import type { LiveProc } from '../core/runtime/live';
-import type { Diagnostic } from '../core/analysis/model';
-import { findEntries, runAndTrace, type EntryPoint } from '../core/runtime/runner';
-import { callsByThread, parseTrace, recordedCalls, savedRun, traceDiagnostics, type RunTrace } from '../core/runtime/trace';
-import { mergeTraces } from '../core/runtime/merge';
-import { loadCompileCommands } from '../core/verify/compiledb';
+import type { EntryPoint, RunStage } from '../core/runtime/runner';
+import type { Program, Recorded, RunCalls, RunEnd, RunNews } from '../core/workspace/api';
+import type { With } from '../shared/calls';
 import { ALL_FAMILIES, FAMILIES, type Family } from '../shared/langs';
-import { endPauses, startPauses } from './hooks';
+import { followHooks } from './hooks';
 import { CircuitPanel } from './panel';
 import { hasConfigFile, options, type Options } from './project';
-import type { AnalysisService } from './service';
+import { toolSettings, type AnalysisService, type LastTrace } from './service';
 
-let running: AbortController | undefined;
-/** Ends the run in progress and keeps its trace (Stop), where `running` cancels it. */
-let finishing: AbortController | undefined;
 let output: vscode.OutputChannel | undefined;
-
-/** Run in progress: the circuit follows it live, and Stop is offered. */
-function begin(): { ctl: AbortController; fin: AbortController } {
-  running?.abort();
-  const ctl = (running = new AbortController());
-  const fin = (finishing = new AbortController());
-  void vscode.commands.executeCommand('setContext', 'codeGraph.running', true);
-  return { ctl, fin };
-}
-
-function done(ctl: AbortController): void {
-  CircuitPanel.endLive();
-  if (running !== ctl) return;
-  running = undefined;
-  finishing = undefined;
-  void vscode.commands.executeCommand('setContext', 'codeGraph.running', false);
-}
+/** The run in progress that the views follow. */
+let followed: { runs: RunCalls } | undefined;
 
 /** "Stop": the program (or the Compose project) stops now; what it recorded is shown. */
 export function finishRun(): void {
-  finishing?.abort();
+  void followed?.runs.finish();
 }
 
 export function lastRunOutput(): vscode.OutputChannel {
@@ -54,11 +32,78 @@ export function lastRunOutput(): vscode.OutputChannel {
   return output;
 }
 
-/** The current trace: the circuit shows it, process views their part; the palette offers a view per process. */
-function setTrace(svc: AnalysisService, trace: RunTrace | undefined, notes: string[] = []): void {
-  svc.lastTrace = trace ? { trace, notes } : undefined;
-  CircuitPanel.publishTrace(svc);
-  void vscode.commands.executeCommand('setContext', 'codeGraph.multiProcess', (trace?.procs?.length ?? 0) > 1);
+/** What the views are told a run does. */
+type Task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, of?: { kind?: 'build' | 'run'; done?: number; total?: number }) => void;
+
+interface ToFollow {
+  /** What the views call it. */
+  label: string;
+  /** What it does first. */
+  begins: 'build' | 'run';
+  /** Its programs run on this machine, not in containers. */
+  local: boolean;
+  /** Where the editor says how it goes, and in which words. */
+  progress: vscode.ProgressOptions;
+  words: (s: RunStage) => string;
+  start: (hooks: Hook[], w: With<RunNews>) => Promise<RunEnd | undefined>;
+  /** Shows what came of it. */
+  over: (r: RunEnd, task: Task) => Promise<void>;
+}
+
+/**
+ * A run from its start until what came of it is shown: the views follow what it does, its log goes to the output. A
+ * newer one ends it (`RunCalls`) and is followed in its place: only the log of this one goes on then.
+ */
+async function follow(runs: RunCalls, { label, begins, local, progress: shown, words, start, over }: ToFollow): Promise<void> {
+  const mine = (followed = { runs });
+  const task: Task = (state, message, { kind = 'run', done, total } = {}) => {
+    if (followed === mine) CircuitPanel.current?.post({ type: 'task', task: kind, state, message, done, total });
+  };
+  // the one before is not shown any more
+  CircuitPanel.endLive();
+  void vscode.commands.executeCommand('setContext', 'codeGraph.running', true);
+  const out = lastRunOutput();
+  out.clear();
+  task('start', label, { kind: begins });
+  const { hooks, changed, end } = followHooks(runs, local);
+  try {
+    const r = await vscode.window.withProgress(shown, (progress, token) => {
+      token.onCancellationRequested(() => {
+        if (followed === mine) void runs.cancel();
+      });
+      const news = (n: RunNews) => {
+        if (n.is === 'log') out.appendLine(n.line);
+        else if (n.is === 'pauses') changed(n.state);
+        else if (n.is === 'stage') {
+          progress.report({ message: words(n) });
+          task('progress', n.message, { kind: n.stage === 'build' ? 'build' : 'run', done: n.done, total: n.total });
+        } else if (followed === mine) CircuitPanel.publishLive(n.update);
+      };
+      return start(hooks, { news });
+    });
+    // (its trace takes the place of what was followed live, once it is there)
+    if (followed === mine) CircuitPanel.liveNow = undefined;
+    if (r) await over(r, task);
+    else task('error', vscode.l10n.t('Cancelled.'));
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    out.appendLine(`run failed: ${e instanceof Error ? (e.stack ?? msg) : msg}`);
+    task('error', msg);
+  } finally {
+    end();
+    if (followed === mine) {
+      followed = undefined;
+      CircuitPanel.endLive();
+      void vscode.commands.executeCommand('setContext', 'codeGraph.running', false);
+    }
+  }
+}
+
+/** The trace there is from now on: the circuit shows it, process views their part; the palette offers a view per process. */
+async function setTrace(svc: AnalysisService, last: LastTrace | undefined): Promise<void> {
+  svc.lastTrace = last;
+  void vscode.commands.executeCommand('setContext', 'codeGraph.multiProcess', !!last?.recorded.processes.length);
+  await CircuitPanel.publishTrace();
 }
 
 /** After a run CodeGraph could not set up by itself: offer `.codegraph.json` (create or open) and the log. */
@@ -101,75 +146,57 @@ async function pickEntry(ctx: vscode.ExtensionContext, svc: AnalysisService, ent
  * The program as the project builds it (make / CMake) when the entry file goes into one; several
  * (e.g. node-a and node-b from one main.cpp with different -D) → ask. null = cancelled.
  */
-async function pickTarget(ctx: vscode.ExtensionContext, svc: AnalysisService, entry: EntryPoint, o: Options): Promise<BuildTarget | undefined | null> {
+async function pickProgram(ctx: vscode.ExtensionContext, runs: RunCalls, entry: EntryPoint, o: Options): Promise<Program | undefined | null> {
   if (!FAMILIES[entry.family].built || !o.useBuildSystem || o.customBuild) return undefined;
-  const { targets } = await svc.buildTargets();
-  const mine = targetsFor(targets, path.join(svc.root, ...entry.file.split('/')));
-  if (!mine.length) return undefined;
+  const programs = await runs.programs(entry.file);
+  if (!programs.length) return undefined;
   const want = o.target;
   if (want) {
-    const hit = mine.find((t) => t.name === want);
+    const hit = programs.find((p) => p.name === want);
     if (hit) return hit;
     void vscode.window.showWarningMessage(vscode.l10n.t('run target "{0}" is not built from {1}; pick one.', want, entry.file));
   }
-  if (mine.length === 1) return mine[0];
+  if (programs.length === 1) return programs[0];
   const last = ctx.workspaceState.get<string>('codeGraph.lastTarget');
-  const rel = (d: string) => path.relative(svc.root, d).split(path.sep).join('/') || '.';
-  const items = mine.map((t) => {
-    const defines = [...new Set(t.units.flatMap((u) => u.args.filter((a) => a.startsWith('-D'))))];
-    return {
-      label: t.name,
-      description: `${t.from} · ${rel(t.dir)}`,
-      detail: [...defines, ...t.linkFlags.filter((f) => f.startsWith('-l'))].join(' ') || undefined,
-      target: t,
-    };
-  });
+  const items = programs.map((p) => ({ label: p.name, description: `${p.from} · ${p.folder}`, detail: p.options.join(' ') || undefined, program: p }));
   items.sort((a, b) => (a.label === last ? -1 : b.label === last ? 1 : 0));
   const pick = await vscode.window.showQuickPick(items, {
     title: vscode.l10n.t('CodeGraph: which program?'),
-    placeHolder: vscode.l10n.t('{0} is built into {1} programs', entry.file, mine.length),
+    placeHolder: vscode.l10n.t('{0} is built into {1} programs', entry.file, programs.length),
   });
   if (!pick) return null;
   await ctx.workspaceState.update('codeGraph.lastTarget', pick.label);
-  return pick.target;
+  return pick.program;
+}
+
+/** What went wrong, in red on the circuit. */
+function postProblems({ buildDiagnostics, runtimeDiagnostics }: Pick<RunEnd, 'buildDiagnostics' | 'runtimeDiagnostics'>): void {
+  CircuitPanel.current?.post({ type: 'diagnostics', set: 'build', diagnostics: buildDiagnostics });
+  CircuitPanel.current?.post({ type: 'diagnostics', set: 'runtime', diagnostics: runtimeDiagnostics });
 }
 
 /** Shows a finished run: build/runtime problems in red, the trace on the circuit, a one-line summary. */
-function showRun(
-  svc: AnalysisService,
-  panel: CircuitPanel,
-  label: string,
-  r: { trace?: RunTrace; notes: string[]; output: string; buildDiagnostics: Diagnostic[]; runtimeDiagnostics: Diagnostic[] },
-  task: (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind?: 'build' | 'run') => void,
-  showOutput: boolean,
-  also?: { label: string; command: string },
-): void {
+async function showRun(svc: AnalysisService, label: string, r: RunEnd, task: Task, also?: { label: string; command: string }): Promise<void> {
   const out = lastRunOutput();
-  if (r.output && showOutput) {
-    out.appendLine('--- program output ---');
-    out.append(r.output);
-  }
   for (const n of r.notes) out.appendLine('note: ' + n);
-  panel.post({ type: 'diagnostics', set: 'build', diagnostics: r.buildDiagnostics });
-  panel.post({ type: 'diagnostics', set: 'runtime', diagnostics: r.runtimeDiagnostics });
-  if (!r.trace) {
+  postProblems(r);
+  if (!r.recorded) {
     const n = r.buildDiagnostics.filter((d) => d.severity === 'error').length;
     const msg = n ? vscode.l10n.t('Build failed: {0} error(s), shown in red.', n) : (r.notes[r.notes.length - 1] ?? vscode.l10n.t('Run failed.'));
-    task('error', msg, undefined, undefined, 'build');
+    task('error', msg, { kind: 'build' });
     out.show(true);
     void offerConfig(svc.root, `${msg} ${vscode.l10n.t('If your setup is unusual, tell CodeGraph how to build and run it in {0}.', CONFIG_FILE)}`, also);
     return;
   }
-  setTrace(svc, r.trace, r.notes);
+  await setTrace(svc, { recorded: r.recorded, notes: r.notes, problems: r.runtimeDiagnostics });
   task('done');
-  const tr = r.trace;
+  const { threads, calls, processes } = r.recorded;
   const failed = r.runtimeDiagnostics.length;
-  const multi = !!tr.procs && tr.procs.length > 1;
-  const summary = multi
-    ? vscode.l10n.t('{0}: {1} processes, {2} threads, {3} calls traced', label, tr.procs!.length, tr.threads.length, recordedCalls(tr.spans))
-    : vscode.l10n.t('{0}: {1} threads, {2} calls traced', label, tr.threads.length, recordedCalls(tr.spans));
+  const summary = processes.length
+    ? vscode.l10n.t('{0}: {1} processes, {2} threads, {3} calls traced', label, processes.length, threads, calls)
+    : vscode.l10n.t('{0}: {1} threads, {2} calls traced', label, threads, calls);
   const split = vscode.l10n.t('A view per process');
-  if (multi) {
+  if (processes.length) {
     // every process on one timeline; one circuit per process is a click away
     const msg = failed ? `${summary} — ${vscode.l10n.t('{0} runtime failure(s), shown in red.', failed)}` : summary;
     void (failed ? vscode.window.showWarningMessage(msg, split) : vscode.window.showInformationMessage(msg, split)).then((pick) => {
@@ -180,9 +207,9 @@ function showRun(
 }
 
 /** A program run here that exited badly in a workspace with a compose file: it may need its peers. */
-function offerCompose(svc: AnalysisService, label: string, tr: RunTrace): void {
+function offerCompose(svc: AnalysisService, label: string, exit: ExitInfo): void {
   if (options(svc.root).compose.files.length === 0) return;
-  if (!endedBadly(tr.exit)) return;
+  if (!endedBadly(exit)) return;
   const go = vscode.l10n.t('Run & Trace with Docker Compose');
   void vscode.window
     .showInformationMessage(vscode.l10n.t('{0} ran on this machine. If it needs its peers or its container, run the Compose project traced: every container on one timeline.', label), go)
@@ -197,9 +224,10 @@ function offerCompose(svc: AnalysisService, label: string, tr: RunTrace): void {
  */
 export async function splitTraceCommand(ctx: vscode.ExtensionContext, svc: AnalysisService, only?: string): Promise<void> {
   // while a run is followed live, its processes; otherwise those of the current trace
-  const live = CircuitPanel.liveNow?.procs;
-  const tr = svc.lastTrace?.trace;
-  if ((!live || live.length < 2) && (!tr?.procs || tr.procs.length < 2)) {
+  const { liveNow } = CircuitPanel;
+  const live = liveNow?.procs && liveNow.procs.length > 1 ? liveNow.procs : undefined;
+  const processes = svc.lastTrace?.recorded.processes ?? [];
+  if (!live && !processes.length) {
     void vscode.window.showInformationMessage(
       vscode.l10n.t('The current trace has one process. A program that starts others, a run with Docker Compose and several trace files loaded at once have a view for each.'),
     );
@@ -207,7 +235,7 @@ export async function splitTraceCommand(ctx: vscode.ExtensionContext, svc: Analy
   }
   let names = only ? [only] : undefined;
   if (!names) {
-    const items = live && live.length >= 2 ? liveItems(live) : processItems(tr!);
+    const items = live ? liveItems(live) : processItems(processes);
     const picked = await vscode.window.showQuickPick(items, {
       title: vscode.l10n.t('Open a view per process'),
       placeHolder: vscode.l10n.t('Pick the processes to open: each gets its own circuit, replaying on the same clock'),
@@ -234,18 +262,14 @@ function liveItems(procs: LiveProc[]): (vscode.QuickPickItem & { name: string })
 }
 
 /** One line per process of a trace: threads, calls and how it ended; the ones already open come ticked. */
-function processItems(tr: RunTrace): (vscode.QuickPickItem & { name: string })[] {
-  const callsOf = callsByThread(tr.spans);
-  return tr.procs!.map((p) => {
-    const calls = p.threads.reduce((n, th) => n + (callsOf.get(th) ?? 0), 0);
-    return {
-      name: p.name,
-      label: p.name,
-      description: vscode.l10n.t('{0} threads · {1} calls', p.threads.length, calls),
-      detail: endingDetail(endingOf(p.exit)),
-      picked: CircuitPanel.isScopedOpen(p.name),
-    };
-  });
+function processItems(processes: Recorded['processes']): (vscode.QuickPickItem & { name: string })[] {
+  return processes.map((p) => ({
+    name: p.name,
+    label: p.name,
+    description: vscode.l10n.t('{0} threads · {1} calls', p.threads, p.calls),
+    detail: endingDetail(endingOf(p.exit)),
+    picked: CircuitPanel.isScopedOpen(p.name),
+  }));
 }
 
 function endingDetail(end: Ending): string {
@@ -270,8 +294,8 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
     return;
   }
   const panel = CircuitPanel.show(ctx, svc);
-  const graph = await svc.wholeGraph();
-  const entries = findEntries(graph);
+  const runs = await svc.runs();
+  const entries = await runs.entries();
   if (!entries.length) {
     void vscode.window.showInformationMessage(vscode.l10n.t('No entry point found: {0}', ALL_FAMILIES.map((f) => ENTRY[f]()).join(', ')));
     return;
@@ -280,7 +304,7 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
   const entry = await pickEntry(ctx, svc, entries, o.entry);
   if (!entry) return;
 
-  // 1. compile check first: a program that does not compile cannot run
+  // compile check first: a program that does not compile cannot run
   await panel.verify();
   const errs = (svc.verified?.diagnostics ?? []).filter((d) => d.severity === 'error');
   if (errs.length) {
@@ -295,75 +319,32 @@ export async function runTraceCommand(ctx: vscode.ExtensionContext, svc: Analysi
     if (choice !== runAnyway) return;
   }
 
-  const target = await pickTarget(ctx, svc, entry, o);
-  if (target === null) return;
+  const program = await pickProgram(ctx, runs, entry, o);
+  if (program === null) return;
   const { built } = FAMILIES[entry.family];
-  const label = o.customBuild && built ? `${entry.label} · ${o.customBuild.program}` : target ? `${entry.label} · ${target.name}` : entry.label;
-
-  const { ctl, fin } = begin();
-  const cfg = vscode.workspace.getConfiguration('codeGraph');
-  const out = lastRunOutput();
-  out.clear();
-  const workDir = path.join((ctx.storageUri ?? ctx.globalStorageUri).fsPath, 'run');
-  const wasm = vscode.Uri.joinPath(ctx.extensionUri, 'dist', 'wasm').fsPath;
-  const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
-    panel.post({ type: 'task', task: kind, state, message, done, total });
-  task('start', label, undefined, undefined, built ? 'build' : 'run');
-  const [files, toolchain, { includePaths }] = await Promise.all([svc.sourceFiles(), svc.toolchain(), svc.analyzed()]);
-  const pauses = startPauses(graph, true);
-  try {
-    const r = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Window, title: 'CodeGraph', cancellable: false },
-      (progress) =>
-        runAndTrace({
-          root: svc.root,
-          graph,
-          files,
-          entry,
-          args: o.args,
-          cwd: o.cwd,
-          env: o.env,
-          toolchain,
-          includePaths,
-          compileCommands: cfg.get<boolean>('verify.useCompileCommands', true) ? loadCompileCommands(svc.root) : undefined,
-          buildFlags: o.buildFlags,
-          linkFlags: o.linkFlags,
-          target,
-          customBuild: o.customBuild,
-          runtimeDir: vscode.Uri.joinPath(ctx.extensionUri, 'dist', 'runtime').fsPath,
-          workDir,
-          cacheDir: path.join(ctx.globalStorageUri.fsPath, 'cache'),
-          parsers: () => loadParsers(wasm),
-          timeoutMs: o.timeoutMs,
-          maxEvents: o.maxEvents,
-          values: o.values,
-          io: o.io,
-          signal: ctl.signal,
-          finish: fin.signal,
-          live: (u) => CircuitPanel.publishLive(u),
-          pauses,
-          log: (l) => out.appendLine(l),
-          onStage: (stage, message, done, total) => {
-            progress.report({ message: `${stage}${message ? ': ' + message : ''}${total ? ` ${done}/${total}` : ''}` });
-            task('progress', message, done, total, stage === 'build' ? 'build' : 'run');
-          },
-        }),
-    );
-    if (ctl.signal.aborted) return;
-    // a networked program may only work next to its peers: the Compose run is one click away
-    const compose = o.compose.files.length ? { label: vscode.l10n.t('Run & Trace with Docker Compose'), command: 'codeGraph.runCompose' } : undefined;
-    CircuitPanel.endLive();
-    showRun(svc, panel, label, r, task, true, compose);
-    if (r.trace && !r.trace.exit.stopped) offerCompose(svc, label, r.trace);
-  } catch (e) {
-    const msg = String((e as Error)?.message ?? e);
-    out.appendLine('run failed: ' + ((e as Error)?.stack ?? msg));
-    task('error', msg);
-  } finally {
-    pauses.end();
-    endPauses(pauses);
-    done(ctl);
-  }
+  const label = o.customBuild && built ? `${entry.label} · ${o.customBuild.program}` : program ? `${entry.label} · ${program.name}` : entry.label;
+  const { args, cwd, env, buildFlags, linkFlags, customBuild, timeoutMs, maxEvents, values, io } = o;
+  const asBuilt = vscode.workspace.getConfiguration('codeGraph').get<boolean>('verify.useCompileCommands', true);
+  await follow(runs, {
+    label,
+    begins: built ? 'build' : 'run',
+    local: true,
+    progress: { location: vscode.ProgressLocation.Window, title: 'CodeGraph', cancellable: false },
+    words: ({ stage, message, done, total }) => `${stage}${message ? ': ' + message : ''}${total ? ` ${done}/${total}` : ''}`,
+    start: (hooks, w) =>
+      runs.run({ entry, args, cwd, env, buildFlags, linkFlags, customBuild, timeoutMs, maxEvents, values, io, tools: toolSettings(), asBuilt, program, hooks }, w),
+    over: async (r, task) => {
+      if (r.output) {
+        const out = lastRunOutput();
+        out.appendLine('--- program output ---');
+        out.append(r.output);
+      }
+      // a networked program may only work next to its peers: the Compose run is one click away
+      const compose = o.compose.files.length ? { label: vscode.l10n.t('Run & Trace with Docker Compose'), command: 'codeGraph.runCompose' } : undefined;
+      await showRun(svc, label, r, task, compose);
+      if (r.recorded && !r.recorded.exit.stopped) offerCompose(svc, label, r.recorded.exit);
+    },
+  });
 }
 
 /**
@@ -376,83 +357,28 @@ export async function runComposeCommand(ctx: vscode.ExtensionContext, svc: Analy
     return;
   }
   const o = options(svc.root);
-  const file = o.compose.files[0];
-  if (!file) {
+  const { files, ...compose } = o.compose;
+  if (!files.length) {
     void offerConfig(svc.root, vscode.l10n.t('No compose file in the workspace (compose.yaml, docker-compose.yml): name yours in {0}.', CONFIG_FILE));
     return;
   }
-  const panel = CircuitPanel.show(ctx, svc);
-  const graph = await svc.wholeGraph();
-  const { ctl, fin } = begin();
-  const out = lastRunOutput();
-  out.clear();
-  out.show(true); // image builds and in-container builds take a while: show what happens
-  const label = path.relative(svc.root, file) || path.basename(file);
-  const wasm = vscode.Uri.joinPath(ctx.extensionUri, 'dist', 'wasm').fsPath;
-  const task = (state: 'start' | 'progress' | 'done' | 'error', message?: string, done?: number, total?: number, kind: 'build' | 'run' = 'run') =>
-    panel.post({ type: 'task', task: kind, state, message, done, total });
-  task('start', label, undefined, undefined, 'build');
-  const files = await svc.sourceFiles();
-  const pauses = startPauses(graph, false);
-  try {
-    const r = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: 'CodeGraph · Docker Compose', cancellable: true },
-      (progress, token) => {
-        token.onCancellationRequested(() => ctl.abort());
-        return runComposeTrace({
-          root: svc.root,
-          graph,
-          files,
-          composeFiles: o.compose.files,
-          profiles: o.compose.profiles,
-          services: o.compose.services,
-          config: o.config.compose,
-          docker: o.compose.docker,
-          runtimeDir: vscode.Uri.joinPath(ctx.extensionUri, 'dist', 'runtime').fsPath,
-          workDir: path.join((ctx.storageUri ?? ctx.globalStorageUri).fsPath, 'compose'),
-          parsers: () => loadParsers(wasm),
-          timeoutMs: o.compose.timeoutMs,
-          startTimeoutMs: o.compose.startTimeoutMs,
-          maxEvents: o.maxEvents,
-          values: o.values,
-          io: o.io,
-          signal: ctl.signal,
-          finish: fin.signal,
-          live: (u) => CircuitPanel.publishLive(u),
-          pauses,
-          confirmRecreate: async (up) => {
-            const go = vscode.l10n.t('Restart with tracing');
-            const pick = await vscode.window.showWarningMessage(
-              vscode.l10n.t('{0} of this Compose project are running. A running program cannot be traced in place: CodeGraph recreates them with tracing, and starts them again as they were when the trace is done.', up.join(', ')),
-              { modal: true },
-              go,
-            );
-            return pick === go;
-          },
-          log: (l) => out.appendLine(l),
-          onStage: (stage, message) => {
-            progress.report({ message: message ?? stage });
-            task('progress', message, undefined, undefined, stage === 'build' ? 'build' : 'run');
-          },
-        });
-      },
-    );
-    if (ctl.signal.aborted) {
-      task('error', vscode.l10n.t('Cancelled.'));
-      return;
-    }
-    CircuitPanel.endLive();
-    showRun(svc, panel, label, r, task, false);
-    if (r.trace && r.needsConfig) void offerConfig(svc.root, vscode.l10n.t('Some services were not traced ({0}). Tell CodeGraph about them in {1}.', r.notes[0] ?? '', CONFIG_FILE));
-  } catch (e) {
-    const msg = String((e as Error)?.message ?? e);
-    out.appendLine('run failed: ' + ((e as Error)?.stack ?? msg));
-    task('error', msg);
-  } finally {
-    pauses.end();
-    endPauses(pauses);
-    done(ctl);
-  }
+  CircuitPanel.show(ctx, svc);
+  const runs = await svc.runs();
+  const label = path.relative(svc.root, files[0]) || path.basename(files[0]);
+  const { maxEvents, values, io } = o;
+  lastRunOutput().show(true); // image builds and in-container builds take a while: show what happens
+  await follow(runs, {
+    label,
+    begins: 'build',
+    local: false,
+    progress: { location: vscode.ProgressLocation.Notification, title: 'CodeGraph · Docker Compose', cancellable: true },
+    words: ({ stage, message }) => message ?? stage,
+    start: (hooks, w) => runs.compose({ composeFiles: files, ...compose, config: o.config.compose, maxEvents, values, io, hooks }, w),
+    over: async (r, task) => {
+      await showRun(svc, label, r, task);
+      if (r.recorded && r.needsConfig) void offerConfig(svc.root, vscode.l10n.t('Some services were not traced ({0}). Tell CodeGraph about them in {1}.', r.notes[0] ?? '', CONFIG_FILE));
+    },
+  });
 }
 
 /**
@@ -466,38 +392,23 @@ export async function loadTraceCommand(ctx: vscode.ExtensionContext, svc: Analys
     title: vscode.l10n.t('Open CodeGraph traces (several: one timeline, one process each)'),
   });
   if (!pick?.length) return;
-  const panel = CircuitPanel.show(ctx, svc);
-  const graph = await svc.wholeGraph();
-  const parts: { name: string; trace: RunTrace }[] = [];
-  for (const uri of pick) {
-    const text = await fs.promises.readFile(uri.fsPath, 'utf8');
-    const name = path.basename(uri.fsPath).replace(/\.(jsonl|json)$/, '');
-    try {
-      const first = text.trimStart();
-      const trace =
-        first.startsWith('{"schema":1') || (first.startsWith('{') && !first.includes('\n') && first.includes('"spans"'))
-          ? savedRun(JSON.parse(text) as RunTrace)
-          : parseTrace(text, graph, { command: path.basename(uri.fsPath) });
-      parts.push({ name, trace });
-    } catch (e) {
-      void vscode.window.showErrorMessage(vscode.l10n.t('Not a CodeGraph trace: {0}', `${path.basename(uri.fsPath)}: ${String((e as Error)?.message ?? e)}`));
-      return;
-    }
+  CircuitPanel.show(ctx, svc);
+  const runs = await svc.runs();
+  let r: RunEnd;
+  try {
+    r = await runs.open(pick.map((uri) => uri.fsPath));
+  } catch (e) {
+    void vscode.window.showErrorMessage(vscode.l10n.t('Not a CodeGraph trace: {0}', e instanceof Error ? e.message : String(e)));
+    return;
   }
-  const trace = parts.length === 1 ? parts[0].trace : mergeTraces(parts, graph, { command: parts.map((p) => p.name).join(' + ') });
-  const diagnostics = parts.length === 1 ? ((trace as RunTrace & { diagnostics?: [] }).diagnostics ?? traceDiagnostics(trace, graph)) : traceDiagnostics(trace, graph);
-  panel.post({ type: 'diagnostics', set: 'runtime', diagnostics });
-  setTrace(svc, trace);
+  const problems = r.runtimeDiagnostics;
+  CircuitPanel.current?.post({ type: 'diagnostics', set: 'runtime', diagnostics: problems });
+  if (r.recorded) await setTrace(svc, { recorded: r.recorded, notes: r.notes, problems });
 }
 
-export function clearTraceCommand(svc: AnalysisService): void {
-  setTrace(svc, undefined);
-  const p = CircuitPanel.current;
-  if (!p) return;
-  p.post({ type: 'diagnostics', set: 'runtime', diagnostics: [] });
-  p.post({ type: 'diagnostics', set: 'build', diagnostics: [] });
-}
-
-export function stopRun(): void {
-  running?.abort();
+export async function clearTraceCommand(svc: AnalysisService): Promise<void> {
+  const had = svc.lastTrace;
+  await setTrace(svc, undefined);
+  postProblems({ buildDiagnostics: [], runtimeDiagnostics: [] });
+  if (had) await (await svc.runs()).clear();
 }

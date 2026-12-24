@@ -386,6 +386,36 @@ const messagesInC = (rel: string) => (n: number): SourceFile => ({
   ),
 });
 
+/** (C and C++ alike.) */
+const addsInC = `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+static void rest(void) { Sleep(5); }
+#else
+#include <unistd.h>
+static void rest(void) { usleep(5000); }
+#endif
+
+static int add(int a, int b) { return a + b; }
+
+static int is(int argc, char **argv, const char *how) { return argc > 1 && strcmp(argv[1], how) == 0; }
+
+int main(int argc, char **argv) {
+  int endless = is(argc, argv, "endless");
+  int sum = 0;
+  int i;
+  for (i = 0; endless || i < 3; i++) {
+    sum = add(sum, i);
+    if (endless) rest();
+  }
+  if (is(argc, argv, "fails")) abort();
+  printf("sum %d\\n", sum);
+  return 0;
+}
+`;
+
 const MESSAGES: Readonly<Record<Lang, (n: number) => SourceFile>> = {
   c: messagesInC('main.c'),
   cpp: messagesInC('main.cpp'),
@@ -415,6 +445,36 @@ const MESSAGES: Readonly<Record<Lang, (n: number) => SourceFile>> = {
       '    main()',
     ),
   }),
+};
+
+/** A program that adds 0, 1 and 2, then fails with the argument `fails`; with `endless` it goes on adding until it is ended. */
+export const ADDS: Readonly<Record<Lang, string>> = {
+  c: addsInC,
+  cpp: addsInC,
+  python: `import sys
+import time
+
+
+def add(a, b):
+    return a + b
+
+
+def main():
+    endless = sys.argv[1:] == ["endless"]
+    total = i = 0
+    while endless or i < 3:
+        total = add(total, i)
+        i += 1
+        if endless:
+            time.sleep(0.005)
+    if sys.argv[1:] == ["fails"]:
+        raise ValueError("no more")
+    print("sum", total)
+
+
+if __name__ == "__main__":
+    main()
+`,
 };
 
 export const messagesIn = (lang: Lang, n: number): SourceFile => MESSAGES[lang](n);

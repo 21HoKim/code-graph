@@ -20,7 +20,7 @@
 import type { CodeGraph, Endpoint, EndpointRun, NetProto, Relation } from '../analysis/model';
 import { exchangesOf, toldKey, type Exchanges } from './ioflow';
 import { machineOf } from './merge';
-import type { IoEndpoint, IoOp, IoRow, RunIo, RunTrace } from './trace';
+import type { IoEndpoint, IoOp, IoRow, RunIo, Run } from './trace';
 
 /** Files of the system and the C library (certificates, locales, name service) and CodeGraph's own: not shown. */
 const SYSTEM_FILE =
@@ -92,7 +92,7 @@ function addrParts(e: IoEndpoint): { ip?: string; port?: string; path?: string }
 }
 
 /** The trace's endpoints gathered per role and address, with what was done there; system files left out. */
-export function runEndpoints(tr: RunTrace): RunEndpoint[] {
+export function runEndpoints(tr: Run): RunEndpoint[] {
   const io = tr.io;
   if (!io) return [];
   const out: RunEndpoint[] = [];
@@ -161,7 +161,7 @@ export interface RunLink {
 }
 
 /** What a process ran on: its container, '' for the machine of the run itself (and in a trace of one process). */
-function machineOfProc(tr: RunTrace, p: number): string {
+function machineOfProc(tr: Run, p: number): string {
   const proc = tr.procs?.[p];
   return proc ? (proc.machine ?? machineOf(proc.name)).toLowerCase() : '';
 }
@@ -172,7 +172,7 @@ function machineOfProc(tr: RunTrace, p: number): string {
  * address a connection it took came in on, its container's name (Compose's DNS), or loopback on the same machine.
  * Unix sockets: the same path.
  */
-export function runLinks(tr: RunTrace, eps: RunEndpoint[]): RunLink[] {
+export function runLinks(tr: Run, eps: RunEndpoint[]): RunLink[] {
   const io = tr.io;
   if (!io) return [];
   const servers = eps.map((r, i) => ({ r, i })).filter((x) => x.r.role === 'server' && (x.r.port || x.r.path));
@@ -192,7 +192,7 @@ export function runLinks(tr: RunTrace, eps: RunEndpoint[]): RunLink[] {
   return out;
 }
 
-function serves(tr: RunTrace, c: RunEndpoint, s: RunEndpoint): boolean {
+function serves(tr: Run, c: RunEndpoint, s: RunEndpoint): boolean {
   const io = tr.io!;
   const cp = c.procs.length ? c.procs : [-1];
   const sp = s.procs.length ? s.procs : [-1];
@@ -219,9 +219,9 @@ interface IoView {
   of: number[];
   exchanges: Exchanges;
 }
-const views = new WeakMap<RunTrace, IoView>();
+const views = new WeakMap<Run, IoView>();
 
-function viewOf(tr: RunTrace): IoView {
+function viewOf(tr: Run): IoView {
   let v = views.get(tr);
   if (!v) {
     const eps = runEndpoints(tr);
@@ -339,7 +339,7 @@ const MAX_SEEN = 12;
  * the one that sent to the one that received, both ways.
  * The graph itself is not changed.
  */
-export function overlayIo(g: CodeGraph, tr: RunTrace): CodeGraph {
+export function overlayIo(g: CodeGraph, tr: Run): CodeGraph {
   const io = tr.io;
   if (!io?.eps.length) return g;
   const view = viewOf(tr);
@@ -562,7 +562,7 @@ function wiresOf(v: IoView, shownAs: string[], fnId: (f: number) => string | und
 }
 
 /** The ids of the trace's functions that are functions (or modules) of the graph, for wiring. */
-function fnIdsOf(g: CodeGraph, tr: RunTrace): (f: number) => string | undefined {
+function fnIdsOf(g: CodeGraph, tr: Run): (f: number) => string | undefined {
   const kindOf = new Map(g.entities.map((e) => [e.id, e.kind]));
   return (f: number) => {
     const id = f >= 0 ? tr.fns[f]?.id : undefined;
@@ -582,7 +582,7 @@ function shownIn(g: CodeGraph): Map<number, string> {
  * On a graph made by overlayIo: every pair the run used — function → endpoint, endpoint → function, client function →
  * server function — with its calls, bytes and threads, whether the code has the wire or the run added it.
  */
-export function ioWires(g: CodeGraph, tr: RunTrace): IoWire[] {
+export function ioWires(g: CodeGraph, tr: Run): IoWire[] {
   if (!tr.io?.eps.length) return [];
   const v = viewOf(tr);
   const byRun = shownIn(g);
@@ -607,7 +607,7 @@ export interface IoMove {
  * replay to show what goes out and comes in as it happens. The connections tell when each function moved something;
  * of the rest the trace keeps the first and the last time of each operation and how many there were.
  */
-export function ioMoves(g: CodeGraph, tr: RunTrace): IoMove[] {
+export function ioMoves(g: CodeGraph, tr: Run): IoMove[] {
   const io = tr.io;
   if (!io?.eps.length) return [];
   const v = viewOf(tr);
@@ -692,7 +692,7 @@ export function fmtBytes(n: number): string {
 
 /** "client tcp db:5432 ↑1.2 KB ↓3.4 KB · server tcp *:8080 ×5 · file data/out.txt (w) ↑200 B · 1 connection to a traced
  * server" — the busiest first. */
-export function ioSummary(tr: RunTrace, max = 6): string | undefined {
+export function ioSummary(tr: Run, max = 6): string | undefined {
   const eps = runEndpoints(tr);
   if (!eps.length) return undefined;
   const sorted = [...eps].sort((a, b) => b.bytesOut + b.bytesIn - (a.bytesOut + a.bytesIn) || b.calls - a.calls);

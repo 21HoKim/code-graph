@@ -14,7 +14,8 @@
  * shares can add up to more than 100%. Heat levels are fixed shares (HEAT_LEVELS), not relative to the hottest
  * function: the same colour means the same share in every run, and a run with no bottleneck shows no heat.
  */
-import { outermost, type RunTrace } from './trace';
+import { atOnce } from '../../shared/slices';
+import { outermost, spansByThread, type Run } from './trace';
 
 export type HeatMetric = 'self' | 'total' | 'cpu';
 
@@ -66,7 +67,7 @@ export interface HeatModel {
   edges: HeatEdge[];
 }
 
-export function buildHeat(tr: RunTrace): HeatModel | undefined {
+export function buildHeat(tr: Run): HeatModel | undefined {
   const wall = Math.max(1, tr.durationNs);
   const byFn = new Map<number, FnHeat>();
   const row = (fn: number) => byFn.get(fn) ?? byFn.set(fn, { fn, calls: 0, self: 0, total: 0, max: 0, cpu: 0 }).get(fn)!;
@@ -124,14 +125,14 @@ export function buildHeat(tr: RunTrace): HeatModel | undefined {
 
 /** Without a profile: the calls recorded in detail, timed by their events (tracing's cost included). */
 function fromSpans(
-  tr: RunTrace,
+  tr: Run,
   row: (fn: number) => FnHeat,
   edge: (from: number, to: number) => HeatEdge,
   inherit: (r: FnHeat, self: number, total: number) => void,
 ): void {
   const s = tr.spans;
   const inherited = new Set(s.inherited);
-  const outer = outermost(s);
+  const outer = atOnce(outermost(s, atOnce(spansByThread(s))));
   const kids = new Float64Array(s.t.length);
   for (let i = 0; i < s.t.length; i++) {
     const p = s.parent[i];

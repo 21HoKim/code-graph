@@ -22,6 +22,7 @@ import { findEntries, runAndTrace, type RunInput } from '../src/core/runtime/run
 import { PROCESS_FUNCTIONS } from '../src/core/runtime/shims';
 import { recordedCalls, type RunTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
+import { atOnce } from '../src/shared/slices';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -407,7 +408,7 @@ describe('the traces of several processes', () => {
     const events = [f, { k: 't', id: 1, name: 'main' }, ['c', 10, 1, 0], ['r', 500, 1, 0], ['c', 600, 1, 0], ['r', 1100, 1, 0]];
     const parent = write(dir, 'trace.jsonl', [header({ pid: 10, ppid: 1, mono: 1000, wall: 5000 }), ...events, { ...prof, cal }, { k: 'end', t: 1200, exit: 0 }]);
     const child = write(dir, 'trace.jsonl.1', [header({ pid: 11, ppid: 10, mono: 1100, wall: 5100 }), ...events, prof, { k: 'end', t: 1200, exit: 0 }]);
-    const read = readProcesses(findProcesses([child, parent]), graph, () => ({}));
+    const read = atOnce(readProcesses(findProcesses([child, parent]), graph, () => ({})));
     assert.deepEqual(read.map((p) => [p.header?.pid, p.started]), [[10, false], [11, true]]);
     assert.ok(read[0].trace.prof?.cal);
     assert.deepEqual(read[1].trace.prof?.cal, read[0].trace.prof?.cal);
@@ -424,7 +425,7 @@ describe('the traces of several processes', () => {
       one('trace.jsonl.1', 2, wall, { t: 900 * ms }),
       one('trace.jsonl.2', 3, wall, { t: 100 * ms, held: [1, 800 * ms] }), // its clock stood still for 800 ms
     ];
-    const read = readProcesses(findProcesses(files), graph, () => ({ exit: { code: null, stopped: true }, stoppedAt: wall / ms + 500 }));
+    const read = atOnce(readProcesses(findProcesses(files), graph, () => ({ exit: { code: null, stopped: true }, stoppedAt: wall / ms + 500 })));
     assert.deepEqual(read.map((p) => p.trace.exit.stopped ?? false), [false, true, true]);
   });
 });

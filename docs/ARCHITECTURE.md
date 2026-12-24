@@ -5,7 +5,7 @@
   - **Core**: no VS Code dependency (the same code in the CLI and the tests)
   - **Webview**: the circuit drawing
 - **Runtime** tracers: inside the user's program during Run & Trace
-- Long work on no thread the editor needs: the workspace's code read, linked and compiled on a thread of its own (see "The workspace's thread"), the circuit laid out and drawn by workers of the view (§ 4)
+- Long work on no thread the editor needs: the workspace's code read, linked, compiled and run on a thread of its own (see "The workspace's thread"), the circuit laid out and drawn by workers of the view (§ 4)
 
 **Extension host** (`src/extension.ts`, `src/host/`)
 
@@ -15,8 +15,8 @@
 | `host/home.ts` | the activity bar sidebar (page: `webview/home.ts`): the main actions, the folders holding source code for the folder box, what the page may run |
 | `host/service.ts` | the workspace as the extension has it: its source files found, what the views need asked of its thread, the latest results, the files that changed since the last compile check; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
 | `host/panel.ts` | webview panel: content security policy, messages, the analysis started with the panel, what the view is opened for (a file, a folder) brought into it once it has a graph, verify on open and on save |
-| `host/run.ts` | Run & Trace: entry point choice, check, build, run, trace sent to the view |
-| `host/hooks.ts` | hooks kept in the workspace state, the run in progress following them (`PauseSession`), resume / one step / a debugger attached to a stopped C/C++ process |
+| `host/run.ts` | Run & Trace: what to run is asked, checked, and given to the workspace's thread; the views follow the run, and are shown what came of it |
+| `host/hooks.ts` | hooks kept in the workspace state, the run in progress following them (`followHooks`), resume / one step / a debugger attached to a stopped C/C++ process |
 | `host/langserver.ts` | the language servers installed, asked through VS Code's commands (none required) what the workspace's thread puts to them; what a user without one is told |
 | `host/project.ts` | run options from the VS Code settings and `.codegraph.json`, the *Create .codegraph.json* command |
 | `host/theme.ts` | the colour theme the editor shows, found among the installed extensions' themes, for the source preview's colours |
@@ -26,8 +26,9 @@
 | file | role |
 | --- | --- |
 | **workspace/** | *a workspace's source files and all that is worked out of them, as the extension asks for it, on a thread of its own* |
-| `workspace/api.ts` | what the extension asks of the workspace (`WorkspaceCalls`), and the workspace of the extension (`EditorCalls`) |
+| `workspace/api.ts` | what the extension asks of the workspace (`WorkspaceCalls`, with `RunCalls` for its programs), and the workspace of the extension (`EditorCalls`) |
 | `workspace/workspace.ts` | the answers: files read when they changed, the graph linked and given as what changed, guesses put to language servers, the compile check, the build's programs, change impact, the export |
+| `workspace/runs.ts` | the workspace's programs: which there are, one of them built and run at a time, its hooks, and the trace of the last run as the view takes it |
 | `workspace/thread.ts`, `workspace/remote.ts` | the thread it runs on, and the extension's end of the line to it |
 | `workspace/folders.ts` | the folders of a workspace, and the paths of their files in the graph |
 | `workspace/kept.ts` | what a session leaves to the next one: what was read of each file, what language servers said, the last graph (see "A workspace opened again") |
@@ -62,6 +63,7 @@
 | `runtime/program.ts` | a program run with every process it starts, to its end, the time limit or a stop that reaches all of them (`runProgram`) |
 | `runtime/shims.ts`, `runtime/mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `runtime/trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out) |
+| `runtime/values.ts` | what the calls of a run passed and gave back, as the view gets it: one text of each call, read when the call is looked at |
 | `runtime/processes.ts` | the traces of a run's processes: which files they are, what each process is called, how they are read together (`readProcesses`) |
 | `runtime/merge.ts` | traces of several processes on one clock (`mergeTraces`), and one process's part of such a trace (`processTrace`) |
 | `runtime/live.ts` | a run followed while it runs: the latest stacks and counts the runtimes append every 200 ms |
@@ -85,6 +87,7 @@
 | `source/fallbacktheme.ts` | Dark+ / Light+ token colours for when the theme in use cannot be read (a theme installed on the other side of a remote) |
 | **(root)** | |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
+| `giveway.ts` | long work of a thread of Node's, a few milliseconds at a time between everything else it has to do (the page's way: `webview/giveway.ts`) |
 | `paths.ts` | a path as the workspace spells it (`spelledUnder`): tools print paths resolved through links (macOS's `/var` → `/private/var`, a workspace opened through a link) or with `/` on Windows, matched back to the workspace's files |
 
 **Runtime tracers** (`runtime/` at the repository root, shipped as source; not `src/core/runtime/`)
@@ -188,7 +191,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 | `protocol.ts` | the messages between the extension host and the webview |
 | `graphpatch.ts` | a graph on its way to the view, as what changed since the one it holds (see "Opening the view") |
 | `pack.ts` | plain data as bytes, for another thread, the view or a file: a list of objects field by field, each text once |
-| `calls.ts` | calls from one thread to another that read like calls of functions, with progress and a signal to stop |
+| `calls.ts` | calls from one thread to another that read like calls of functions, also of the parts of an interface, with progress and a signal to stop |
 | `slices.ts` | long work that gives way every few tenths of a millisecond (a generator), done at once where nothing waits (`atOnce`), or once for an object whoever asks for it (`onceFor`) |
 | `table.ts` | tables keyed by names from the code (see the end of this document) |
 
@@ -204,7 +207,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
    - What only the workspace uses (the questions for language servers) is not sent
    - The view takes in one after the other what the host sends (`inTurn`), a graph in slices: all that a picture of it needs is worked out while the one before is still shown and used, then the graph changes at once (§ 3, Cost)
 3. Compile check (`verify.ts`) in the background → diagnostics posted; impact computed in the webview (`health.ts`), repaint
-4. Run & Trace (`host/run.ts` → `runner.ts`) → `RunTrace` posted, replayed by the webview on the same graph
+4. Run & Trace (`host/run.ts` → `workspace/runs.ts` → `runner.ts`) → `RunTrace` posted as bytes, replayed by the webview on the same graph
 
 **The workspace's thread** (`src/core/workspace/`)
 
@@ -217,7 +220,18 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - Asked to read while it reads (saves one after the other): the newest reading counts, and all who asked get what it gave
 - After 20 s with nothing to parse one parse worker is kept for the next save, and the others end
 - Should it end (out of memory with a very large workspace): what it was asked fails, the editor goes on, and the next thing asked starts it anew
-- The host keeps what only it can do: finding files, settings, language servers, the views. Runs and their traces are still worked out there (`host/run.ts`), with a graph of their own (`wholeGraph`)
+- The host keeps what only it can do: finding files, settings, language servers, the views
+
+**A run** (`workspace/runs.ts`)
+
+- Why there: a program is made ready from the whole graph (which files it needs, a probe in each function), and its trace is a hundred thousand calls to read. The extension host only passes on what it is told and shown
+- One at a time: another run cancels the one in progress, and starts once that one's programs have ended, as both are built in the same folder. The views follow the newest (`host/run.ts`, `follow`)
+- Told while it goes on (`RunNews`): a line of its log, how far the build is, the latest calls of its threads (§ 7), where threads are stopped by a hook. Hooks set meanwhile, also while it waits for the one before, count
+- Its trace stays there as the bytes the view gets (`trace`), a copy for each view that opens; for the view of one process, that process's part. What the extension says of it comes with the end of the run (`Recorded`: threads, calls, processes)
+- The values of the calls are most of a trace, and a view shows those of a few calls: each call's are one text, read when it is looked at (`values.ts`). 100,000 calls of a Python program: 5 MB instead of 33, 30 ms to read instead of 480
+- Saves are answered while a program is made ready or a trace is read: every few milliseconds, between two files or after a few hundred lines, the work gives way (`core/giveway.ts`)
+- Should the thread end, the program ends with it: the extension's end knows its process (`HostCalls.running`), and stops it with all it started; the same when the editor closes
+- Whether the workspace is trusted is asked in the host, before anything is run (`host/run.ts`, `host/project.ts`)
 
 **A workspace opened again** (`workspace/kept.ts`)
 
@@ -810,7 +824,7 @@ end
   - One step: that thread goes, stops at its next call (`why: step`); the others stay
   - Whether the process is stopped is decided from the pauses waiting and the control file in force, not from the threads still in them: a pause let go stops no one from then on, before its thread wakes (or the threads let go with it stop again at their next probe); one let go for a step keeps the others stopped. The viewer's `hold` leaves out pauses it let go the same way
   - The control file removed (the run ends, the view closes): every thread goes
-- `PauseSession` (extension host): hooks placed on the run's functions (`placeHooks`; unplaced ones listed), events read every 50 ms into `PauseState`; `runningTimer`: the time limit counts only time running
+- `PauseSession` (the workspace's thread): hooks placed on the run's functions (`placeHooks`; unplaced ones listed), events read every 50 ms into `PauseState`; `runningTimer`: the time limit counts only time running
 - Linux: `PR_SET_PTRACER_ANY` at the first stop, so a debugger the editor starts may attach
 
 **Ending the trace** (`cgt_end_begin`, `cgt_end_by`, `cgt_finish` in `cg_trace.c`; `Tracer.stop`, `Tracer.finish` in `cg_tracer.py`)
@@ -1001,6 +1015,7 @@ end
 | `GUESSED` | `test/programs.ts` | each language | a call whose target can only be guessed, and what a language server would say of it |
 | `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
 | `MESSAGES` | `test/programs.ts` | each language | the same for a message sent and received |
+| `ADDS` | `test/programs.ts` | each language | a program that adds a few numbers, and one that fails or goes on until it is ended |
 | `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |
 | `FORKING` | `test/ioflow.test.ts` | each language | a server that forks and goes on with one connection in its child |
 | `ANYWHERE` | `test/ioflow.test.ts` | each language | whether its sockets are recorded on other systems than Linux |
