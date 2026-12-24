@@ -40,7 +40,7 @@ import { MOUNT, ownStandIns, writeCodegraphDir } from '../runtime/shims';
 import type { RunInput } from '../runtime/runner';
 import { traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces, type ProcessPart } from '../runtime/merge';
-import { findProcesses, processNames, readProcesses, traceFiles, type TraceHeader } from '../runtime/processes';
+import { findProcesses, hasEnded, processNames, readProcesses, traceFiles, type TraceHeader } from '../runtime/processes';
 import { run } from '../exec';
 import { inSlices } from '../giveway';
 import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
@@ -528,6 +528,8 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   let firstTrace = 0;
   let stopping: Promise<unknown> | undefined;
   let stopAsked: number | undefined;
+  /** The traces that were whole then: these processes had ended by themselves. */
+  let endedBefore: ReadonlySet<string> = new Set();
   let timedOut = false;
   let stoppedByYou = false;
   // `up` itself goes once the project was asked to stop and still runs two minutes later
@@ -536,6 +538,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     if (stopping) return;
     log(`codegraph: ${why} — stopping the project`);
     stopAsked = Date.now();
+    endedBefore = new Set(plans.flatMap((p) => tracesOf(p.name)).filter(hasEnded));
     stopping = run(docker, [...files, 'stop', '-t', '5'], { cwd, timeoutMs: 90_000 });
   };
   /** The trace files a service's programs have made by now. */
@@ -658,12 +661,12 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     // files the programs used: workspace paths where the container sees the workspace
     const mapPath = containerPaths('/', p.roots);
     for (const [host, theirs] of byContainer) {
-      const read = readProcesses(findProcesses(theirs), o.graph, ({ header }) => ({
+      const stops = { timedOut, stopped: stoppedByYou || undefined };
+      const read = readProcesses(findProcesses(theirs), o.graph, ({ file, header }) => ({
         functions,
         command: p.name,
         started,
-        exit: { code: null, timedOut, stopped: stoppedByYou || undefined },
-        stoppedAt: stopAsked,
+        exit: { code: null, ...(endedBefore.has(file) ? undefined : stops) },
         mapFile: typeof header?.root === 'string' ? containerPaths(header.root, p.roots) : undefined,
         mapPath,
       }));

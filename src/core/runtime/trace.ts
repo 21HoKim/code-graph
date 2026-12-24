@@ -45,8 +45,7 @@
  *                                        Also conns:[[ep,own,other,outAt,inAt,flags,fid,th,t]…],
  *                                        flow:[[conn,dir,fid,th,n,bytes,first,last]…]: the sockets' connections and the
  *                                        order of the bytes of each (see IoConn, ioflow.ts; absent in older traces)
- *   {"k":"end", t, wall, exit?, events, dropped, stopped?, crash?, held?}   wall: the time of day then, as in the
- *                                        header; stopped: the signal that asked for it (Python);
+ *   {"k":"end", t, exit?, events, dropped, stopped?, crash?, held?}   stopped: the signal that asked for it (Python);
  *                                        crash: the exception no one caught (Python); held: [how often, ns] hooks held
  *                                        the program, which no time of the trace counts
  *
@@ -370,9 +369,8 @@ export interface ParseTraceOptions {
   /** The absolute paths of the files the program used → workspace-relative ones, for files in the workspace. */
   mapPath?: (abs: string) => string;
   command?: string;
+  /** How its runner saw it end: `stopped` and `timedOut` say so of a process that still ran then. */
   exit?: ExitInfo;
-  /** When the run was stopped (`exit.stopped`, `exit.timedOut`), in ms since 1970: a process that had ended by then ended by itself. */
-  stoppedAt?: number;
   output?: string;
   started?: string;
   /** What a traced call costs, for a trace that does not say it itself: its parent's (`calibrationOf`). */
@@ -695,9 +693,6 @@ export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     }
   }
   const endT = Math.max(tMax, Number(end?.t ?? 0));
-  // by the time of day, the only clock that the process has in common with who stopped it: the trace's own goes a little
-  // faster or slower, and stands still while a hook holds the program
-  const before = opts.stoppedAt !== undefined && typeof end?.wall === 'number' && end.wall / 1e6 < opts.stoppedAt;
   for (let i = 0; i < spans.t.length; i++) if (spans.end[i] < 0) spans.end[i] = endT;
   if (inherited.length) spans.inherited = inherited;
   for (const th of threads.values()) {
@@ -768,7 +763,6 @@ export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     durationNs: endT,
     exit: {
       ...opts.exit,
-      ...(before ? { stopped: undefined, timedOut: undefined } : {}),
       // as the process's runner knows it, else as the runtime wrote it (Python; one of several processes of a container)
       code: opts.exit?.code ?? (typeof end?.exit === 'number' && !opts.exit?.signal ? end.exit : null),
       crash: crash ?? opts.exit?.crash,

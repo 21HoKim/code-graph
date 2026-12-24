@@ -73,7 +73,7 @@ static int cgt_end_now(int status) {
   cgt_withdraw();
   if (!cgt_end_begin(2)) return 0;
   int locked = cgt_lock_soon();
-  cgt_is_over(cgt_now());
+  g_ended = cgt_now();
   if (status >= 0) g_exit = status & 0xFF;
   cgt_flush_all();
   cgt_clock_go();

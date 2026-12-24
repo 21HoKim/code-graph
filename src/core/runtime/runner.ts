@@ -188,13 +188,13 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   const { header } = found.find((p) => p.file === traceFile)!;
   const program = found.findLast((p) => p.header?.pid === header?.pid)!;
   const stops = { timedOut: r.timedOut, stopped: r.stopped || undefined };
+  const own = { code: r.code, signal: r.signal ?? undefined };
   const read = readProcesses(found, o.graph, (p) => ({
     functions,
     command,
     started,
     output,
-    exit: p === program ? { code: r.code, signal: r.signal ?? undefined, ...stops } : { code: null, ...stops },
-    stoppedAt: r.stoppedAt,
+    exit: { ...(p === program ? own : { code: null }), ...(r.endedBefore.has(p.file) ? undefined : stops) },
     mapPath,
   }));
   const processes = (await inSlices(read)).filter((p) => p.file === program.file || p.trace.spans.t.length > 0);

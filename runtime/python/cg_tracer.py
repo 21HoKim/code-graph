@@ -3406,7 +3406,7 @@ class Tracer:
             self.tell()
             if len(self.states) > 1:
                 _sleep(0.001)  # one that is in the middle of a callback comes to its end
-            ended, wall = _now(), time.time_ns()  # the run ends here: calibrating is not part of it
+            ended = _now()  # the run ends here: calibrating is not part of it
             did, every = self.wind_up(ended / 1e9)
             cal = self.take_off()
             prof, agg = self.profile_of(every)
@@ -3418,7 +3418,7 @@ class Tracer:
                 io = None
             n = sum(calls.ended if handed else 2 * calls.ended + calls.open for (_, _, handed), calls in every.items())
             events = min(n, self.max_events)
-            end = {"k": "end", "t": ended - _T0, "wall": wall, "exit": exit_code, "events": events, "dropped": n - events}
+            end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": n - events}
             if exit_code is None:  # the process goes on, as another program
                 del end["exit"]
             if stopped:
