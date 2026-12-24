@@ -173,6 +173,12 @@ const computed = (cpu: number, output: string): void => {
   assert.ok(used > 0 && cpu > used * 0.6 && cpu < used * 1.6, `it used ${used} ns of a CPU, recorded ${cpu}`);
 };
 
+/** The runtime's clock tells moments less than a microsecond apart: many calls are shorter than that. */
+const fineClock = (tr: RunTrace): void => {
+  const times = [...tr.spans.t];
+  assert.ok(times.some((t) => t % 1000 !== 0), `not all in whole microseconds: ${times.slice(0, 10).join(', ')} ns`);
+};
+
 describe('heat: measured by the runtimes', () => {
   it('C: computing and waiting are told apart, and the tracing cost is calibrated', { skip: !native || process.platform !== 'linux' }, async () => {
     const dir = tmp('c');
@@ -242,11 +248,17 @@ describe('heat: measured by the runtimes', () => {
     const dir = tmp('c-stop');
     fs.writeFileSync(
       path.join(dir, 'main.c'),
-      ['#include <unistd.h>', 'static void serve(void) { for (;;) usleep(20 * 1000); }', 'int main(void) { serve(); return 0; }'].join('\n'),
+      [
+        '#include <unistd.h>',
+        'static void turn(void) { usleep(20 * 1000); }',
+        'static void serve(void) { for (;;) turn(); }',
+        'int main(void) { serve(); return 0; }',
+      ].join('\n'),
     );
     const tr = await run(dir, { timeoutMs: 1500 });
     const { h, f } = fnHeat(tr, 'serve');
-    assert.ok(f.total > 0.8e9 && f.total <= h.span, `serve ran until stopped: ${f.total} of ${h.span}`);
+    assert.ok(f.total > 0.8e9 && f.total <= h.wall, `serve ran until stopped: ${f.total} of ${h.wall}`);
+    fineClock(tr);
   });
 
   it('Python: CPU time per call, waiting told apart, a stopped call counted, the cost calibrated', { skip: !py }, async () => {
@@ -287,6 +299,7 @@ describe('heat: measured by the runtimes', () => {
     const { h, f: serve } = fnHeat(tr, 'serve');
     computed(busy.cpu, tr.output);
     assert.ok(nap.self > 250e6 && nap.cpu < nap.self * 0.3, `nap waits: ${nap.cpu} of ${nap.self}`);
-    assert.ok(serve.total > 0.5e9 && serve.total <= h.span, `serve ran until stopped: ${serve.total} of ${h.span}`);
+    assert.ok(serve.total > 0.5e9 && serve.total <= h.wall, `serve ran until stopped: ${serve.total} of ${h.wall}`);
+    fineClock(tr);
   });
 });

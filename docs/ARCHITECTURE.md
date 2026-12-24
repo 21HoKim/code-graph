@@ -892,6 +892,7 @@ end
 ## 8. Heat (time per function)
 
 **Measured by the runtimes**, for every call past the event cap too
+- Clock: the same one in every runtime, so that their traces line up: `CLOCK_MONOTONIC` on Linux, `CLOCK_UPTIME_RAW` on macOS (whose `CLOCK_MONOTONIC` counts whole microseconds), the performance counter on Windows; in Python all of them are `time.perf_counter_ns`
 - Per open call: when its own time began (after its probe), its callees' own time, the probes' time inside it, the traced calls inside it
 - Own time = end − start − probes inside; self = own − callees' own; total: outermost calls only (a recursion counts once)
 - Per function: calls, self, total, longest and shortest call; per caller → callee: calls, time; per thread: the probes' time

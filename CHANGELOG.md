@@ -201,6 +201,7 @@
   - C and C++: what a thread runs as it ends to clean up its own data was missing (`pthread_key_create`) or, on Windows, shown as a new thread's (C++ `thread_local`)
   - C and C++: a program that starts one thread after another kept 21 KB of memory for each of them (over 80 KB on Windows), and those past the 1,024th were missing from the live view, from a crash's stacks and, if they still ran at the end, from the trace; now a thread that has ended leaves nothing in memory, and any number of them is recorded
 - Run & Trace of a program that runs for long, in every language: what the view shows of it live was added to its trace five times a second, so that the trace grew by over 1 GB an hour in a large program, until it could not be read when the program ended. Now each process keeps the latest picture of itself in a small file of its own; processes too short-lived for the view to see are shown too, with all their calls
+- Run & Trace of C and C++ on macOS: calls were timed in whole microseconds, so one shorter than that took no time or a thousand nanoseconds. Now by the clock Python programs are timed by there too, which counts in steps of 42 ns or less
 - Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
 - Circuit view: a search being typed was lost when a file was saved
 - C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`

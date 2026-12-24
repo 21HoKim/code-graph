@@ -278,11 +278,16 @@ static uint64_t g_frz_at;
 static volatile unsigned char g_hooked[CGT_MARKS];
 static int cgt_hooked(unsigned fid) { return g_hooked[fid % CGT_MARKS]; }
 
-/* the system's clock (ns), which never stands still */
+/* the system's clock (ns), which never stands still (macOS: CLOCK_MONOTONIC counts whole microseconds there, longer than many
+   a call; this one is the clock of the Python tracer, too, and as on Linux it leaves out the time a machine sleeps) */
 static uint64_t cgt_raw_now(void) {
+#ifdef __APPLE__
+  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
 }
 
 /* the trace's: from its time 0, less the time the process was stopped by a hook */
