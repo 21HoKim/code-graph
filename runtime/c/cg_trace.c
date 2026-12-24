@@ -229,7 +229,7 @@ static int g_cpu_sampling;
 /* calibration, ns per call: what tracing adds inside the callee and in all, for calls not written, then written */
 static double g_cal[4];
 static int g_cal_ok;
-static uint64_t g_ended; /* when the run ended: calibrating afterwards is not part of it (0: now) */
+static uint64_t g_ended, g_ended_wall; /* when the run ended, and the time of day then (cgt_is_over) */
 static char g_exc[256];
 static int g_live;
 /* The process this trace is of, and the one it was forked from while that was traced (0: none, it was started as this
@@ -294,6 +294,19 @@ static uint64_t cgt_raw_now(void) {
 static uint64_t cgt_now(void) {
   if (__builtin_expect(__atomic_load_n(&g_frz, __ATOMIC_ACQUIRE), 0)) return g_frz_at;
   return cgt_raw_now() - __atomic_load_n(&g_t0, __ATOMIC_RELAXED);
+}
+
+/* the time of day (ns since 1970), which a system sets right as it runs: no two of its clocks go alike for long */
+static uint64_t cgt_wall(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* The run ends at `now`: what comes after it (cgt_calibrate) is not part of it. */
+static void cgt_is_over(uint64_t now) {
+  g_ended = now;
+  g_ended_wall = cgt_wall();
 }
 
 /* A moment for another thread to get on: a tenth of a millisecond, or the shortest pause there is (nanosleep on Windows
@@ -1094,10 +1107,8 @@ static int cgt_begin(void) {
   if (!cgt_fopen(&g_out, cgt_open_new(file))) return 0;
   if (g_live) cgt_fopen(&g_pic, open(cgt_pic_file(), CGT_OUR_FILE | O_TRUNC, 0666));
   g_pic_is = 0;
-  struct timespec wall;
-  uint64_t now = cgt_raw_now();
+  uint64_t now = cgt_raw_now(), wall = cgt_wall();
   if (!g_ppid) g_t0 = now;
-  clock_gettime(CLOCK_REALTIME, &wall);
   g_pid = (int)getpid();
   char exe[128];
   cgt_exe_name(exe, sizeof exe);
@@ -1111,8 +1122,7 @@ static int cgt_begin(void) {
 #ifndef _WIN32
   cgt_fprintf(&g_out, "\"ppid\":%d,", g_ppid ? g_ppid : (int)getppid());
 #endif
-  cgt_fprintf(&g_out, "\"mono\":%llu,\"wall\":%llu,\"exe\":\"%s\"}\n", (unsigned long long)g_t0,
-              (unsigned long long)wall.tv_sec * 1000000000ull + (unsigned long long)wall.tv_nsec - (now - g_t0), exe);
+  cgt_fprintf(&g_out, "\"mono\":%llu,\"wall\":%llu,\"exe\":\"%s\"}\n", (unsigned long long)g_t0, (unsigned long long)(wall - (now - g_t0)), exe);
   cgt_fflush(&g_out); /* the viewer knows of the process from now on */
   return 1;
 }
@@ -1955,7 +1965,7 @@ static void cgt_finish(void) {
   cgt_withdraw();
   if (!cgt_end_begin(1)) return;
   int locked = cgt_lock_soon();
-  g_ended = cgt_now();
+  cgt_is_over(cgt_now());
   cgt_flush_all();
   cgt_clock_go();
   cgt_calibrate();
@@ -1981,7 +1991,7 @@ static void cgt_on_exit(int status, void *arg) {
  */
 static void cgt_finish_impl(void) {
   /* calls still running (a server stopped, a thread blocked for good) count up to the end */
-  uint64_t now = g_ended ? g_ended : cgt_now();
+  uint64_t now = g_ended;
   for (cgt_ts *ts = cgt_after(0); ts; ts = cgt_after(ts))
     if (!ts->done) cgt_close_frames(ts, now);
   if (g_out.open) {
@@ -2029,7 +2039,8 @@ static void cgt_finish_impl(void) {
       cgt_fprintf(&g_out, "%s[%lld,%llu]", sep, CGT_CALLEE(row->pair), CGT_N(row->calls));
       sep = ",";
     }
-    cgt_fprintf(&g_out, "]}\n{\"k\":\"end\",\"t\":%llu,\"events\":%lld,\"dropped\":%lld", CGT_N(now), g_events < g_max ? g_events : g_max, dropped);
+    cgt_fprintf(&g_out, "]}\n{\"k\":\"end\",\"t\":%llu,\"wall\":%llu,\"events\":%lld,\"dropped\":%lld", CGT_N(now), CGT_N(g_ended_wall),
+                g_events < g_max ? g_events : g_max, dropped);
     if (g_exit >= 0) cgt_fprintf(&g_out, ",\"exit\":%d", g_exit);
     /* stopped by hooks: the time it stood still, not in any call's time (cg_hook.c) */
     if (g_held_n) cgt_fprintf(&g_out, ",\"held\":[%u,%llu]", g_held_n, g_held_ns);
@@ -2138,7 +2149,7 @@ static void cgt_end_by(int sig, cgt_ts *me) {
     cgt_fprintf(&g_out, "{\"k\":\"%s\",\"sig\":\"%s\",\"th\":%d}\n", cgt_is_stop(sig) ? "stopped" : "crash", cgt_signame(sig),
             me ? me->id : 0);
     /* a stop is how a server ends: its profile is worth correcting; after a crash, touch as little as possible */
-    g_ended = t;
+    cgt_is_over(t);
     if (cgt_is_stop(sig)) {
       cgt_clock_go();
       cgt_calibrate();

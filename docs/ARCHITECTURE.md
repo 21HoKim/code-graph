@@ -597,7 +597,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
  "conns":[[0,"172.18.0.4:41200","198.51.100.20:7000",120,0,0,4,1,118200],…],"flow":[[1,0,7,2,3,96,121003,124500],…]}
                                                                       // files and sockets per function, thread, operation (§ 9)
 {"k":"exc","t":…,"th":1,"type":"ValueError","msg":"…","frames":[[0,21],[1,16]],"uncaught":true}  // Python: an exception no one caught
-{"k":"end","t":…,"events":…,"dropped":0,"exit":1,"crash":"ValueError"} // the last record; how it ended: Python, `stopped` for a stop
+{"k":"end","t":…,"wall":…,"events":…,"dropped":0,"exit":1,"crash":"ValueError"} // the last record; how it ended: Python, `stopped` for a stop
 ```
 
 - `lang`: the program's language. A run of several programs keeps each one's (`TraceProcess.lang`), and what is said of a call is said by the language of its thread's program (`langOfThread`): text in quotes or as written, the object a method runs on, a failure called by its signal or its type

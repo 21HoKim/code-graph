@@ -73,7 +73,7 @@ static int cgt_end_now(int status) {
   cgt_withdraw();
   if (!cgt_end_begin(2)) return 0;
   int locked = cgt_lock_soon();
-  g_ended = cgt_now();
+  cgt_is_over(cgt_now());
   if (status >= 0) g_exit = status & 0xFF;
   cgt_flush_all();
   cgt_clock_go();
@@ -156,7 +156,6 @@ static void cgt_forget(void) {
   g_nthreads = g_heir;
   g_events = g_dropped = 0;
   g_cpu_sampling = 0;
-  g_ended = 0;
   g_exc[0] = 0;
 #endif
 }

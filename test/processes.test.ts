@@ -415,19 +415,27 @@ describe('the traces of several processes', () => {
     assert.deepEqual(read[1].trace.prof?.cal, read[0].trace.prof?.cal);
   });
 
-  it('one that ended by itself before the others were stopped was not stopped, however long a hook held it', () => {
+  it('one that ended by itself before the others were stopped was not stopped, whatever its own clock says', () => {
     const dir = tmp('stops');
-    const one = (name: string, pid: number, wall: number, end: Record<string, unknown>) =>
-      write(dir, name, [header({ pid, ppid: 1, mono: pid, wall }), f, { k: 't', id: 1, name: 'main' }, ['c', 10, 1, 0], ['r', 500, 1, 0], { k: 'end', exit: 0, ...end }]);
     const ms = 1e6;
     const wall = 1_000_000 * ms;
+    const one = (name: string, pid: number, after: number, end: Record<string, unknown>) =>
+      write(dir, name, [
+        header({ pid, ppid: 1, mono: pid, wall }),
+        f,
+        { k: 't', id: 1, name: 'main' },
+        ['c', 10, 1, 0],
+        ['r', 500, 1, 0],
+        { k: 'end', wall: wall + after * ms, exit: 0, ...end },
+      ]);
     const files = [
-      one('trace.jsonl', 1, wall, { t: 100 * ms }), // ended 100 ms after it began
-      one('trace.jsonl.1', 2, wall, { t: 900 * ms }),
-      one('trace.jsonl.2', 3, wall, { t: 100 * ms, held: [1, 800 * ms] }), // its clock stood still for 800 ms
+      one('trace.jsonl', 1, 100, { t: 100 * ms }), // ended 100 ms after it began
+      one('trace.jsonl.1', 2, 900, { t: 900 * ms }),
+      one('trace.jsonl.2', 3, 900, { t: 100 * ms, held: [1, 800 * ms] }), // its clock stood still for 800 ms
+      one('trace.jsonl.3', 4, 501, { t: 499 * ms }), // it went slower than the system's
     ];
     const read = atOnce(readProcesses(findProcesses(files), graph, () => ({ exit: { code: null, stopped: true }, stoppedAt: wall / ms + 500 })));
-    assert.deepEqual(read.map((p) => p.trace.exit.stopped ?? false), [false, true, true]);
+    assert.deepEqual(read.map((p) => p.trace.exit.stopped ?? false), [false, true, true, true]);
   });
 });
 

@@ -3122,7 +3122,7 @@ class Tracer:
             events, self.max_events = min(n, self.max_events), sys.maxsize
             if self.ctl is not None:
                 self.ctl.end()
-            ended = _now()  # the run ends here: calibrating is not part of it
+            ended, wall = _now(), time.time_ns()  # the run ends here: calibrating is not part of it
             cal = self.take_off()
             self.close_frames(ended)
             for t in self.sched0:
@@ -3144,7 +3144,7 @@ class Tracer:
                 io = None
             did = [self.did(t) for t in list(self.stacks)]
             agg = {"k": "agg", "calls": [[f, c] for f, c in calls.items()]}
-            end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": n - events}
+            end = {"k": "end", "t": ended - _T0, "wall": wall, "exit": exit_code, "events": events, "dropped": n - events}
             if exit_code is None:  # the process goes on, as another program
                 del end["exit"]
             if stopped:
