@@ -1019,6 +1019,7 @@ end
 | `ALIKE` | `test/programs.ts` | each language | a small program whose files and functions are named as in every other one |
 | `GUESSED` | `test/programs.ts` | each language | a call whose target can only be guessed, and what a language server would say of it |
 | `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
+| `CROWDS` | `test/programs.ts` | each language | the same with several threads that call one function at once |
 | `MESSAGES` | `test/programs.ts` | each language | the same for a message sent and received |
 | `ADDS` | `test/programs.ts` | each language | a program that adds a few numbers, and one that fails or goes on until it is ended |
 | `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |
