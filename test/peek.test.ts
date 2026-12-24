@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { peekLines } from '../src/core/peek';
-import { clipLabel, LABEL_MAX } from '../src/webview/layout';
+import { peekLines } from '../src/core/source/peek';
+import { clipLabel, LABEL_MAX } from '../src/webview/layout/labels';
 
 describe('peekLines', () => {
   const c = [

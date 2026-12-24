@@ -1,4 +1,6 @@
 """Wires sources -> stages -> sinks: one pump thread per source plus a worker pool."""
+from __future__ import annotations
+
 import queue
 import threading
 from concurrent.futures import ThreadPoolExecutor

@@ -1,0 +1,75 @@
+name: Bug · 버그
+description: Something fails, hangs, or does not do what the guide says. / 오류가 나거나, 멈추거나, 설명서와 다르게 동작합니다.
+title: '<area>: <what happens>'
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Korean, whichever you write best. 한국어로 작성해도 됩니다.
+
+        **Issues are public.** No code, names, paths or screenshots from a private project: a small made-up program that shows the same thing instead.
+        **이슈는 공개됩니다.** 비공개 프로젝트의 코드, 이름, 경로, 화면은 올리지 말고, 같은 문제가 보이는 작은 예시 프로그램을 만들어 주세요.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect? · 어떤 문제가 있었고, 어떻게 되어야 하나요?
+      placeholder: |
+        Happened: after ■ Stop the view stays on "Stopping…"
+        Expected: the replay of what was recorded
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it · 재현 방법
+      description: From opening the folder on. An example of this repository (`examples/…`) or a small program of your own, pasted whole. / 폴더를 여는 것부터 순서대로 적어 주세요. 저장소의 예제나 직접 만든 작은 프로그램이면 충분합니다.
+      placeholder: |
+        1. Open examples/python/features/live
+        2. ▶ Run
+        3. ■ Stop after a few seconds
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where · 위치
+      multiple: true
+      options:
+        - Circuit view · 회로도
+        - Compile check · 컴파일 검사
+        - Run & Trace, live view, replay · 실행 & 추적, 실시간, 재생
+        - Outside (network, files) · 외부 통신
+        - Heat · 발열
+        - Hooks · 훅
+        - Change impact · 변경 영향
+        - Docker Compose
+        - Command line · 명령줄
+        - Install, settings · 설치, 설정
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language of the code · 코드의 언어
+      multiple: true
+      options:
+        - C
+        - C++
+        - Python
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions · 버전
+      description: CodeGraph, the editor, the system, and the compiler or Python if a program was run. / CodeGraph, 에디터, 운영체제, 프로그램을 실행했다면 컴파일러나 Python 버전도 적어 주세요.
+      placeholder: CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log · 로그
+      description: The lines around the problem from the Output panel, *CodeGraph* or *CodeGraph Run*. Take out paths and names that are private. / 출력 패널의 *CodeGraph* 또는 *CodeGraph Run*에서 문제 앞뒤의 줄을 붙여 넣고, 비공개 경로와 이름은 지워 주세요.
+      render: text

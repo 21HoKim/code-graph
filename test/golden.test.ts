@@ -13,19 +13,20 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import { loadParsers } from '../src/core/extract';
-import type { CodeGraph } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
-import { findEntries, runAndTrace } from '../src/core/runner';
-import type { RunTrace } from '../src/core/trace';
-import { detectToolchain } from '../src/core/verify';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import { loadParsers } from '../src/core/analysis/extract';
+import type { CodeGraph } from '../src/core/analysis/model';
+import { ParsePool } from '../src/core/analysis/pool';
+import { findEntries, runAndTrace } from '../src/core/runtime/runner';
+import type { RunTrace } from '../src/core/runtime/trace';
+import { ALL_LANGS, type Lang } from '../src/shared/langs';
+import { noToolchain, tc } from './toolchain';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 const GOLDEN = path.join(ROOT, 'test', 'golden');
 const UPDATE = process.env.UPDATE_GOLDEN === '1';
-const tc = detectToolchain();
 
 /** Every example folder: the programs (examples/<lang>/<name>) and the feature folders (examples/<lang>/features/*). */
 function exampleDirs(): string[] {
@@ -44,15 +45,19 @@ function exampleDirs(): string[] {
   return out.filter((d) => fs.statSync(d).isDirectory());
 }
 
-/** Programs whose run is the same every time (no timers, no input): their trace summary is a snapshot too. */
-const TRACED = ['examples/c/ringbuf', 'examples/cpp/router', 'examples/c/features/trace', 'examples/cpp/features/trace', 'examples/python/features/trace'];
+/** The programs of examples/<lang>/ whose run is the same every time (no timers, no input): their trace summary is a snapshot too. */
+const TRACED: Readonly<Record<Lang, readonly string[]>> = {
+  c: ['ringbuf', 'features/trace'],
+  cpp: ['router', 'features/trace'],
+  python: ['features/trace'],
+};
 
 const rel = (dir: string) => path.relative(ROOT, dir).split(path.sep).join('/');
 const fileOf = (kind: 'analysis' | 'trace', dir: string) => path.join(GOLDEN, kind, rel(dir).replace(/^examples\//, '').replace(/\//g, '__') + '.txt');
 
 /** JSON with sorted keys, so the text does not depend on the order fields were set in. */
 function stable(v: unknown): string {
-  return JSON.stringify(v, (_k, x) =>
+  return JSON.stringify(v, (_k, x: unknown) =>
     x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, (x as Record<string, unknown>)[k]])) : x,
   );
 }
@@ -66,6 +71,7 @@ function graphText(dir: string, g: CodeGraph): string {
   const label = new Map<string, string>();
   for (const e of g.entities) label.set(e.id, `${e.kind} ${e.qname}`);
   for (const f of g.files) label.set(f.id, `file ${f.path}`);
+  for (const ep of g.outside ?? []) label.set(ep.id, `outside ${ep.label}`);
   const name = (id: string | undefined) => (id ? (label.get(id) ?? id) : '-');
   const { parseMs: _p, linkMs: _l, ...stats } = g.stats as unknown as Record<string, unknown>;
   const files = g.files.map((f) => `${f.path} ${f.lang} ${f.lines}${f.names ? ' names=' + stable(f.names) : ''}`).sort();
@@ -95,6 +101,9 @@ function graphText(dir: string, g: CodeGraph): string {
     `[relations] ${relations.length}`,
     ...relations,
     '',
+    ...(g.outside?.length
+      ? [`[outside] ${g.outside.length}`, ...g.outside.map(({ id: _id, label: l, ...rest }) => `${l}  ${stable(rest)}`).sort(), '']
+      : []),
   ].join('\n');
 }
 
@@ -147,7 +156,8 @@ function check(file: string, actual: string): void {
   }
   const shown = path.relative(ROOT, file);
   assert.ok(fs.existsSync(file), `${shown} is missing — run UPDATE_GOLDEN=1 npm test and commit it`);
-  const expected = fs.readFileSync(file, 'utf8');
+  // a checkout may turn the snapshots' line ends into CRLF (git on Windows): the lines are what is compared
+  const expected = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   if (expected === actual) return;
   const want = new Set(expected.split('\n'));
   const got = new Set(actual.split('\n'));
@@ -171,13 +181,11 @@ describe('golden: analysis of every example', () => {
 });
 
 describe('golden: runs of the deterministic examples', () => {
-  for (const r of TRACED) {
-    const dir = path.join(ROOT, r);
-    const lang = r.includes('/python/') ? 'python' : r.includes('/cpp/') ? 'cxx' : 'cc';
-    it(r, { skip: !tc[lang as 'cc' | 'cxx' | 'python'] && `no ${lang} toolchain` }, async () => {
+  for (const [lang, dir] of ALL_LANGS.flatMap((l) => TRACED[l].map((name) => [l, path.join(ROOT, 'examples', l, name)] as const))) {
+    it(rel(dir), { skip: noToolchain(lang) }, async () => {
       const { g, session, files } = await analyzeDir(dir);
       const entry = findEntries(g)[0];
-      assert.ok(entry, `entry point in ${r}`);
+      assert.ok(entry, `entry point in ${rel(dir)}`);
       const res = await runAndTrace({
         root: dir,
         graph: g,
@@ -190,6 +198,7 @@ describe('golden: runs of the deterministic examples', () => {
         linkFlags: [],
         runtimeDir: path.join(ROOT, 'runtime'),
         workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cc-golden-')),
+        cacheDir: CACHE,
         parsers: () => loadParsers(WASM),
         timeoutMs: 20000,
         maxEvents: 200000,

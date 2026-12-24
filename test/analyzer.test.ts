@@ -3,9 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
-import { AnalysisSession, walk } from '../src/core/analyze';
-import type { CodeGraph, Entity, Relation } from '../src/core/model';
-import { ParsePool } from '../src/core/pool';
+import { AnalysisSession, walk } from '../src/core/analysis/analyze';
+import type { CodeGraph, Entity, Relation } from '../src/core/analysis/model';
+import { ParsePool, type Batch } from '../src/core/analysis/pool';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -17,6 +17,16 @@ async function analyze(dir: string, workers = 0): Promise<CodeGraph> {
   const g = await session.analyze(walk(dir).files);
   pool.dispose();
   return g;
+}
+
+/** A folder with these files, given as lines. */
+function project(files: Record<string, string[]>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
+  for (const [name, lines] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), lines.join('\n'));
+  }
+  return dir;
 }
 
 function rel(g: CodeGraph, kind: string, from: string, to: string): Relation | undefined {
@@ -121,14 +131,6 @@ describe('C ring buffer sample', () => {
 });
 
 describe('threads started through every spelling of the API (every language)', () => {
-  const project = (files: Record<string, string[]>): string => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-spawn-'));
-    for (const [name, lines] of Object.entries(files)) {
-      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
-      fs.writeFileSync(path.join(dir, name), lines.join('\n'));
-    }
-    return dir;
-  };
   const spawn = (g: CodeGraph, from: string, to: string) => rel(g, 'spawn', from, to);
 
   it('C++: temporaries, `T t(f)`, `T t{f}`, `using` and aliases, member initializers', async () => {
@@ -189,6 +191,60 @@ describe('threads started through every spelling of the API (every language)', (
     assert.ok(spawn(g, 'cc:Pool::Pool', 'cc:Pool::work'), 'emplace_back into a vector of jthread');
   });
 
+  it('C++: `T t(f, ref(x))` builds an object, though the grammar reads a function declaration', async () => {
+    // tree-sitter cannot look names up, so `thread t(ns::worker, ref(items));` parses as a function `t` with
+    // parameters of the types `ns::worker` and `ref`. C++ makes it a variable whenever one item cannot be a parameter
+    // declaration: the extractor applies the same rule with the names it knows.
+    const g = await analyze(
+      project({
+        'main.cpp': [
+          '#include <memory>', // 1
+          '#include <thread>', // 2
+          '#include <vector>', // 3
+          'using namespace std;', // 4
+          'namespace ns { void worker(vector<int>& items) {} void tick() {} }', // 5
+          'struct Cfg { int port; };', // 6
+          'struct Router { Router(Cfg c, int p) {} };', // 7
+          'struct Timer { Timer(void (*f)()) {} };', // 8
+          'struct Widget { Widget(Cfg c) {} };', // 9
+          'int make_port(int p) { return p; }', // 10
+          'void w2(int a, int b) {}', // 11
+          'int main() {', // 12
+          '  vector<int> items;', // 13
+          '  int a = 1, b = 2, port = 80;', // 14
+          '  Cfg cfg;', // 15
+          '  thread t1(ns::worker, ref(items));', // 16
+          '  std::thread t2(ns::worker, std::ref(items));', // 17
+          '  thread t3(w2, move(a), cref(b));', // 18
+          '  Router r(cfg, make_port(port));', // 19
+          '  Timer tm(ns::tick);', // 20
+          '  Widget wd(Cfg);', // 21: a function declaration (Cfg is a type)
+          '  int helper(int n, char c);', // 22: a function declaration
+          '  t1.join(); t2.join(); t3.join();', // 23
+          '  return 0;', // 24
+          '}', // 25
+          'int run(int argc, char** argv) {', // 26
+          '  Router r(Cfg(), std::atoi(argv[1]));', // 27: `(argv[1])` reads as a declarator in parentheses
+          '  return 0;', // 28
+          '}', // 29
+        ],
+      }),
+    );
+    const lines = (kind: string, to: string) => rel(g, kind, 'cc:main', to)?.sites?.map((s) => s.line) ?? [];
+    assert.deepEqual(lines('spawn', 'cc:ns::worker'), [16, 17], 'thread t(ns::worker, ref(items)) with and without std::');
+    assert.deepEqual(rel(g, 'spawn', 'cc:main', 'cc:ns::worker')?.sites?.map((s) => s.args), [['ref(items)'], ['std::ref(items)']]);
+    assert.deepEqual(lines('spawn', 'cc:w2'), [18], 'thread t(f, move(a), cref(b))');
+    assert.deepEqual(lines('instantiate', 'cc:Router'), [19], 'Router r(cfg, make_port(port))');
+    assert.deepEqual(lines('call', 'cc:make_port'), [19], 'the call inside it');
+    assert.deepEqual(lines('instantiate', 'cc:Timer'), [20], 'Timer tm(ns::tick): ns::tick is a function');
+    assert.deepEqual(lines('instantiate', 'cc:Widget'), [], 'Widget wd(Cfg) declares a function');
+    assert.deepEqual(
+      rel(g, 'instantiate', 'cc:run', 'cc:Router')?.sites?.map((s) => [s.line, s.args]),
+      [[27, ['Cfg()', 'std::atoi(argv[1])']]],
+      'Router r(Cfg(), std::atoi(argv[1])): a call of a subscript',
+    );
+  });
+
   it('C++: a bare `thread` is std::thread when an included header says `using namespace std;`, a guess otherwise', async () => {
     const files = (header: string[]) => ({
       'common.h': ['#pragma once', '#include <thread>', ...header],
@@ -237,6 +293,22 @@ describe('threads started through every spelling of the API (every language)', (
     assert.equal(rel(g, 'call', 'cc:b', 'cc:other::send'), undefined);
   });
 
+  it('C++: a `using namespace` of a header counts in a file defining methods of its classes too', async () => {
+    const helper = (ns: string) => [`#include "${ns}.hpp"`, `int ${ns}::helper(int n) { return n; }`];
+    const g = await analyze(
+      project({
+        'net.hpp': ['#pragma once', 'namespace net { struct Router { void start(); }; int helper(int n); }', 'using namespace net;'],
+        'alt.hpp': ['#pragma once', 'namespace alt { int helper(int n); }'],
+        'net.cpp': helper('net'),
+        'alt.cpp': helper('alt'),
+        // what `Router` is takes the header's directive, and so does `helper` below
+        'router.cpp': ['#include "net.hpp"', 'void Router::start() { helper(1); }', 'int total() { return helper(2); }'],
+      }),
+    );
+    assert.equal(rel(g, 'call', 'cc:net::Router::start', 'cc:net::helper')?.conf, 'exact');
+    assert.equal(rel(g, 'call', 'cc:total', 'cc:net::helper')?.conf, 'exact');
+  });
+
   it('Python: threading and asyncio under any import name', async () => {
     const g = await analyze(
       project({
@@ -271,6 +343,91 @@ describe('threads started through every spelling of the API (every language)', (
     for (const w of ['w1', 'w2', 'w3', 'w4', 'w5']) assert.ok(spawn(g, 'py:app.py:start', 'py:app.py:' + w), w);
     for (const c of ['c1', 'c2']) assert.ok(spawn(g, 'py:app.py:main', 'py:app.py:' + c), c);
     assert.equal(spawn(g, 'py:app.py:start', 'py:app.py:w2')?.via, 'threading.Thread', 'th.Thread named by its module');
+  });
+});
+
+describe('several functions of one name (every language)', () => {
+  /** Every function of a name: where it is defined and first declared. */
+  const places = (g: CodeGraph, qname: string) =>
+    g.entities
+      .filter((e) => e.kind === 'function' && e.qname === qname)
+      .map((e) => `(${(e.params ?? []).map((p) => p.type).join(', ')}) ${e.def ? `${e.def.file}:${e.def.line}` : 'not defined'}, ${e.decl ? `${e.decl.file}:${e.decl.line}` : 'not declared'}`)
+      .sort();
+
+  it('C++: a declaration goes with the definition of its parameters, or with the only one of as many', async () => {
+    const g = await analyze(
+      project({
+        'shape.h': [
+          'struct Shape {', // 1
+          '  void draw(int x);', // 2
+          '  void draw(const char *name);', // 3
+          '  void draw(size x, size y);', // 4: defined by the name behind the alias
+          '  void draw(int x, int y, int z);', // 5: defined nowhere, and declared again below
+          '  void fade(int by);', // 6
+          '};', // 7
+          'void draw(int x, int y, int z);', // 8
+        ],
+        'shape.cpp': [
+          '#include "shape.h"', // 1
+          'void Shape::draw(const char *name) {}', // 2
+          'void Shape::draw(int x) {}', // 3
+          'void Shape::draw(unsigned x, unsigned y) {}', // 4
+          'void Shape::fade(unsigned by) {}', // 5: the only one of the name, whatever its parameters
+        ],
+        'use.cpp': ['#include "shape.h"', 'void use(Shape &s) { s.draw(1, 2); s.draw("x"); }'],
+      }),
+    );
+    assert.deepEqual(places(g, 'Shape::draw'), [
+      '(const char*) shape.cpp:2, shape.h:3',
+      '(int) shape.cpp:3, shape.h:2',
+      '(int, int, int) not defined, shape.h:5',
+      '(unsigned, unsigned) shape.cpp:4, shape.h:4',
+    ]);
+    assert.deepEqual(places(g, 'Shape::fade'), ['(unsigned) shape.cpp:5, shape.h:6']);
+    assert.deepEqual(places(g, 'draw'), ['(int, int, int) not defined, shape.h:8'], 'a function outside the class is another one');
+  });
+
+  it('C and C++: a function that is a file’s own is one of each file; two programs that define the same share nothing', async () => {
+    for (const ending of ['c', 'cpp']) {
+      const program = (name: string) => ['#include <stdio.h>', 'static void usage(void) { puts("usage"); }', `int send(int n) { return n; }`, `int run_${name}(void) { usage(); return send(1); }`];
+      const g = await analyze(project({ [`a/main.${ending}`]: program('a'), [`b/main.${ending}`]: program('b'), [`c.${ending}`]: ['int send(int n);', 'int other(void) { return send(2); }'] }));
+      const called = (from: string, name: string) => {
+        const [r, ...more] = g.relations.filter((x) => x.kind === 'call' && x.from === `cc:${from}` && g.entities.find((e) => e.id === x.to)!.name === name);
+        assert.equal(more.length, 0);
+        return { file: g.entities.find((e) => e.id === r.to)!.def?.file, conf: r.conf };
+      };
+      for (const x of ['a', 'b']) {
+        assert.equal(called(`run_${x}`, 'usage').file, `${x}/main.${ending}`);
+        // of the two `send` the one next to it, which nothing but the build says for certain
+        assert.deepEqual(called(`run_${x}`, 'send'), { file: `${x}/main.${ending}`, conf: 'likely' });
+      }
+      assert.equal(called('other', 'send').conf, 'likely');
+    }
+  });
+
+  it('C++: thousands of overloads of one name, each declaration with its definition, in no more time than any other functions take', async () => {
+    const n = 8000;
+    const types = Array.from({ length: n }, (_, i) => `struct T${i} {};`);
+    const heads = types.map((_, i) => `void show(const T${i} &x)`);
+    const dir = project({ 'show.h': [...types, ...heads.map((h) => `${h};`)], 'show.cpp': ['#include "show.h"', ...heads.map((h) => `${h} {}`)] });
+    const g = await analyze(dir);
+    const shown = g.entities.filter((e) => e.name === 'show');
+    assert.equal(shown.length, n);
+    for (const e of shown) assert.equal(e.def!.line, e.decl!.line - n + 1, e.id);
+    // a tenth of a second; each compared with every other, it took ten
+    assert.ok(g.stats.linkMs < 2000, `linked in ${g.stats.linkMs} ms`);
+  });
+
+  it('Python: a name says what is called only where a single function or class has it', async () => {
+    const g = await analyze(
+      project({
+        'a.py': ['class One:', '    def only_here(self): pass', '    def in_both(self): pass'],
+        'b.py': ['class Two:', '    def in_both(self): pass', '', 'def alone(): pass'],
+        'use.py': ['def use(x):', '    x.only_here()', '    x.in_both()', '    alone()'],
+      }),
+    );
+    const called = g.relations.filter((r) => r.kind === 'call' && r.from === 'py:use.py:use').map((r) => [r.to, r.conf]);
+    assert.deepEqual(called, [['py:a.py:One.only_here', 'guess'], ['py:b.py:alone', 'guess']]);
   });
 });
 
@@ -336,7 +493,7 @@ describe('where a class\'s objects live', () => {
     const pkt = g.entities.find((e) => e.kind === 'class' && e.qname === 'net::Packet')!;
     assert.deepEqual(pkt.aliases?.sort(), ['Datagram', 'Frame'], 'not FramePtr, a pointer');
     const u = typeUsages(g, pkt);
-    assert.deepEqual(u.holders.map((h) => h.name).sort(), ['first', 'last']);
+    assert.deepEqual(u.holders.map((h) => h.name ?? '').sort(), ['first', 'last']);
     assert.deepEqual(u.takers.map((t) => t.name), ['f']);
   });
 
@@ -376,10 +533,10 @@ describe('where a class\'s objects live', () => {
     const users = typeUsages(g, cls('app/models.py', 'User'));
     assert.deepEqual(users.holders.map((h) => h.name), ['users'], 'list[User], re-exported by the package');
     // each parameter on its own: which file's Config it names
-    const { TypeIndex, writerOf } = await import('../src/webview/usage');
-    const index = new TypeIndex(g);
+    const { typesOf, Writer } = await import('../src/webview/usage');
+    const index = typesOf(g);
     const svc = g.entities.find((e) => e.qname.endsWith('Service.__init__'))!;
-    const fileOf = (type: string) => [...index.classesIn(type, writerOf(svc))].map((id) => g.entities.find((e) => e.id === id)!.def!.file);
+    const fileOf = (type: string) => [...index.classesIn(type, new Writer(svc))].map((id) => g.entities.find((e) => e.id === id)!.def!.file);
     assert.deepEqual(
       Object.fromEntries((svc.params ?? []).filter((p) => p.type).map((p) => [p.name, fileOf(p.type!)])),
       { cfg: ['app/models.py'], prev: ['app/legacy.py'], back: ['app/legacy.py'], opt: ['app/models.py'] },
@@ -390,8 +547,8 @@ describe('where a class\'s objects live', () => {
 
 describe('where members are read and written', () => {
   const sites = async (g: CodeGraph) => {
-    const { MemberIndex } = await import('../src/webview/members');
-    const mi = new MemberIndex(g);
+    const { memberUses } = await import('../src/webview/members');
+    const mi = memberUses(g);
     const q = (id: string) => g.entities.find((e) => e.id === id)!.qname;
     // "Class.member" → ["R fn", "W fn"]
     return (cls: string, member: string) => {
@@ -568,19 +725,106 @@ describe('return statements (every language)', () => {
   });
 });
 
+describe('where the value of a call goes (every language)', () => {
+  // One rule for every extractor: the variable or member a call's value is stored in, `return` when the caller hands
+  // it straight back, nothing when it is used inside an expression, passed on or dropped.
+  let g: CodeGraph;
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-into-'));
+    fs.writeFileSync(
+      path.join(dir, 'a.cpp'),
+      [
+        'struct Point { Point(int x, int y) {} };', // 1
+        'struct Cfg { int port; };', // 2
+        'int g(int a) { return a; }', // 3
+        'int h() { return 1; }', // 4
+        'int f(Cfg& cfg) {', // 5
+        '  int n = g(1);', // 6
+        '  cfg.port = h();', // 7
+        '  n += g(n);', // 8
+        '  Point p(1, 2);', // 9
+        '  Point* q = new Point(3, 4);', // 10
+        '  int m = static_cast<int>(h());', // 11
+        '  int k{(h())};', // 12
+        '  g(g(n));', // 13
+        '  if (h() > 1) n = 0;', // 14
+        '  return g(n);', // 15
+        '}', // 16
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(dir, 'b.c'), ['static int cg(int v) { return v; }', 'int cf(void) {', '  int r = cg(1);', '  r = (int)cg(r);', '  return cg(r);', '}'].join('\n'));
+    fs.writeFileSync(
+      path.join(dir, 'p.py'),
+      [
+        'class Peer:', // 1
+        '    def __init__(self, host):', // 2
+        '        self.host = host', // 3
+        'def pg(x=1): return x', // 4
+        'async def pa(): return 1', // 5
+        'async def main():', // 6
+        '    peer = Peer("h")', // 7
+        '    peer.host = pg()', // 8
+        '    n = pg(x=2)', // 9
+        '    n += pg()', // 10
+        '    a, b = pg(), 2', // 11
+        '    v = await pa()', // 12
+        '    if (w := pg()):', // 13
+        '        print(pg())', // 14
+        '    return pg(n)', // 15
+      ].join('\n'),
+    );
+    g = await analyze(dir);
+  });
+  /** `line → into` of every site of the relations from `from` to `to` */
+  const into = (from: string, to: string) =>
+    Object.fromEntries(
+      g.relations
+        .filter((r) => r.from === from && r.to === to)
+        .flatMap((r) => r.sites ?? [])
+        .map((s) => [s.line, s.into ?? '-']),
+    );
+
+  it('C++: declarations, assignments, members, objects made, casts and parentheses, return', () => {
+    assert.deepEqual(into('cc:f', 'cc:g'), { 6: 'n', 8: 'n', 13: '-', 15: 'return' });
+    assert.deepEqual(into('cc:f', 'cc:h'), { 7: 'cfg.port', 11: 'm', 12: 'k', 14: '-' });
+    assert.deepEqual(into('cc:f', 'cc:Point'), { 9: 'p', 10: 'q' });
+  });
+
+  it('C: declarations, assignments through a cast, return', () => {
+    const cg = g.entities.find((e) => e.qname === 'cg')!.id;
+    assert.deepEqual(into('cc:cf', cg), { 3: 'r', 4: 'r', 5: 'return' });
+  });
+
+  it('Python: assignments to names and attributes, augmented, await, walrus, return; nothing in a tuple or an argument', () => {
+    const id = (n: string) => `py:p.py:${n}`;
+    assert.deepEqual(into(id('main'), id('pg')), { 8: 'peer.host', 9: 'n', 10: 'n', 11: '-', 13: 'w', 14: '-', 15: 'return' });
+    assert.deepEqual(into(id('main'), id('pa')), { 12: 'v' });
+    assert.deepEqual(into(id('main'), id('Peer')), { 7: 'peer' });
+  });
+});
+
 describe('robustness & incremental updates', () => {
+  it('what the parse workers read is the same whether it is kept, as bytes, or not', async () => {
+    const pool = new ParsePool(WASM, WORKER, 2);
+    const files = walk(path.join(ROOT, 'examples')).files;
+    const kept: Batch[] = [];
+    const [plain, asBytes] = [await pool.read(files), await pool.read(files, { keep: (batch) => kept.push(batch) })];
+    pool.dispose();
+    assert.ok(files.length > 24, `${files.length} files are more than one batch`);
+    assert.deepEqual(new Set(kept), new Set(asBytes));
+    // (bytes hold what JSON does; how long it took is another time each time)
+    const said = (batches: readonly Batch[]) => batches.map((b) => JSON.stringify(b.facts.value.map((f) => ({ ...f, parseMs: 0 }))));
+    assert.deepEqual(said(asBytes), said(plain));
+  });
+
   it('survives syntax errors and only re-parses changed files', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
     fs.writeFileSync(path.join(dir, 'a.py'), 'def f(:\n    return g(\n\ndef g():\n    pass\n');
     fs.writeFileSync(path.join(dir, 'b.cpp'), 'int h() { return 1 +; }\nint k() { return h(); }\n');
     const pool = new ParsePool(WASM, WORKER, 0);
-    let parsed = 0;
-    const orig = pool.parse.bind(pool);
-    pool.parse = async (jobs, p) => {
-      parsed += jobs.length;
-      return orig(jobs, p);
-    };
     const session = new AnalysisSession(dir, pool);
+    let parsed = 0;
+    session.onRead = ({ files }) => (parsed += files.length);
     const g1 = await session.analyze(walk(dir).files);
     assert.equal(parsed, 2);
     assert.ok(g1.entities.some((e) => e.name === 'k'));
@@ -591,5 +835,31 @@ describe('robustness & incremental updates', () => {
     assert.equal(parsed, 3, 'only the changed file is parsed again');
     assert.ok(rel(g2, 'call', 'cc:m', 'cc:k'));
     pool.dispose();
+  });
+
+  it('names that are also built-in object properties: members and receivers called constructor, toString, valueOf', async () => {
+    // fields are kept in plain records: a receiver named like a built-in property must not be read as a field's type
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
+    fs.writeFileSync(
+      path.join(dir, 'names.cpp'),
+      [
+        'struct Part { void run() {} };',
+        'class Box {',
+        ' public:',
+        '  void f() { toString.run(); valueOf.run(); constructor.run(); }',
+        '  void g() { part.run(); }',
+        ' private:',
+        '  Part part;',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'names.py'),
+      ['class Box:', '    def f(self):', '        return self.toString.run(), self.valueOf.run(), self.constructor.run()', ''].join('\n'),
+    );
+    const g = await analyze(dir);
+    assert.ok(rel(g, 'call', 'cc:Box::g', 'cc:Part::run'), 'a typed member still resolves');
+    assert.ok(g.entities.some((e) => e.qname === 'Box::f'));
   });
 });

@@ -6,9 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { CONFIG_FILE, composeFilesOf, loadProjectConfig, starterConfig, type ProjectConfig } from '../core/config';
-import { composeConfig, findComposeFiles, planServices } from '../core/compose';
-import { findEntries } from '../core/runner';
-import { targetsFor } from '../core/buildinfo';
+import { findComposeFiles } from '../core/docker/composeenv';
 import type { AnalysisService } from './service';
 
 export interface Options {
@@ -27,6 +25,7 @@ export interface Options {
   timeoutMs: number;
   maxEvents: number;
   values: boolean;
+  io: boolean;
   compose: {
     files: string[];
     profiles: string[];
@@ -63,7 +62,7 @@ export function options(root: string): Options {
     target: (r.target ?? s.get<string>('run.target', '')).trim(),
     args: r.args ?? s.get<string[]>('run.args', []),
     cwd: r.cwd ?? (s.get<string>('run.cwd', '') || undefined),
-    env: { ...s.get<Record<string, string>>('run.env', {}), ...(r.env ?? {}) },
+    env: { ...s.get<Record<string, string>>('run.env', {}), ...r.env },
     buildFlags: r.buildFlags ?? s.get<string[]>('run.buildFlags', []),
     linkFlags: r.linkFlags ?? s.get<string[]>('run.linkFlags', []),
     useBuildSystem: s.get<boolean>('run.useBuildSystem', true),
@@ -71,6 +70,7 @@ export function options(root: string): Options {
     timeoutMs: secs(r.timeoutSeconds, Math.max(0, s.get<number>('run.timeoutSeconds', 0))) * 1000,
     maxEvents: Math.max(1000, s.get<number>('run.maxEvents', 200000)),
     values: s.get<boolean>('run.captureValues', true),
+    io: s.get<boolean>('run.captureIo', true),
     compose: {
       files: findComposeFiles(root, composeFilesOf(config) ?? (setting ? [setting] : undefined)),
       profiles: c.profiles ?? [],
@@ -82,35 +82,39 @@ export function options(root: string): Options {
   };
 }
 
+/** Whether the project has its `.codegraph.json`, found without holding up the extension host. */
+export async function hasConfigFile(root: string): Promise<boolean> {
+  return fs.promises.access(path.join(root, CONFIG_FILE)).then(
+    () => true,
+    () => false,
+  );
+}
+
 /** "CodeGraph: Create .codegraph.json": opens it, or writes one with what CodeGraph detected. */
 export async function createConfigCommand(svc: AnalysisService): Promise<void> {
   const root = svc.root;
   const file = path.join(root, CONFIG_FILE);
-  if (!fs.existsSync(file)) {
+  if (!(await hasConfigFile(root))) {
     const content = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'CodeGraph' }, async () => {
-      const graph = svc.graph ?? (await svc.analyze());
-      const entries = findEntries(graph);
-      const { targets } = await svc.buildTargets();
+      const runs = await svc.runs();
+      const entries = await runs.entries();
       const composeFiles = findComposeFiles(root);
-      let services: string[] = [];
-      if (composeFiles.length && vscode.workspace.isTrusted) {
-        try {
-          const docker = vscode.workspace.getConfiguration('codeGraph').get<string>('run.compose.docker', 'docker') || 'docker';
-          const project = await composeConfig(docker, composeFiles);
-          const planned = planServices(project, root, { sources: svc.sourceFiles() }).plans.map((p) => p.name);
-          services = planned.length ? planned : Object.keys(project.services);
-        } catch {
-          /* docker not here: leave the example */
-        }
-      }
+      // both run what the project says (`make -n` its makefile)
+      const { isTrusted } = vscode.workspace;
+      const docker = vscode.workspace.getConfiguration('codeGraph').get<string>('run.compose.docker', 'docker') || 'docker';
+      const [programs, services] = await Promise.all([
+        Promise.all(entries.map(async (e) => (isTrusted ? runs.programs(e.file) : []))),
+        // (docker not here: the example is left)
+        isTrusted && composeFiles.length ? runs.services({ composeFiles, docker }).catch(() => []) : [],
+      ]);
       return starterConfig({
         entries: entries.map((e) => e.module ?? e.file),
-        targets: entries.map((e) => ({ entry: e.module ?? e.file, names: targetsFor(targets, path.join(root, ...e.file.split('/'))).map((t) => t.name) })),
+        targets: entries.map((e, i) => ({ entry: e.module ?? e.file, names: programs[i].map((p) => p.name) })),
         composeFiles: composeFiles.map((f) => path.relative(root, f).split(path.sep).join('/')),
         services,
       });
     });
-    fs.writeFileSync(file, content);
+    await fs.promises.writeFile(file, content);
   }
   await vscode.window.showTextDocument(vscode.Uri.file(file));
 }

@@ -2,7 +2,7 @@
   "name": "code-graph-vscode",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "21HoKim",
   "license": "MIT",
   "author": {
@@ -102,6 +102,18 @@
         "icon": "$(circuit-board)"
       },
       {
+        "command": "codeGraph.analyzeFolder",
+        "title": "%cmd.analyzeFolder%",
+        "category": "CodeGraph",
+        "icon": "$(circuit-board)"
+      },
+      {
+        "command": "codeGraph.showFolder",
+        "title": "%cmd.showFolder%",
+        "category": "CodeGraph",
+        "icon": "$(circuit-board)"
+      },
+      {
         "command": "codeGraph.reanalyze",
         "title": "%cmd.reanalyze%",
         "category": "CodeGraph",
@@ -113,6 +125,12 @@
         "category": "CodeGraph",
         "icon": "$(check-all)",
         "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "codeGraph.changeImpact",
+        "title": "%cmd.changeImpact%",
+        "category": "CodeGraph",
+        "icon": "$(git-compare)"
       },
       {
         "command": "codeGraph.runTrace",
@@ -133,6 +151,17 @@
         "title": "%cmd.stopRun%",
         "category": "CodeGraph",
         "icon": "$(debug-stop)"
+      },
+      {
+        "command": "codeGraph.resumeRun",
+        "title": "%cmd.resumeRun%",
+        "category": "CodeGraph",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "codeGraph.removeHooks",
+        "title": "%cmd.removeHooks%",
+        "category": "CodeGraph"
       },
       {
         "command": "codeGraph.splitTrace",
@@ -175,42 +204,18 @@
       "codeGraph": [
         {
           "id": "codeGraph.home",
-          "name": "CodeGraph"
+          "name": "CodeGraph",
+          "type": "webview"
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.open%"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.check%",
-        "when": "isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.compose%",
-        "when": "codeGraph.hasCompose && isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.config%",
-        "when": "isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.untrusted%",
-        "when": "!isWorkspaceTrusted"
-      },
-      {
-        "view": "codeGraph.home",
-        "contents": "%welcome.more%"
-      }
-    ],
     "menus": {
       "view/title": [
+        {
+          "command": "codeGraph.resumeRun",
+          "when": "view == codeGraph.home && codeGraph.paused",
+          "group": "navigation@0"
+        },
         {
           "command": "codeGraph.stopRun",
           "when": "view == codeGraph.home && codeGraph.running",
@@ -227,20 +232,30 @@
           "group": "2_tools@1"
         },
         {
-          "command": "codeGraph.clearTrace",
+          "command": "codeGraph.loadTrace",
           "when": "view == codeGraph.home",
           "group": "2_tools@2"
         },
         {
-          "command": "codeGraph.createConfig",
+          "command": "codeGraph.clearTrace",
           "when": "view == codeGraph.home",
           "group": "2_tools@3"
+        },
+        {
+          "command": "codeGraph.createConfig",
+          "when": "view == codeGraph.home",
+          "group": "2_tools@4"
         }
       ],
       "explorer/context": [
         {
           "command": "codeGraph.showFile",
-          "when": "resourceExtname =~ /^\\.(c|h|cc|cpp|cxx|hpp|hh|hxx|py)$/",
+          "when": "resourceExtname =~ /^\\.(c|h|cpp|cc|cxx|c\\+\\+|hpp|hh|hxx|h\\+\\+|ipp|inl|py|pyi)$/i",
+          "group": "navigation@90"
+        },
+        {
+          "command": "codeGraph.showFolder",
+          "when": "explorerResourceIsFolder",
           "group": "navigation@90"
         }
       ],
@@ -271,6 +286,10 @@
         {
           "command": "codeGraph.stopRun",
           "when": "codeGraph.running"
+        },
+        {
+          "command": "codeGraph.resumeRun",
+          "when": "codeGraph.paused"
         }
       ]
     },
@@ -307,11 +326,12 @@
         "codeGraph.flow.mode": {
           "type": "string",
           "enum": [
+            "run",
             "all",
             "focus",
             "off"
           ],
-          "default": "all",
+          "default": "run",
           "markdownDescription": "%cfg.flowMode%"
         },
         "codeGraph.flow.maxParticles": {
@@ -329,6 +349,11 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "%cfg.followCursor%"
+        },
+        "codeGraph.languageServer.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "%cfg.languageServer%"
         },
         "codeGraph.exclude": {
           "type": "array",
@@ -520,6 +545,11 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "%cfg.runValues%"
+        },
+        "codeGraph.run.captureIo": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "%cfg.runIo%"
         }
       }
     },
@@ -542,9 +572,10 @@
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit -p .",
-    "test": "node scripts/build.mjs --tests && node --test out-test/*.test.js",
+    "lint": "node scripts/lint/run.mjs",
+    "test": "node scripts/build.mjs --tests && node scripts/test.mjs",
     "analyze": "node dist/cli.js",
-    "demo": "node scripts/build.mjs && node dist/cli.js examples/cpp/router -o out/cpp.json --quiet --verify && node dist/cli.js examples/python/pipeline -o out/py.json --quiet --verify && node dist/cli.js examples/c/ringbuf -o out/c.json --quiet --verify && (node dist/cli.js examples/cpp/features/problems -o out/bcpp.json --quiet --verify || true) && (node dist/cli.js examples/python/features/problems -o out/bpy.json --quiet --verify || true) && node dist/cli.js trace examples/cpp/router -o out/run-cpp.json && node dist/cli.js trace examples/python/pipeline -o out/run-py.json -- --seconds 0.6 && node dist/cli.js trace examples/c/ringbuf -o out/run-c.json && node scripts/build-demo.mjs out/demo.html en \"out/cpp.json:C++ router (run trace):out/run-cpp.json\" \"out/py.json:Python pipeline (run trace):out/run-py.json\" \"out/c.json:C ring buffer (run trace):out/run-c.json\" \"out/bcpp.json:Broken C++ (compile check)\" \"out/bpy.json:Broken Python (compile check)\"",
+    "demo": "node scripts/build.mjs && node dist/cli.js examples/cpp/router -o out/cpp.json --quiet --verify && node dist/cli.js examples/python/pipeline -o out/py.json --quiet --verify && node dist/cli.js examples/c/ringbuf -o out/c.json --quiet --verify && (node dist/cli.js examples/cpp/features/problems -o out/bcpp.json --quiet --verify || true) && (node dist/cli.js examples/python/features/problems -o out/bpy.json --quiet --verify || true) && node dist/cli.js trace examples/cpp/router -o out/run-cpp.json && node dist/cli.js trace examples/python/pipeline -o out/run-py.json -- --seconds 0.6 && node dist/cli.js trace examples/c/ringbuf -o out/run-c.json && node dist/cli.js examples/python/features/outside -o out/outside.json --quiet && node scripts/synthetic-project.mjs out/large-src && node dist/cli.js out/large-src -o out/large.json --quiet && node scripts/build-demo.mjs out/demo.html en \"out/cpp.json:C++ router (run trace):out/run-cpp.json\" \"out/py.json:Python pipeline (run trace):out/run-py.json\" \"out/c.json:C ring buffer (run trace):out/run-c.json\" \"out/bcpp.json:Broken C++ (compile check)\" \"out/bpy.json:Broken Python (compile check)\" \"out/outside.json:Python client and server (outside)\" \"out/large.json:Large project (made up)\"",
     "vscode:prepublish": "node scripts/build.mjs --production",
     "package": "vsce package --no-dependencies"
   },
@@ -553,13 +584,15 @@
     "@types/vscode": "~1.85.0",
     "@vscode/vsce": "^4.1.0",
     "esbuild": "^0.28.2",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "scslre": "0.3.0",
     "tree-sitter-c": "^0.24.1",
     "tree-sitter-cpp": "^0.23.4",
     "tree-sitter-python": "^0.25.0",
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "elkjs": "^0.12.1",
     "shiki": "^4.6.0",
     "web-tree-sitter": "^0.27.2"
   }

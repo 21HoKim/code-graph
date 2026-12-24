@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
-import { block, openDemo, relayout, SAMPLE, steady } from './demo.mjs';
+import { BROWSER, clickOn, openDemo, relayout, SAMPLE, steady } from './demo.mjs';
 
 /** What is shot. Each runs on a fresh page; `run` brings the view to the state to compare. */
 export const SCENARIOS = [
@@ -27,11 +27,11 @@ export const SCENARIOS = [
     sample: SAMPLE.cpp,
     run: async (p) => {
       await level(p, 'class');
-      await relayout(p, () => block(p, 'Router').dblclick());
+      await relayout(p, () => clickOn(p, 'Router', { double: true }));
       await p.keyboard.press('Escape');
     },
   },
-  { name: 'cpp-details', sample: SAMPLE.cpp, run: (p) => block(p, 'main').click() },
+  { name: 'cpp-details', sample: SAMPLE.cpp, run: (p) => clickOn(p, 'main') },
   { name: 'cpp-legend-folded', sample: SAMPLE.cpp, run: (p) => p.click('.legend .lg-head') },
   {
     name: 'cpp-replay-middle',
@@ -41,11 +41,61 @@ export const SCENARIOS = [
       await p.mouse.click(box.x + box.width * 0.5, box.y + box.height - 6);
     },
   },
+  {
+    name: 'cpp-what-if-removed',
+    sample: SAMPLE.cpp,
+    run: async (p) => {
+      await level(p, 'function');
+      await clickOn(p, 'route');
+      await p.click('.details [data-act=whatif]');
+    },
+  },
+  {
+    name: 'cpp-heat',
+    sample: SAMPLE.cpp,
+    run: async (p) => {
+      await level(p, 'function');
+      await p.click('[data-role=heat]');
+    },
+  },
+  { name: 'python-outside', sample: SAMPLE.outside, run: (p) => level(p, 'function') },
+  {
+    name: 'cpp-pins',
+    sample: SAMPLE.cpp,
+    run: async (p) => {
+      await level(p, 'function');
+      await pinsOn(p, 'route');
+    },
+  },
+  {
+    name: 'python-pins-replay',
+    sample: SAMPLE.python,
+    run: async (p) => {
+      await level(p, 'function');
+      await pinsOn(p, 'process_frame');
+      const box = await p.locator('.tl-over').boundingBox();
+      await p.mouse.click(box.x + box.width * 0.6, box.y + box.height - 6);
+    },
+  },
   { name: 'python-start', sample: SAMPLE.python },
   { name: 'c-start', sample: SAMPLE.c },
   { name: 'broken-cpp', sample: SAMPLE.brokenCpp },
   { name: 'broken-python', sample: SAMPLE.brokenPython },
 ];
+
+/** Pins on a function block (P), the view zoomed in on it so its rows can be read. */
+async function pinsOn(page, name) {
+  await clickOn(page, name);
+  await relayout(page, () => page.keyboard.press('p'));
+  await page.keyboard.press('Escape');
+  await page.evaluate((label) => {
+    const app = window.codeGraph;
+    const n = [...app.proj.nodes.values()].find((x) => x.t.label === label);
+    const b = app.layout.boxes.get(n.id);
+    const r = document.querySelector('.stage').getBoundingClientRect();
+    app.vp.set(r.width / 2 - (b.x + b.w / 2) * 1.4, r.height / 2 - (b.y + b.h / 2) * 1.4, 1.4);
+  }, name);
+}
 
 async function level(page, l) {
   const b = page.locator(`[data-level="${l}"]`);
@@ -55,8 +105,8 @@ async function level(page, l) {
 
 async function shoot(file, dir) {
   fs.mkdirSync(dir, { recursive: true });
-  const browser = await chromium.launch();
-  const manifest = {};
+  const browser = await chromium.launch(BROWSER);
+  const manifest = Object.create(null); // scenario name → result, written as manifest.json
   try {
     for (const s of SCENARIOS) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, reducedMotion: 'reduce' });
