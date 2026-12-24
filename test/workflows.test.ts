@@ -47,3 +47,22 @@ describe('the checks a pull request into main needs', () => {
     });
   }
 });
+
+describe('the checks of a pull request', () => {
+  const files = fs.readdirSync(path.join(GITHUB, 'workflows'));
+
+  it('run once for a commit: a workflow of pull requests starts on a push to main alone', () => {
+    for (const file of files) {
+      const on = /\non:\n([\s\S]+?)\n(?=\S)/.exec(read('workflows', file))?.[1] ?? '';
+      if (!/^ {2}pull_request:/m.test(on) || !/^ {2}push:/m.test(on)) continue;
+      assert.match(on, /^ {2}push:\n {4}branches: \[main\]$/m, file);
+    }
+  });
+
+  it('that a label lets pass: CONTRIBUTING.md says how the label is made', () => {
+    const labels = files.flatMap((f) => [...read('workflows', f).matchAll(/labels\.\*\.name, '([\w-]+)'/g)].map((m) => m[1]));
+    assert.ok(labels.length >= 2, labels.join(', '));
+    const guide = fs.readFileSync(path.join(GITHUB, '..', 'CONTRIBUTING.md'), 'utf8');
+    for (const label of labels) assert.ok(guide.includes(`gh label create ${label} `), label);
+  });
+});

@@ -7,10 +7,13 @@ name: Platforms
 #
 # It depends on the Python too: one before 3.12 has no sys.monitoring, and is traced by sys.setprofile
 # (runtime/python/cg_tracer.py). The same tests run with the oldest Python the tracer supports and with the last of those.
+#
+# A push to `dev` starts nothing here: what is merged into it was checked in its own pull request, and the pull request
+# from `dev` into `main` checks it again.
 on:
   pull_request:
   push:
-    branches: [main, dev]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
