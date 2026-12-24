@@ -230,6 +230,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 - A thing not to do, once learnt: a check, not a sentence in a comment — the check says why where it is broken
   - A function the Python tracer must not call: an entry in `ruff.toml` (`banned-api`), with the reason
   - A function the C runtime calls in one place alone: an entry in `runtime/c/.clang-tidy` (`CustomFunctions`), with what to call instead
+  - Both: a line in `scripts/lint/samples/` that breaks it, marked `reported`; the lint looks that it is found
   - A pattern in TypeScript or JavaScript: a rule of the repository (below); what no reading of the code can tell (the order of locks, a signal in the middle of a probe): a test
 - Text of every file (`scripts/lint/text.mjs`): no path of somebody's home folder; an excuse names its rule and says why
   - Your own list of words that must not get out (the names of a private project): one a line in `.git/private-words`, never committed; `./scripts/dev.mjs check` looks for them in the files and in the commit messages

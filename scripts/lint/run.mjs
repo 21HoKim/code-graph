@@ -307,8 +307,23 @@ function pythonTool(cmd, pipName = cmd) {
 
 const PIP = `python -m pip install -r ${REQUIREMENTS}`;
 
+/**
+ * Whether a tool reports a sample of what is banned (scripts/lint/samples/) on the lines marked `reported` alone: an entry
+ * of its settings that names nothing would pass without a word. `reports` finds the line in each report of `output`.
+ */
+function sampleReported(file, output, reports) {
+  const marked = fs.readFileSync(path.join(ROOT, file), 'utf8').split(/\r?\n/).flatMap((l, i) => (/(?:\/\/|#) reported$/.test(l) ? [i + 1] : []));
+  const found = [...output.matchAll(reports)].map((m) => Number(m[1])).sort((a, b) => a - b);
+  if (marked.length && marked.join() === found.join()) return true;
+  console.log(`${file}: lines ${marked.join(', ')} are to be reported, and ${found.join(', ') || 'none'} are:\n${output}`);
+  return false;
+}
+
 function checkRuff() {
   if (!pythonTool('ruff')) return notInstalled('ruff', PIP);
+  const sample = 'scripts/lint/samples/banned.py';
+  const banned = run('ruff', ['check', '--no-cache', '--output-format', 'concise', sample]);
+  if (!sampleReported(sample, banned.stdout + banned.stderr, /:(\d+):\d+: TID251 /g)) return 'fail';
   const r = run('ruff', ['check', '--output-format', inActions ? 'github' : 'concise'], { stdio: 'inherit' });
   return r.status === 0 ? 'pass' : 'fail';
 }
@@ -387,6 +402,9 @@ const TIDY_BUILDS = [
 async function checkClangTidy() {
   if (process.platform !== 'linux') return 'the runtime has parts for Linux alone (cg_io.c): clang-tidy reads it on Linux';
   if (!pythonTool('clang-tidy')) return notInstalled('clang-tidy', PIP);
+  const sample = 'scripts/lint/samples/banned.c';
+  const banned = await runAsync('clang-tidy', ['--quiet', '--config-file=runtime/c/.clang-tidy', sample, '--', '-std=c99']);
+  if (!sampleReported(sample, banned.output, /:(\d+):\d+: error: [^\n]*\[bugprone-unsafe-functions/g)) return 'fail';
   const runs = await Promise.all(TIDY_BUILDS.map((b) => runAsync('clang-tidy', ['--quiet', b.file, '--', ...b.flags])));
   const seen = new Set();
   runs.forEach((r, i) => {

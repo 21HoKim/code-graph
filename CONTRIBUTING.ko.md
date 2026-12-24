@@ -230,6 +230,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 - 하면 안 되는 것을 알게 되면 주석의 문장이 아니라 검사로 작성 — 이유는 어긴 곳에서 검사가 설명
   - Python 추적기가 호출하면 안 되는 함수: `ruff.toml`의 `banned-api`에 이유와 함께 추가
   - C 런타임이 한 곳에서만 호출하는 함수: `runtime/c/.clang-tidy`의 `CustomFunctions`에 대신 호출할 함수와 함께 추가
+  - 두 경우 모두: 규칙을 어기는 줄을 `scripts/lint/samples/`에 추가하고 `reported`로 표시, 린트가 실제로 지적되는지 확인
   - TypeScript, JavaScript의 패턴: 저장소 자체 규칙(아래). 코드를 읽어서는 알 수 없는 것(잠금 순서, 프로브 도중의 시그널): 테스트
 - 모든 파일의 텍스트(`scripts/lint/text.mjs`): 누군가의 홈 폴더 경로 금지, 예외 표시에는 규칙과 이유 필수
   - 밖으로 나가면 안 되는 나만의 단어 목록(비공개 프로젝트의 이름 등): `.git/private-words`에 한 줄에 하나, 커밋되지 않음. `./scripts/dev.mjs check`가 파일과 커밋 메시지에서 확인

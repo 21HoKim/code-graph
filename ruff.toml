@@ -3,8 +3,8 @@
 # Python 3.8 is the oldest supported one; vermin checks what of the standard library needs a newer one
 # (scripts/lint/run.mjs).
 target-version = "py38"
-# broken on purpose, for the extension to say what is wrong
-extend-exclude = ["examples/python/features/problems"]
+# wrong on purpose: for the extension to say what is, and for the lint to look at itself
+extend-exclude = ["examples/python/features/problems", "scripts/lint/samples"]
 
 [lint]
 # F: names undefined or unused; E9: what does not parse; B: likely bugs (bugbear); PLE, PLW: Pylint's errors and
