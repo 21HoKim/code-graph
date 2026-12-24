@@ -14,8 +14,9 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { push } from '../../shared/table';
-import { run } from '../exec';
+import type { Ran as ToolRan } from '../exec';
 import { leave, readLeft, readText, remove, stateOf, stateSince, touch, UNUSED_MS } from '../files';
+import { runOften } from '../shells';
 
 /** A file to be made by a compiler. */
 export interface Compile {
@@ -32,7 +33,7 @@ export interface Compile {
 }
 
 /** What one call of a compiler came to. */
-export type Ran = Awaited<ReturnType<typeof run>> & {
+export type Ran = ToolRan & {
   /** The files it read, by their full paths: none when it does not list them, or did not come to its end. */
   read: string[];
 };
@@ -141,7 +142,7 @@ export class BuildCache {
     const read = new Map<string, readonly string[]>();
     let listed = false;
     const came = await make(async (args = c.args) => {
-      const r = await run(c.cmd, [...args, '-o', this.at(file), ...listing], { cwd: c.cwd, timeoutMs: this.o.timeoutMs, signal: this.o.signal, env: this.env });
+      const r = await runOften(c.cmd, [...args, '-o', this.at(file), ...listing], { cwd: c.cwd, timeoutMs: this.o.timeoutMs, signal: this.o.signal, env: this.env });
       const files = filesRead(readText(list) ?? '').map((f) => path.resolve(c.cwd, f));
       remove(list);
       listed = files.length > 0;
@@ -190,7 +191,7 @@ export class BuildCache {
     const key = [/[\\/]/.test(cmd) ? path.resolve(cwd, cmd) : cmd, ...called].join(' ');
     let version = this.versions.get(key);
     if (!version) {
-      version = run(cmd, [...called, '--version'], { cwd, timeoutMs: 10_000, signal: this.o.signal, env: this.env }).then((r) => (r.code === 0 ? r.stdout + r.stderr : ''));
+      version = runOften(cmd, [...called, '--version'], { cwd, timeoutMs: 10_000, signal: this.o.signal, env: this.env }).then((r) => (r.code === 0 ? r.stdout + r.stderr : ''));
       this.versions.set(key, version);
     }
     return version;

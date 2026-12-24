@@ -16,6 +16,7 @@
  * The same for C and C++; the compile check (checkers/cc.ts) and the builds of Run & Trace (runtime/runners/cc.ts) use it.
  * Node-only (child_process).
  */
+// oxlint-disable-next-line eslint/no-restricted-imports -- a few questions, asked while a command line is read
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';

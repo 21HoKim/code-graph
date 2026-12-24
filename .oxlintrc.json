@@ -79,8 +79,26 @@
         "eslint/no-restricted-imports": [
           "error",
           {
-            "paths": [{ "name": "vscode", "message": "src/core and src/shared run without VS Code (the CLI, the parse workers, the tests)" }],
+            "paths": [
+              { "name": "vscode", "message": "src/core and src/shared run without VS Code (the CLI, the parse workers, the tests)" },
+              { "name": "child_process", "message": "core/exec.ts runs tools, and core/shells.ts (`runOften`) one that is run for each file: on Linux every process that this one starts itself may hold all its threads for milliseconds" },
+              { "name": "node:child_process", "message": "core/exec.ts runs tools, and core/shells.ts (`runOften`) one that is run for each file: on Linux every process that this one starts itself may hold all its threads for milliseconds" }
+            ],
             "patterns": [{ "group": ["**/host/*", "**/webview/*"], "message": "src/core and src/shared do not depend on the extension host or the view" }]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/host/**", "src/extension.ts", "src/cli.ts"],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "child_process", "message": "core/exec.ts runs tools, and core/shells.ts (`runOften`) one that is run for each file: on Linux every process that this one starts itself may hold all its threads for milliseconds" },
+              { "name": "node:child_process", "message": "core/exec.ts runs tools, and core/shells.ts (`runOften`) one that is run for each file: on Linux every process that this one starts itself may hold all its threads for milliseconds" }
+            ]
           }
         ]
       }

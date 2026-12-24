@@ -21,6 +21,7 @@
  * Needs the docker CLI with Compose v2 (2.17+ for image builds) talking to the local engine.
  * Node-only; no vscode import.
  */
+// oxlint-disable-next-line eslint/no-restricted-imports -- what a run's containers say, line by line
 import { spawn } from 'child_process';
 import * as dgram from 'dgram';
 import * as fs from 'fs';

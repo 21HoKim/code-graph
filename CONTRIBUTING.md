@@ -219,6 +219,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 
 - `npm run lint`: every lint check, as the `lint` job in CI runs them (`scripts/lint/run.mjs`) — defects only, never style
   - Oxlint (`.oxlintrc.json`): its type-aware rules (TypeScript's types through oxlint-tsgolint) and this repository's rules in `scripts/lint/rules/`, one file each, its header saying the defect it prevents and how to fix what it reports
+  - What the code of a folder may import (`no-restricted-imports` in `.oxlintrc.json`, each with its reason): the analyzer nothing of VS Code or the view, the view nothing of the host; processes started by `src/core/exec.ts` and `src/core/shells.ts` alone
   - How much is done for what is shown, and how large the extension is: counts, not times, so the same on every machine (see below)
   - The browser tests' types (`test/ui/tsconfig.json`, after `npm ci` in `test/ui`); `npm run typecheck` checks the rest
   - Ruff (`ruff.toml`) and vermin on the Python tracer and the examples, which run on Python 3.8 and later; ShellCheck on the shell scripts (those Run & Trace writes, `src/core/runtime/shims.ts`, in `npm test`: `test/compose.test.ts`)

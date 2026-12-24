@@ -3,6 +3,7 @@
  * (checkers/), the problems with workspace-relative paths; health.ts turns them into the red overlay.
  * Node-only (child_process).
  */
+// oxlint-disable-next-line eslint/no-restricted-imports -- asked once a session which tools there are, by tests before they begin
 import { spawnSync } from 'child_process';
 import { ALL_FAMILIES, FAMILIES, ofFamily, type Family } from '../../shared/langs';
 import type { SourceFile } from '../analysis/analyze';

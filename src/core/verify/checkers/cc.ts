@@ -7,8 +7,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { LANGS, langsOf, roleOf } from '../../../shared/langs';
 import { commandDefines, configurationGuard, type ConfigurationGuard } from '../../analysis/preproc';
-import { run } from '../../exec';
+import type { Ran } from '../../exec';
 import { PROCESSES, several } from '../../several';
+import { runOften } from '../../shells';
 import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles, type BuildFile } from '../buildflags';
 import { COMPILED_AS, DIAG, diagFlags, parseCompilerOutput, placeElsewhere, syntaxOnly } from '../compiler';
 import type { Check, Checker, FileOf } from './checker';
@@ -29,7 +30,6 @@ export const ccChecker: Checker<'cc'> = {
 };
 
 type Unit = FileOf<'cc'>;
-type Ran = Awaited<ReturnType<typeof run>>;
 
 /** What the compiler said, its two outputs together. */
 const said = (r: Ran): string => r.stderr + '\n' + r.stdout;
@@ -92,7 +92,7 @@ class UnitCheck {
     }
     if (!cmd) return;
     const compiler = cmd;
-    const compile = (flags: string[]) => run(compiler, flags, { cwd, timeoutMs: c.timeoutMs, signal: c.signal });
+    const compile = (flags: string[]) => runOften(compiler, flags, { cwd, timeoutMs: c.timeoutMs, signal: c.signal });
     let r = await compile(args);
     if (r.error) {
       c.note(`${path.basename(compiler)}: ${r.error}`);
