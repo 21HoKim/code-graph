@@ -18,6 +18,7 @@ import { endingOf, type Ending } from '../src/core/runtime/ending';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -85,6 +86,7 @@ async function program(file: string, src: string): Promise<Program> {
         linkFlags: [],
         runtimeDir: path.join(ROOT, 'runtime'),
         workDir: tmp(),
+        cacheDir: CACHE,
         parsers: () => loadParsers(WASM),
         timeoutMs: 60_000,
         maxEvents: 100_000,

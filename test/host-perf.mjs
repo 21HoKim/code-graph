@@ -1,6 +1,6 @@
 // How quick the work outside the view is, in every language, compared with the base branch: reading and linking a
-// workspace, and a program that runs while it is traced. Both sides do the same with the same files, taking turns on
-// one machine (compare.mjs).
+// workspace, making a program ready to be traced, and running one that is. Both sides do the same with the same files,
+// taking turns on one machine (compare.mjs).
 //
 //   node test/host-perf.mjs <base repository> <repository> <report-dir> [--allow] [--runs N]
 //
@@ -21,6 +21,8 @@ const MODULES = 400;
 const CALLS = 10_000;
 /** What a call may cost at most (ns), written to the trace or only counted: about three times what it does, as machines differ. */
 const MOST = { built: { written: 2_500, counted: 600 }, interpreted: { written: 10_000, counted: 3_200 } };
+/** How long a small program may take at most (ms), from the command to its trace. */
+const MOST_START = 4_000;
 /** The threads that make them at once. */
 const THREADS = 4;
 /** The messages it times at once, and what sending and receiving one may cost at most (ns), the system's part included. */
@@ -38,10 +40,12 @@ if (!base || !here || !out) {
 }
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-host-perf-'));
+// (what the first run of a side builds is there for its next ones)
+const env = { ...process.env, CODE_GRAPH_CACHE: path.join(work, 'cache') };
 const results = [];
 
 function cli(repo, ...argv) {
-  const r = spawnSync(process.execPath, [path.join(repo, 'dist', 'cli.js'), ...argv], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [path.join(repo, 'dist', 'cli.js'), ...argv], { encoding: 'utf8', env });
   if (r.status !== 0) throw new Error(`cli.js ${argv.join(' ')}: ${r.stderr || r.stdout}`);
 }
 
@@ -75,21 +79,29 @@ try {
       fs.mkdirSync(path.dirname(path.join(dir, f.rel)), { recursive: true });
       fs.writeFileSync(path.join(dir, f.rel), f.text);
     }
-    const analysis = (repo) => {
+    const timed = (...argv) => (repo) => {
       const t0 = performance.now();
-      cli(repo, dir, '-o', path.join(work, 'graph.json'), '--quiet');
+      cli(repo, ...argv);
       return performance.now() - t0;
     };
-    compare(`${lang}: ${files.length} files read and linked`, analysis, { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
+    compare(`${lang}: ${files.length} files read and linked`, timed(dir, '-o', path.join(work, 'graph.json'), '--quiet'), { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
+
+    /** A folder with this program alone. */
+    const alone = (name, program) => {
+      const folder = path.join(work, `${name}-${lang}`);
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, program.rel), program.text);
+      return folder;
+    };
+    const small = alone('small', loopIn(lang, 1));
+    compare(`${lang}: a small program run, from the command to its trace`, timed('trace', small, '-o', path.join(work, 'run.json')), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_START });
 
     /** What each of `n` costs a program that says how long all of them took. */
     const traced = (name, program, n) => {
-      const alone = path.join(work, `${name}-${lang}`);
-      fs.mkdirSync(alone);
-      fs.writeFileSync(path.join(alone, program.rel), program.text);
+      const folder = alone(name, program);
       return (maxEvents) => (repo) => {
         const run = path.join(work, 'run.json');
-        cli(repo, 'trace', alone, '-o', run, '--max-events', String(maxEvents));
+        cli(repo, 'trace', folder, '-o', run, '--max-events', String(maxEvents));
         const took = /took (\d+)/.exec(JSON.parse(fs.readFileSync(run, 'utf8')).output ?? '');
         if (!took) throw new Error(`the program of ${lang} did not say how long it took`);
         return Number(took[1]) / n;
@@ -108,5 +120,5 @@ try {
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
-const how = `Starting the command-line tool, reading ${MODULES} modules and linking them, and what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each, taking turns. Slower: past the base × 1.15 + 150 ms, × 1.1 + 25 ns a call, × 1.1 + 300 ns a message.`;
+const how = `Starting the command-line tool, reading ${MODULES} modules and linking them; a small program built, run and its trace written; what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each, taking turns. Slower: past the base × 1.15 + 150 ms, × 1.1 + 25 ns a call, × 1.1 + 300 ns a message.`;
 process.exit(write(out, 'host', { title: 'Speed of the analysis and of the tracers', how, results, allow }));

@@ -11,6 +11,7 @@ import { after, describe, it } from 'node:test';
 import type { CodeGraph } from '../src/core/analysis/model';
 import type { RunTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
+import { CACHE } from './traced';
 
 const CLI = path.join(path.resolve(__dirname, '..'), 'dist', 'cli.js');
 const tc = detectToolchain();
@@ -29,11 +30,11 @@ function project(files: Record<string, string[]>): string {
   return dir;
 }
 
-/** Runs it with `-o`: what it says (stderr), what it wrote, its exit code. */
-function cli<T>(args: string[]): { said: string; code: number | null; wrote?: T } {
+/** Runs it with `-o`, and with this in its environment: what it says (stderr), what it wrote, its exit code. */
+function cli<T>(args: string[], env: NodeJS.ProcessEnv = { CODE_GRAPH_CACHE: CACHE }): { said: string; code: number | null; wrote?: T } {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-cli-out-')), 'out.json');
   dirs.push(path.dirname(out));
-  const r = spawnSync(process.execPath, [CLI, ...args, '-o', out], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [CLI, ...args, '-o', out], { encoding: 'utf8', env: { ...process.env, ...env } });
   return { said: r.stderr, code: r.status, wrote: fs.existsSync(out) ? (JSON.parse(fs.readFileSync(out, 'utf8')) as T) : undefined };
 }
 
@@ -84,6 +85,21 @@ describe('command line: a traced run', { skip: !all && 'needs C and C++ compiler
     assert.deepEqual(run('main.c'), ['main.c · main(): exit 0', ['main', 'twice'], 0]);
     assert.deepEqual(run('tool.cpp'), ['tool.cpp · main(): exit 21', ['main', 'half'], 0]);
     assert.deepEqual(run('app.py'), ['python app.py: exit 0', ['<module>', 'twice'], 0]);
+  });
+
+  it('the parts of the tracer it compiles stay in the user’s cache folder, but not with an empty CODE_GRAPH_CACHE', () => {
+    const dir = project(files);
+    const home = project({});
+    // (each system's folder for what programs can make again is under one of these)
+    const env = { HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'local'), XDG_CACHE_HOME: path.join(home, 'cache') };
+    const run = (cache: string | undefined): string[] => {
+      assert.equal(cli(['trace', dir, '--entry', 'main.c'], { ...env, CODE_GRAPH_CACHE: cache }).code, 0);
+      return fs.readdirSync(home, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.o'));
+    };
+    assert.deepEqual(run(''), []);
+    const kept = run(undefined);
+    assert.equal(kept.length, 1, kept.join(' '));
+    assert.deepEqual(run(undefined), kept);
   });
 
   it('of a program the makefile builds, named with --target, or by the project’s own build command', { skip: (process.platform === 'win32' || !make) && 'needs make' }, () => {

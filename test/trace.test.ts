@@ -17,6 +17,7 @@ import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { noToolchain, sourceName } from './toolchain';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -48,6 +49,7 @@ async function trace(dir: string, entryFile?: string, args: string[] = [], extra
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: tmp('run'),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 20000,
     maxEvents: 200000,
@@ -1250,6 +1252,17 @@ describe('Run & Trace (build system)', { skip: !native }, () => {
     const { r } = await trace(PAIR, 'src/main.cpp', [], { buildFlags: ['-DNODE_B'], timeoutMs: 2500 });
     assert.ok(r.ok, r.notes.join('\n'));
     assert.ok(r.notes.some((n) => n.includes('-lcrypto') && n.includes('OpenSSL')), r.notes.join('\n'));
+  });
+
+  it('a C program is linked as C++ once the link asks for a unit in C++ that nothing in its code led to', async () => {
+    const dir = tmp('late');
+    // (a function that is called through a pointer: its unit is found by the symbol that is missing)
+    fs.writeFileSync(path.join(dir, 'main.c'), 'void hello(void);\n\nint main(void) {\n  void (*say)(void) = hello;\n  say();\n  return 0;\n}\n');
+    fs.writeFileSync(path.join(dir, 'hello.cpp'), '#include <iostream>\n#include <string>\n\nextern "C" void hello(void) { std::cout << std::string(3, \'x\') << std::endl; }\n');
+    const { r } = await trace(dir, 'main.c');
+    assert.ok(r.ok, [...r.notes, r.output].join('\n'));
+    assert.match(r.output, /xxx/);
+    assert.deepEqual(r.trace!.spans.fn.map((f) => r.trace!.fns[f].name), ['main', 'hello']);
   });
 });
 

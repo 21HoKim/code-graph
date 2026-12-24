@@ -14,6 +14,7 @@ import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import type { RunTrace } from '../src/core/runtime/trace';
 import { ALL_LANGS, LANGS, languageOf } from '../src/shared/langs';
 import { tc } from './toolchain';
+import { CACHE } from './traced';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 
@@ -67,6 +68,7 @@ async function run(dir: string): Promise<{ tr: RunTrace; g: CodeGraph }> {
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cc-example-')),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 20000,
     maxEvents: 200000,

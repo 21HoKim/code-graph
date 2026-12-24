@@ -15,6 +15,7 @@ import { loadParsers } from '../src/core/analysis/extract';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import { detectToolchain } from '../src/core/verify/verify';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -238,6 +239,7 @@ async function traceable(s: Sample, src: string[], args: string[] = []): Promise
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir,
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 60000,
     maxEvents: 10000,

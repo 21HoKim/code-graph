@@ -61,6 +61,7 @@
 | `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
 | `runtime/runner.ts`, `runtime/runners/` | Run & Trace of a program on this machine: the programs of the workspace, one of them run under its tracer, its trace read; in `runners/` how a family's program is made ready (`cc.ts`: the instrumented build, `python.ts`: the interpreter with the tracer; `launcher.ts`: what a family has to answer) |
 | `runtime/program.ts` | a program run with every process it starts, to its end, the time limit or a stop that reaches all of them (`runProgram`) |
+| `runtime/buildcache.ts`, `runtime/runtimeparts.ts` | what compilers made for a run, kept for the next one while nothing it was made of has changed (`BuildCache`); the parts of the runtime that are built, kept so |
 | `runtime/shims.ts`, `runtime/mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `runtime/trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out) |
 | `runtime/values.ts` | what the calls of a run passed and gave back, as the view gets it: one text of each call, read when the call is looked at |
@@ -721,10 +722,18 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - Then the libraries that usually provide them (`guessLibraries`: OpenSSL, Boost, libm, … with `-L` for e.g. `/opt/boost-1.87/lib` when found)
   - Still missing: one line on `main`
 - Compile check before any build
+- The runtime's own parts (`runtimeparts.ts`: `cg_trace.c`, `cg_trace_cxx.cpp`; for Python `libcg_io.so`): the same for every program, so built once and kept, beside the program's units where they have to be built
+  - Which of them a program needs decided at each link: a unit in C++ may be one that only a missing symbol leads to
+- What compilers made, kept between runs (`BuildCache`): in the extension's folder for all workspaces, on the command line in the user's cache folder (`CODE_GRAPH_CACHE`)
+  - Made again after a change of the command, the compiler (`--version`), what compilers read of the environment (`CPATH`, `SDKROOT` …) or a file that was read, system headers included: gcc and clang list them (`-MD`), and each is known by its time, size and inode
+  - What another compiler makes: made anew each time
+  - Each file under a name never used again, the note that tells of it written after it: right however many processes use the folder, and whenever one of them ends
+  - Not noticed: a new header found before one that was read (`Compile.also`, for whoever knows of such headers)
+  - Cleared away: all but the four commands used last of each source, and what was not used for 30 days
 - Run with the link's library folders (`-L`, every spelling of `-rpath`) on `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS)
   - Reason: `-rpath` as RUNPATH on most distributions, unused by the loader for libraries a library loads (Boost.JSON → Boost.Container)
   - Same reason: `--disable-new-dtags` added by the compiler shim to program links with an `-rpath`
-- Files and sockets (Linux): `-ldl -Wl,--dynamic-list=cgt.dynlist` on program links (static programs and other systems: a note instead, `ioCaptureNote`); Python: `libcg_io.so` built once into the extension's cache and preloaded (`LD_PRELOAD`); `codeGraph.run.captureIo` → `CODE_GRAPH_IO`
+- Files and sockets (Linux): `-ldl -Wl,--dynamic-list=cgt.dynlist` on program links (static programs and other systems: a note instead, `ioCaptureNote`); Python: `libcg_io.so` preloaded (`LD_PRELOAD`); `codeGraph.run.captureIo` → `CODE_GRAPH_IO`
 
 **Project settings** (`config.ts`)
 - `.codegraph.json` at the workspace root (JSON with comments), `run` and `compose` sections

@@ -22,7 +22,7 @@ import { PROCESS_FUNCTIONS } from '../src/core/runtime/shims';
 import { recordedCalls, type RunTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
 import { atOnce } from '../src/shared/slices';
-import { lives } from './traced';
+import { CACHE, lives } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -210,6 +210,7 @@ async function traced(s: Sample, args: string[], extra: (g: CodeGraph) => Partia
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: tmp('work'),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 60000,
     maxEvents: 200000,

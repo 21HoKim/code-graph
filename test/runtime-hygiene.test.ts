@@ -29,6 +29,7 @@ import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import { COMPILED_AS } from '../src/core/verify/compiler';
 import { LANGS, langsOf, type LangOf } from '../src/shared/langs';
 import { sourceName, tc } from './toolchain';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -301,6 +302,7 @@ describe('Run & Trace keeps a Python program clean (-W error -X dev)', { skip: !
           linkFlags: [],
           runtimeDir: path.join(ROOT, 'runtime'),
           workDir,
+          cacheDir: CACHE,
           parsers: () => loadParsers(WASM),
           timeoutMs: 60_000,
           maxEvents: 200_000,

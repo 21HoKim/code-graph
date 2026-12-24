@@ -12,6 +12,7 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import type { RunTrace } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -36,6 +37,7 @@ async function run(dir: string): Promise<{ tr: RunTrace }> {
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cc-example-')),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 20000,
     maxEvents: 200000,

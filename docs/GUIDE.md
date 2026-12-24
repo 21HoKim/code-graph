@@ -216,7 +216,7 @@
 - **One click**: compile check → build (C/C++) → traced run → replay; build, link and runtime failures as red blocks
 - **C / C++**
   - Copied sources with one probe per function body on the line of the `{` → unchanged compiler line numbers
-  - Small runtime recording per-thread calls, argument and return values, `this` and pointer identities
+  - Small runtime recording per-thread calls, argument and return values, `this` and pointer identities; compiled at the first run (2–3 s) and kept for every program after it
   - Each `return e;` of a function rewritten on its own line to record the value on the way out (moves and references kept)
   - On a crash (`SIGSEGV`, an uncaught exception): the function every thread was in
 - **Built the way your project builds it**
@@ -440,6 +440,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence; the hottest functions after the summary, the full profile in the JSON (`prof`)
   - Then the files and sockets the run used, busiest first (`talked to:`); their calls and bytes per function in the JSON (`io`); `--no-io`: not recorded
   - Ctrl+C stops the program as ■ Stop does, and what it recorded is kept; once more ends everything at once
+  - The compiled parts of the tracer: kept for the next run in the user's cache folder (`~/.cache/code-graph`, macOS `~/Library/Caches/code-graph`, Windows `%LOCALAPPDATA%\code-graph\Cache`), or in the one the environment variable `CODE_GRAPH_CACHE` names; set but empty: not kept
 - `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
 - `--only PATH` (repeatable): those folders or files analyzed with the headers and modules they include or import, every other file by its path (`partial` in the JSON); over `--max-files` (5,000 by default) without `--only`: the paths only, and a hint
 

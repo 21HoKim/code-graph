@@ -19,6 +19,7 @@ import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/
 import { runEndpoints } from '../src/core/runtime/runio';
 import type { ArgVal } from '../src/core/runtime/trace';
 import { detectToolchain } from '../src/core/verify/verify';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -316,6 +317,7 @@ async function runWith(
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: tmp(`${name}-run`),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 30000,
     maxEvents: 200000,

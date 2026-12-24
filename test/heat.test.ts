@@ -12,6 +12,7 @@ import { findEntries, runAndTrace, type RunInput } from '../src/core/runtime/run
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
 import { detectToolchain } from '../src/core/verify/verify';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -148,6 +149,7 @@ async function run(dir: string, extra: Partial<RunInput> = {}): Promise<RunTrace
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: tmp('run'),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 20000,
     maxEvents: 200000,

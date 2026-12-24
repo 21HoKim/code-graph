@@ -20,6 +20,8 @@
  *              --target picks the program when the makefile / CMake builds the entry into several;
  *              --compose runs the directory's Compose project with every service whose code it reaches
  *              traced. <dir>/.codegraph.json is read as in VS Code; options given here win.
+ *              The parts of the tracer that a compiler builds are kept for the next run in the user's cache folder
+ *              (CODE_GRAPH_CACHE names another one, empty: they are not kept).
  *
  *   node dist/cli.js impact <dir> [--base REF] [--merge-base] [-o impact.json] [--quiet]
  *
@@ -172,6 +174,23 @@ function listForRun(root: string): FileEntry[] {
   return files;
 }
 
+/**
+ * Where what is built for every program alike stays for the next run: CODE_GRAPH_CACHE, or the folder this system has
+ * for what programs can make again. With an empty CODE_GRAPH_CACHE it does not stay.
+ */
+function cacheFolder(): string | undefined {
+  const { CODE_GRAPH_CACHE: given, LOCALAPPDATA: local, XDG_CACHE_HOME: xdg } = process.env;
+  if (given !== undefined) return given ? path.resolve(given) : undefined;
+  try {
+    const home = os.homedir();
+    if (process.platform === 'win32') return path.join(local ?? path.join(home, 'AppData', 'Local'), 'code-graph', 'Cache');
+    if (process.platform === 'darwin') return path.join(home, 'Library', 'Caches', 'code-graph');
+    return path.join(xdg && path.isAbsolute(xdg) ? xdg : path.join(home, '.cache'), 'code-graph');
+  } catch {
+    return undefined; // a user without a home
+  }
+}
+
 async function traceMain(argv: string[]): Promise<void> {
   let dir: string | undefined;
   let out: string | undefined;
@@ -291,6 +310,7 @@ async function traceMain(argv: string[]): Promise<void> {
       customBuild,
       runtimeDir: path.join(__dirname, 'runtime'),
       workDir,
+      cacheDir: cacheFolder(),
       parsers: () => loadParsers(path.join(__dirname, 'wasm')),
       timeoutMs: (timeoutArg ?? secs(run.timeoutSeconds) ?? 20) * 1000,
       maxEvents,

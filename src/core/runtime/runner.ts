@@ -79,7 +79,7 @@ export interface RunInput {
   values: boolean;
   /** Record the files and sockets the program uses (default on; codeGraph.run.captureIo). */
   io?: boolean;
-  /** A folder kept between runs, for what the runtime builds once (libcg_io.so); without it, built in workDir. */
+  /** A folder kept between runs, for what every program gets alike: the runtime's own parts. Without it they are built in workDir. */
   cacheDir?: string;
   signal?: AbortSignal;
   /** Ends the program now and keeps its trace (a Stop button); `signal` cancels the run instead. */
