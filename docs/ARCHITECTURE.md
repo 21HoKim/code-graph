@@ -608,12 +608,17 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 
 **Python** (`runtime/python/cg_tracer.py`, stdlib only)
 - Script run with `runpy`
-- `sys.monitoring` callbacks for `PY_START/RESUME/RETURN/YIELD/UNWIND/THROW` (3.12+)
-  - Code outside the workspace: `DISABLE` on its first event → almost no cost for libraries afterwards
+- `sys.monitoring` callbacks (3.12+): `PY_START`, `PY_THROW` and `PY_UNWIND` of all code, `PY_RETURN`, `PY_YIELD` and `PY_RESUME` of the program's functions alone (`Tracer.watch`)
+  - Code outside the workspace: `DISABLE` on its first start → no cost for libraries afterwards, except where an exception passes through them (those two events cannot be turned off)
 - Before 3.12: `sys.setprofile`, set by each thread for itself. It tells `None` both for a call that returns `None` and for one an exception ends: the instruction the frame stands at tells them apart (`_raised`), and a generator that goes on from a call (`_goes_on`). Which exception it was is not told: `x` records without a type, named from the traceback when no one catches it
 - `threading.Thread.start` / `_bootstrap_inner` wrapped: thread names, parents, the workspace function calling `start()`, uncaught errors (`_invoke_excepthook`; the program's own `threading.excepthook` stays as it is). A number per thread that starts: the interpreter's identifiers are used again
-- Events without a lock (`Tracer.write`): each thread appends to one list, written out by whoever finds it full. With a lock taken for every event, a thread set aside while it holds it leaves the others handing the lock and the interpreter to each other at every call (4–7× slower with 4 threads, `test/threads.timing.test.ts`)
-- Counts without one either, so none is shared: a thread set aside between reading a count and writing it would take back what the others counted meanwhile. A table per thread (`Tracer.tables`), added up at the end; an event's number taken in one step (`itertools.count`)
+- What a call costs the program is what the two callbacks do, one as it begins and one as it ends (`Tracer.callbacks`). In Python every look-up counts there (about 1 µs for both together, `test/host-perf.mjs`):
+  - The calls one function makes to another are a row (`_Row`: counts, times, the callee's number and the names of its arguments), found by one look-up in the row of the function that calls. The key is the `id` of the code called: a code object itself hashes and compares by all it holds
+  - An open call is a tuple: its row, the thread's clocks when it began, the call around it. A thread that the calls of another library go on in ends those inside first (`Tracer.astray`)
+  - What there is to do besides counting is one number of each thread (`_Thread.extra`): events, hooks, waiting. Whoever changes any of that tells every thread (`Tracer.tell`)
+  - An event is put together as text, its values too (`_VALUES`): `json.dumps` takes six times as long. Of a value only what is shown is looked at, however large it is
+- Events without a lock (`Tracer.write`, `Tracer.say_begin`): each thread appends to one list, written out by whoever finds it full. With a lock taken for every event, a thread set aside while it holds it leaves the others handing the lock and the interpreter to each other at every call (4–7× slower with 4 threads, `test/threads.timing.test.ts`)
+- Counts without one either, so none is shared: a thread set aside between reading a count and writing it would take back what the others counted meanwhile. Each thread has a state of its own (`_Thread`), added up at the end; an event's number is taken in one step (`itertools.count`)
 - A thread that has ended: written and forgotten once another one has its identifier (`Tracer.gone`), as the interpreter may run something in it until then (the destructor of what `threading.local` held)
 - The interpreter ends the program itself (`main`, `start_auto`): what `sys.exit` was given to say, an uncaught exception through `sys.excepthook` without the tracer's own frames, threads and `atexit` functions; the trace ends last, in the `atexit` function registered first
 - Functions of the interpreter it replaces (`_stand_in`): bound methods, which behave as the C functions do (kept in a class, pickled, copied, asked for their signature), so libraries that use them in other ways than a call go on working
@@ -823,9 +828,9 @@ end
 ```
 - Conditions in postfix (`a:name n:1.5 s:text b:1 nil len ! && || == != < <= > >= has`), decided on the arguments as the trace records them; C (`cgt_eval`), Python (`_eval`) and `evalCondition` follow the same rules, checked by one test over all three
 - A stop
-  - The thread waits in `cgt_at` / `Tracer.enter` once its arguments are in (they are kept for a hooked call even with values off)
+  - The thread waits in `cgt_at` / `Tracer.say_begin` once its arguments are in (they are kept for a hooked call even with values off)
   - `hold`: every other thread stops at its next call or return; a stopped thread writes its stack, arguments and (Python) frames
-  - The clock stands still while threads are stopped (C: `cgt_now` frozen, time 0 moved on; Python: `_T0` and open frames moved on; `libcg_io.so` told with `cgio_shift`) → time stopped in no call's time; the end record counts it (`held`)
+  - The clock stands still while threads are stopped (C: `cgt_now` frozen, time 0 moved on; Python: `_T0` and each thread's clocks moved on, `_Thread.shift`; `libcg_io.so` told with `cgio_shift`) → time stopped in no call's time; the end record counts it (`held`)
   - One step: that thread goes, stops at its next call (`why: step`); the others stay
   - Whether the process is stopped is decided from the pauses waiting and the control file in force, not from the threads still in them: a pause let go stops no one from then on, before its thread wakes (or the threads let go with it stop again at their next probe); one let go for a step keeps the others stopped. The viewer's `hold` leaves out pauses it let go the same way
   - The control file removed (the run ends, the view closes): every thread goes
@@ -834,7 +839,7 @@ end
 
 **Ending the trace** (`cgt_end_begin`, `cgt_end_by`, `cgt_finish` in `cg_trace.c`; `Tracer.stop`, `Tracer.finish` in `cg_tracer.py`)
 - A stop signal lands anywhere: in the middle of a probe, with the trace's or the C library's locks held, on a thread the program left the signal to. The last records need all of that (the buffers, the calibration)
-- One thread ends the trace, the others keep out: C/C++ switches the probes off and gives those already in one up to 100 ms to leave it (of a thread that has not, the whole lines are kept); Python takes the lock that every thread's next event waits for
+- One thread ends the trace, the others keep out: C/C++ switches the probes off and gives those already in one up to 100 ms to leave it (of a thread that has not, the whole lines are kept); Python has every thread wait at its next call or return (`Tracer.held`) for the lock that the one ending the trace holds
 - C/C++: the thread the signal landed on ends it unless it was inside a probe (then as it leaves the probe, `cgt_take_due`); nothing after a signal or a fault allocates or frees. Python: a thread of the tracer's own does, as the interpreter runs signal handlers inside whatever the main thread was doing, and calls no hook to calibrate with from inside another
 - Then the process ends by the signal it was sent. A program that takes the signal itself keeps its handler, and the trace ends with the program
 - The runtimes' own threads (live view, hooks, the stop file) block every signal but faults, so the program's signals go to its own threads as they do untraced
@@ -897,7 +902,8 @@ end
 - Own time = end − start − probes inside; self = own − callees' own; total: outermost calls only (a recursion counts once)
 - Per function: calls, self, total, longest and shortest call; per caller → callee: calls, time; per thread: the probes' time
 - C/C++: argument probes (`cgt_arg_*`) counted as probe time; CPU time sampled every 5 ms per thread (`pthread_getcpuclockid`, Linux) and given to the function on top of its shadow stack, skipped while the thread is inside a probe
-- Python: CPU time per call (`time.thread_time_ns`, read right after the wall clock on both sides → matching spans)
+- Python: each thread has a clock that stands still in the callbacks (`_Thread.run`); what a call took is the difference between its end and its beginning, the calls inside it told by their number (`_Thread.over`)
+  - CPU time = own time less what the function waited. To read the thread's CPU clock takes half as long as all else a callback does, so it is read only after 10 µs without a call (`_LONG`: a wait worth telling is such a stretch) and once every 1 ms; a shorter wait counts as work
 - Calls still open at the end (a stopped server, a blocked thread; C: also a thread ending in one): closed at the end time
 - Calibration, once, after the run's end time is taken (the same in both runtimes)
   - A function that takes an argument and returns it, as most do, probed as the program's functions are (argument and return value probes included), in a loop with probes and without: its calls' own time = what tracing adds inside a callee, the loop's own time less the plain loop's = what it adds in all
@@ -1021,6 +1027,7 @@ end
 | `GUESSED` | `test/programs.ts` | each language | a call whose target can only be guessed, and what a language server would say of it |
 | `LOOPS` | `test/programs.ts` | each language | a program that says what a call costs it, to time the tracers with |
 | `CROWDS` | `test/programs.ts` | each language | the same with several threads that call one function at once |
+| `ODD_TEXTS` | `test/trace.test.ts` | each language | a program that says a long text, and bytes that are no characters |
 | `MESSAGES` | `test/programs.ts` | each language | the same for a message sent and received |
 | `ADDS` | `test/programs.ts` | each language | a program that adds a few numbers, and one that fails or goes on until it is ended |
 | `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |

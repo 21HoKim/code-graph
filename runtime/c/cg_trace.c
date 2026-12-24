@@ -539,6 +539,10 @@ static size_t cgt_str(char *tmp, size_t cap, const char *s, size_t max) {
       tmp[o++] = (char)c;
   }
   if (s[i]) {
+    /* not in the middle of a character (UTF-8): the bytes of it that are there already go */
+    size_t back = 0;
+    while (back < 3 && back < i && ((unsigned char)s[i - back] & 0xC0) == 0x80) back++;
+    if (((unsigned char)s[i - back] & 0xC0) == 0xC0) o -= back;
     memcpy(tmp + o, "\xe2\x80\xa6", 3); /* … */
     o += 3;
   }
