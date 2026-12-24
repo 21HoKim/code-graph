@@ -870,7 +870,7 @@ describe('datagrams and Unix sockets, the same in every language', () => {
   });
 
   /** Whether a run built libcg_io.so into its cache, so the Python program ran with it preloaded. */
-  const preloaded = (cacheDir: string) => fs.readdirSync(cacheDir).some((d) => fs.existsSync(path.join(cacheDir, d, 'libcg_io.so')));
+  const preloaded = (cacheDir: string) => fs.readdirSync(cacheDir, { recursive: true, encoding: 'utf8' }).some((f) => /libcg_io-.*\.so$/.test(f));
 
   it('Python, its sockets counted by libcg_io.so', { skip: !(linux && tc.python && (tc.cc || tc.cxx)) }, async () => {
     const cacheDir = tmp('ipc-py-cache');

@@ -14,7 +14,7 @@ import { detectToolchain } from '../src/core/verify/verify';
 import { ALL_LANGS, LANGS } from '../src/shared/langs';
 import { ADDS } from './programs';
 import { noToolchain, sourceName } from './toolchain';
-import { traced } from './traced';
+import { CACHE, traced } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -39,6 +39,7 @@ async function run(dir: string, extra: Partial<RunInput>): Promise<{ r: Awaited<
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: tmp('work'),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 20000,
     maxEvents: 200000,

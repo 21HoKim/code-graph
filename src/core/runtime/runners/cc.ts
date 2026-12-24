@@ -12,10 +12,11 @@ import { run } from '../../exec';
 import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type LibraryGuess } from '../../verify/buildinfo';
 import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles } from '../../verify/buildflags';
 import type { CompileCommand } from '../../verify/compiledb';
-import { cCompiler, COMPILED_AS, diagFlags, parseCompilerOutput, parseLinkerErrors, placeElsewhere } from '../../verify/compiler';
+import { COMPILED_AS, diagFlags, parseCompilerOutput, parseLinkerErrors, placeElsewhere } from '../../verify/compiler';
 import { instrumentSources } from '../instrument';
 import { mirrorWorkspace } from '../mirror';
 import type { RunInput } from '../runner';
+import { tracerObjects } from '../runtimeparts';
 import { dynamicList, ownStandIns, writeCodegraphDir } from '../shims';
 import type { TraceFn } from '../trace';
 import type { Launcher } from './launcher';
@@ -163,8 +164,17 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     return undefined;
   };
   const objects = new Map<string, string>();
-  /** What the units built so far are linked with, by their languages. */
-  const linkedWith = () => [...new Set([...objects.keys()].flatMap((u) => byRel.get(u)?.lang ?? []))].map((l) => LINKED[l]);
+  /** What a program of these units is linked with, by their languages. */
+  const linkedWith = (rels: Iterable<string>) => [...new Set([...rels].flatMap((u) => byRel.get(u)?.lang ?? []))].map((l) => LINKED[l]);
+  const isCxx = (rels: Iterable<string>) => linkedWith(rels).some((l) => l.cxx);
+  const userLinkFlags = [...(target?.linkFlags ?? []), ...o.linkFlags];
+  const isStatic = userLinkFlags.some((f) => f === '-static' || f === '-static-pie');
+  const tracers = new Map<boolean, ReturnType<typeof tracerObjects>>();
+  const tracerFor = (cxx: boolean) => {
+    let tracer = tracers.get(cxx);
+    if (!tracer) tracers.set(cxx, (tracer = tracerObjects(o, { cxx, isStatic, staticCxx: userLinkFlags.includes('-static-libstdc++') })));
+    return tracer;
+  };
   // for sources without the build's own command: the flags the build files ask for (buildflags.ts)
   const unexact = (rel: string) => !ccdb.get(path.normalize(byRel.get(rel)!.abs))?.args.length;
   const buildFiles = units.some(unexact) ? readBuildFiles(o.root) : [];
@@ -267,7 +277,9 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     return ok && !o.signal?.aborted;
   };
 
-  if (!(await compileAll(units))) return { fns: inst.fns, diagnostics: dedupe(diagnostics), notes, log };
+  // the runtime beside them: where it has to be built, that takes longer than most of them
+  const [compiled] = await Promise.all([compileAll(units), tracerFor(isCxx(units))]);
+  if (!compiled) return { fns: inst.fns, diagnostics: dedupe(diagnostics), notes, log };
   for (const u of outside) {
     const obj = path.join(objDir, `x${objects.size}-${path.basename(u.file).replace(/\W/g, '_')}.o`);
     const r0 = await run(u.args[0], fromCompileCommand(u, path.resolve(u.directory, u.file), obj, o.root), { cwd: u.directory, timeoutMs: 180_000, signal: o.signal });
@@ -279,45 +291,8 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
     objects.set('\0' + u.file, obj);
   }
 
-  // runtime
-  const cxx = linkedWith().some((l) => l.cxx);
-  const rtObjs: string[] = [];
-  const cc = cCompiler(tc);
-  if (!cc) return { fns: inst.fns, diagnostics, notes: [...notes, 'no C compiler found for the tracer runtime'], log };
-  const rtC = path.join(objDir, 'cg_trace.o');
-  const userLinkFlags = [...(target?.linkFlags ?? []), ...o.linkFlags];
-  // a static program has no dynamic loader to find the real pthread_create with: no thread-start trampoline
-  const isStatic = userLinkFlags.some((f) => f === '-static' || f === '-static-pie');
-  let r = await run(
-    cc.cmd,
-    [
-      ...cc.flags,
-      '-O2',
-      '-c',
-      path.join(rt, 'cg_trace.c'),
-      '-o',
-      rtC,
-      ...(cxx ? ['-DCGT_LANG_CPP'] : []),
-      ...(isStatic ? ['-DCGT_NO_INTERPOSE'] : []),
-    ],
-    { cwd: o.workDir, timeoutMs: 120_000, signal: o.signal },
-  );
-  if (r.code !== 0) return { fns: inst.fns, diagnostics, notes: [...notes, `tracer runtime did not compile: ${r.stderr.split('\n')[0]}`], log: log + r.stderr };
-  rtObjs.push(rtC);
-  if (cxx && tc.cxx) {
-    const rtX = path.join(objDir, 'cg_trace_cxx.o');
-    // the stand-ins for the stream calls (cg_io_cxx.cpp) find the C++ standard library's own through the dynamic
-    // loader: not when it is linked into the program
-    const staticCxx = isStatic || userLinkFlags.includes('-static-libstdc++');
-    const args = ['-O2', '-std=c++11', ...(staticCxx ? ['-DCGT_NO_INTERPOSE'] : []), '-c', path.join(rt, 'cg_trace_cxx.cpp'), '-o', rtX];
-    r = await run(tc.cxx, args, { cwd: o.workDir, timeoutMs: 120_000, signal: o.signal });
-    if (r.code === 0) rtObjs.push(rtX);
-  }
-
   // link; when symbols are missing, retry with the workspace units that define them (no build
   // system info) or with the libraries that usually do (OpenSSL, Boost.JSON, libm, …)
-  const linker = target?.linker ?? (cxx ? tc.cxx : tc.cc);
-  if (!linker) return { fns: inst.fns, diagnostics, notes: [...notes, 'no linker'], log };
   const stem = (target?.name ?? path.basename(o.entry.file).replace(/\.[^.]+$/, '')).replace(/[^\w.-]/g, '_') || 'program';
   const exe = path.join(o.workDir, process.platform === 'win32' ? `${stem}.exe` : stem);
   // -ldl: dlsym for the runtime's pthread_create (part of libc since glibc 2.34, libdl before); the dynamic list
@@ -335,8 +310,13 @@ async function buildNative(o: RunInput): Promise<NativeBuild> {
   const guesses: LibraryGuess[] = [];
   const notInstalled = new Set<string>();
   for (let attempt = 0; attempt < 8; attempt++) {
-    const linkArgs = [...objects.values(), ...rtObjs, '-o', exe, ...baseFlags, ...guessed, ...linkedWith().flatMap((l) => l.libs)];
-    r = await run(linker, linkArgs, { cwd: o.workDir, timeoutMs: 180_000, signal: o.signal });
+    const cxx = isCxx(objects.keys());
+    const tracer = await tracerFor(cxx);
+    if ('problem' in tracer) return { fns: inst.fns, diagnostics, notes: [...notes, tracer.problem], log: log + tracer.log };
+    const linker = target?.linker ?? (cxx ? tc.cxx : tc.cc);
+    if (!linker) return { fns: inst.fns, diagnostics, notes: [...notes, 'no linker'], log };
+    const linkArgs = [...objects.values(), ...tracer.objects, '-o', exe, ...baseFlags, ...guessed, ...linkedWith(objects.keys()).flatMap((l) => l.libs)];
+    const r = await run(linker, linkArgs, { cwd: o.workDir, timeoutMs: 180_000, signal: o.signal });
     if (r.code === 0) {
       if (guessed.length) {
         const msg = `linked with ${guessed.join(' ')} (${guesses.map((g) => g.label).join(', ')}, guessed from the undefined symbols) — add them to codeGraph.run.linkFlags to skip the guess`;

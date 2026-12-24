@@ -31,6 +31,7 @@ import { busyStretch, parseTrace, type RunTrace } from '../src/core/runtime/trac
 import { ALL_LANGS, langsOf, type Lang, type LangOf } from '../src/shared/langs';
 import { lookup, table } from '../src/shared/table';
 import { noToolchain, sourceName, tc } from './toolchain';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -329,6 +330,7 @@ describe('how a run ended: one rule in every language and every way of running',
           linkFlags: [],
           runtimeDir: path.join(ROOT, 'runtime'),
           workDir,
+          cacheDir: CACHE,
           parsers: () => loadParsers(WASM),
           timeoutMs: 20000,
           maxEvents: 10000,
@@ -382,6 +384,7 @@ describe('a stop asked by file, as on Windows: the run ends as stopped, its trac
         linkFlags: [],
         runtimeDir: path.join(ROOT, 'runtime'),
         workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cg-stopfile-')),
+        cacheDir: CACHE,
         parsers: () => loadParsers(WASM),
         timeoutMs: 60000,
         maxEvents: 10000,

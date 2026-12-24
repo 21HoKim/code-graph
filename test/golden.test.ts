@@ -21,6 +21,7 @@ import { findEntries, runAndTrace } from '../src/core/runtime/runner';
 import type { RunTrace } from '../src/core/runtime/trace';
 import { ALL_LANGS, type Lang } from '../src/shared/langs';
 import { noToolchain, tc } from './toolchain';
+import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -197,6 +198,7 @@ describe('golden: runs of the deterministic examples', () => {
         linkFlags: [],
         runtimeDir: path.join(ROOT, 'runtime'),
         workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cc-golden-')),
+        cacheDir: CACHE,
         parsers: () => loadParsers(WASM),
         timeoutMs: 20000,
         maxEvents: 200000,

@@ -111,6 +111,12 @@
   - A call recorded in detail costs a third (Python 3.13: 10.8 → 3.3 µs, 3.8: 16.3 → 6.6 µs), one past `run.maxEvents`, only counted, little more than a quarter (3.3 → 0.9 µs, 5.5 → 2.2 µs)
   - A program of Django that takes 0.3 s: 1.3 s traced with every function of Django's own (before: 3.7 s), 0.4 s with those of the program alone (0.65 s)
   - The length of a function no longer adds to what a call of it costs (Python 3.12 and later; one of 100 instructions: 1.5 µs more)
+- Run & Trace starts sooner: the parts of the tracer that a compiler has to build are built once and kept for every program, in every language, no longer built again at each run of a C or C++ program
+  - From the second run on, a C program of 14 lines is built, run and its trace read in 0.13 s (before: 2.4 s), one of C++ in 0.48 s (3.7–4.2 s)
+  - On the command line, from the command to the trace: C 2.7 → 0.4 s, C++ 4.0 → 0.8 s, Python 1.1 → 0.4 s
+  - The first run: the tracer built beside the program (C++ 3.7–4.2 → 2.5 s)
+  - Built again when the extension, the compiler or a system header has changed
+  - On the command line kept in the user's cache folder, or in the one `CODE_GRAPH_CACHE` names
 - A workspace opened again is not read again: what was read of its files, what language servers said and the last graph stay from one session to the next, in the folder VS Code has on this machine for the workspace
   - Nothing changed since: the circuit there 0.9 s after it was asked for in a workspace of 2,761 files of Python (before: 6.5 s, every time), 0.6 s in one of 761 files of C (5.2 s)
   - Files changed since: only those read, and the circuit shown once, up to date (with one of them 2.1 s and 1.4 s)
@@ -208,6 +214,7 @@
 - Run & Trace, in every language: a process that was running when a run was stopped could be shown as ended by itself, since the moment was reckoned from when it began, by a clock that drifts from the system's. Each process now writes the time of day it ended at
 - Run & Trace of Python: the whole trace was lost when an exception's message or a file's name held what is no character (a name that is not UTF-8), and a small list of large texts was written out in full at every call for the 60 characters shown of it
 - Run & Trace of C and C++: a long text could be cut in the middle of a character, shown as `�`
+- Run & Trace of a C program with a part in C++ that nothing in its code names, only the link (a function called through a pointer): it did not link, for want of the C++ library
 - Run & Trace of C and C++ on macOS: calls were timed in whole microseconds, so one shorter than that took no time or a thousand nanoseconds. Now by the clock Python programs are timed by there too, which counts in steps of 42 ns or less
 - Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
 - Circuit view: a search being typed was lost when a file was saved

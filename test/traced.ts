@@ -18,6 +18,9 @@ export const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
 export const tmp = (name: string): string => fs.mkdtempSync(path.join(os.tmpdir(), `cc-test-${name}-`));
 
+/** Where all the tests' runs keep the runtime's own parts (`RunInput.cacheDir`): built once, not for each program. */
+export const CACHE = path.join(os.tmpdir(), 'cc-test-cache');
+
 /** The program `text`, in a folder of its own, analyzed and run. */
 export async function traced(name: string, file: string, text: string, extra: Partial<RunInput> = {}): Promise<{ r: RunResult; g: CodeGraph }> {
   const dir = tmp(name);
@@ -39,6 +42,7 @@ export async function traced(name: string, file: string, text: string, extra: Pa
     linkFlags: [],
     runtimeDir: path.join(ROOT, 'runtime'),
     workDir: tmp(`${name}-run`),
+    cacheDir: CACHE,
     parsers: () => loadParsers(WASM),
     timeoutMs: 20000,
     maxEvents: 200000,
