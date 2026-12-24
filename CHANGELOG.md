@@ -218,6 +218,8 @@
   - A `return` right behind the `{` of its function (`int size() {return n;}`) spoiled the copy with probes, and all functions of that file were missing from the run
   - With `run.build` or Docker Compose, files outside the workspace that a link in it leads to could be overwritten by their copies with probes; now nothing but the traced copy is written to
   - What runs before `main` (objects outside of functions, constructor functions) could run in another order each time, as the program was linked in the order in which its sources happened to be compiled
+- Heat, in every language: what tracing costs a call was measured once, after the run, and most of what it cost beyond that stayed in functions called very often, as a processor goes faster at one moment and slower at the next. Now the run itself tells how much longer it took
+  - A program of C that calls a function doing next to nothing 2,000,000 times takes 5 ms without the tracer: shown as 6 ms (before: 26). One that calls 3,000 functions at random takes 41 ms: 49 (94). A search tree in Python takes 29 ms: 38 (64)
 - Run & Trace of Python: the whole trace was lost when an exception's message or a file's name held what is no character (a name that is not UTF-8), and a small list of large texts was written out in full at every call for the 60 characters shown of it
 - Run & Trace of C and C++: a long text could be cut in the middle of a character, shown as `�`
 - Run & Trace of a C program with a part in C++ that nothing in its code names, only the link (a function called through a pointer): it did not link, for want of the C++ library

@@ -53,10 +53,11 @@ async function run(dir: string): Promise<{ tr: RunTrace }> {
  *
  * Shares of wall-clock time hold on a machine that is not busy with other work: this file is a `.timing` test, run
  * after the others and alone (scripts/test.mjs). What load remains (a shared CI runner) stretches every call by its
- * waits for a CPU, the tracer's cost inside it too; the runtimes record those waits and the cost taken out is
- * stretched by as much (trace.ts `busyStretch`). What is left is noise that grows with that stretch — a function
- * called a million times is hit by a share of the machine's other work — so the bound grows with the stretch measured
- * in the same run: one run, checked whatever the load.
+ * waits for a CPU, the tracer's cost inside it too, and slows the CPU itself down for a while; the runtimes record how
+ * long what the tracer does took meanwhile, and the cost taken out is stretched by as much (trace.ts `paceOf`,
+ * `busyStretch`). What is left is noise that grows with that stretch — a function called a million times is hit by a
+ * share of the machine's other work — so the bound grows with the stretch measured in the same run: one run, checked
+ * whatever the load.
  *
  * `coolUnder`: on a machine to itself, a share of the run between `normalize`'s own time (under 1%) and what it would
  * show with the tracer's cost left in every call (C/C++: about 5%, Python: about 2%).

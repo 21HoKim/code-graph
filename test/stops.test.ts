@@ -331,7 +331,7 @@ describe('asked to end in the middle of recording, a program ends at once and it
         assert.ok(e.lines.length > 1000, 'stopped while it was writing its events');
         const stopped = s.lang === 'Python' ? r.get('end')?.stopped : r.get('stopped')?.sig;
         const cal = r.get('prof')?.cal as number[] | undefined;
-        assert.ok(cal?.length === 4 && cal[1] > 0 && cal[3] > 0, `what tracing costs a call was measured: ${JSON.stringify(cal)}`);
+        assert.ok(cal?.length === 5 && cal[1] > 0 && cal[3] > 0 && cal[4] > 0, `what tracing costs a call was measured: ${JSON.stringify(cal)}`);
         return stopped;
       };
       const busy = (bytes: number) => bytes > 300_000;
@@ -366,7 +366,7 @@ describe('its main function returns while other threads are recorded: the trace 
         assert.deepEqual([e.code, e.output], [0, '']);
         assert.ok(e.lines.length > 6000, `the calls of main and more: ${e.lines.length}`);
         const cal = (r.get('prof')?.cal ?? []) as number[];
-        assert.ok(cal.length === 4 && cal[1] > 0, `what tracing costs a call was measured: ${JSON.stringify(cal)}`);
+        assert.ok(cal.length === 5 && cal[1] > 0 && cal[4] > 0, `what tracing costs a call was measured: ${JSON.stringify(cal)}`);
       }
     });
   }

@@ -921,7 +921,7 @@ end
 - Clock: the same one in every runtime, so that their traces line up: `CLOCK_MONOTONIC` on Linux, `CLOCK_UPTIME_RAW` on macOS (whose `CLOCK_MONOTONIC` counts whole microseconds), the performance counter on Windows; in Python all of them are `time.perf_counter_ns`
 - Per open call: when its own time began (after its probe), its callees' own time, the probes' time inside it, the traced calls inside it
 - Own time = end − start − probes inside; self = own − callees' own; total: outermost calls only (a recursion counts once)
-- Per function: calls, self, total, longest and shortest call; per caller → callee: calls, time; per thread: the probes' time
+- Per function: calls, self, total, longest and shortest call; per caller → callee: calls, time; per thread: the probes' time, and of it that for the events that are only counted, not written
 - C/C++: argument probes (`cgt_arg_*`) counted as probe time; CPU time sampled every 5 ms per thread (`pthread_getcpuclockid`, Linux) and given to the function on top of its shadow stack, skipped while the thread is inside a probe
 - Python: each thread has a clock that stands still in the callbacks (`_Thread.run`); what a call took is the difference between its end and its beginning, the calls inside it told by their number (`_Thread.over`)
   - CPU time = own time less what the function waited. To read the thread's CPU clock takes half as long as all else a callback does, so it is read only after 10 µs without a call (`_LONG`: a wait worth telling is such a stretch) and once every 1 ms; a shorter wait counts as work
@@ -930,16 +930,17 @@ end
   - A function that takes an argument and returns it, as most do, probed as the program's functions are (argument and return value probes included), in a loop with probes and without: its calls' own time = what tracing adds inside a callee, the loop's own time less the plain loop's = what it adds in all
   - Twice: the calls' events not written, then written (Python: to a scratch list; C/C++: to the thread's buffer, dropped after), as the program's first calls are: encoding and writing events cools caches and records the values; the calibration's calls do the same work on tables of their own
   - The two take turns, the first turn only warms up; best of the others; its own probes and CPU time left out of the run
-  - Six turns of some hundred calls each, over in a few milliseconds, as a small program is; more of them for a fiftieth of the time the program ran, 50 ms at most
+  - Six turns of some hundred calls each, over in a few milliseconds, as a small program is
   - C/C++: the calibration's function, probed and plain, is compiled as the program's own functions are (`calibration` in `instrument.ts`): appended on one line after the last line of the file with `main` (every line keeps its number), registered with `cgt_cal_set` by a constructor before `main` runs. At `-O0` the C++ wrappers of the probes (`cgt::scope`, `cgt::arg`, `cgt::ret`) are calls of their own, which a calibration built with the runtime (`-O2`) would not count. A program whose `main` was not instrumented (a library's test driver outside the workspace) is calibrated with the runtime's own pair
 
 **Taken out in the viewer** (`readProfile` in `trace.ts`)
 - A function loses `in` per call and `all − in` per call it made; a total loses `in` and then `all` per traced call inside; written calls (`written` per function and per caller → callee) with their own pair
-- A call shorter than the calibration's: the machine ran slower while calibrating → the calibration scaled down (to half at most)
-- A busy machine (other programs, parallel builds): the calibration runs on a CPU it has to itself (best of its rounds), while each of the program's calls also waits its turn for a CPU, the tracer's part included
-  - Each thread's time running and waiting for a CPU, from the scheduler (Linux `/proc/self/task/<tid>/schedstat`), taken at its start and its end by both runtimes (thread rows `[id, cpu, probes, run, wait]`)
-  - `busyStretch`: per thread (run + wait) / run, weighed by its calls → the calibration stretched by it (`TraceProfile.stretch`; 1 on an idle machine; absent off Linux)
-  - CPU time loses the calibrated cost without the stretch (a wait for a CPU is not CPU time)
+- The calibration tells what a call costs after the run, on a CPU of its own and with warm caches. In the run it was longer: a processor goes faster at one moment and slower at the next (by half as much again where others share it), a large program leaves the tracer colder caches, and on a busy machine every call waits its turn for a CPU. So the cost is multiplied by two factors, both measured in the run (thread rows `[id, cpu, probes, run, wait, counted, spent]`)
+  - `paceOf` (`TraceProfile.pace`): most of what a call costs the probes time themselves, and an event they only count is the same work each time. What these took in the run on average (`spent` / `counted`) over what one takes in the calibration (the fifth number of `cal`)
+    - Left out of `spent`: written events, values and hooks, and events that took over 10 µs, in which the thread waited or the whole process stood still (Python: or a function was seen for the first time)
+    - Under 10,000 such events (a short run, all of it written): as calibrated, or less where a call was shorter than the calibration's, as the machine then ran slower while calibrating (half at least)
+  - `busyStretch` (`TraceProfile.stretch`): per thread (run + wait) / run, weighed by its calls; its time running and waiting for a CPU from the scheduler (Linux `/proc/self/task/<tid>/schedstat`), taken at its start and its end by both runtimes. 1 on an idle machine and off Linux. CPU time does not lose this part: a wait for a CPU is not CPU time
+  - How far this gets, in programs whose time without the tracer is known (ms: true, shown, shown with the calibration alone): 2,000,000 calls that do next to nothing in C 5, 6, 26; 3,000 functions of C called at random 41, 49, 94; a search tree in Python 29, 38, 64
 - CPU time loses as much as self time, never more than self time
 - Per thread: its probes' time plus the calibrated cost of its calls → the run's length without the tracer (its longest thread)
 

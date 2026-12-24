@@ -268,7 +268,7 @@
 ## Heat
 
 - **Where a run's time went**, measured rather than guessed: toolbar **♨ Heat** once a run is there
-  - Every call timed, the tracer's own cost taken out: what it times of itself, and what a call costs beyond that (measured on your machine at the end of each run)
+  - Every call timed, the tracer's own cost taken out: what it times of itself, and what a call costs beyond that (measured on your machine, during the run and at its end)
   - Calls still running at the end (a server stopped with ■ Stop or a time limit) count up to then
   - A busy machine (a build, other programs): the tracer's cost grows with the time each thread waited for a CPU, so the shares stay those of the program (Linux)
 - **Shares of the run, at fixed levels**: a block glows by the share of the run it took — 1%, 3%, 10%, 25%, 50% and over; under 1%, nothing

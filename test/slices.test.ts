@@ -141,38 +141,52 @@ describe('giving way', () => {
 });
 
 describe('several at a time', () => {
-  /** Notes what begins and what ends; `fails`: the ones that do. */
-  function noted(fails: number[] = []) {
-    const log = { begun: [] as number[], under: 0, most: 0 };
-    const work = async (n: number) => {
-      log.begun.push(n);
-      log.most = Math.max(log.most, ++log.under);
-      await new Promise((goOn) => setTimeout(goOn, 6 - n));
-      log.under--;
-      if (fails.includes(n)) throw new Error(`no ${n}`);
+  /** Work that goes on until it is told how it ends, and what of it has begun. */
+  function held() {
+    const begun: number[] = [];
+    const ends = new Map<number, { well: () => void; badly: () => void }>();
+    const work = (n: number) => {
+      begun.push(n);
+      return new Promise<void>((well, fail) => ends.set(n, { well, badly: () => fail(new Error(`no ${n}`)) }));
     };
-    return { log, work };
+    const end = async (n: number, how: 'well' | 'badly') => {
+      ends.get(n)![how]();
+      await later();
+    };
+    return { begun, work, end };
   }
 
   it('in their order, and no more than that', async () => {
-    const { log, work } = noted();
-    await several([1, 2, 3, 4, 5], 2, work);
-    assert.deepEqual(log, { begun: [1, 2, 3, 4, 5], under: 0, most: 2 });
+    const { begun, work, end } = held();
+    const all = several([1, 2, 3, 4, 5], 2, work);
+    assert.deepEqual(begun, [1, 2]);
+    await end(2, 'well');
+    assert.deepEqual(begun, [1, 2, 3]);
+    await end(3, 'well');
+    assert.deepEqual(begun, [1, 2, 3, 4]);
+    for (const n of [1, 4, 5]) await end(n, 'well');
+    assert.deepEqual(begun, [1, 2, 3, 4, 5]);
+    await all;
     await several([], 2, work);
-    await several([6], 5, work);
-    assert.deepEqual(log.begun, [1, 2, 3, 4, 5, 6]);
   });
 
   it('none is begun once one has failed, and that is told when the others are over', async () => {
-    const { log, work } = noted([2]);
-    await assert.rejects(several([1, 2, 3, 4, 5], 2, work), /no 2/);
-    assert.equal(log.under, 0);
-    assert.deepEqual(log.begun, [1, 2]);
+    const { begun, work, end } = held();
+    let told = false;
+    const all = several([1, 2, 3, 4, 5], 2, work).catch((e: unknown) => {
+      told = true;
+      return e;
+    });
+    await end(2, 'badly');
+    assert.equal(told, false);
+    await end(1, 'well');
+    assert.match(String(await all), /no 2/);
+    assert.deepEqual(begun, [1, 2]);
   });
 
   it('as long as it is wanted', async () => {
-    const { log, work } = noted();
-    await several([1, 2, 3, 4, 5], 1, work, () => log.begun.length < 3);
-    assert.deepEqual(log.begun, [1, 2, 3]);
+    const begun: number[] = [];
+    await several([1, 2, 3, 4, 5], 1, async (n) => begun.push(n), () => begun.length < 3);
+    assert.deepEqual(begun, [1, 2, 3]);
   });
 });
