@@ -20,7 +20,7 @@ const MODULES = 400;
 /** The calls a traced program times at once. */
 const CALLS = 10_000;
 /** What a call may cost at most (ns), written to the trace or only counted: about three times what it does, as machines differ. */
-const MOST = { built: { written: 2_500, counted: 600 }, interpreted: { written: 33_000, counted: 11_000 } };
+const MOST = { built: { written: 2_500, counted: 600 }, interpreted: { written: 10_000, counted: 3_200 } };
 /** The threads that make them at once. */
 const THREADS = 4;
 /** The messages it times at once, and what sending and receiving one may cost at most (ns), the system's part included. */

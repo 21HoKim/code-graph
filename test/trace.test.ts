@@ -712,6 +712,98 @@ describe('Run & Trace (return values, every language)', () => {
   });
 });
 
+/**
+ * A program that says a long text, and bytes that are no characters: as an argument, as the name of a file, and (where
+ * what ends a program says anything) as what ends it.
+ */
+const ODD_TEXTS: Readonly<Record<Lang, string[]>> = {
+  c: [
+    '#include <stdio.h>',
+    '#include <stdlib.h>',
+    'static const char *say(const char *text) { return text; }',
+    'int main(void) {',
+    `  say("a${'가나다라마바사'.repeat(9)}");`,
+    '  say("a\\xff" "b");',
+    '  FILE *f = fopen("\\xff.txt", "w");',
+    '  if (f) fclose(f);',
+    '  abort();',
+    '}',
+  ],
+  cpp: [
+    '#include <cstdio>',
+    '#include <stdexcept>',
+    '#include <string>',
+    'static std::string say(const std::string &text) { return text; }',
+    'int main() {',
+    `  say("a${'가나다라마바사'.repeat(9)}");`,
+    '  say("a\\xff" "b");',
+    '  if (FILE *f = std::fopen("\\xff.txt", "w")) std::fclose(f);',
+    '  throw std::runtime_error("a\\xff" "b");',
+    '}',
+  ],
+  python: [
+    'import os',
+    '',
+    'def say(text):',
+    '    return text',
+    '',
+    'if __name__ == "__main__":',
+    `    say("a${'가나다라마바사'.repeat(9)}")`,
+    '    say(b"a\\xffb".decode("utf-8", "surrogateescape"))',
+    '    try:',
+    '        open(os.fsdecode(b"\\xff.txt"), "w").close()',
+    '    except (OSError, UnicodeError):',
+    '        pass  # a system that has no such name',
+    '    raise ValueError(b"a\\xffb".decode("utf-8", "surrogateescape"))',
+  ],
+};
+
+describe('Run & Trace (long texts, and texts that are none)', () => {
+  for (const lang of ALL_LANGS)
+    it(`${LANGS[lang].name}: a long text is cut between two characters, and what is no text costs no more than itself`, { skip: noToolchain(lang) }, async () => {
+      const dir = tmp(`texts-${lang}`);
+      fs.writeFileSync(path.join(dir, sourceName('main', lang)), ODD_TEXTS[lang].join('\n'));
+      const { r } = await trace(dir);
+      const tr = r.trace!;
+      assert.ok(tr.exit.crash, `the trace has its end: ${JSON.stringify(tr.exit)}\n${r.notes.join('\n')}`);
+      const say = tr.fns.findIndex((f) => f.name === 'say');
+      const said = tr.spans.fn.flatMap((f, i) => (f === say ? [[tr.args[i][0][2], tr.rets[i]?.[1]]] : []));
+      assert.equal(said.length, 2);
+      for (const text of said[0]) assert.match(text!, /^'?a[가나다라마바사]{10,47}'?…$/);
+      for (const text of said[1]) assert.match(text!, /^'?a(\ufffd|\\udcff)b'?$/);
+      // (the names of files are recorded on Linux in every language)
+      if (process.platform === 'linux') assert.ok(tr.io?.eps.some((e) => /[^\x20-\x7e]\.txt$/.test(e.addr)), JSON.stringify(tr.io?.eps));
+    });
+
+  it('Python: a value costs a call what is shown of it, however large it is', { skip: !py }, async () => {
+    const dir = tmp('large-py');
+    fs.writeFileSync(
+      path.join(dir, 'main.py'),
+      [
+        'import time',
+        '',
+        'def look(value):',
+        '    pass',
+        '',
+        'if __name__ == "__main__":',
+        '    text = "x" * 20_000_000',
+        '    values = [text, [text, 1], {"k": text}, (text.encode(),), [7 ** 200_000]]',
+        '    began = time.perf_counter()',
+        '    for _ in range(50):',
+        '        for value in values:',
+        '            look(value)',
+        '    print("took", round((time.perf_counter() - began) * 1000))',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir);
+    const shown = [1, 2, 3, 4, 5].map((call) => r.trace!.args[call][0].slice(1, 3));
+    assert.deepEqual(shown.map(([kind]) => kind), ['s', 'c', 'c', 'c', 'c']);
+    assert.deepEqual(shown.map(([, text]) => text), [`'${'x'.repeat(48)}'…`, `['${'x'.repeat(57)}…`, `{'k': '${'x'.repeat(52)}…`, 'tuple[1]', 'list[1]']);
+    const took = Number(/took (\d+)/.exec(r.output)![1]);
+    assert.ok(took < 500, `${took} ms for 250 calls`); // (written out in full: 20 ms and more for each)
+  });
+});
+
 describe('Run & Trace (functions whose head a parser does not know)', { skip: !native }, () => {
   /** The calls of a run as `caller→callee(args) = value`, each once, in the order they first ran. */
   const calls = (tr: NonNullable<RunResult['trace']>) => {
@@ -1085,6 +1177,39 @@ describe('Run & Trace (the same functions in every Python)', () => {
     ]);
     const callers = tr.edges.filter(([, to]) => tr.fns[to].name === 'double').map(([from, , , n]) => `${tr.fns[from].name} ×${n}`);
     assert.deepEqual(callers.sort(), ['Cart.Line.price ×1', 'builds ×6', 'builds.<locals>.<genexpr> ×2', 'make.<locals>.<lambda> ×1', 'make.<locals>.inner ×1']);
+  });
+
+  it('a module read again has the functions it had; functions made as the program runs, however many, are not of it', { skip: !py }, async () => {
+    const dir = tmp('again-py');
+    fs.writeFileSync(path.join(dir, 'shapes.py'), ['def side(n):', '    return n', '', 'def area(n):', '    return side(n) * side(n)', ''].join('\n'));
+    fs.writeFileSync(
+      path.join(dir, 'main.py'),
+      [
+        'import importlib',
+        'import shapes',
+        '',
+        'def makes(n):',
+        '    exec("def made(): return %d" % n, made)',
+        '    return made["made"]()',
+        '',
+        'made = {}',
+        '',
+        'if __name__ == "__main__":',
+        '    for n in range(3):',
+        '        shapes.area(n)',
+        '        importlib.reload(shapes)',
+        '    print(sum(makes(n) for n in range(40000)))',
+        '    shapes.area(3)',
+      ].join('\n'),
+    );
+    const { r } = await trace(dir, 'main.py', [], { maxEvents: 1000 });
+    const tr = r.trace!;
+    assert.equal(tr.exit.code, 0, r.output);
+    const calls = new Map(tr.calls);
+    assert.deepEqual(
+      tr.fns.map((f, i) => `${f.file}:${f.name} ×${calls.get(i) ?? 0}`).sort(),
+      ['main.py:<genexpr> ×40001', 'main.py:<module> ×1', 'main.py:makes ×40000', 'shapes.py:<module> ×4', 'shapes.py:area ×4', 'shapes.py:side ×8'],
+    );
   });
 });
 

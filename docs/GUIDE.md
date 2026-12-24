@@ -495,7 +495,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - Compiler called by full path in a makefile (`/usr/bin/g++`): wrappers bypassed (`compose.build` with `make CXX=g++`)
   - Image built from a context outside the workspace: not rebuilt
 - **Identities = addresses**: an address reused by Python or the C allocator after a free may mix two lifetimes in a long trail
-- **Tracing cost**: about 10 µs per Python call in workspace code (15–20 µs before Python 3.12), 1 µs per C/C++ call; beyond `run.maxEvents`, call counts and times only, for about 4 µs and 0.2 µs
+- **Tracing cost**: about 3–4 µs per Python call in workspace code (up to 7 µs with Python 3.8), 0.5 µs per C/C++ call; beyond `run.maxEvents`, call counts and times only, for about 1 µs (up to 2 µs) and 0.2 µs
 - **Heat**: very short functions called very often are approximate (Python: within a few hundred ns per call; C/C++: a few ns, a few more for C++ built without optimization); C/C++ CPU time is sampled, rough for calls shorter than 5 ms and not measured outside Linux
 - **Large workspaces**: a folder over `codeGraph.maxFiles` not analyzed at once (a folder inside it picked instead); what a dependency includes or imports in turn not read, so calls made inside it not followed; `codeGraph.maxFiles` raised to tens of thousands: a whole analysis that can run out of memory on code the size of the Linux kernel or LLVM; `trace` and `impact` on the command line: the first 5,000 source files, with a warning beyond
 - **Outside, confirmed by a run**

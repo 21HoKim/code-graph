@@ -495,7 +495,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
   - makefile이 컴파일러를 전체 경로(`/usr/bin/g++`)로 부르면 래퍼 우회(`compose.build`에 `make CXX=g++ …`)
   - 워크스페이스 밖 빌드 컨텍스트의 이미지: 재빌드 대상 아님
 - **식별자 = 주소**: Python·C 할당기가 해제된 객체의 주소를 재사용하면 긴 경로에서 두 객체 혼동 가능
-- **추적 비용**: 워크스페이스 함수 호출마다 Python 약 10µs(3.12 이전은 15~20µs), C/C++ 약 1µs, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록(약 4µs, 0.2µs)
+- **추적 비용**: 워크스페이스 함수 호출마다 Python 약 3~4µs(3.8은 7µs까지), C/C++ 약 0.5µs, `run.maxEvents` 초과 시 호출 횟수와 시간만 기록(약 1µs(3.8은 2µs), 0.2µs)
 - **발열**: 아주 짧은데 아주 자주 불리는 함수는 근삿값(Python은 호출당 수백 ns 이내, C/C++는 몇 ns, 최적화 없이 빌드한 C++는 조금 더), C/C++의 CPU 시간은 표본 측정이라 5 ms보다 짧은 호출에서는 대략적이고 Linux 밖에서는 측정 없음
 - **큰 워크스페이스**: `codeGraph.maxFiles`를 넘는 폴더는 한 번에 분석하지 않음(안쪽 폴더 선택), 의존성이 다시 include·import 하는 것은 읽지 않아 그 안에서 일어나는 호출은 미추적, `codeGraph.maxFiles`를 수만 개로 올리면 리눅스 커널·LLVM 규모에서 전체 분석이 메모리 부족에 이를 수 있음, 명령줄의 `trace`·`impact`는 처음 찾은 소스 파일 5,000개까지(넘으면 경고)
 - **외부 통신, 실행으로 확인**
