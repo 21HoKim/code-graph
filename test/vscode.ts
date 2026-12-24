@@ -142,11 +142,17 @@ export class Page {
   }
 }
 
-/** What one session leaves to the next: `vscode.ExtensionContext.workspaceState`. */
+/**
+ * What one session leaves to the next: `vscode.ExtensionContext.workspaceState`. A value is there at once; the editor
+ * says later that it is kept (longer than a traced program takes to see what it is told: 50 ms).
+ */
 class Memento {
   private readonly kept = new Map<string, unknown>();
   get = (key: string, otherwise?: unknown): unknown => this.kept.get(key) ?? otherwise;
-  update = async (key: string, value: unknown): Promise<void> => void this.kept.set(key, value);
+  update = (key: string, value: unknown): Promise<void> => {
+    this.kept.set(key, value);
+    return new Promise((goOn) => setTimeout(goOn, 100));
+  };
 }
 
 export interface Session {

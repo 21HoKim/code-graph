@@ -221,6 +221,7 @@
 - Live view: a thread running an overloaded function was called after its parameters (`string)`) instead of the function
 - Focus: a container counted calls and problems of functions that are not in the picture, depending on what had been shown before; now the blocks that are left show what they show in the whole picture
 - Run & Trace started again while a program was running: the folder that program ran in was emptied under it, and the live view of the new run ended as soon as the old one did. Now the program in progress is ended first, and the views follow the new run alone
+- Hooks: a hook taken away right before **Resume** could stop the program once more (C, C++, Python), as the run was told only once the editor had stored the change. Now it is told at once
 - A circuit view closed and opened again after a run showed the run, but no longer what had failed in it
 - **Load Trace File** with a file no tracer wrote: shown as a run without calls. Now it is refused by its name, and the trace shown before stays
 - A circuit view closed and opened again showed files saved in between as they had been, until the next save

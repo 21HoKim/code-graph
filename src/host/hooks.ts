@@ -66,9 +66,11 @@ export async function removeHooks(ids?: string[]): Promise<void> {
 }
 
 async function save(next: Hook[]): Promise<void> {
-  await ctx?.workspaceState.update(KEY, next);
+  const kept = ctx?.workspaceState.update(KEY, next);
+  // (now, not once they are kept: a view that takes a hook away and lets the program go on means it to pass there)
   void run?.calls.setHooks(next);
   publish();
+  await kept;
 }
 
 /** A run starts, and follows the hooks from now on. `local`: on this machine (a debugger can attach), not in containers. */
