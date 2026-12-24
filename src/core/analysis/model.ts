@@ -22,7 +22,7 @@ export type { Lang };
 export type EntityKind = 'namespace' | 'class' | 'function';
 /** `net`: data crossing the program's edge — from a function to an outside endpoint (connecting, sending,
  *  requesting, writing a file) or from one to a function (listening, accepting, receiving, reading a file); see
- *  core/analysis/outside.ts. */
+ *  core/analysis/outside/. */
 export type RelationKind = 'call' | 'spawn' | 'instantiate' | 'inherit' | 'include' | 'import' | 'net';
 export type Confidence = 'exact' | 'likely' | 'guess';
 
@@ -457,7 +457,7 @@ export interface RawReturn {
 /**
  * A call at the program's edge: a socket API, an HTTP client, a server's route, a file opened, read or written.
  * Recorded with the socket or file it acts on, where its result goes and its address or path as far as the function
- * tells them; core/analysis/outside.ts makes the endpoints and `net` wires of them.
+ * tells them; core/analysis/outside/ makes the endpoints and `net` wires of them.
  */
 export interface RawBoundary {
   /** RawEntity.key of the enclosing function; '' = file / module level code. */
@@ -489,7 +489,7 @@ export interface RawBoundary {
 /**
  * A method called on an object whose type the file does not tell (a member declared in a header, a parameter), or a
  * member built in an initializer list, by a name a client or server library's class uses (`db_.open(backend, dsn)`):
- * core/analysis/outside.ts looks up the declared type and keeps it when that is such a class.
+ * core/analysis/outside/ looks up the declared type and keeps it when that is such a class.
  */
 export interface RawObjectCall {
   caller: string;

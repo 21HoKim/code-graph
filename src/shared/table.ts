@@ -18,3 +18,10 @@ export function table<T>(rows?: Readonly<Record<string, T>>): Record<string, T> 
 export function lookup<T>(t: Readonly<Record<string, T>>, name: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(t, name) ? t[name] : undefined;
 }
+
+/** Adds to the list a map holds under a key. */
+export function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
+  const list = m.get(k);
+  if (list) list.push(v);
+  else m.set(k, [v]);
+}

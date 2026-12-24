@@ -13,10 +13,11 @@
  * files and names is in the rules of its family (rules.ts), one file each.
  */
 import { familyOf, LANGS, type Family } from '../../../shared/langs';
-import type { CallSite, CodeGraph, Endpoint, Entity, FileFacts, Lang, RawCall, Relation, RelationKind } from '../model';
+import { push } from '../../../shared/table';
+import type { CallSite, CodeGraph, Endpoint, Entity, FileFacts, Lang, RawCall, RelationKind } from '../model';
 import { findOutside } from '../outside';
 import { CcRules } from './cc';
-import { Draft, push, type LinkOptions } from './draft';
+import { Draft, type LinkOptions } from './draft';
 import { PythonRules } from './python';
 import type { FamilyRules, Target } from './rules';
 
@@ -68,7 +69,7 @@ class Linker {
     const diags = partial ? d.diags.filter((x) => !partial.files.has(x.file)) : d.diags;
 
     const entities = [...d.entities.values()];
-    const relations = [...d.relations.values()];
+    const { relations } = d;
     relations.forEach((r, i) => (r.id = 'r' + i));
     return {
       schema: 1,
@@ -80,8 +81,8 @@ class Linker {
       stats: {
         files: d.files.length,
         entities: entities.length,
-        functions: entities.filter((e) => e.kind === 'function').length,
-        classes: entities.filter((e) => e.kind === 'class').length,
+        functions: count(entities, 'function'),
+        classes: count(entities, 'class'),
         relations: relations.length,
         callSites: this.callSites,
         resolvedCalls: this.resolved,
@@ -166,7 +167,7 @@ class Linker {
         // several definitions of what it found (two programs of one workspace each define `send`): one was picked
         const twin = !told && !!t && this.hasTwin(t.to);
         if (twin && t.conf === 'exact') t.conf = 'likely';
-        if (!told && (t ? t.conf === 'guess' || twin : this.namedInWorkspace(c.name))) {
+        if (!told && (t ? t.conf === 'guess' || twin : this.has(c.name))) {
           const name = c.qualifier?.length && c.form === 'qualified' ? [...c.qualifier, c.name].join(LANGS[f.lang].separator) : c.name;
           d.ask({ ask: 'target', lang: f.lang, file: f.path, line: c.line, name });
         }
@@ -221,34 +222,36 @@ class Linker {
     return best ? { to: best, conf: 'exact' } : undefined;
   }
 
-  private byName?: Set<string>;
-
-  /** Some function or class of the workspace has this name: a call of it that found none may still be one. */
-  private namedInWorkspace(name: string): boolean {
-    if (!this.byName) {
-      this.byName = new Set();
-      for (const e of this.d.entities.values()) if (e.kind !== 'namespace') this.byName.add(e.name);
-    }
-    return this.byName.has(name);
+  /** Whether some function or class of the workspace has this name. */
+  private has(name: string): boolean {
+    return this.rules.cc.has(name) || this.rules.py.has(name);
   }
 
-  private qnameCount?: Map<string, number>;
-  /** `hasTwin` per entity asked about (every call to it asks). */
-  private twin = new Map<Entity, boolean>();
+  /** Functions and classes with a twin, once asked for. */
+  private twins?: Set<Entity>;
 
   /** Another function or class of the workspace has the same language, qualified name and parameters (not an
    *  overload: a second definition of the same thing). */
   private hasTwin(e: Entity): boolean {
-    const known = this.twin.get(e);
-    if (known !== undefined) return known;
-    const sig = (x: Entity) => `${x.lang}:${x.kind}:${x.qname}(${(x.params ?? []).map((p) => p.type ?? '').join(',')})`;
-    if (!this.qnameCount) {
-      this.qnameCount = new Map();
-      for (const x of this.d.entities.values()) if (x.kind !== 'namespace') this.qnameCount.set(sig(x), (this.qnameCount.get(sig(x)) ?? 0) + 1);
+    if (!this.twins) {
+      this.twins = new Set();
+      // nearly every qualified name is of one: only those of several are compared
+      const first = new Map<string, Entity>();
+      const several = new Map<string, Entity[]>();
+      for (const x of this.d.entities.values()) {
+        if (x.kind === 'namespace') continue;
+        const other = first.get(x.qname);
+        if (!other) first.set(x.qname, x);
+        else if (several.has(x.qname)) push(several, x.qname, x);
+        else several.set(x.qname, [other, x]);
+      }
+      for (const same of several.values()) {
+        const bySig = new Map<string, Entity[]>();
+        for (const x of same) push(bySig, `${x.lang}:${x.kind}(${(x.params ?? []).map((p) => p.type ?? '').join(',')})`, x);
+        for (const list of bySig.values()) if (list.length > 1) for (const x of list) this.twins.add(x);
+      }
     }
-    const twin = (this.qnameCount.get(sig(e)) ?? 0) > 1;
-    this.twin.set(e, twin);
-    return twin;
+    return this.twins.has(e);
   }
 
   // -------------------------------------------------------------------------
@@ -284,9 +287,16 @@ class Linker {
   /** Called code that cannot run: declared and never defined, a stub (see `FamilyRules.unfinished`). */
   private incomplete(): void {
     const { d } = this;
-    const callers = new Map<string, Relation[]>();
-    for (const r of d.relations.values()) {
-      if ((r.kind === 'call' || r.kind === 'spawn') && r.conf !== 'guess') push(callers, r.to, r);
+    const found = new Map<string, NonNullable<ReturnType<NonNullable<FamilyRules['unfinished']>>> & { e: Entity }>();
+    for (const e of d.entities.values()) {
+      const u = e.kind === 'function' ? this.rulesOf(e.lang).unfinished?.(e) : undefined;
+      if (u) found.set(e.id, { ...u, e });
+    }
+    if (!found.size) return;
+    // who calls each of them first
+    const callers = new Map<string, string>();
+    for (const r of d.relations) {
+      if ((r.kind === 'call' || r.kind === 'spawn') && r.conf !== 'guess' && found.has(r.to) && !callers.has(r.to)) callers.set(r.to, r.from);
     }
     const subclasses = new Map<string, string[]>();
     for (const [cls, bases] of d.basesOf) for (const b of bases) push(subclasses, b, cls);
@@ -302,30 +312,35 @@ class Linker {
       }
       return false;
     };
-    for (const e of d.entities.values()) {
-      if (e.kind !== 'function') continue;
-      const by = callers.get(e.id)?.[0].from;
+    for (const [id, { e, problem, unlessOverridden }] of found) {
+      const by = callers.get(id);
       if (!by) continue;
-      const found = this.rulesOf(e.lang).unfinished?.(e, d.entities.get(by)?.qname ?? by);
-      if (!found) continue;
       const cls = d.parentOf(e);
-      if (found.unlessOverridden && cls?.kind === 'class' && overridden(cls, e.name)) continue;
-      d.diags.push(found.problem);
+      if (unlessOverridden && cls?.kind === 'class' && overridden(cls, e.name)) continue;
+      d.diags.push(problem(d.entities.get(by)?.qname ?? by));
     }
   }
 
-  /** What the code talks to outside the program, wired to the functions doing it (see outside.ts). */
+  /** What the code talks to outside the program, wired to the functions doing it (see outside/index.ts). */
   private outside(): Endpoint[] | undefined {
     const { d } = this;
     const r = findOutside({
       facts: d.facts,
+      factsByPath: d.factsByPath,
       entities: d.entities,
+      members: d.members,
       entityOf: (f, key) => (key ? d.entityOf(f, key) : this.rulesOf(f.lang).topLevel?.(f)),
-      calls: [...d.relations.values()],
+      calls: d.relations,
       env: d.opts.composeEnv,
     });
     if (!r) return undefined;
-    for (const rel of r.relations) d.relations.set(`net\u0001${rel.from}\u0001${rel.to}`, rel);
+    for (const rel of r.relations) d.relations.push(rel);
     return r.endpoints;
   }
+}
+
+function count(entities: readonly Entity[], kind: Entity['kind']): number {
+  let n = 0;
+  for (const e of entities) if (e.kind === kind) n++;
+  return n;
 }

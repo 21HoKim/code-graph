@@ -96,7 +96,7 @@ CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
 | --- | --- | --- | --- |
 | a block or wire found in one file | `src/core/analysis/extract/` | `test/analyzer.test.ts` | a line in the matching `examples/<language>/features/` folder and its README checklist |
 | a call resolved across files | `src/core/analysis/link/` | `test/analyzer.test.ts` | the same |
-| network and file APIs (*Outside*) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside.ts` | `test/outside.test.ts` | |
+| network and file APIs (*Outside*) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside/` | `test/outside.test.ts` | |
 | compile check | `src/core/verify/` | `test/preproc.test.ts`, `test/buildflags.test.ts` | |
 | Run & Trace, the tracers | `src/core/runtime/`, `runtime/` | `test/trace.test.ts`; `test/unchanged.test.ts` for a program that tracing disturbed | |
 | the circuit view | `src/webview/` | `test/projection.test.ts` and its neighbours; `test/ui/behavior.spec.ts` for what is clicked | a picture before and after |

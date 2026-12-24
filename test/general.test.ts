@@ -97,6 +97,16 @@ describe('C++ `T x(a)`: an object built from any value, a declaration when every
     );
   });
 
+  it('functions, named with all their scopes or some of them', async () => {
+    const dir = project({
+      'net.hpp': ['#pragma once', 'namespace net { int init(); namespace tls { int init(); } }'],
+      'main.cpp': ['#include "net.hpp"', 'using namespace net;', 'struct Router { Router(int (*p)()) {} };', 'int main() {', '  Router a(net::init);', '  Router b(net::tls::init);', '  Router c(tls::init);', '  return 0;', '}'],
+    });
+    const { g } = await open(dir);
+    assert.deepEqual(rels(g, 'instantiate', 'Router'), ['main:5 exact', 'main:6 exact', 'main:7 exact']);
+    assert.deepEqual((g.questions ?? []).filter((q) => q.ask === 'kind'), []);
+  });
+
   it('a language server says what a name is: its answer goes first', async () => {
     const dir = project({ 'main.cpp': ['struct Router { Router(int p) {} };', 'int main() {', '  Router a(lib_value);', '  Router b(LibType);', '  return 0;', '}'] });
     const { g } = await open(dir, (book) => {

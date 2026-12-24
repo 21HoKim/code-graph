@@ -3,10 +3,12 @@
  * defines and imports.
  */
 import { ofFamily, type LangOf } from '../../../shared/langs';
-import { COMMON_METHOD_NAMES, table } from '../extract/common';
+import { push, table } from '../../../shared/table';
+import { COMMON_METHOD_NAMES } from '../extract/common';
 import { memberId, moduleId, packageId } from '../ids';
 import type { Diagnostic, Entity, FileFacts, RawCall } from '../model';
-import { closest, dirOf, push, stemOf, type Draft } from './draft';
+import type { Draft } from './draft';
+import { dirOf, Nearest, stemOf } from './paths';
 import type { FamilyRules, Target } from './rules';
 
 /** The language of a package, which is a folder and no file. */
@@ -53,13 +55,17 @@ export class PythonRules implements FamilyRules {
   private files: readonly FileFacts[];
   private moduleOfFile = new Map<string, Entity>();
   private moduleByQname = new Map<string, Entity[]>();
+  /** The same modules by the name of the package they are in (`a.b` for `a.b.c`), then by their own. */
+  private submodules = new Map<string, Map<string, Entity[]>>();
   /** Modules by each dotted ending of their name (`b.c` and `c` for `a.b.c`), built when first needed. */
   private moduleBySuffix?: Map<string, Entity[]>;
+  /** The same for the names that are imported. */
+  private nearest = new Map<string, Nearest<Entity>>();
   private imports = new Map<string, Map<string, Binding>>();
   private wildcards = new Map<string, string[]>();
-  private classesByName = new Map<string, Entity[]>();
-  private fnsByName = new Map<string, Entity[]>();
-  private methodsByName = new Map<string, Entity[]>();
+  /** Functions outside classes and classes, and methods, that nothing else has the name of: what a name alone tells. */
+  private onlyOnes = new Singles();
+  private onlyMethods = new Singles();
 
   constructor(private d: Draft) {
     this.files = ofFamily(d.facts, 'py');
@@ -97,9 +103,8 @@ export class PythonRules implements FamilyRules {
         const r = this.resolveName(c.name, f.path);
         if (r.ent && r.ent.kind !== 'namespace') return { to: r.ent, conf: 'exact' };
         if (r.external || BUILTINS.has(c.name)) return undefined;
-        const cands = [...(this.fnsByName.get(c.name) ?? []).filter((e) => e.sub === 'function'), ...(this.classesByName.get(c.name) ?? [])];
-        if (cands.length === 1) return { to: cands[0], conf: 'guess' };
-        return undefined;
+        const only = this.onlyOnes.get(c.name);
+        return only && { to: only, conf: 'guess' };
       }
       case 'super': {
         if (!cls) return undefined;
@@ -144,14 +149,17 @@ export class PythonRules implements FamilyRules {
           if (owner.external) return undefined;
         }
         if (COMMON_METHOD_NAMES.has(c.name) || c.name.startsWith('__')) return undefined;
-        const ms = this.methodsByName.get(c.name) ?? [];
-        if (ms.length === 1) return { to: ms[0], conf: 'guess' };
-        return undefined;
+        const only = this.onlyMethods.get(c.name);
+        return only && { to: only, conf: 'guess' };
       }
       case 'new': // C++ forms: Python writes Widget(…) as a plain call and a.b.f(…) as a member call
       case 'qualified':
         return undefined;
     }
+  }
+
+  has(name: string): boolean {
+    return this.onlyOnes.has(name) || this.onlyMethods.has(name);
   }
 
   topLevel(f: FileFacts): Entity | undefined {
@@ -171,10 +179,11 @@ export class PythonRules implements FamilyRules {
   }
 
   /** A function that raises NotImplementedError and nothing else. */
-  unfinished(e: Entity, caller: string): { problem: Diagnostic; unlessOverridden: boolean } | undefined {
-    if (!e.def || !e.flags?.includes('notImplemented') || e.flags.includes('abstractmethod')) return undefined;
-    const message = `'${e.qname}' is not implemented (raises NotImplementedError) but is called by ${caller}`;
-    return { problem: { file: e.def.file, line: e.def.line, severity: 'error', source: 'incomplete', message, target: e.id }, unlessOverridden: true };
+  unfinished(e: Entity): { problem: (caller: string) => Diagnostic; unlessOverridden: boolean } | undefined {
+    const { def } = e;
+    if (!def || !e.flags?.includes('notImplemented') || e.flags.includes('abstractmethod')) return undefined;
+    const message = `'${e.qname}' is not implemented (raises NotImplementedError) but is called by `;
+    return { problem: (caller) => ({ file: def.file, line: def.line, severity: 'error', source: 'incomplete', message: message + caller, target: e.id }), unlessOverridden: true };
   }
 
   // -------------------------------------------------------------------------
@@ -219,6 +228,11 @@ export class PythonRules implements FamilyRules {
       });
       this.moduleOfFile.set(f.path, mod);
       push(this.moduleByQname, qname, mod);
+      const dot = qname.lastIndexOf('.');
+      if (dot > 0) {
+        const parent = qname.slice(0, dot);
+        push(this.submodules.get(parent) ?? this.submodules.set(parent, new Map()).get(parent)!, qname.slice(dot + 1), mod);
+      }
       this.moduleBySuffix = undefined;
       for (const r of f.entities) {
         const parent = r.parentKey ? this.d.entityOf(f, r.parentKey) : mod;
@@ -227,7 +241,7 @@ export class PythonRules implements FamilyRules {
           kind: r.kind,
           sub: r.sub,
           name: r.name,
-          qname: qname + '.' + [...r.scope, r.name].join('.'),
+          qname: `${qname}.${r.scope.length ? r.scope.join('.') + '.' : ''}${r.name}`,
           lang: f.lang,
           parent: (parent ?? mod).id,
           def: this.d.loc(f, r),
@@ -238,13 +252,13 @@ export class PythonRules implements FamilyRules {
         };
         if (r.kind === 'class') {
           this.d.addClass(e, r, f);
-          push(this.classesByName, e.name, e);
+          this.onlyOnes.add(e);
           continue;
         }
         this.d.add(e);
         this.d.bind(f, r.key, e);
-        push(this.fnsByName, e.name, e);
-        if (this.d.parentOf(e)?.kind === 'class') push(this.methodsByName, e.name, e);
+        if (e.sub === 'function') this.onlyOnes.add(e);
+        if (this.d.parentOf(e)?.kind === 'class') this.onlyMethods.add(e);
       }
     }
   }
@@ -337,12 +351,13 @@ export class PythonRules implements FamilyRules {
     } else parts = module.split('.');
     const q = parts.join('.');
     if (!q) return undefined;
-    const exact = this.moduleByQname.get(q);
-    if (exact?.length) return this.nearestModule(exact, from);
-    // a module named by the end of its name (a package root the workspace does not start at)
-    const cands = this.modulesEndingWith(q);
-    if (cands?.length) return this.nearestModule(cands, from);
-    return undefined;
+    // or a module named by the end of its name (a package root the workspace does not start at)
+    const named = this.moduleByQname.get(q) ?? this.modulesEndingWith(q);
+    if (!named) return undefined;
+    // several: the one next to the file importing it
+    let modules = this.nearest.get(q);
+    if (!modules) this.nearest.set(q, (modules = new Nearest(named, (m) => m.def?.file ?? '')));
+    return modules.to(from);
   }
 
   /** Modules whose dotted name ends with `.q`, in the order they were found: one lookup instead of a scan per import. */
@@ -360,11 +375,6 @@ export class PythonRules implements FamilyRules {
     return this.moduleBySuffix.get(q);
   }
 
-  /** Of several modules of a name, the one next to the file importing it. */
-  private nearestModule(modules: Entity[], from: string): Entity {
-    return closest(modules, from, (m) => m.def?.file ?? '');
-  }
-
   // -------------------------------------------------------------------------
   // names
   // -------------------------------------------------------------------------
@@ -373,7 +383,7 @@ export class PythonRules implements FamilyRules {
     const hit = this.d.members.get(owner.id)?.get(name);
     if (hit?.length) return hit[hit.length - 1];
     if (owner.sub === 'module' || owner.sub === 'package') {
-      const sub = this.moduleByQname.get(owner.qname + '.' + name);
+      const sub = this.submodules.get(owner.qname)?.get(name);
       if (sub?.length) return sub[0];
       // re-export: `from .runner import Runner` inside pipeline/__init__.py
       const file = owner.def?.file;
@@ -431,5 +441,23 @@ export class PythonRules implements FamilyRules {
   private method(cls: Entity, name: string): Entity | undefined {
     const ms = this.d.findMethod(cls, name);
     return ms?.length ? ms[ms.length - 1] : undefined;
+  }
+}
+
+/** Entities by name: the one that has it, none where several do. */
+class Singles {
+  private byName = new Map<string, Entity | undefined>();
+
+  add(e: Entity): void {
+    this.byName.set(e.name, this.byName.has(e.name) ? undefined : e);
+  }
+
+  get(name: string): Entity | undefined {
+    return this.byName.get(name);
+  }
+
+  /** Whether any has the name. */
+  has(name: string): boolean {
+    return this.byName.has(name);
   }
 }

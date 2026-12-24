@@ -1,5 +1,5 @@
 /**
- * Outside: what a program talks to beyond itself, from its code (core/analysis/outside.ts and the scanners in
+ * Outside: what a program talks to beyond itself, from its code (core/analysis/outside/ and the scanners in
  * core/analysis/extract/net-*.ts). The feature examples are checked in examples.test.ts; these are the other APIs and cases.
  */
 import assert from 'node:assert/strict';
@@ -11,9 +11,11 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { parseYaml, serviceEnv } from '../src/core/docker/composeenv';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
+import { ALL_LANGS, LANGS } from '../src/shared/langs';
 import { runLayout } from '../src/webview/layout/layout';
 import { ALL_KINDS, buildTree, OUTSIDE, project } from '../src/webview/projection';
 import { routesOf } from './made-up';
+import { programIn } from './programs';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -1295,6 +1297,33 @@ describe('outside: a handle followed wherever the code hands it', () => {
     assert.deepEqual(endsOf(g, 'app.reply'), ['server tcp *:7005']);
     assert.equal(g.outside!.length, 2, summary(g).ends.join('\n'));
   });
+});
+
+describe('outside: a program of many modules that hand their connections and files on', () => {
+  const MODULES = 10;
+  for (const lang of ALL_LANGS)
+    it(`${LANGS[lang].name}: each goes through the functions it is handed to, and through no other`, async () => {
+      const g = await analyze(Object.fromEntries(programIn(lang, MODULES, 1).map((f) => [f.rel, f.text])));
+      const names = new Map(g.entities.map((e) => [e.id, e.def?.file ?? '']));
+      /** The modules whose functions are wired to an endpoint, or from it. */
+      const wired = (end: string, side: 'from' | 'to') =>
+        g.relations
+          .filter((r) => r.kind === 'net' && r[side] === end)
+          .map((r) => Number(/link(\d+)\./.exec(names.get(side === 'from' ? r.to : r.from)!)![1]))
+          .sort((a, b) => a - b);
+      const near = (...modules: number[]) => modules.map((m) => m % MODULES).sort((a, b) => a - b);
+      const ends = new Map(g.outside!.map((e) => [e.label, e]));
+      assert.equal(ends.size, 2 * MODULES);
+      for (let m = 0; m < MODULES; m++) {
+        // `open` of module m names the port, `dial` of the one after connects, whoever called `open` hands it on from there
+        const connection = ends.get(`10.0.0.3:${7000 + m}`)!;
+        assert.deepEqual([connection.role, connection.conf], ['client', 'known']);
+        assert.deepEqual([wired(connection.id, 'to'), wired(connection.id, 'from')], [near(m + 1, m + 1), near(m + 3)]);
+        const log = ends.get(`/var/log/link${m}.log`)!;
+        assert.deepEqual([log.role, log.access, log.conf], ['file', 'w', 'known']);
+        assert.deepEqual([wired(log.id, 'to'), wired(log.id, 'from')], [near(m, m, m + 6), []]);
+      }
+    });
 });
 
 describe('outside: library objects declared elsewhere', () => {
