@@ -1,4 +1,4 @@
-// Build: extension host (node/cjs), parse worker, CLI, webview (browser/iife) + WASM/ELK assets.
+// Build: extension host (node/cjs), parse worker, CLI, webview (browser/iife) + WASM assets.
 //   node scripts/build.mjs [--production] [--watch] [--tests] [--out DIR]      DIR: instead of dist
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
@@ -18,7 +18,6 @@ function clean() {
 
 function copyAssets() {
   fs.mkdirSync(to('wasm'), { recursive: true });
-  fs.mkdirSync(to('webview'), { recursive: true });
   const copies = [
     ['node_modules/web-tree-sitter/web-tree-sitter.wasm', to('wasm', 'web-tree-sitter.wasm')],
     ['node_modules/tree-sitter-c/tree-sitter-c.wasm', to('wasm', 'tree-sitter-c.wasm')],
@@ -26,7 +25,6 @@ function copyAssets() {
     ['node_modules/tree-sitter-python/tree-sitter-python.wasm', to('wasm', 'tree-sitter-python.wasm')],
     // Oniguruma regex engine for the TextMate grammars of the source preview's syntax colours
     ['node_modules/shiki/dist/onig.wasm', to('wasm', 'onig.wasm')],
-    ['node_modules/elkjs/lib/elk-worker.min.js', to('webview', 'elk-worker.js')],
   ];
   for (const [from, copy] of copies) fs.copyFileSync(from, copy);
   // runtime tracers (Run & Trace) ship as source: python tracer + C/C++ runtime compiled into the traced build

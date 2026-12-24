@@ -686,7 +686,7 @@ export function project(tree: ViewTree, g: CodeGraph, o: ProjectOptions): Projec
     keepOnly(withAncestors(leaves));
   }
 
-  // lowest common ancestor container for each edge (ELK wants edges there)
+  // the innermost container around both ends of each edge
   const chain = (id: string) => {
     const out: string[] = [];
     for (let c = nodes.get(id)?.parent ?? null; c; c = nodes.get(c)?.parent ?? null) out.push(c);

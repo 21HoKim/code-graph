@@ -15,7 +15,6 @@ import type { Measure } from '../src/webview/layout/labels';
 import { runLayout } from '../src/webview/layout/layout';
 import { MAX_PIN_ROWS, bindArgs, blockPins, pinGeometry, rowText, typeClass, type PinLookup } from '../src/webview/pins';
 import { ALL_KINDS, buildTree, project, type Projection } from '../src/webview/projection';
-import { elk } from './elk';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -176,13 +175,13 @@ describe('pins: wires leave from their rows', () => {
     g = await analyze(path.join(ROOT, 'examples', 'python', 'pipeline'));
   });
 
-  for (const placement of ['whole', 'compact'] as const) {
-    it(`${placement} placement: out at the row of the call, in at the title`, () => {
+  for (const dir of ['RIGHT', 'DOWN'] as const) {
+    it(`flowing ${dir}: out at the row of the call, in at the title`, () => {
       const p = functionLevel(g);
       const n = nodeOf(p, 'pipeline.runner.process_frame');
       const pins = blockPins(n, p, lookup(g))!;
       const geo = pinGeometry(pins, n, measure);
-      const l = runLayout(elk, p, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '', placement, pins: new Map([[n.id, geo]]) });
+      const l = runLayout(p, { style: 'circuit', dir, measure, counts: () => '', pins: new Map([[n.id, geo]]) });
       const b = l.boxes.get(n.id)!;
       assert.equal(b.w, geo.w);
       assert.equal(b.h, geo.h);

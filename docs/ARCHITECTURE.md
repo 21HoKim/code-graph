@@ -133,7 +133,9 @@ The circuit's layout (`src/webview/layout/`); how it works: § 4
 | `layouts.ts` | the page's side: asks for a layout, keeps those made, has others made ahead |
 | `maker.ts`, `queue.ts`, `worker.ts` | the worker that lays out (or the page, where none can start), what is asked of it, one after the other in slices, the one waited for first |
 | `layout.ts` | a sheet laid out: the blocks, then the wires |
-| `place.ts`, `elk.ts` | the blocks placed by ELK, in one go or one container at a time, each container's result kept; ELK's script called as a function |
+| `place.ts`, `frames.ts` | the blocks placed, container by container; what a container holds as blocks and the nets between them, and where nets cross its sides |
+| `layers.ts`, `columns.ts`, `rows.ts` | the three steps for each container: which blocks come before which; the columns they stand in; their order in a column and how far down each is |
+| `places.ts` | where the blocks came to stand, those the code has kept for the pictures of the same code with a run |
 | `wires.ts` | the wires of a sheet from the first drawing to their tracks: those of the code, then those only a run found |
 | `ways.ts` | a map of where wires can run: the free lines beside the blocks and where they cross |
 | `nets.ts` | the way of each wire along that map, those that share an end with a common trunk |
@@ -359,16 +361,26 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 
 ## 4. Layout and rendering
 
-- ELK places the blocks (`layered`, coordinates in root space: `json.shapeCoords`); the wires are drawn by the view (`layout/wires.ts`), none taken from ELK
-- Placement: in one go while small (`hierarchyHandling: INCLUDE_CHILDREN`, ≤ 140 wires and ≤ 160 blocks), one container at a time beyond (**compact placement**, 3–5× denser)
-  - In one go beyond that: sprawl (blocks ≈ 2 % of the drawing), cost explosion (about 1,000 blocks: 40 s, against 1 s)
-  - Compact: each container a graph of its own for ELK, from the inside out (low thoroughness, Brandes-Köpf placement), what it holds as plain boxes in it; containers with more than 60 children packed (`rectpacking`)
-    - The same places as one graph with `SEPARATE_CHILDREN`, and ELK's result kept per container (`Placer`): a block opened or closed asks ELK about that block and the containers around it, not about the rest of the picture
+- **Placement** (`layout/place.ts`): the blocks first, the wires around them afterwards (`layout/wires.ts`); one way for every size of the view, level and language
+  - *Frames* (`layout/frames.ts`): one per container and one for the picture, with the blocks in it as plain boxes and the *nets* between them (the wires that leave a block at one place, which share a trunk). A net that leads on into another container crosses its side at a *port*, known to the frames on both sides of it
+  - Layers (`layout/layers.ts`): which blocks come before which, so that most of what the wires stand for leads on the way the signal flows
+    - A wire counts for the calls in the code behind it (`Sheet.weight`), the same whether a block is closed or open: opening one does not turn the picture round
+  - Columns (`layout/columns.ts`): a layer that is too tall split into columns next to each other, small layers next to each other put in one. How tall a column may get is tried out: a frame that fits its place, with few wires that come back round and few that pass a column
+  - Rows (`layout/rows.ts`): a row kept free wherever a net passes a column
+    - Order: column by column, through the frame and back, by where the links from the column before lead; then neighbours that change places where fewer links cross. The order with the fewest crossings kept
+    - Place: a whole column at a time to where its links are bent the least, all together, in that order and with room between the blocks
+  - Gone over from the inside out (what a container holds gives it its size and says where nets cross its sides) and from the outside in (told where its nets lead to), twice
+  - Blocks no wire goes to: in rows of their own, below the others; what only a run found: beside the circuit, which stands the same with and without it
+  - A picture that follows another at the same level (`SheetOptions.after`: a block opened or closed, the code changed a little) keeps its order: the blocks in both stay in their columns, in their order down these (`Standing`)
+    - A new block: between the columns its wires come from and lead to (`columnsNow`), and in its column where they want it
+    - A container placed afresh where its old columns cost over one and a half times the best (`KEPT`), or most of what it holds is new
+  - A run moves no block, whatever pictures were seen before it: the places of the blocks the code has are kept by the part of the sheet that places them (`PlacesKept`), and only what the run found is placed, beside them
 - **One wire pattern** (`layout/wires.ts`), whatever the size of the view, the level and the language: no limit past which wires are drawn another way
   - Out of a block on the side the signal flows to, into the other on the side it flows from (right and left; bottom and top on a tall screen); a wire from outside the program: that of one going out, turned
   - *Free lines* (`layout/ways.ts`): one beside each side of every block, `GAP` (9 px) from it, and one out of every place where wires leave a block or come into one, each as far as nothing is in its way, on through the borders of containers. Wires run along these only, so none passes a block, however large the picture is
+    - Blocks above each other share the line beside them, next to the widest, up to `NEAR` (60 px) from the others: their wires turn at one place, and there are fewer ways to look at
     - Found by a sweep over one container at a time, from the inside out: time in step with the blocks
-    - Title bars: no line across runs in one; lines down pass them where the picture flows down (a wire comes in from above), and not where it flows right
+    - Title bars: no line across runs in one; lines down pass under them, so a wire into the container below goes straight down and not round its side
   - *Nets* (`layout/nets.ts`): the wires that share an end drawn together, the nearest first, each the cheapest way to that end or to where another of the net runs already. So the wires of a block share a trunk and part where they have to
     - A way costs its length, a price for each turn (`TURN_COST`, 60 px), a quarter of that for each other net it crosses, and three times its length where it goes out past its two blocks
     - The search: A* from crossing to crossing, its bound the distance and the turns still needed. Of ways that cost the same, the one that turns as soon as it can: wires turn next to blocks, and most crossings are never looked at
@@ -387,13 +399,12 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - Styles
   - Circuit: orthogonal routing (RIGHT on wide screens, DOWN on tall ones)
   - Network: the same wires pulled taut (`taut`: corners a wire can do without left out), bent wide at the rest
-  - Placement in one go failed: the compact placement
-- All of it in a web worker created from a blob (no workers from resource URLs in VS Code webviews): ELK's script and the view's own part one after the other in the same worker, the page free meanwhile
+- All of it in a web worker created from a blob (no workers from resource URLs in VS Code webviews), the page free meanwhile
   - What crosses over is a *sheet* (`layout/sheet.ts`): blocks and wires as typed arrays, no graph and no texts
   - Where no worker can start: the same code on the page, 8 ms at a time
 - No picture laid out twice (`Layouts`): kept by its sheet, so a block closed again, a level come back to, or a save that changes nothing on screen is there in the turn it is asked for
   - Ahead of being asked (`ahead.ts`), while nothing else is laid out: the block the pointer rests on, opened or closed, and the other levels once a picture has been still for a moment (not during a live run, which may add to the code at any time)
-  - Held to it: what ELK is given for a picture and for a block opened in it, and the steps to draw the wires, counted in `npm run lint` (`test/work.ts`, `test/host-work.ts`, `scripts/lint/work.json`), `test/layouts.test.ts`, and in a browser `test/ui/view.spec.ts`
+  - Held to it: the steps to place the blocks and to draw the wires, counted in `npm run lint` (`test/host-work.ts`, `scripts/lint/work.json`), `test/layouts.test.ts`, and in a browser `test/ui/view.spec.ts`
 - Drawing (`scene/`): canvases drawn on in a web worker, not elements of the page
   - Why: with an element for every line of every block, whatever changed on the screen cost what the whole picture holds (77,000 elements for 2,900 blocks): style, layers, hit testing and painting go over all of them, in a browser with a graphics card too. A frame now costs what changed in it
   - The page makes the picture as data (`pictureOf`) and says what is selected, lit or under the pointer; the engine draws. No element per block: a click asks the picture what is there (`pick.ts`)
@@ -414,7 +425,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - `blockPins`: input pins (`this` / `self`, the parameters), the output pin (the return type), a row per call site of the block's outgoing wires, calls to one block together, in the order the first of each is made; calls only a run showed (no call site) last; at most 12 rows, the rest counted
   - `bindArgs`: arguments bound to the callee's parameters by position, Python keywords by name; nothing after an unpacked argument
   - `pinGeometry`: the block's size and where each pin sits, given to the layout
-  - Layout: ELK ports with fixed positions (`elk.portConstraints: FIXED_POS`) — calls come in at the title, each wire leaves from the row of its first call; the wires drawn from the same points in either placement
+  - Layout: calls come in at the title, each wire leaves from the row of its first call (`Sheet.entry`, `Sheet.row`): the placement and the wires go by these points
   - Replay: the arguments of the function's last call begun at that moment, the value returned once it has (`TraceModel.lastCallOf`)
 - Flow layer: one `<canvas>` above the circuit's (pointer-events: none)
   - Each wire sampled into a polyline with cumulative lengths
@@ -848,7 +859,7 @@ end
 - `Endpoint` per role, protocol and address, or per socket when nothing tells the address; a file per path (or per handle); `conf`: `known` (all written), `likely` (a default an environment variable, an argument or a configuration key may change), `unknown`; a file's `access`: read, written or both
 - Wires: `net` relations function → endpoint (connect, send, request, write) and endpoint → function (listen, accept, recv, read, routes, handlers), one per pair, its sites naming the APIs
 - `CodeGraph.outside` → in the view, the container `net:outside` with one child per endpoint (`projection.ts`)
-  - Laid out last (ELK `layerConstraint`); wires coming in from it handed to ELK the other way round, so they run straight across instead of around the circuit, and drawn back in their own direction (`layout/sheet.ts` `INWARD`)
+  - Placed last (`layout/sheet.ts` `AT_END`); wires coming in from it laid out the other way round, so they run straight across instead of around the circuit, and drawn back in their own direction (`INWARD`)
 
 **Confirmed by a run** (`runio.ts`, pure: the host, the CLI and the viewer alike)
 - Recorded by the runtimes (§ 7): `cg_io.c` for C/C++, `_Io` for Python, the same `io` record

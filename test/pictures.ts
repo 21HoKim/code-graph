@@ -1,11 +1,13 @@
 /**
- * Small pictures made by hand, for the tests of the wiring: blocks where the test puts them (ELK places none), the wires
- * between them, and what became of both. And what a wire costs at least, found another way (`cheapest`), to hold the
- * search to.
+ * Small pictures made by hand, for the tests of the layout: the blocks, where the test puts them for its wires or for the
+ * layout to place, the wires between them, and what became of both. And what a wire costs at least, found another way
+ * (`cheapest`), to hold the search to.
  */
 import { HEADER_H } from '../src/webview/layout/labels';
 import type { Box, FlowDir, LayoutStyle, Pt } from '../src/webview/layout/model';
-import { ASIDE, CONTAINER, RUN_ONLY, type Sheet } from '../src/webview/layout/sheet';
+import type { Obstacles } from '../src/webview/layout/obstacles';
+import type { Places } from '../src/webview/layout/places';
+import { ASIDE, AT_END, CONTAINER, RUN_ONLY, type Sheet } from '../src/webview/layout/sheet';
 import { GAP } from '../src/webview/layout/ways';
 import { holdingEnds, obstaclesOf, Wiring } from '../src/webview/layout/wires';
 import { atOnce } from '../src/webview/slices';
@@ -16,15 +18,18 @@ export interface Block extends Box {
   entry?: number;
   /** Only a run found it. */
   aside?: boolean;
+  /** What the program talks to outside itself. */
+  outside?: boolean;
 }
 export type Blocks = Record<string, Block>;
 
-/** A wire from a block to another; `row`: the pin it leaves from; `run`: only a run found it. */
+/** A wire from a block to another; `row`: the pin it leaves from; `run`: only a run found it; `weight`: how much in the code it stands for. */
 export interface Wire {
   from: string;
   to: string;
   row?: number;
   run?: boolean;
+  weight?: number;
 }
 
 export const box = (x: number, y: number, w = 40, h = 20): Box => ({ x, y, w, h });
@@ -38,8 +43,13 @@ export interface Wired {
   boxes: Map<string, Box>;
   /** How much wider and taller the picture got. */
   grown: { w: number; h: number };
-  /** The wires that pass through a block that does not hold one of their ends: `from > to`. */
+  /** The wires that pass through a block they should go round (`passes`): `from > to`. */
   through: string[];
+}
+
+/** Whether wire `e` passes a block: any that does not hold one of its ends, or the title bar of one that does other than straight down. */
+export function passes(s: Sheet, obstacles: Obstacles, e: number, pts: readonly Pt[]): boolean {
+  return pts.slice(1).some((p, k) => obstacles.crossings([pts[k], p], holdingEnds(s, e, p.x === pts[k].x), 0) > 0);
 }
 
 /** The sheet of a picture, and where its blocks stand. */
@@ -64,19 +74,28 @@ export function sheetOfPicture(blocks: Blocks, wires: readonly Wire[], style: La
   const sheet: Sheet = {
     style,
     dir,
-    compact: false,
     parent: Int32Array.from(parent),
-    kind: Uint8Array.from(all, (b) => (b.holds ? CONTAINER : 0) | (b.aside ? ASIDE : 0)),
+    kind: Uint8Array.from(all, (b) => (b.holds ? CONTAINER : 0) | (b.aside ? ASIDE : 0) | (b.outside ? AT_END : 0)),
     w: Float64Array.from(all, (b) => b.w),
     h: Float64Array.from(all, (b) => b.h),
     entry: Float64Array.from(all, (b) => b.entry ?? NaN),
     src: Int32Array.from(wires, (w) => at(w.from)),
     dst: Int32Array.from(wires, (w) => at(w.to)),
-    host: new Int32Array(wires.length).fill(-1),
+    host: Int32Array.from(wires, (w) => holderOf(parent, at(w.from), at(w.to))),
+    weight: Uint32Array.from(wires, (w) => w.weight ?? 1),
     row: Float64Array.from(wires, (w) => w.row ?? NaN),
     way: Uint8Array.from(wires, (w) => (w.run ? RUN_ONLY : 0)),
   };
   return { sheet, names, boxes: Float64Array.from(all.flatMap((b) => [b.x, b.y, b.w, b.h])) };
+}
+
+/** The innermost container around both of two blocks; -1: none is. */
+function holderOf(parent: readonly number[], a: number, b: number): number {
+  const around = new Set<number>();
+  for (let c = parent[a]; c >= 0; c = parent[c]) around.add(c);
+  let c = parent[b];
+  while (c >= 0 && !around.has(c)) c = parent[c];
+  return c;
 }
 
 /** Draws the wires of a picture. */
@@ -90,12 +109,12 @@ export function wired(blocks: Blocks, wires: readonly Wire[], style: LayoutStyle
     routes,
     boxes: new Map(names.map((name, i) => [name, box(boxes[4 * i], boxes[4 * i + 1], boxes[4 * i + 2], boxes[4 * i + 3])])),
     grown: { w: size.width, h: size.height },
-    through: wires.filter((_, e) => obstacles.crossings(routes[e], holdingEnds(sheet, e)) > 0).map((w) => `${w.from} > ${w.to}`),
+    through: wires.filter((_, e) => passes(sheet, obstacles, e, routes[e])).map((w) => `${w.from} > ${w.to}`),
   };
 }
 
-/** Somewhere for every block of a sheet to stand, without ELK: what a container holds is in rows, about as many as there are blocks in one. */
-export function inRows(s: Sheet): Float64Array {
+/** Somewhere for every block of a sheet to stand, whatever its wires are: what a container holds is in rows, about as many as there are blocks in one. */
+export function inRows(s: Sheet): Places {
   const n = s.parent.length;
   const boxes = new Float64Array(4 * n);
   const held = Array.from({ length: n + 1 }, (): number[] => []);
@@ -117,9 +136,9 @@ export function inRows(s: Sheet): Float64Array {
     const [w, h] = held[i].length ? place(held[i], 24, HEADER_H + 20) : [0, 0];
     boxes.set([Math.max(s.w[i], w + 24), Math.max(s.h[i], h + 20)], 4 * i + 2);
   }
-  place(held[n], 0, 0);
+  const [width, height] = place(held[n], 0, 0);
   for (let i = 0; i < n; i++) if (s.parent[i] >= 0) for (const q of [0, 1]) boxes[4 * i + q] += boxes[4 * s.parent[i] + q];
-  return boxes;
+  return { boxes, column: new Int32Array(n).fill(-1), width, height };
 }
 
 /** What a turn counts as, in length, and how much more the way out of the box the two blocks span counts (src/webview/layout/nets.ts TURN_COST, OUT). */
@@ -148,15 +167,16 @@ export function lengthOf(pts: readonly Pt[]): number {
 /**
  * The cheapest way there is for one wire, from `from` (out of a right side) to `to` (into a left one) round `blocks`:
  * Dijkstra's search over every line along a side of a block, as simple as it gets. `span`: the box the two blocks span;
- * `through`: the blocks among them it may pass. Undefined: there is no way.
+ * `through`: the containers among them it may pass, their title bars straight down alone. Undefined: there is no way.
  */
 export function cheapest(from: Pt, to: Pt, span: Box, blocks: readonly Box[], through: ReadonlySet<Box> = new Set()): Pt[] | undefined {
-  const walls = blocks.filter((b) => !through.has(b));
+  const closed = blocks.filter((b) => !through.has(b));
+  const walls = { down: closed, across: [...closed, ...[...through].map(titleOf)] };
   const lines = (places: number[]) => [...new Set(places)].sort((a, b) => a - b);
   const xs = lines([from.x + GAP, to.x - GAP, ...blocks.flatMap((b) => [b.x - GAP, b.x + b.w + GAP])]);
-  const ys = lines([from.y, to.y, ...blocks.flatMap((b) => [b.y - GAP, b.y + b.h + GAP])]);
+  const ys = lines([from.y, to.y, ...[...blocks, ...walls.across].flatMap((b) => [b.y - GAP, b.y + b.h + GAP])]);
   const free = (a: Pt, b: Pt) =>
-    !walls.some((w) => Math.max(a.x, b.x) > w.x + 0.5 && Math.min(a.x, b.x) < w.x + w.w - 0.5 && Math.max(a.y, b.y) > w.y + 0.5 && Math.min(a.y, b.y) < w.y + w.h - 0.5);
+    !walls[a.x === b.x ? 'down' : 'across'].some((w) => Math.max(a.x, b.x) > w.x + 0.5 && Math.min(a.x, b.x) < w.x + w.w - 0.5 && Math.max(a.y, b.y) > w.y + 0.5 && Math.min(a.y, b.y) < w.y + w.h - 0.5);
   // a state: a crossing of two lines, come to along the one across (0) or down (1)
   const state = (i: number, j: number, down: number) => 2 * (i * ys.length + j) + down;
   const placeOf = (s: number): [i: number, j: number, down: number] => [Math.floor((s >> 1) / ys.length), (s >> 1) % ys.length, s & 1];
@@ -209,5 +229,5 @@ export function made(seed: number): (from: number, to: number) => number {
   };
 }
 
-/** The title bar of an open container, which no wire passes in a picture that flows right. */
+/** The title bar of an open container, which wires pass straight down alone. */
 export const titleOf = (b: Box): Box => ({ ...b, h: Math.min(b.h, HEADER_H) });

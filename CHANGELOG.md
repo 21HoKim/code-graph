@@ -103,9 +103,15 @@
 - Circuit view laid out in a web worker, the wires as well as the blocks, and nothing laid out twice: the page is never held for it (before: up to 0.7 s at each change of a view of 700 blocks, 1.4 s at 2,900)
   - A picture seen before is there in the turn it is asked for: a block closed and opened again, a level come back to (700 blocks, function level: 700 → 17 ms; 2,900 blocks: 1,420 → 87 ms)
   - What may be asked for next is laid out ahead while the view rests: the other levels, and the block the pointer is on, opened or closed
-  - A block opened or closed in a large view: only that block and the containers around it placed anew, not every block (the largest folder of 2,900 blocks closed: 2.2 → 0.85 s for the first time, then at once)
+  - A block opened or closed in a large view: the largest folder of 2,900 blocks closed 2.2 → 0.85 s for the first time, then at once
+- Circuit view: the blocks placed by CodeGraph itself, no longer by a general graph library, each container in the shape of the screen instead of one long strip. The whole of a view is smaller, so its blocks and texts are larger when all of it is in view, and its wires shorter; wires cross about as often as before
+  - The whole of LevelDB in view: twice as large at its file level, 1.6 times at its function level, with wires 26% and 39% shorter; a view of 90 files with 1,524 wires four times as large
+  - Placed and wired in less time: a program of 60 functions 170 → 22 ms, LevelDB's function level (2,300 blocks) 1.4 → 0.6 s, Django's (3,000 blocks) 1.6 → 0.3 s
+  - A block opened or closed, or a file saved: all other blocks keep their columns and their order in them
+  - A wire into the container below goes straight down, under its title bar, not round its side
+  - The extension 1.6 MB smaller without the library
 - Circuit view: the way of every wire found along the free lines between the blocks, the wires of a block together, at every size of the view. Large views are easier to follow, and no wire passes a block (before: the search for a way gave up in large views; at LevelDB's function level 1,489 of 3,423 wires went through blocks)
-  - Fewer crossings, per wire: 21 → 9.5 at LevelDB's class level, 30 → 15 at its function level, 113 → 48 at Redis's
+  - Fewer crossings, per wire: 21 → 9.5 at LevelDB's class level, 30 → 16 at its function level, 113 → 31 at Redis's
   - Found in less time: 420 → 165 ms for 730 blocks, 800 → 475 ms for 2,300, 5.3 → 2.4 s for 3,000 with 9,700 wires
   - Blocks that move apart for the wires between them stay in their rows and columns
   - Wires only a run found: beside the others as far as there is room, and by another way near by where there is none

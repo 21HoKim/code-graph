@@ -6,7 +6,7 @@
 import type { PEdge, PNode, Projection } from '../projection';
 import type { PinGeometry } from '../pins';
 import { FONT_HEAD, labelOf, leafSize, tagWidth, type Measure } from './labels';
-import type { Box, FlowDir, LayoutResult, LayoutStyle, Placement, Pt } from './model';
+import type { Box, FlowDir, LayoutResult, LayoutStyle, Pt } from './model';
 
 /** What a block is (`Sheet.kind`), as bits. */
 export const CONTAINER = 1;
@@ -22,8 +22,6 @@ export const INWARD = 2;
 export interface Sheet {
   style: LayoutStyle;
   dir: FlowDir;
-  /** The blocks placed one container at a time rather than in one go (place.ts). */
-  compact: boolean;
   /** Per block, a container right before what it holds: the container around it (-1: none). */
   parent: Int32Array;
   kind: Uint8Array;
@@ -36,6 +34,8 @@ export interface Sheet {
   src: Int32Array;
   dst: Int32Array;
   host: Int32Array;
+  /** Per wire how many calls, accesses and the like in the code it stands for. */
+  weight: Uint32Array;
   /** Per wire that leaves a block with pins the row it leaves from, from the top of the block; NaN for every other. */
   row: Float64Array;
   way: Uint8Array;
@@ -45,6 +45,8 @@ export interface Sheet {
 export interface Laid {
   /** x, y, width and height of block i, from 4 * i on. */
   boxes: Float64Array;
+  /** The column of its container each block stands in; -1: in none. */
+  column: Int32Array;
   /** Wire i goes through the points from `first[i]` to before `first[i + 1]`; the x and y of point k are at 2 * k. */
   first: Uint32Array;
   points: Float64Array;
@@ -52,16 +54,22 @@ export interface Laid {
   height: number;
 }
 
+/** How the blocks of a sheet stand already, in the picture it follows: they keep their order (place.ts). */
+export interface Standing {
+  /** The column of its container each block stands in; -1: in none, or it is not there yet. */
+  column: Int32Array;
+  /** How far across the flow it is; NaN for one that stands in no column. */
+  across: Float64Array;
+}
+
 /** A sheet, and the ids its blocks and wires have in the projection. */
 export interface NamedSheet {
   sheet: Sheet;
   blocks: string[];
   wires: string[];
+  standing?: Standing;
 }
 
-/** With more wires or blocks than this, `auto` places one container at a time. */
-const WHOLE_MAX_WIRES = 140;
-const WHOLE_MAX_BLOCKS = 160;
 /** Room in an open container's title bar beside its texts, and the least height of one. */
 const HEAD_ROOM = 56;
 const CONTAINER_MIN_H = 64;
@@ -91,16 +99,17 @@ export interface SheetOptions {
   measure: Measure;
   /** what stands under a block's title */
   counts: (n: PNode) => string;
-  placement?: Placement;
   /** blocks opened with their pins (pins.ts) */
   pins?: ReadonlyMap<string, PinGeometry>;
   /** top-level blocks only a run found (`ASIDE`) */
   aside?: ReadonlySet<string>;
+  /** the picture this one follows, whose order it is to keep: a block opened or closed in it, the code changed a little */
+  after?: { proj: Projection; layout: LayoutResult };
 }
 
 /** The sheet of a projection: every text measured, every block and wire by its place. */
 export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
-  const { measure, counts, pins, aside, placement = 'auto' } = o;
+  const { measure, counts, pins, aside } = o;
   const blocks: string[] = [];
   const at = new Map<string, number>();
   const nodes: PNode[] = [];
@@ -148,32 +157,50 @@ export function sheetOf(p: Projection, o: SheetOptions): NamedSheet {
   const src = new Int32Array(m);
   const dst = new Int32Array(m);
   const host = new Int32Array(m);
+  const weight = new Uint32Array(m);
   const row = new Float64Array(m).fill(NaN);
   const way = new Uint8Array(m);
-  let placing = 0;
   edges.forEach((e, i) => {
     src[i] = at.get(e.src)!;
     dst[i] = at.get(e.dst)!;
     host[i] = e.lca === null ? -1 : (at.get(e.lca) ?? -1);
+    // (what a run found besides does not count: the blocks stand in the same places with it and without)
+    weight[i] = Math.max(1, e.rels.filter((r) => r.via !== 'runtime').length);
     row[i] = pins?.get(e.src)?.ports.get(e.id) ?? NaN;
     if (runOnly(e)) way[i] |= RUN_ONLY;
-    else placing++;
     if (inward(p, e)) way[i] |= INWARD;
   });
-  const compact = placement === 'compact' || (placement === 'auto' && (placing > WHOLE_MAX_WIRES || p.leaves > WHOLE_MAX_BLOCKS));
-  return { sheet: { style: o.style, dir: o.dir, compact, parent, kind, w, h, entry, src, dst, host, row, way }, blocks, wires: edges.map((e) => e.id) };
+  const sheet: Sheet = { style: o.style, dir: o.dir, parent, kind, w, h, entry, src, dst, host, weight, row, way };
+  return { sheet, blocks, wires: edges.map((e) => e.id), ...(o.after ? { standing: standingIn(o.after, nodes, o.dir) } : {}) };
+}
+
+/** How blocks stand in a picture: those that are in it, in the same container. */
+function standingIn({ proj, layout }: { proj: Projection; layout: LayoutResult }, nodes: readonly PNode[], dir: FlowDir): Standing {
+  const column = new Int32Array(nodes.length).fill(-1);
+  const across = new Float64Array(nodes.length).fill(NaN);
+  nodes.forEach(({ id, parent }, i) => {
+    const [b, c] = [layout.boxes.get(id), layout.columns.get(id)];
+    if (!b || c === undefined || proj.nodes.get(id)?.parent !== parent) return;
+    column[i] = c;
+    across[i] = dir === 'RIGHT' ? b.y : b.x;
+  });
+  return { column, across };
 }
 
 /** The places of a sheet's blocks and wires, by the ids they have in the projection; `ms`: how long they were waited for. */
 export function resultOf({ blocks, wires }: NamedSheet, laid: Laid, ms = 0): LayoutResult {
   const { boxes: b, first, points } = laid;
   const boxes = new Map<string, Box>();
-  blocks.forEach((id, i) => boxes.set(id, { x: b[4 * i], y: b[4 * i + 1], w: b[4 * i + 2], h: b[4 * i + 3] }));
+  const columns = new Map<string, number>();
+  blocks.forEach((id, i) => {
+    boxes.set(id, { x: b[4 * i], y: b[4 * i + 1], w: b[4 * i + 2], h: b[4 * i + 3] });
+    if (laid.column[i] >= 0) columns.set(id, laid.column[i]);
+  });
   const routes = new Map<string, Pt[]>();
   wires.forEach((id, i) => {
     const pts: Pt[] = [];
     for (let k = first[i]; k < first[i + 1]; k++) pts.push({ x: points[2 * k], y: points[2 * k + 1] });
     routes.set(id, pts);
   });
-  return { boxes, routes, width: laid.width, height: laid.height, ms };
+  return { boxes, columns, routes, width: laid.width, height: laid.height, ms };
 }

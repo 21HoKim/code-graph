@@ -1,8 +1,8 @@
 /**
  * How much is done for what CodeGraph shows, counted, against scripts/lint/work.json: what became cheap stays cheap.
- *   - reading a program, linking it, opening a run of it (test/host-work.ts): steps, in every language;
- *   - laying a picture out and drawing it (test/work.ts): graphs laid out, steps of a search, shapes drawn, pixels
- *     copied, on a screen made up in Node;
+ *   - reading a program, linking it, opening a run of it, laying its picture out (test/host-work.ts): steps, in every
+ *     language;
+ *   - drawing the picture (test/work.ts): shapes drawn, pixels copied, on a screen made up in Node;
  *   - what is downloaded, unpacked and loaded: the size of every file of the extension.
  *
  * Counts, not times: they are the same on every machine and the same every time, so what starts to do more than it did

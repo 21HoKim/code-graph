@@ -8,17 +8,15 @@ import { describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import type { Measure } from '../src/webview/layout/labels';
-import { layOut, runLayout } from '../src/webview/layout/layout';
-import type { Box, FlowDir, LayoutStyle, Placement, Pt } from '../src/webview/layout/model';
+import { layOut, runLayout, wire as wireUp } from '../src/webview/layout/layout';
+import type { Box, FlowDir, LayoutStyle, Pt } from '../src/webview/layout/model';
 import { Obstacles, taut } from '../src/webview/layout/obstacles';
-import { Placer } from '../src/webview/layout/place';
-import { resultOf, sheetOf } from '../src/webview/layout/sheet';
-import { GAP } from '../src/webview/layout/ways';
-import { holdingEnds, obstaclesOf } from '../src/webview/layout/wires';
+import { resultOf, sheetOf, type Sheet } from '../src/webview/layout/sheet';
+import { GAP, NEAR } from '../src/webview/layout/ways';
+import { obstaclesOf } from '../src/webview/layout/wires';
 import { ALL_KINDS, buildTree, project, type PEdge, type Projection } from '../src/webview/projection';
 import { atOnce } from '../src/webview/slices';
-import { elk } from './elk';
-import { around, box, cheapest, costOf, lengthOf, made, OUT, titleOf, TURN, wire, wired, type Blocks } from './pictures';
+import { around, box, cheapest, costOf, inRows, lengthOf, made, OUT, passes, titleOf, TURN, wire, wired, type Blocks } from './pictures';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -110,7 +108,7 @@ describe('the way of a wire', () => {
     assert.ok(routes[0].some((p) => p.y > 200 && p.y < 260), `through the gap: ${JSON.stringify(routes[0])}`);
   });
 
-  it('a container is gone round, unless it holds one of the two; its title bar is never passed', () => {
+  it('a container is gone round, unless it holds one of the two', () => {
     const { routes, through } = wired(
       { a: box(0, 100), other: { ...box(100, 60, 200, 160), holds: { x: box(150, 120) } }, holds: { ...box(400, 60, 300, 200), holds: { b: box(500, 150), c: box(420, 100) } }, d: box(560, 0) },
       [wire('a', 'b'), wire('c', 'd'), wire('d', 'c')],
@@ -119,7 +117,21 @@ describe('the way of a wire', () => {
     for (const r of routes) assert.ok(square(r), JSON.stringify(r));
   });
 
-  it('a wire that runs across is never in a title bar, nor is one down where the picture flows right', () => {
+  it('into the container below: straight down under its title bar, not round its side; and up out of it the same way', () => {
+    const blocks: Blocks = {
+      upper: { ...box(0, 0, 600, 120), holds: { a: box(20, 60), b: box(400, 60) } },
+      lower: { ...box(0, 160, 600, 160), holds: { c: box(20, 220), d: box(400, 220) } },
+    };
+    for (const dir of ['RIGHT', 'DOWN'] as const) {
+      const { routes, boxes, through } = wired(blocks, [wire('b', 'd'), wire('d', 'b')], 'circuit', dir);
+      assert.deepEqual(through, []);
+      const [upper, lower] = [boxes.get('upper')!, boxes.get('lower')!];
+      for (const way of routes)
+        assert.ok(way.every((p) => p.x > upper.x && p.x < upper.x + upper.w && p.x > lower.x && p.x < lower.x + lower.w), `${dir}: ${JSON.stringify(way)}`);
+    }
+  });
+
+  it('a wire that runs across is never in a title bar', () => {
     // right below the title bar, and beside the container a block whose upper side is level with the bar
     const blocks: Blocks = { a: box(0, 0), b: { ...box(100, 100, 200, 120), holds: { c: box(150, 130) } }, d: box(0, 125, 80, 40), e: box(400, 80, 60, 40) };
     for (const dir of ['RIGHT', 'DOWN'] as const)
@@ -128,7 +140,7 @@ describe('the way of a wire', () => {
         assert.deepEqual(through, [], `${dir}: ${from} > ${to}`);
         const { x, y, w, h } = titleOf(boxes.get('b')!);
         const inBar = (p: Pt, q: Pt) => Math.max(p.x, q.x) > x && Math.min(p.x, q.x) < x + w && Math.max(p.y, q.y) > y && Math.min(p.y, q.y) < y + h;
-        assert.ok(!way.slice(1).some((q, k) => (dir === 'RIGHT' || q.y === way[k].y) && inBar(way[k], q)), `${dir}: ${from} > ${to} is ${JSON.stringify(way)}`);
+        assert.ok(!way.slice(1).some((q, k) => q.y === way[k].y && inBar(way[k], q)), `${dir}: ${from} > ${to} is ${JSON.stringify(way)}`);
       }
   });
 
@@ -152,6 +164,19 @@ describe('the wires of a picture together', () => {
       assert.equal(new Set(routes.map((r) => r[1].x)).size, 1, 'one trunk, next to the others');
     }
     assert.equal(drawnLength(out), 260 - GAP + 3 * 60 + 4 * GAP, 'every part of it drawn once');
+  });
+
+  it('blocks above each other have one line beside them, next to the widest: their wires turn in one place, not each beside its own', () => {
+    // the two in the middle of a column go along with the wires of the first and the last, which run straight
+    const turns = (width: number, between: Blocks = {}) => {
+      const picture = { first: box(0, 0), narrow: box(0, 100), wide: box(0, 160, width), last: box(0, 300), up: box(500, 0), low: box(500, 300), ...between };
+      const { routes, through } = wired(picture, [wire('first', 'up'), wire('narrow', 'up'), wire('wide', 'low'), wire('last', 'low')]);
+      assert.deepEqual(through, []);
+      return [routes[1][1].x, routes[2][1].x];
+    };
+    assert.deepEqual(turns(40 + NEAR), [40 + NEAR + GAP, 40 + NEAR + GAP]);
+    assert.deepEqual(turns(41 + NEAR), [40 + GAP, 41 + NEAR + GAP], 'too far on');
+    assert.deepEqual(turns(90, { post: box(60, 40, 10, 50) }), [40 + GAP, 90 + GAP], 'a block in between');
   });
 
   it('a wire only a run found goes along with those of the code from its block, or into it', () => {
@@ -254,39 +279,49 @@ describe('a wire on its own takes the cheapest way there is (made up pictures)',
       assert.deepEqual(through, [], `picture ${seed}: ${a} > ${b}`);
       // the blocks as they stand now: the wire may have moved some a little
       const holding = new Set([a, b].map((name) => boxes.get(leaves.get(name) ?? '')).filter((q) => q !== undefined));
-      const walls = [...boxes.values(), ...Object.keys(picture).filter((name) => picture[name].holds).map((name) => titleOf(boxes.get(name)!))];
       const [from, to] = [boxes.get(a)!, boxes.get(b)!];
       const span = around(from, to);
-      const best = cheapest(at(from.x + from.w, from.y + from.h / 2), at(to.x, to.y + to.h / 2), span, walls, holding);
+      const best = cheapest(at(from.x + from.w, from.y + from.h / 2), at(to.x, to.y + to.h / 2), span, [...boxes.values()], holding);
       if (best) out.push({ by: costOf(routes[0], span) - costOf(best, span), says: `picture ${seed}: ${a} > ${b} is ${JSON.stringify(routes[0])}, the cheapest ${JSON.stringify(best)}` });
     }
     return out;
   }
 
   const seeds = Array.from({ length: 60 }, (_, k) => k + 1);
-  /** What the few pixels count that it is kept from a block, there and back. */
+  /** What the few pixels count that it is kept from a block, there and back, and what it does to go on to a line that several blocks share. */
   const FEW = 2 * GAP * (1 + OUT);
-
-  it('round blocks: the cheapest, but for the few pixels it keeps from them', () => {
-    const all = seeds.flatMap((seed) => more(seed, false));
+  const ON = 2 * NEAR * (1 + OUT);
+  /** None costs much more than the cheapest, and most cost no more: all but `some` of them. */
+  function near(all: ReturnType<typeof more>, most: number, some: number): void {
     assert.ok(all.length > 200, `${all.length} wires`);
-    for (const { by, says } of all) assert.ok(by <= FEW, `${by} more: ${says}`);
+    for (const { by, says } of all) assert.ok(by <= most, `${by} more: ${says}`);
+    const far = all.filter(({ by }) => by > FEW);
+    assert.ok(far.length <= all.length * some, `${far.length} of ${all.length} cost more:\n${far.map(({ says }) => says).join('\n')}`);
+  }
+
+  it('round blocks: the cheapest, but for the few pixels it keeps from them and those it goes on to turn beside several', () => {
+    near(seeds.flatMap((seed) => more(seed, false)), FEW + ON, 0.2);
   });
 
-  it('into containers and out of them: the cheapest for nearly all, two turns more at most', () => {
-    const all = seeds.flatMap((seed) => more(seed, true));
-    assert.ok(all.length > 200, `${all.length} wires`);
-    for (const { by, says } of all) assert.ok(by <= 2 * TURN + FEW, `${by} more: ${says}`);
-    const far = all.filter(({ by }) => by > 20);
-    assert.ok(far.length <= all.length / 12, `${far.length} of ${all.length} cost more:\n${far.map(({ says }) => says).join('\n')}`);
+  it('into containers and out of them: two turns more at most', () => {
+    near(seeds.flatMap((seed) => more(seed, true)), 2 * TURN + FEW + ON, 0.25);
   });
 });
 
+/** Where the blocks stand when their wires are drawn: as the view places them, and in rows, whatever the wires are. */
+const PLACED = {
+  'as the view places them': layOut,
+  'in rows': (s: Sheet) => wireUp(s, inRows(s)),
+};
+type Placed = keyof typeof PLACED;
+const EVERY = Object.keys(PLACED) as Placed[];
+
 /** A projection laid out, what its wires go around, and what each of them may pass into. */
-function laidOut(p: Projection, style: LayoutStyle, dir: FlowDir, placement: Placement) {
-  const named = sheetOf(p, { style, dir, measure, counts: () => '', placement });
-  const laid = atOnce(layOut(named.sheet, new Placer(elk)));
-  return { ...resultOf(named, laid), ob: obstaclesOf(named.sheet, laid.boxes), holding: (e: PEdge) => holdingEnds(named.sheet, named.wires.indexOf(e.id)) };
+function laidOut(p: Projection, style: LayoutStyle, dir: FlowDir, placed: Placed) {
+  const named = sheetOf(p, { style, dir, measure, counts: () => '' });
+  const laid = atOnce(PLACED[placed](named.sheet));
+  const ob = obstaclesOf(named.sheet, laid.boxes);
+  return { ...resultOf(named, laid), passes: (e: PEdge, pts: readonly Pt[]) => passes(named.sheet, ob, named.wires.indexOf(e.id), pts) };
 }
 
 /** A level of an example as the view opens it. */
@@ -302,11 +337,11 @@ describe('one wire pattern, however the blocks were placed (every language)', ()
       it(`${example}, ${level} level: out on the side the signal flows to, in on the other, through no block`, async () => {
         const p = await levelOf(example, level);
         assert.ok(p.edges.length > 5, 'a view with wires');
-        for (const placement of ['whole', 'compact'] as const)
+        for (const placed of EVERY)
           for (const [style, dir] of [['circuit', 'RIGHT'], ['circuit', 'DOWN'], ['network', 'RIGHT'], ['network', 'DOWN']] as const) {
-            const { ob, holding, ...l } = laidOut(p, style, dir, placement);
+            const l = laidOut(p, style, dir, placed);
             for (const e of p.edges) {
-              const says = `${placement}, ${style} ${dir}: ${e.id}`;
+              const says = `blocks ${placed}, ${style} ${dir}: ${e.id}`;
               const pts = l.routes.get(e.id)!;
               // a wire coming in from outside the program is that of one going out, turned
               const back = !!p.nodes.get(e.src)!.t.outside && !p.nodes.get(e.dst)!.t.outside;
@@ -315,7 +350,7 @@ describe('one wire pattern, however the blocks were placed (every language)', ()
               const b = l.boxes.get(back ? e.src : e.dst)!;
               const [out, into] = dir === 'RIGHT' ? [first.x - (a.x + a.w), last.x - b.x] : [first.y - (a.y + a.h), last.y - b.y];
               assert.ok(Math.abs(out) < 0.5 && Math.abs(into) < 0.5, `${says} leaves or comes in on another side: ${JSON.stringify({ pts, a, b })}`);
-              assert.equal(ob.crossings(pts, holding(e)), 0, `${says} passes a block`);
+              assert.ok(!l.passes(e, pts), `${says} passes a block`);
               if (style === 'circuit') assert.ok(square(pts), `${says}: square turns only`);
             }
           }
@@ -324,22 +359,20 @@ describe('one wire pattern, however the blocks were placed (every language)', ()
 
 describe('no wire goes far round when a shorter clear way exists (every language)', () => {
   for (const example of EXAMPLES)
-    it(`${example}: class and function levels, both placements`, async () => {
+    it(`${example}: class and function levels, however the blocks were placed`, async () => {
       for (const level of ['class', 'function'] as const) {
         const p = await levelOf(example, level);
-        for (const placement of ['whole', 'compact'] as const) {
-          const l = laidOut(p, 'circuit', 'RIGHT', placement);
-          const containers = [...p.nodes.values()].filter((n) => n.container).map((n) => n.id);
-          const walls = [...l.boxes.values(), ...containers.map((id) => titleOf(l.boxes.get(id)!))];
+        for (const placed of EVERY) {
+          const l = laidOut(p, 'circuit', 'RIGHT', placed);
           for (const e of p.edges) {
             if (p.nodes.get(e.src)!.t.outside) continue;
             const holding = new Set<Box>();
             for (const end of [e.src, e.dst]) for (let c = p.nodes.get(end)!.parent; c !== null; c = p.nodes.get(c)!.parent) holding.add(l.boxes.get(c)!);
             const [a, b] = [l.boxes.get(e.src)!, l.boxes.get(e.dst)!];
-            const best = cheapest(at(a.x + a.w, a.y + a.h / 2), at(b.x, b.y + b.h / 2), around(a, b), walls, holding);
+            const best = cheapest(at(a.x + a.w, a.y + a.h / 2), at(b.x, b.y + b.h / 2), around(a, b), [...l.boxes.values()], holding);
             const pts = l.routes.get(e.id)!;
             // it goes some way with the others of its block, and round others rather than across them
-            if (best) assert.ok(lengthOf(pts) <= 1.25 * lengthOf(best) + 200, `${level}, ${placement}: ${e.id} is ${Math.round(lengthOf(pts))} long, the cheapest way ${Math.round(lengthOf(best))}`);
+            if (best) assert.ok(lengthOf(pts) <= 1.25 * lengthOf(best) + 200, `${level}, blocks ${placed}: ${e.id} is ${Math.round(lengthOf(pts))} long, the cheapest way ${Math.round(lengthOf(best))}`);
           }
         }
       }
@@ -388,12 +421,12 @@ describe('a run does not move the circuit', () => {
       const joined = new Set(p.edges.flatMap((e) => [e.src + '>' + e.dst, e.dst + '>' + e.src]));
       const [src, dst] = fns.flatMap((x) => fns.map((y) => [x, y])).find(([x, y]) => x !== y && !joined.has(x + '>' + y))!;
       const ran = { ...p, edges: [...p.edges, { id: 'rt', kind: 'call' as const, src, dst, count: 9, conf: 'exact' as const, rels: [{ id: 'rt:0', kind: 'call' as const, from: src, to: dst, conf: 'exact' as const, count: 9, via: 'runtime' }], lca: null, returns: false }] };
-      for (const placement of ['whole', 'compact'] as const) {
-        const o = { style: 'circuit', dir: 'RIGHT', measure, counts: () => '', placement } as const;
-        const code = runLayout(elk, p, o);
-        const run = runLayout(elk, ran, o);
-        assert.deepEqual([...run.boxes], [...code.boxes], `${placement}: every block in the same place`);
-        assert.ok((run.routes.get('rt')?.length ?? 0) >= 2, `${placement}: the run's wire drawn`);
+      for (const dir of ['RIGHT', 'DOWN'] as const) {
+        const o = { style: 'circuit', dir, measure, counts: () => '' } as const;
+        const code = runLayout(p, o);
+        const run = runLayout(ran, o);
+        assert.deepEqual([...run.boxes], [...code.boxes], `${dir}: every block in the same place`);
+        assert.ok((run.routes.get('rt')?.length ?? 0) >= 2, `${dir}: the run's wire drawn`);
       }
     });
 });

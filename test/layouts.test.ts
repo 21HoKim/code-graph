@@ -1,17 +1,15 @@
 /**
- * No layout made twice (src/webview/layout/): what the page keeps (layouts.ts), what is laid out first (queue.ts), and
- * what a change of view asks ELK about (place.ts).
+ * No layout made twice (src/webview/layout/): what the page keeps (layouts.ts), and what is laid out first (queue.ts).
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import type { CodeGraph } from '../src/core/analysis/model';
 import { layOut } from '../src/webview/layout/layout';
 import { Layouts, type Maker } from '../src/webview/layout/layouts';
 import type { LayoutResult } from '../src/webview/layout/model';
-import { Placer, type Elk } from '../src/webview/layout/place';
 import { LayoutQueue, type Answer, type Ask } from '../src/webview/layout/queue';
 import type { NamedSheet, Sheet } from '../src/webview/layout/sheet';
 import { atOnce } from '../src/webview/slices';
-import { elk } from './elk';
 import { madeUp, shown, type Shape, type Showing } from './made-up';
 
 const SMALL: Shape = { folders: 2, files: 4, methods: 4 };
@@ -24,7 +22,7 @@ const placesOf = (l: LayoutResult) => ({ boxes: [...l.boxes], routes: [...l.rout
 
 /** Lays out here, giving way between the slices as the worker does. */
 const here: Maker = async (hear) => {
-  const queue = new LayoutQueue(new Placer(elk), hear, setImmediate);
+  const queue = new LayoutQueue(hear, setImmediate);
   return (m) => queue.tell(m);
 };
 /** Lays out nothing: `told` is what it was asked, `answer` what it says. */
@@ -37,7 +35,7 @@ function silent() {
   };
   return { maker, told, answer: (a: Answer) => answer(a) };
 }
-const laid = (s: Sheet) => atOnce(layOut(s, new Placer(elk)));
+const laid = (s: Sheet) => atOnce(layOut(s));
 /** What was promised until now has been told. */
 const told = () => new Promise((done) => setImmediate(done));
 
@@ -58,6 +56,27 @@ describe('layouts kept on the page', () => {
     // anything else that shows is another picture
     for (const other of [sheet(SMALL, [file(0, 1)]), sheet(SMALL, [], { dir: 'DOWN' }), sheet(SMALL, [], { measure: (text) => text.length * 7 })]) assert.ok(layouts.get(other) instanceof Promise);
     assert.equal(layouts.asked, 4);
+  });
+
+  it('one that follows another keeps its order, and a run moves no block in it', async () => {
+    const layouts = new Layouts(here);
+    const shape = { folders: 4, files: 6, methods: 4 };
+    const graph = madeUp(shape);
+    const all = shown(graph, 'function');
+    const collapse = [file(0, 1), file(3, 2)];
+    const after = { proj: all.proj, layout: await layouts.get(all.named) };
+    const still = await layouts.get(shown(graph, 'function', { collapse, after }).named);
+    assert.notDeepEqual(still.boxes, (await new Layouts(here).get(sheet(shape, collapse))).boxes, 'afresh it would be another picture');
+    // the run made a call the code does not show, and ran a file that is not in it
+    const found: CodeGraph = {
+      ...graph,
+      files: [...graph.files, { id: 'f:found.cpp', path: 'found.cpp', lang: 'cpp', lines: 1 }],
+      relations: [...graph.relations, { ...graph.relations[0], id: 'found', to: graph.relations.at(-1)!.to, via: 'runtime' }],
+    };
+    const { boxes, routes } = await layouts.get(shown(found, 'function', { collapse, aside: new Set(['f:found.cpp']) }).named);
+    assert.equal(routes.size, still.routes.size + 1);
+    assert.ok(boxes.delete('f:found.cpp'));
+    assert.deepEqual(boxes, still.boxes);
   });
 
   it('asked for again on its way: laid out once, for both', async () => {
@@ -106,9 +125,9 @@ describe('layouts kept on the page', () => {
 
   it('nobody to lay out: said to whoever waits', async () => {
     const layouts = new Layouts(async () => {
-      throw new Error('ELK could not be loaded');
+      throw new Error('no script may run');
     });
-    await assert.rejects(async () => layouts.get(sheet(SMALL)), /ELK could not be loaded/);
+    await assert.rejects(async () => layouts.get(sheet(SMALL)), /no script may run/);
   });
 });
 
@@ -117,7 +136,6 @@ describe('what is laid out first', () => {
     const done: number[] = [];
     await new Promise<void>((all) => {
       const queue = new LayoutQueue(
-        new Placer(elk),
         (a) => {
           assert.ok('laid' in a);
           if (done.push(a.id) === 2) all();
@@ -136,7 +154,6 @@ describe('what is laid out first', () => {
     let turns = 0;
     const { boxes } = await new Promise<{ boxes: Float64Array }>((done, failed) => {
       const queue = new LayoutQueue(
-        new Placer(elk),
         (a) => ('laid' in a ? done(a.laid) : failed(new Error(a.error))),
         (goOn) => {
           turns++;
@@ -147,41 +164,5 @@ describe('what is laid out first', () => {
     });
     assert.ok(turns > 5, `${turns} turns`);
     assert.deepEqual(boxes, laid(sheet(LARGE).sheet).boxes, 'the same picture');
-  });
-});
-
-describe('what ELK is asked about', () => {
-  it('a block opened in a large picture: that block and what it is in, nothing else', () => {
-    const placer = new Placer(elk);
-    const closed = sheet(LARGE, [file(3, 2)]).sheet;
-    const open = sheet(LARGE).sheet;
-    assert.ok(open.compact && closed.compact, 'large enough to be placed one container at a time');
-    atOnce(layOut(closed, placer));
-    const before = placer.work.graphs;
-    const now = atOnce(layOut(open, placer));
-    // its class, itself, its folder, the folder of those, and the top
-    assert.ok(placer.work.graphs - before <= 5, `${placer.work.graphs - before} graphs of ${before}`);
-    assert.deepEqual(now.boxes, laid(open).boxes, 'the same as laid out from nothing');
-    // and back: nothing at all
-    atOnce(layOut(closed, placer));
-    assert.ok(placer.work.graphs - before <= 5);
-  });
-
-  it('a graph ELK fails on in one go is placed one container at a time', () => {
-    const fails: Elk = (graph) => {
-      if (graph.children!.some((c) => c.children)) throw new Error('too deep');
-      return elk(graph);
-    };
-    const warn = console.warn;
-    let said = 0;
-    console.warn = () => said++;
-    try {
-      const { sheet: s } = sheet(SMALL);
-      assert.ok(!s.compact);
-      assert.deepEqual(atOnce(layOut(s, new Placer(fails))).boxes, laid(sheet(SMALL, [], { placement: 'compact' }).sheet).boxes);
-      assert.equal(said, 1, 'the console says so');
-    } finally {
-      console.warn = warn;
-    }
   });
 });

@@ -10,11 +10,12 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import type { Measure } from '../src/webview/layout/labels';
 import { hasRoom, narrow, ROOMY_BLOCK, ROOMY_WIRE, settle, START, WIRE_GAP, type Lanes } from '../src/webview/layout/lanes';
-import { runLayout } from '../src/webview/layout/layout';
+import { layOut, wire as wireUp } from '../src/webview/layout/layout';
 import type { Box, Pt } from '../src/webview/layout/model';
+import { resultOf, sheetOf } from '../src/webview/layout/sheet';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
-import { elk } from './elk';
-import { box, made, wire, wired, type Blocks, type Wired } from './pictures';
+import { atOnce } from '../src/webview/slices';
+import { box, inRows, made, wire, wired, type Blocks, type Wired } from './pictures';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -301,7 +302,7 @@ describe('what lies side by side, put in its place (made up)', () => {
   });
 });
 
-describe('wire tracks: every language, both placements', () => {
+describe('wire tracks: every language, however the blocks were placed', () => {
   for (const example of ['c/features', 'cpp/features', 'python/features'])
     for (const level of ['class', 'function'] as const)
       it(`${example}, ${level} level: no two wires side by side nearer than WIRE_GAP, none that near to a block it passes`, async () => {
@@ -314,11 +315,14 @@ describe('wire tracks: every language, both placements', () => {
           for (const end of [e.src, e.dst]) for (let n: string | null = end; n; n = p.nodes.get(n)?.parent ?? null) out.add(n);
           return out;
         };
-        for (const placement of ['whole', 'compact'] as const)
-          for (const dir of ['RIGHT', 'DOWN'] as const) {
-            const l = runLayout(elk, p, { style: 'circuit', dir, measure, counts: () => '', placement });
-            assert.deepEqual(tooClose(l.routes), [], `${placement} placement, ${dir}: wires too close`);
-            assert.deepEqual(nearBlocks(l.routes, l.boxes, own), [], `${placement} placement, ${dir}: wires too close to blocks`);
+        for (const dir of ['RIGHT', 'DOWN'] as const) {
+          const named = sheetOf(p, { style: 'circuit', dir, measure, counts: () => '' });
+          const placed = { 'as the view places them': layOut(named.sheet), 'in rows': wireUp(named.sheet, inRows(named.sheet)) };
+          for (const [how, laying] of Object.entries(placed)) {
+            const l = resultOf(named, atOnce(laying));
+            assert.deepEqual(tooClose(l.routes), [], `blocks ${how}, ${dir}: wires too close`);
+            assert.deepEqual(nearBlocks(l.routes, l.boxes, own), [], `blocks ${how}, ${dir}: wires too close to blocks`);
           }
+        }
       });
 });

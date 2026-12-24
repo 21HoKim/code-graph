@@ -294,15 +294,13 @@ test.describe('replay timeline', () => {
 
 test.describe('wires pass under blocks', () => {
   /**
-   * A wire segment through a block's middle. Wires go around blocks where there is a way
-   * (layout/nets.ts): where none is found here, one wire is made to run across a block. The block is one
-   * that selecting the wire's caller leaves dimmed (not on a wire of the caller, not holding one of its ends).
+   * A wire that runs across a block. No wire of a layout does (layout/ways.ts), so the first one is made to: straight
+   * through the middle of a block that selecting the wire's caller leaves dimmed (not on a wire of the caller, not
+   * holding one of its ends).
    */
   async function crossing(page: Page) {
-    await page.evaluate(() => ((window as unknown as { CODE_GRAPH_PLACEMENT: string }).CODE_GRAPH_PLACEMENT = 'compact'));
     const fn = page.locator('[data-level="function"]');
-    if (await fn.evaluate((b) => b.classList.contains('on'))) await relayout(page, () => page.click('[data-level="class"]'));
-    await relayout(page, () => fn.click());
+    if (!(await fn.evaluate((b) => b.classList.contains('on')))) await relayout(page, () => fn.click());
     return page.evaluate(() => {
       type B = { x: number; y: number; w: number; h: number };
       const app = (window as unknown as {
@@ -311,38 +309,18 @@ test.describe('wires pass under blocks', () => {
           proj: { nodes: Map<string, { container: boolean }>; edges: { id: string; src: string; dst: string }[] };
           lit: { nodes: Set<string> } | null;
           select(id: string | null): void;
+          paint(): void;
         };
       }).codeGraph;
       const { boxes, routes } = app.layout;
-      // what selecting a block lights up, whatever the sample's wires are
-      const litBy = (id: string) => {
-        app.select(id);
-        const lit = new Set(app.lit?.nodes ?? [id]);
-        app.select(null);
-        return lit;
-      };
-      for (const e of app.proj.edges) {
-        const pts = routes.get(e.id) ?? [];
-        const lit = pts.length > 1 ? litBy(e.src) : new Set<string>();
-        for (let i = 1; i < pts.length; i++) {
-          const [a, b] = [pts[i - 1], pts[i]];
-          for (const [id, bx] of boxes) {
-            if (app.proj.nodes.get(id)?.container || lit.has(id) || id === e.dst) continue;
-            const through =
-              a.x === b.x
-                ? a.x > bx.x + 12 && a.x < bx.x + bx.w - 12 && Math.min(a.y, b.y) < bx.y && Math.max(a.y, b.y) > bx.y + bx.h
-                : a.y === b.y && a.y > bx.y + 8 && a.y < bx.y + bx.h - 8 && Math.min(a.x, b.x) < bx.x && Math.max(a.x, b.x) > bx.x + bx.w;
-            if (through) return { edge: e.id, from: e.src, block: id, x: a.x === b.x ? a.x : bx.x + bx.w / 2, y: a.x === b.x ? bx.y + bx.h / 2 : a.y };
-          }
-        }
-      }
-      // none: the first wire runs straight across a block its caller leaves dimmed, and the picture is drawn again
       const e = app.proj.edges[0];
-      const lit = litBy(e.src);
-      const [id, bx] = [...boxes].find(([id]) => !app.proj.nodes.get(id)?.container && !lit.has(id) && id !== e.dst)!;
+      app.select(e.src);
+      const lit = new Set(app.lit?.nodes ?? [e.src]);
+      app.select(null);
+      const [id, bx] = [...boxes].find(([b]) => !app.proj.nodes.get(b)?.container && !lit.has(b) && b !== e.dst)!;
       const y = bx.y + bx.h / 2;
       routes.set(e.id, [{ x: bx.x - 60, y }, { x: bx.x + bx.w + 60, y }]);
-      (app as unknown as { paint(): void }).paint();
+      app.paint();
       return { edge: e.id, from: e.src, block: id, x: bx.x + bx.w / 2, y };
     });
   }
