@@ -41,13 +41,13 @@ Needs Git, Node.js 22 (the version CI uses) with npm, and VS Code to look at the
    npm test -- --test-name-pattern="import alias"
    ```
 
-5. Run every check once before you push:
+5. Commit, then run the checks of a pull request on that commit before you push:
 
    ```bash
-   ./scripts/dev.mjs check            # type check, lint, tests
+   ./scripts/dev.mjs check            # what CI runs, as far as your machine can
    ```
 
-6. Commit, push, and open the pull request into `main`. The template asks what changed, why, and how you checked it
+6. Push, and open the pull request into `main`. The template asks what changed, why, and how you checked it
 
 - What happens then
   - The checks run on the pull request; on a first contribution GitHub may wait for a maintainer to start them
@@ -164,7 +164,9 @@ npm run lint       # the lint (see Lint)
 
 ```bash
 ./scripts/dev.mjs                  # build, package, install in VS Code (--editor codium: another editor)
-./scripts/dev.mjs check            # type check, lint, tests
+./scripts/dev.mjs quick            # type check, lint, tests of the files as they are
+./scripts/dev.mjs check            # every check of a pull request, on the last commit (see "Before a push")
+./scripts/dev.mjs hooks            # once: git stops the push of a commit that `check` did not pass
 ./scripts/dev.mjs try              # build, open an example with it, nothing installed (--folder <path>: another folder)
 ./scripts/dev.mjs check install    # several steps, stopping at the first that fails
 ```
@@ -199,11 +201,12 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
 | `examples/` | programs to try every feature on, per language: `features/<feature>/` folders with a checklist each, and a few realistic programs — see [examples/README.md](examples/README.md) | every README claim is checked in `test/examples.test.ts`; generic names only |
 | `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples; `golden.test.ts` against the snapshots in `golden/`; `ui/` the browser tests (own `package.json`, Playwright); `lint/` the cases of the lint rules (wrong on purpose, never compiled) | fixtures written to a temporary folder, with generic names |
-| `scripts/` | `dev.mjs`, the everyday npm commands bundled; the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings, the counts of what the view draws | |
+| `scripts/` | `dev.mjs`, the everyday npm commands bundled; `checks.mjs`, the checks before a push; the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings, the counts of what the view draws | |
 | `schemas/` | `codegraph.schema.json`, `.codegraph.json` for the editor | keep it in step with `src/core/config.ts` (a test compares their keys) |
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |
 | `media/` | the icons the extension ships | |
 | `docs/` | [GUIDE](docs/GUIDE.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [VERSIONING](docs/VERSIONING.md), [ROADMAP](docs/ROADMAP.md) (English and Korean where users read them), `images/` for the README | |
+| `.githooks/` | `pre-push`: the push of a commit not checked is stopped, once `./scripts/dev.mjs hooks` turned it on | |
 | `.github/` | `workflows/ci.yml` (`test`, `ui`, `lint`) and `workflows/visual.yml` (`visual`), `workflows/perf.yml` (`perf`): the checks every pull request needs; `workflows/platforms.yml`: the same tests on macOS, on Windows and with older Pythons; `workflows/publish.yml`: release on every merge into `main`; `rulesets/main.json`: the protection of `main`; `scripts/changelog-pr.sh`: the changelog commit of a release as a pull request; `ISSUE_TEMPLATE/`, `pull_request_template.md`: the forms, in effect once on `main` | form labels in English and Korean; the languages in them kept in step with `langs.ts` by `test/docs.test.ts` |
 
 - Docker Compose tests: real containers, skipped unless `CODE_GRAPH_DOCKER_TEST=1` and Docker running (set in CI) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
@@ -314,7 +317,21 @@ gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/m
   - Meant: the code fixed; where the rule is wrong about the line, excused there with the reason (see Lint)
   - Old findings fixed: `npm run lint -- --lower-baseline`, the lowered `scripts/lint/baseline.json` committed with the fix
 
-### Running the checks locally
+### Before a push
+
+- `./scripts/dev.mjs check`: the jobs of the workflows on your own machine, so that a failure shows there and not in CI (`scripts/checks.mjs`)
+  - What is checked: the last commit, in a folder of its own with its packages installed afresh — a file never added shows
+  - Which checks: always the type check, the lint and the tests; for a change of more than documents also packaging, `ui` and `visual`; the older Pythons and `perf` for changes that reach them
+  - Compared with: the commit where the branch left `main` or `dev`
+  - Docker Compose tests: with Docker running; the lint's tools: installed into `out/lint-tools`; the browser: Playwright's, or `CHROMIUM=<path>`
+  - What your machine cannot run: listed as left to CI, no failure; macOS and Windows always
+  - What passed: noted per content of the commit, so a second run does only what is left
+  - Logs, pictures and numbers: `out/checks/`
+- `--only ui,visual`: some of them; `--ui-change`, `--perf-change`: a look or speed meant to change, as the labels in CI
+- `./scripts/dev.mjs hooks`, once per clone and only if you want it: git stops the push of a commit whose checks did not pass (`git push --no-verify` passes over it)
+- A new job in the workflows: its line in `CHECKS` (`test/checks.test.ts` compares them)
+
+### Running one check by hand
 
 - From the repository root; Chromium for Playwright once (`npx playwright install chromium` in `test/ui`)
 

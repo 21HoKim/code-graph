@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
-import { clickOn, openDemo, relayout, SAMPLE, steady } from './demo.mjs';
+import { BROWSER, clickOn, openDemo, relayout, SAMPLE, steady } from './demo.mjs';
 
 /** What is shot. Each runs on a fresh page; `run` brings the view to the state to compare. */
 export const SCENARIOS = [
@@ -105,7 +105,7 @@ async function level(page, l) {
 
 async function shoot(file, dir) {
   fs.mkdirSync(dir, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(BROWSER);
   const manifest = Object.create(null); // scenario name → result, written as manifest.json
   try {
     for (const s of SCENARIOS) {

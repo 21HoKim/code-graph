@@ -199,7 +199,7 @@ git clone https://github.com/21HoKim/code-graph && cd code-graph
 ./scripts/dev.mjs      # dependencies, build, package, install in VS Code
 ```
 
-On Windows: `node scripts/dev.mjs`. Run it again after a pull or a change, then reload the VS Code window. `./scripts/dev.mjs try` opens an example with your build without installing it, `./scripts/dev.mjs check` runs the type check, the lint and the tests, and `--help` lists the rest.
+On Windows: `node scripts/dev.mjs`. Run it again after a pull or a change, then reload the VS Code window. `./scripts/dev.mjs try` opens an example with your build without installing it, `./scripts/dev.mjs quick` runs the type check, the lint and the tests, and `--help` lists the rest.
 
 The same by hand:
 

@@ -7,6 +7,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const DEMO = process.env.CODE_GRAPH_DEMO ? path.resolve(process.env.CODE_GRAPH_DEMO) : path.join(ROOT, 'out', 'demo.html');
 
+/** How the browser is started: CHROMIUM names one of the machine instead of Playwright's own. */
+export const BROWSER = process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {};
+
 /** The samples in the order `npm run demo` puts them in the page's sample picker. */
 export const SAMPLE = { cpp: 0, python: 1, c: 2, brokenCpp: 3, brokenPython: 4, outside: 5, large: 6 };
 

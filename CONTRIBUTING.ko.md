@@ -41,13 +41,13 @@ Git, Node.js 22(CI와 같은 버전)와 npm, 그리고 결과를 볼 VS Code가 
    npm test -- --test-name-pattern="import alias"
    ```
 
-5. 푸시하기 전에 모든 검사를 한 번 실행합니다.
+5. 커밋한 뒤, 푸시하기 전에 그 커밋으로 풀 리퀘스트의 검사를 실행합니다.
 
    ```bash
-   ./scripts/dev.mjs check            # 타입 검사, 린트, 테스트
+   ./scripts/dev.mjs check            # CI가 실행하는 검사 중 내 컴퓨터에서 가능한 것 모두
    ```
 
-6. 커밋하고 푸시한 뒤 `main`으로 풀 리퀘스트를 엽니다. 양식에 무엇을 왜 바꿨는지, 어떻게 확인했는지 적습니다.
+6. 푸시한 뒤 `main`으로 풀 리퀘스트를 엽니다. 양식에 무엇을 왜 바꿨는지, 어떻게 확인했는지 적습니다.
 
 - 그다음 진행
   - 풀 리퀘스트에서 검사 실행, 첫 기여는 관리자가 시작해 줄 때까지 GitHub가 대기시킬 수 있음
@@ -164,7 +164,9 @@ npm run lint       # 린트(아래 "린트" 참고)
 
 ```bash
 ./scripts/dev.mjs                  # 빌드, 패키징, VS Code에 설치 (--editor codium: 다른 에디터)
-./scripts/dev.mjs check            # 타입 검사, 린트, 테스트
+./scripts/dev.mjs quick            # 지금 파일 그대로 타입 검사, 린트, 테스트
+./scripts/dev.mjs check            # 마지막 커밋으로 풀 리퀘스트의 모든 검사("푸시하기 전" 참고)
+./scripts/dev.mjs hooks            # 한 번만: `check`를 통과하지 않은 커밋의 푸시를 git이 중단
 ./scripts/dev.mjs try              # 빌드한 뒤 설치 없이 예제 열기 (--folder <path>: 다른 폴더)
 ./scripts/dev.mjs check install    # 여러 단계, 처음 실패한 곳에서 중단
 ```
@@ -199,11 +201,12 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 | `runtime/` | 사용자 프로그램 안에서 실행되는 추적기: `c/`(C99 + pthreads, C++11 부분), `python/`(표준 라이브러리만) | 의존성 금지, 추적을 끄면 추적기가 없을 때와 똑같이 동작 |
 | `examples/` | 모든 기능을 언어별로 써 보는 프로그램: 점검 목록이 있는 `features/<feature>/` 폴더와 실제 코드에 가까운 프로그램 몇 개 — [examples/README.ko.md](examples/README.ko.md) 참고 | README의 모든 설명을 `test/examples.test.ts`에서 검사, 범용적인 이름만 사용 |
 | `test/` | 영역마다 하나인 `node --test` 모음(`analyzer`, `trace`, `live`, `compose`, `timeline` …), 예제를 실행하는 `examples.test.ts`, `golden/`의 스냅샷과 비교하는 `golden.test.ts`, 브라우저 테스트 `ui/`(별도 `package.json`, Playwright), 린트 규칙의 사례 `lint/`(일부러 틀린 코드, 컴파일하지 않음) | 임시 폴더에 쓰는 범용적인 이름의 픽스처 |
-| `scripts/` | 자주 쓰는 npm 명령을 묶은 `dev.mjs`, 빌드(esbuild), 데모 페이지, 릴리스 버전과 노트, `lint/`: `npm run lint`, 저장소의 린트 규칙, 예전 지적의 기준선, 화면이 그리는 양의 기록 | |
+| `scripts/` | 자주 쓰는 npm 명령을 묶은 `dev.mjs`, 푸시 전 검사 `checks.mjs`, 빌드(esbuild), 데모 페이지, 릴리스 버전과 노트, `lint/`: `npm run lint`, 저장소의 린트 규칙, 예전 지적의 기준선, 화면이 그리는 양의 기록 | |
 | `schemas/` | 에디터에서 `.codegraph.json`을 돕는 `codegraph.schema.json` | `src/core/config.ts`와 일치 유지(테스트가 키 비교) |
 | `l10n/`, `package.nls*.json` | 호스트와 `package.json`의 한국어 문구 | 원문은 영어, 둘 다 추가 |
 | `media/` | 확장에 들어가는 아이콘 | |
 | `docs/` | [GUIDE](docs/GUIDE.ko.md), [ARCHITECTURE(영문)](docs/ARCHITECTURE.md), [VERSIONING](docs/VERSIONING.ko.md), [ROADMAP(영문)](docs/ROADMAP.md)(사용자가 읽는 문서는 영어와 한국어), README용 `images/` | |
+| `.githooks/` | `pre-push`: `./scripts/dev.mjs hooks`로 켠 뒤, 검사하지 않은 커밋의 푸시 중단 | |
 | `.github/` | 모든 풀 리퀘스트에 필요한 검사 `workflows/ci.yml`(`test`, `ui`, `lint`), `workflows/visual.yml`(`visual`), `workflows/perf.yml`(`perf`), 같은 테스트를 macOS, Windows, 이전 Python에서 실행하는 `workflows/platforms.yml`, `main`에 병합할 때마다 릴리스하는 `workflows/publish.yml`, `main` 보호 규칙 `rulesets/main.json`, 릴리스의 변경 기록 커밋을 풀 리퀘스트로 올리는 `scripts/changelog-pr.sh`, `main`에 올라간 뒤 적용되는 양식 `ISSUE_TEMPLATE/`, `pull_request_template.md` | 양식의 라벨은 영어와 한국어, 양식의 언어 목록과 `langs.ts`의 일치는 `test/docs.test.ts`가 확인 |
 
 - Docker Compose 테스트: 실제 컨테이너 사용, `CODE_GRAPH_DOCKER_TEST=1`과 실행 중인 Docker가 없으면 건너뜀(CI에는 설정됨) — `CODE_GRAPH_DOCKER_TEST=1 npm test`
@@ -314,7 +317,21 @@ gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/m
   - 대처: 코드 수정, 규칙이 그 줄에서 틀렸다면 이유와 함께 예외 표시(린트 참고)
   - 예전 지적을 고친 경우: `npm run lint -- --lower-baseline`, 낮아진 `scripts/lint/baseline.json`을 수정과 함께 커밋
 
-### 로컬에서 검사 실행
+### 푸시하기 전
+
+- `./scripts/dev.mjs check`: 워크플로의 작업을 내 컴퓨터에서 실행, 실패를 CI보다 먼저 확인(`scripts/checks.mjs`)
+  - 검사 대상: 마지막 커밋, 별도 폴더에 받아 패키지를 새로 설치 — 추가하지 않은 파일이 있으면 드러남
+  - 검사 종류: 타입 검사, 린트, 테스트는 항상. 문서 이외의 변경에는 패키징, `ui`, `visual`도 실행. 이전 Python과 `perf`는 관련된 변경에만 실행
+  - 비교 기준: 브랜치가 `main`이나 `dev`에서 갈라진 커밋
+  - Docker Compose 테스트: Docker가 실행 중일 때. 린트 도구: `out/lint-tools`에 설치. 브라우저: Playwright의 브라우저 또는 `CHROMIUM=<경로>`
+  - 내 컴퓨터에서 할 수 없는 검사: 실패가 아니라 CI에 맡긴 항목으로 표시. macOS와 Windows는 항상 CI
+  - 통과한 검사: 커밋 내용별로 기록, 다시 실행하면 남은 것만 검사
+  - 로그, 그림, 수치: `out/checks/`
+- `--only ui,visual`: 일부만 실행. `--ui-change`, `--perf-change`: 의도한 모양·속도 변경, CI의 라벨과 같은 역할
+- `./scripts/dev.mjs hooks`: 원하는 경우에만 클론마다 한 번, 검사를 통과하지 않은 커밋의 푸시를 git이 중단(`git push --no-verify`로 건너뛰기)
+- 워크플로에 새 작업을 넣을 때: `CHECKS`에 한 줄 추가(`test/checks.test.ts`가 비교)
+
+### 검사 하나씩 직접 실행
 
 - 저장소 루트에서 실행, Playwright용 Chromium은 한 번만 설치(`test/ui`에서 `npx playwright install chromium`)
 

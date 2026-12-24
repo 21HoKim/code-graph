@@ -197,7 +197,7 @@ git clone https://github.com/21HoKim/code-graph && cd code-graph
 ./scripts/dev.mjs      # 의존성 설치, 빌드, 패키징, VS Code에 설치
 ```
 
-Windows에서는 `node scripts/dev.mjs`로 실행합니다. 코드를 새로 받거나 고친 뒤 다시 실행하고 VS Code 창을 다시 로드하면 반영됩니다. `./scripts/dev.mjs try`는 설치 없이 빌드한 확장으로 예제를 열고, `./scripts/dev.mjs check`는 타입 검사, 린트, 테스트를 실행합니다. 나머지 옵션은 `--help`에 나옵니다.
+Windows에서는 `node scripts/dev.mjs`로 실행합니다. 코드를 새로 받거나 고친 뒤 다시 실행하고 VS Code 창을 다시 로드하면 반영됩니다. `./scripts/dev.mjs try`는 설치 없이 빌드한 확장으로 예제를 열고, `./scripts/dev.mjs quick`은 타입 검사, 린트, 테스트를 실행합니다. 나머지 옵션은 `--help`에 나옵니다.
 
 직접 실행하려면 다음과 같습니다.
 
