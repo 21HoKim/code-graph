@@ -58,10 +58,11 @@
 | `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake (its link scripts, Ninja's `-t compdb`, or a dry run of its makefiles, which keep the links in their rules on Windows); response files (`@file`), `.exe` names, Windows paths; libraries behind undefined symbols |
 | `verify/buildflags.ts` | include folders and flags the build gives a file without a build command: flag queries (`pkg-config`, `*-config`), build files, headers looked up on this machine |
 | **runtime/** | *Run & Trace: build, run, the trace and what it shows* |
-| `runtime/instrument.ts` | copies of C/C++ sources with one probe per function body, each `return e;` recording its value |
-| `runtime/runner.ts`, `runtime/runners/` | Run & Trace of a program on this machine: the programs of the workspace, one of them run under its tracer, its trace read; in `runners/` how a family's program is made ready (`cc.ts`: the instrumented build, `python.ts`: the interpreter with the tracer; `launcher.ts`: what a family has to answer) |
+| `runtime/instrument.ts` | a C or C++ source with one probe per function body, each `return e;` recording its value |
+| `runtime/tracedsources.ts`, `runtime/functiontable.ts` | the workspace's C and C++ files with probes in them, for a build to read: each copy made once and kept while what it was made of is the same (`TracedSources`); their functions by the numbers the probes call them (`FunctionTable`) |
+| `runtime/runner.ts`, `runtime/runners/` | Run & Trace of a program on this machine: the programs of the workspace, one of them run under its tracer, its trace read; in `runners/` how a family's program is made ready (`cc.ts`: the instrumented build, `units.ts`: its units, compiled where something has changed for them; `python.ts`: the interpreter with the tracer; `launcher.ts`: what a family has to answer) |
 | `runtime/program.ts` | a program run with every process it starts, to its end, the time limit or a stop that reaches all of them (`runProgram`) |
-| `runtime/buildcache.ts`, `runtime/runtimeparts.ts` | what compilers made for a run, kept for the next one while nothing it was made of has changed (`BuildCache`); the parts of the runtime that are built, kept so |
+| `runtime/buildcache.ts`, `runtime/runtimeparts.ts`, `runtime/buildfolder.ts` | what compilers made for a run, kept for the next one while nothing it was made of has changed (`BuildCache`); the parts of the runtime that are built, kept so; the folder a workspace's programs are built in, for one build at a time |
 | `runtime/shims.ts`, `runtime/mirror.ts` | the `/codegraph` folder (compiler and Python shims, entrypoint, runtime); the traced copy |
 | `runtime/trace.ts` | trace format and parser → `RunTrace` (calls per thread, values, shared objects, the profile with tracing's cost taken out) |
 | `runtime/values.ts` | what the calls of a run passed and gave back, as the view gets it: one text of each call, read when the call is looked at |
@@ -88,11 +89,14 @@
 | `source/fallbacktheme.ts` | Dark+ / Light+ token colours for when the theme in use cannot be read (a theme installed on the other side of a remote) |
 | **(root)** | |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
+| `files.ts` | files one build, run or session leaves to the next: how a file is (time, size, inode), written so that nobody reads half of one, cleared away when they were not used for a month |
 | `giveway.ts` | long work of a thread of Node's, a few milliseconds at a time between everything else it has to do (the page's way: `webview/giveway.ts`) |
+| `several.ts` | several processes or questions under way at a time (compilers, a language server) |
 | `paths.ts` | a path as the workspace spells it (`spelledUnder`): tools print paths resolved through links (macOS's `/var` → `/private/var`, a workspace opened through a link) or with `/` on Windows, matched back to the workspace's files |
 
 **Runtime tracers** (`runtime/` at the repository root, shipped as source; not `src/core/runtime/`)
 - `python/cg_tracer.py`: standard library only
+- `python/cg_start.py`: starts it where something can be kept between runs, compiled by the first of them only (the interpreter compiles a script at each start)
 - `python/sitecustomize.py`: tracer start in every Python process of a traced container
 - `c/cg_trace.h` + `c/cg_trace.c`: C99 and pthreads
 - `c/cg_count.c`: what is counted of the calls (a table per thread, their sum), part of `cg_trace.c`
@@ -602,7 +606,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 ```
 
 - `lang`: the program's language. A run of several programs keeps each one's (`TraceProcess.lang`), and what is said of a call is said by the language of its thread's program (`langOfThread`): text in quotes or as written, the object a method runs on, a failure called by its signal or its type
-- Functions: numbered by the instrumenter (C, C++), or named by the trace (`f` records: file, line, name; Python) — `FamilyTraits.functions`
+- Functions: numbered (C, C++: `FunctionTable`, in no order and with gaps, as a function keeps its number from one build to the next), or named by the trace (`f` records: file, line, name; Python) — `FamilyTraits.functions`
 - Values: `[kind, repr, identity?, size?]`, kinds `i d b s n c o` (int, float, bool, string, null, container with size, object/pointer)
 - Identities (`id()` in Python, addresses in C/C++, `this`/`self`): the basis of data tracking
 - Counts: every call, whichever thread made it and however many are recorded in detail. Each thread counts for itself, and nothing is kept of one that has ended: a program may start any number of them (`test/trace.test.ts`, *threads*). A killed program's threads have no counts: their calls are those recorded (`recordedEdges`)
@@ -634,7 +638,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - The program runs as it would alone: under `-W error -X dev` (every warning an error, development mode's checks on) a traced program prints the same, warns of nothing and has every function recorded, with every Python version found (`test/runtime-hygiene.test.ts` runs `test/hygiene/user.py`)
 
 **C/C++** (`instrument.ts` + `runtime/c`)
-- Sources and headers copied byte-exact (latin1) into the extension's storage
+- Sources and headers that a build may read copied byte-exact (latin1) into the extension's storage
 - One statement after each function body's `{`, on the same line:
 
 ```cpp
@@ -710,13 +714,14 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - The include chain the compiler prints (`parseCompilerOutput`: gcc innermost first, clang outermost first) places any error in an outside file on the workspace line that includes it
 - Python has no counterpart: its check compiles each file without importing anything, so a module path the build adds cannot make a file look broken
 
-**Build and run** (`runner.ts`; the build: `runners/cc.ts`)
+**Build and run** (`runner.ts`; the build: `runners/cc.ts`, `runners/units.ts`)
 - Sources: the program's sources when the entry file belongs to one (user's choice when several do)
-- Otherwise: the translation units `main` needs
-  - File-level closure over call / spawn / instantiate / inherit relations, methods of used classes
+- Otherwise: the translation units `main` needs (`selectUnits`)
+  - Closure over call / spawn / instantiate / inherit relations: a unit brings all it defines, a header only what is used of it, as compilers leave out the rest. Of a class that is made or inherited: every method defined in a unit, and what a header defines that is there with each object (constructors, destructors, virtual methods)
   - Units with another `main` excluded
   - `compile_commands.json` flags when present
 - Instrumented copy failing to compile: unit rebuilt untouched (not traced)
+- Linked in the order the sources are in, whichever was compiled first: C++ makes the objects outside of functions in that order
 - Link retries
   - Workspace units defining the missing symbols
   - Then the libraries that usually provide them (`guessLibraries`: OpenSSL, Boost, libm, … with `-L` for e.g. `/opt/boost-1.87/lib` when found)
@@ -724,11 +729,17 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - Compile check before any build
 - The runtime's own parts (`runtimeparts.ts`: `cg_trace.c`, `cg_trace_cxx.cpp`; for Python `libcg_io.so`): the same for every program, so built once and kept, beside the program's units where they have to be built
   - Which of them a program needs decided at each link: a unit in C++ may be one that only a missing symbol leads to
-- What compilers made, kept between runs (`BuildCache`): in the extension's folder for all workspaces, on the command line in the user's cache folder (`CODE_GRAPH_CACHE`)
+- A program run again is built again only as far as something has changed for it (`RunInput.buildDir`: a folder for each workspace, where the extension keeps what belongs to one, on the command line in the user's cache folder)
+  - The copies with probes (`TracedSources`): a copy holds while its file says the same, the workspace defines the macros in the heads of its functions as it did, and the graph gives the same answers about them. A function keeps its number while its copy stays, so a change to one file leaves the other copies as they are, and what was compiled of them
+  - Copied for a unit before it is compiled: its file and all that its includes may mean, by their names. A compiler that read a file where it is, having found no copy (a macro named it), is called again with the copy there
+  - The objects (`BuildCache`), as the runtime's parts
+  - One build at a time in the folder (`buildFolder`): it touches a mark there every 10 s. Another one meanwhile builds in a folder of its own, all anew; a mark whose process is gone, or that was not touched for a minute, counts for nothing
+  - A program built again has to be the one that would be built anew, with nothing compiled that the change is not about (`test/rebuild.test.ts`)
+- What compilers made, kept between runs (`BuildCache`): the runtime's parts in the extension's folder for all workspaces, on the command line in the user's cache folder (`CODE_GRAPH_CACHE`)
   - Made again after a change of the command, the compiler (`--version`), what compilers read of the environment (`CPATH`, `SDKROOT` …) or a file that was read, system headers included: gcc and clang list them (`-MD`), and each is known by its time, size and inode
   - What another compiler makes: made anew each time
   - Each file under a name never used again, the note that tells of it written after it: right however many processes use the folder, and whenever one of them ends
-  - Not noticed: a new header found before one that was read (`Compile.also`, for whoever knows of such headers)
+  - Not noticed: a new header of the system that is found before one that was read. One of the workspace is, as a program's units say which of its files have the names that were asked for (`Compile.also`)
   - Cleared away: all but the four commands used last of each source, and what was not used for 30 days
 - Run with the link's library folders (`-L`, every spelling of `-rpath`) on `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS)
   - Reason: `-rpath` as RUNPATH on most distributions, unused by the loader for libraries a library loads (Boost.JSON → Boost.Container)
@@ -744,6 +755,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 
 **A build CodeGraph does not read** (`run.build` + `run.program`)
 - Command run in a traced copy of the workspace (CMake-generated files dropped → fresh configure), same compiler shims as in containers
+  - The files with probes are put into it without following a link that leads out of the copy (`putIntoMirror`): what lies there is the user's, or somebody else's
 - Program started from the copy
 
 **Docker Compose** (`compose.ts`)
@@ -918,6 +930,7 @@ end
   - A function that takes an argument and returns it, as most do, probed as the program's functions are (argument and return value probes included), in a loop with probes and without: its calls' own time = what tracing adds inside a callee, the loop's own time less the plain loop's = what it adds in all
   - Twice: the calls' events not written, then written (Python: to a scratch list; C/C++: to the thread's buffer, dropped after), as the program's first calls are: encoding and writing events cools caches and records the values; the calibration's calls do the same work on tables of their own
   - The two take turns, the first turn only warms up; best of the others; its own probes and CPU time left out of the run
+  - Six turns of some hundred calls each, over in a few milliseconds, as a small program is; more of them for a fiftieth of the time the program ran, 50 ms at most
   - C/C++: the calibration's function, probed and plain, is compiled as the program's own functions are (`calibration` in `instrument.ts`): appended on one line after the last line of the file with `main` (every line keeps its number), registered with `cgt_cal_set` by a constructor before `main` runs. At `-O0` the C++ wrappers of the probes (`cgt::scope`, `cgt::arg`, `cgt::ret`) are calls of their own, which a calibration built with the runtime (`-O2`) would not count. A program whose `main` was not instrumented (a library's test driver outside the workspace) is calibrated with the runtime's own pair
 
 **Taken out in the viewer** (`readProfile` in `trace.ts`)
@@ -1020,7 +1033,7 @@ end
 | `SERVERS` | `src/host/langserver.ts` | each family | the extensions with a language server for it, only to tell the user what to install |
 | `DEBUGGERS` | `src/host/hooks.ts` | each family | the debuggers that attach to its stopped programs, or none |
 | `COMPILED_AS` | `src/core/verify/compiler.ts` | each C/C++ language | its compiler, `-x` and standard |
-| `BUILT_AS_C` | `src/core/runtime/instrument.ts` | each C/C++ language | which form its probes take |
+| `BUILT_AS_C` | `src/core/runtime/tracedsources.ts` | each C/C++ language | which form its probes take |
 | `LINKED` | `src/core/runtime/runners/cc.ts` | each C/C++ language | what links its programs |
 | `BARE_SYMBOL` | `src/core/runtime/shims.ts` | each C/C++ language | which functions the linker knows by their bare name |
 | `TOOL` | `test/toolchain.ts` | each language | what builds or runs its programs (a field of `Toolchain`, found by `detectToolchain`) |
@@ -1031,6 +1044,7 @@ end
 | `TRACED` | `test/golden.test.ts` | each language | its examples whose run is the same every time |
 | `PROGRAMS` | `test/preproc.test.ts` | each C/C++ language | programs whose configuration the preprocessor chooses |
 | `WRITERS` | `test/programs.ts` | each language | a made-up program of any size, to count and time what the analysis does with it |
+| `STARTS` | `test/programs.ts` | each language | the file such a program starts in when it is to be run |
 | `TALKERS` | `test/programs.ts` | each language | what a module of such a program has that opens a connection and a file and hands them on |
 | `ALIKE` | `test/programs.ts` | each language | a small program whose files and functions are named as in every other one |
 | `GUESSED` | `test/programs.ts` | each language | a call whose target can only be guessed, and what a language server would say of it |

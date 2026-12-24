@@ -34,21 +34,13 @@ export function diagFlags(kind: 'gcc' | 'clang' | undefined): string[] {
   return kind === 'clang' ? ['-fno-color-diagnostics', '-ferror-limit=8'] : ['-fdiagnostics-color=never', '-fmax-errors=8'];
 }
 
-/** Turn a real compile command into a syntax-only check. */
-export function syntaxOnly(args: string[]): string[] {
-  const out: string[] = [];
-  for (let i = 1; i < args.length; i++) {
-    const a = args[i];
-    if (a === '-o' || a === '-MF' || a === '-MT' || a === '-MQ') {
-      i++;
-      continue;
-    }
-    if (a === '-c' || /^-M{1,2}D?$/.test(a) || a === '-MP' || /^-o[./\w]/.test(a) && !/^-o(bjc|penmp)/.test(a)) continue;
-    out.push(a);
-  }
-  out.push('-fsyntax-only');
-  return out;
+/** The arguments of a compile command but those for what it makes: the object, the lists of what it read. */
+export function withoutOutputs([, ...args]: readonly string[]): string[] {
+  return args.filter((a, i) => !/^-(?:o|M[FTQJ])$/.test(args[i - 1] ?? '') && !/^-(?:c|o|MM?D?|MP|MG|M[FTQJ].*|Wp,-M.*|o(?!bjc|penmp)[./\w].*)$/.test(a));
 }
+
+/** Turn a real compile command into a syntax-only check. */
+export const syntaxOnly = (args: readonly string[]): string[] => [...withoutOutputs(args), '-fsyntax-only'];
 
 /** A problem as gcc and clang print it: file, line, column, how bad, the text. */
 export const DIAG = /^((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:(\d+):)?\s+(fatal error|error|warning):\s+(\S.*|)$/;

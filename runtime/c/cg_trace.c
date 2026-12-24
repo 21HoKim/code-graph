@@ -1794,10 +1794,14 @@ static void *cgt_cpu_loop(void *arg) {
  * most do, probed as the instrumenter probes one, is called in a loop with probes and without: the probed
  * function's own time is what tracing adds inside a callee, the loop's own time less the plain loop's is what it
  * adds in all. Twice: the calls' events not written, then written (to the thread's buffer, dropped after), as the
- * program's first calls are. The two take turns, the first turn only warms up; best of the others. The viewer
- * takes it out of every call, per call written or not. The Python tracer calibrates the same way.
+ * program's first calls are. The two take turns, the first turn only warms up; best of the others. The more calls there
+ * are to correct, the longer it looks: a short run is not kept waiting. The viewer takes it out of every call, per call
+ * written or not. The Python tracer calibrates the same way.
  */
-#define CGT_CAL_N 20000
+#define CGT_CAL_N 1000 /* calls in one go: over before the machine interrupts it, most of the time */
+#define CGT_CAL_GOES 6 /* at least */
+#define CGT_CAL_SHARE 50 /* and more of them for this part of the time the program ran, but not for longer than … */
+#define CGT_CAL_LONGEST (50 * CGT_MS)
 static volatile long long cgt_cal_sink;
 static long long __attribute__((noinline)) cgt_cal_plain(long long x) {
   __asm__ __volatile__("" ::: "memory");
@@ -1857,7 +1861,9 @@ static void cgt_calibrate(void) {
   const cgt_counts *in = cgt_row(&ts->made, cgt_pair(CGT_CAL_LOOP, CGT_CAL_FN)), *all = cgt_row(&ts->made, cgt_pair(CGT_NOBODY, CGT_CAL_LOOP));
   uint64_t plain = ~0ull;
   uint64_t best[2][2] = {{~0ull, ~0ull}, {~0ull, ~0ull}}; /* [written][inside the callee, in all] */
-  for (int r = 0; r < 6; r++)
+  uint64_t began = cgt_now(), more = began / CGT_CAL_SHARE;
+  uint64_t until = began + (more < CGT_CAL_LONGEST ? more : CGT_CAL_LONGEST);
+  for (int r = 0; r < CGT_CAL_GOES || cgt_now() < until; r++)
     for (int w = 0; w < 2; w++) {
       ts->cal = 1 + w;
       uint64_t a = cgt_now();

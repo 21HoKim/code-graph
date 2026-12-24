@@ -17,6 +17,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { apart, blockOf, circuit, onScreen, pixels, type Pixels } from './circuit';
 import { clickOn, openDemo, relayout, SAMPLE, settle } from './demo.mjs';
 import type { CodeGraph } from '../../src/core/analysis/model';
+import { FunctionTable } from '../../src/core/runtime/functiontable';
 import { parseTrace } from '../../src/core/runtime/trace';
 import type { Scene } from '../../src/webview/scene/scene';
 
@@ -151,7 +152,7 @@ test('a run and the outside: a block keeps its place under the address the run s
       '{"k":"end","t":1000000000,"events":4,"dropped":0}',
     ].join('\n'),
     graph,
-    { fns: [{ id: 'cc:main', name: 'main' }, { id: 'cc:ask', name: 'ask' }] },
+    { functions: new FunctionTable([{ id: 'cc:main', name: 'main' }, { id: 'cc:ask', name: 'ask' }]) },
   );
   const load = (run: unknown) =>
     page.evaluate(

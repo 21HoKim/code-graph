@@ -13,6 +13,7 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import { controlText, evalCondition, newHookId, parseCondition, pct, placeHooks, unpct, type Hook } from '../src/core/runtime/hooks';
 import { PauseSession, runningTimer, type Pause, type PauseState } from '../src/core/runtime/pauses';
 import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
@@ -597,11 +598,12 @@ describe('hooks: the control file, placing and the time limit', () => {
     assert.deepEqual(unplaced, ['b', 'c']);
     assert.equal(hooks.length, 1);
     assert.deepEqual(hooks[0], { id: 'a', by: 'place', callee: { file: 'prog.py', line: 11, name: 'work', qual: 'prog.work' }, caller: undefined, rpn: ['a:n', 'n:1', '>'] });
-    const c = placeHooks([{ id: 'x', fn: 'cc:work', from: 'cc:main' }], { ...g, entities: [{ id: 'cc:work', kind: 'function', name: 'work', qname: 'work', lang: 'c', def: { file: 'a.c', line: 1 } }, { id: 'cc:main', kind: 'function', name: 'main', qname: 'main', lang: 'c', def: { file: 'a.c', line: 5 } }] } as CodeGraph, [
+    const functions = new FunctionTable([
       { id: 'cc:main', name: 'main' },
       { id: 'cc:work', name: 'work' },
       { id: 'cc:work', name: 'work' },
     ]);
+    const c = placeHooks([{ id: 'x', fn: 'cc:work', from: 'cc:main' }], { ...g, entities: [{ id: 'cc:work', kind: 'function', name: 'work', qname: 'work', lang: 'c', def: { file: 'a.c', line: 1 } }, { id: 'cc:main', kind: 'function', name: 'main', qname: 'main', lang: 'c', def: { file: 'a.c', line: 5 } }] } as CodeGraph, functions);
     assert.deepEqual(c.hooks.map((h) => (h.by === 'number' ? [h.callee, h.caller] : [])), [[1, 0], [2, 0]]);
     assert.equal(newHookId([{ id: 'h1', fn: '' }, { id: 'h3', fn: '' }]), 'h2');
   });

@@ -8,8 +8,9 @@
 import * as fs from 'node:fs';
 import type { CodeGraph } from '../analysis/model';
 import { langNamed } from '../../shared/langs';
+import type { FunctionTable } from './functiontable';
 import { headerOf, processNames, type TraceHeader } from './processes';
-import { EntityLocator, numbersFunctions, textOf, type TraceFn } from './trace';
+import { EntityLocator, numbersFunctions, textOf } from './trace';
 
 export interface LiveThread {
   /** Numbered across all processes, in the order they showed up. */
@@ -66,8 +67,8 @@ export interface LiveSource {
   file: string;
   /** The container it runs in; none on this machine. Several processes of one are told apart by `processNames`. */
   proc?: string;
-  /** The instrumenter's function table, for programs whose functions are its numbers. */
-  fns?: TraceFn[];
+  /** The functions of a program built with probes, which names them by number. */
+  functions?: FunctionTable;
   /** Maps the files its records name (relative to the root in its header) to workspace paths. */
   mapFile?: (header: TraceHeader) => ((file: string) => string) | undefined;
 }
@@ -239,7 +240,7 @@ export class LiveTail {
       const live = st.live;
       if (!live) continue;
       /** The entity of a function ('': none of the graph's); undefined while the trace has not told of it. */
-      const ent = (f: number) => (st.numbered ? (st.src.fns?.[f]?.id ?? '') : st.told.get(f));
+      const ent = (f: number) => (st.numbered ? (st.src.functions?.entity(f) ?? '') : st.told.get(f));
       const proc = names.get(st);
       const gone = st.ended === 'shown';
       if (st.ended === 'now') st.ended = 'shown';

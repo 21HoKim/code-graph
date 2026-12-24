@@ -34,8 +34,7 @@ import { LiveTail, type LiveUpdate } from '../runtime/live';
 import { heldNote, type PauseSession } from '../runtime/pauses';
 import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
-import { instrumentSources } from '../runtime/instrument';
-import { mirrorWorkspace } from '../runtime/mirror';
+import { tracedCopy } from '../runtime/mirror';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
 import { MOUNT, ownStandIns, writeCodegraphDir } from '../runtime/shims';
 import type { RunInput } from '../runtime/runner';
@@ -47,8 +46,6 @@ import { inSlices } from '../giveway';
 import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
 import { ALL_FAMILIES, FAMILIES, languageNames, ofFamily, type Family } from '../../shared/langs';
 import { lookup, table } from '../../shared/table';
-
-export { mirrorWorkspace };
 
 import { COMPOSE_FILES, findComposeFiles } from './composeenv';
 
@@ -316,6 +313,8 @@ export interface ComposeRunInput {
   runtimeDir: string;
   /** Scratch folder for the traced copy, /codegraph and the override (wiped). */
   workDir: string;
+  /** As in `RunInput`. */
+  buildDir?: string;
   parsers: () => Promise<Parsers>;
   /** How long the programs may run, counted from the first traced program's start. */
   timeoutMs: number;
@@ -440,14 +439,10 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     workDir = `${o.workDir}-${Date.now()}`;
     log(`codegraph: could not clear ${o.workDir} (files from a container?) — using ${workDir}`);
   }
-  const mirror = path.join(workDir, 'src');
   const cgDir = path.join(workDir, 'codegraph');
   fs.mkdirSync(workDir, { recursive: true });
-  o.onStage?.('build', 'copying the workspace');
-  const copied = mirrorWorkspace(o.root, mirror, [o.workDir, workDir]);
-  o.onStage?.('build', 'instrumenting');
-  const inst = await instrumentSources({ files: o.files, outDir: mirror, graph: o.graph, parsers: await o.parsers() });
-  log(`traced copy: ${copied.files} files (${(copied.bytes / 1048576).toFixed(1)} MB), probes in ${inst.fns.length} functions of ${inst.instrumented} files`);
+  const { folder: mirror, functions, ...copied } = await tracedCopy(o, workDir);
+  log(`traced copy: ${copied.files} files (${(copied.bytes / 1048576).toFixed(1)} MB), probes in ${copied.probes}`);
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,
   );
@@ -547,7 +542,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   const tracesOf = (service: string) => traceFiles(path.join(cgDir, 'trace', service));
   // hooks: the programs read the control file (each container sees it at /codegraph/control)
   if (o.pauses) {
-    o.pauses.setFunctions(inst.fns);
+    o.pauses.setFunctions(functions);
     o.pauses.begin(path.join(cgDir, 'control'), {
       mapFile: (hello) => {
         const p = plans.find((x) => x.name === hello.svc);
@@ -601,7 +596,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
             tracesOf(p.name).map((file) => ({
               file,
               proc: p.name,
-              fns: inst.fns,
+              functions,
               mapFile: (h: TraceHeader) => (typeof h.root === 'string' ? containerPaths(h.root, p.roots) : undefined),
             })),
           ),
@@ -664,7 +659,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     const mapPath = containerPaths('/', p.roots);
     for (const [host, theirs] of byContainer) {
       const read = readProcesses(findProcesses(theirs), o.graph, ({ header }) => ({
-        fns: inst.fns,
+        functions,
         command: p.name,
         started,
         exit: { code: null, timedOut, stopped: stoppedByYou || undefined },

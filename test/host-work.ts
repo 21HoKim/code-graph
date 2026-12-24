@@ -12,14 +12,16 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { includeDirsFromCompileCommands, sourceFiles } from '../src/core/analysis/analyze';
-import { extractFile, loadParsers, type Parsers } from '../src/core/analysis/extract';
+import { extractFile, loadParsers } from '../src/core/analysis/extract';
 import { link } from '../src/core/analysis/link';
 import type { CodeGraph, FileFacts } from '../src/core/analysis/model';
 import { entitiesReady } from '../src/core/analysis/lookup';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import { buildHeat } from '../src/core/runtime/heat';
-import { instrumentSources } from '../src/core/runtime/instrument';
 import { exchangesOf } from '../src/core/runtime/ioflow';
-import { numbersFunctions, parseTrace, readTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
+import { selectUnits } from '../src/core/runtime/runners/cc';
+import { numbersFunctions, parseTrace, readTrace, type IoConn, type IoFlow, type RunIo, type RunTrace } from '../src/core/runtime/trace';
+import { TracedSources } from '../src/core/runtime/tracedsources';
 import { shownRun, type ShownRun } from '../src/core/runtime/values';
 import { healthOf } from '../src/core/verify/health';
 import { Workspace } from '../src/core/workspace/workspace';
@@ -100,11 +102,11 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
       yield { of, what: 'thousand steps of the page to show them', held, run: () => page.show(whole) };
       yield { of, what: 'thousand steps of the page ahead of a click', held, run: () => page.ahead() };
       yield { of, what: 'thousand steps of the page to show one saved', held, run: () => page.show(change) };
-      if (numbersFunctions(lang)) yield* madeReady(of, files, graph, parsers);
-      const { text, fns } = recorded(lang, graph);
+      if (numbersFunctions(lang)) yield* madeReady(of, files, graph, wasmDir);
+      const { text, functions } = recorded(lang, graph);
       let run!: RunTrace;
       const reading = function* (): Generator<void> {
-        run = yield* readTrace(text, graph, { fns });
+        run = yield* readTrace(text, graph, { functions });
       };
       yield { of, what: `thousand steps to read a run of ${CALLS} calls`, held: 'thousand steps of a run that hold the workspace, at most', run: reading };
       let bytes!: ArrayBuffer;
@@ -149,14 +151,31 @@ function onDisk(files: readonly SourceFile[]) {
   return { folder, root, write };
 }
 
-/** A program that is to be run, where the tracer does not find the functions by itself. */
-async function* madeReady(of: string, files: readonly SourceFile[], graph: CodeGraph, parsers: Parsers): AsyncGenerator<Task> {
-  const { folder, root } = onDisk(files);
+/** A program that is to be run, where the tracer does not find the functions by itself: for the first time, and again. */
+async function* madeReady(of: string, files: readonly SourceFile[], graph: CodeGraph, wasmDir: string): AsyncGenerator<Task> {
+  const { folder, root, write } = onDisk(files);
   const sources = sourceFiles(
     files.map(({ rel }) => ({ rel, abs: path.join(root, rel) })),
     graph,
   );
-  yield { of, what: 'thousand steps to put a probe in each function', run: () => instrumentSources({ files: sources, outDir: path.join(folder, 'traced'), graph, parsers }) };
+  // (each module needs others, so all of them)
+  const start = graph.entities.find((e) => e.kind === 'function' && e.def)!;
+  yield { of, what: 'thousand steps to choose the sources of a program', run: () => selectUnits(graph, start, sources) };
+  // (what was only just written is read again)
+  const written = (at: Date) => sources.forEach((f) => fs.utimesSync(f.abs, at, at));
+  const copied = async () => {
+    const copies = await TracedSources.open({ files: sources, graph, parsers: () => loadParsers(wasmDir), buildDir: path.join(folder, 'built'), workDir: path.join(folder, 'run') });
+    await copies.addAll();
+    await copies.close();
+    return copies.functions();
+  };
+  written(new Date(2020, 0));
+  yield { of, what: 'thousand steps to put a probe in each function', run: copied };
+  yield { of, what: 'thousand steps to find the probes as they were', run: copied };
+  const [saved] = files.slice(-1);
+  write({ ...saved, text: `${saved.text}\n` });
+  written(new Date(2021, 0));
+  yield { of, what: 'thousand steps to put them in again when all were written and one has changed', run: copied };
   fs.rmSync(folder, { recursive: true });
 }
 
@@ -281,8 +300,8 @@ class Page {
 /** Calls inside calls, every one of another function: what is worked out of them grows with their number, not with their depth. */
 function deep(calls: number): RunTrace {
   const events = [{ k: 'h', schema: 'code-graph-trace/1', lang: 'c', clock: 'ns', pid: 1 }, ...Array.from({ length: calls }, (_, i) => ['c', i, 1, i, null, []])];
-  const fns = Array.from({ length: calls }, (_, i): TraceFn => ({ id: '', name: `f${i}` }));
-  return parseTrace(events.map((e) => JSON.stringify(e)).join('\n'), madeUp({ folders: 1, files: 1, methods: 1 }), { fns });
+  const functions = new FunctionTable(Array.from({ length: calls }, (_, i) => ({ id: '', name: `f${i}` })));
+  return parseTrace(events.map((e) => JSON.stringify(e)).join('\n'), madeUp({ folders: 1, files: 1, methods: 1 }), { functions });
 }
 
 /** A thread's swimlane, 1600 px wide on a screen of two pixels a px: the calls of a recorded run, the samples of a live one. */
@@ -326,22 +345,22 @@ function* lanes(): Generator<Task> {
 const shown = (g: CodeGraph) => project(buildTree(g, 'files'), g, { level: 'function', expand: new Set(), collapse: new Set(), kinds: new Set(ALL_KINDS), minConf: 'guess' });
 
 /** A run of a program as its tracer records it: four threads, calls eight deep, each with an argument and a value. */
-function recorded(lang: Lang, g: CodeGraph): { text: string; fns?: TraceFn[] } {
-  const functions = g.entities.filter((e) => e.kind === 'function' && e.def);
+function recorded(lang: Lang, g: CodeGraph): { text: string; functions?: FunctionTable } {
+  const called = g.entities.filter((e) => e.kind === 'function' && e.def);
   const numbered = numbersFunctions(lang);
   const out: unknown[] = [{ k: 'h', schema: 'code-graph-trace/1', lang, clock: 'ns', pid: 1 }];
-  if (!numbered) functions.forEach((e, id) => out.push({ k: 'f', id, file: e.def!.file, line: e.def!.line, name: e.name, q: e.qname.split('.').slice(-2).join('.') }));
+  if (!numbered) called.forEach((e, id) => out.push({ k: 'f', id, file: e.def!.file, line: e.def!.line, name: e.name, q: e.qname.split('.').slice(-2).join('.') }));
   const threads = [0, 1, 2, 3];
   for (const id of threads) out.push({ k: 't', id, name: `thread ${id}`, t: id });
   const depth = 8;
   let t = 10;
   for (let c = 0; c < CALLS; c += depth) {
     const th = threads[(c / depth) % threads.length];
-    const fn = (d: number) => (c + d * 5) % functions.length;
+    const fn = (d: number) => (c + d * 5) % called.length;
     for (let d = 0; d < depth; d++) out.push(numbered ? ['c', (t += 100), th, fn(d), '0x7f00', [['v', 'i', String(c)]]] : ['c', (t += 100), th, fn(d), [['v', 'i', String(c)]]]);
     for (let d = depth - 1; d >= 0; d--) out.push(['r', (t += 100), th, fn(d), ['i', String(d)]]);
   }
   out.push({ k: 'end', t, exit: 0, events: 2 * CALLS, dropped: 0 });
-  const fns = numbered ? functions.map((e): TraceFn => ({ id: e.id, name: e.qname, file: e.def!.file, line: e.def!.line })) : undefined;
-  return { text: out.map((r) => JSON.stringify(r)).join('\n'), fns };
+  const functions = numbered ? new FunctionTable(called.map((e) => ({ id: e.id, name: e.qname, file: e.def!.file, line: e.def!.line }))) : undefined;
+  return { text: out.map((r) => JSON.stringify(r)).join('\n'), functions };
 }

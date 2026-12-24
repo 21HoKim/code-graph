@@ -21,7 +21,7 @@ import { busyHostPorts, conflictsWith, publishedPorts, type ComposeProject } fro
 import { endedByStop, endingOf, exitSignal, FAULT_SIGNALS, isStopSignal, signalName, STOP_SIGNALS, type Ending } from '../src/core/runtime/ending';
 import { loadParsers } from '../src/core/analysis/extract';
 import type { AnswerBook } from '../src/core/analysis/langserver';
-import { instrumentSources } from '../src/core/runtime/instrument';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { stopWay } from '../src/core/runtime/program';
@@ -31,7 +31,7 @@ import { busyStretch, parseTrace, type RunTrace } from '../src/core/runtime/trac
 import { ALL_LANGS, langsOf, type Lang, type LangOf } from '../src/shared/langs';
 import { lookup, table } from '../src/shared/table';
 import { noToolchain, sourceName, tc } from './toolchain';
-import { CACHE } from './traced';
+import { CACHE, withProbes } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -128,9 +128,8 @@ describe('several definitions on one line, told apart by their column (C, C++)',
       const file = sourceName('main', lang);
       const dir = project({ [file]: src });
       const { g } = await open(dir);
-      const parsers = await loadParsers(WASM);
-      const r = await instrumentSources({ graph: g, files: [{ abs: path.join(dir, file), rel: file, lang }], outDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cg-inst-')), parsers });
-      const line1 = r.fns.filter((f) => f.line === 1);
+      const { fns } = (await withProbes(g, [{ abs: path.join(dir, file), rel: file, lang }])).functions();
+      const line1 = fns.filter((f) => f.line === 1);
       assert.equal(line1.length, defines);
       assert.equal(new Set(line1.map((f) => f.id)).size, line1.length, `each definition its own function: ${line1.map((f) => f.id).join(', ')}`);
       assert.ok(line1.every((f) => f.id), 'every probe mapped to an entity');
@@ -233,7 +232,7 @@ describe('how a run ended: one rule in every language and every way of running',
         '{"k":"end","t":60}',
       ].join('\n'),
       g,
-      { fns: [{ id: 'cc:main', name: 'main' }], exit: { code: 131 } },
+      { functions: new FunctionTable([{ id: 'cc:main', name: 'main' }]), exit: { code: 131 } },
     );
     assert.equal(c.exceptions.length, 0);
     assert.equal(c.exit.stopSignal, 'SIGQUIT');
@@ -486,7 +485,7 @@ describe('heat on a busy machine: the tracer cost stretched as much as the calls
         '{"k":"end","t":1000000}',
       ].join('\n');
     for (const wait of [0, 1, 2]) {
-      const tr = parseTrace(text(wait), g, { fns: [{ id: 'cc:f', name: 'f' }] });
+      const tr = parseTrace(text(wait), g, { functions: new FunctionTable([{ id: 'cc:f', name: 'f' }]) });
       const [, , self, , , cpu] = tr.prof!.fns[0];
       assert.equal(tr.prof!.stretch, 1 + wait);
       assert.equal(self, 100000, `with the machine ${1 + wait}× busier, the function's own time stays`);

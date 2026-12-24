@@ -48,7 +48,7 @@ class Place {
     return cache.make({ what: 'a.c', cmd: compiler!, args: ['-c', 'a.c'], cwd: this.dir, ...c }, async (compile) => {
       const { code } = await compile();
       meanwhile();
-      return code === 0 ? 'as it was made' : undefined;
+      return code === 0 ? { said: 'as it was made' } : undefined;
     });
   }
 
@@ -76,7 +76,7 @@ describe('what compilers made is kept', { skip: !compiler && 'no C compiler' }, 
       fs.renameSync(at.path('other.h'), at.path('a.h'));
     } },
     { of: 'a flag', change: () => ({ args: ['-c', '-DMORE', 'a.c'] }) },
-    { of: 'what the caller says matters', change: () => ({ also: 'a header came' }) },
+    { of: 'what the caller says of the files that were read', change: () => ({ also: (read) => `a header came beside ${read.length}` }) },
   ];
   for (const { of, change } of CHANGES) {
     it(`and made again after a change of ${of}`, async () => {
@@ -230,18 +230,30 @@ it('the list a compiler writes of what it read', () => {
   assert.deepEqual(filesRead(''), []);
 });
 
+/** What compilers and interpreters made, in all of a folder. */
+const made = (folder: string): string[] => fs.readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter((file) => /\.(o|so|pyc)$/.test(file)).sort();
+
 describe('the parts of the runtime are built once (every language)', () => {
   for (const lang of ALL_LANGS) {
     it(LANGS[lang].name, { skip: noToolchain(lang) }, async () => {
       const cacheDir = tmp(`parts-${lang}`);
       const run = () => traced(`parts-${lang}`, sourceName('main', lang), ADDS[lang], { cacheDir });
-      const built = () => fs.readdirSync(cacheDir, { recursive: true, encoding: 'utf8' }).sort();
+      const built = () => made(cacheDir).map((file) => [file, fs.statSync(path.join(cacheDir, file)).mtimeMs]);
       const first = await run();
       const parts = built();
       const second = await run();
       assert.deepEqual(additions(second.r.trace!), additions(first.r.trace!));
-      // (what is built again gets another name)
+      assert.ok(parts.length > 0);
       assert.deepEqual(built(), parts);
     });
   }
+
+  it('Python: a tracer that was not kept whole is compiled anew', { skip: noToolchain('python') }, async () => {
+    const cacheDir = tmp('parts-damaged');
+    const run = async () => additions((await traced('parts-damaged', sourceName('main', 'python'), ADDS.python, { cacheDir })).r.trace!);
+    const first = await run();
+    const file = path.join(cacheDir, made(cacheDir).find((name) => name.endsWith('.pyc'))!);
+    fs.truncateSync(file, Math.floor(fs.statSync(file).size / 2));
+    assert.deepEqual(await run(), first);
+  });
 });

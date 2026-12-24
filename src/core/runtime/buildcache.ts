@@ -15,8 +15,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { push } from '../../shared/table';
 import { run } from '../exec';
+import { leave, readLeft, readText, remove, stateOf, stateSince, touch, UNUSED_MS } from '../files';
 
-/** A file to be made by one call of a compiler. */
+/** A file to be made by a compiler. */
 export interface Compile {
   /** What it is made of, in words of our own: the path of a source, say. Its name begins like that. */
   what: string;
@@ -26,17 +27,23 @@ export interface Compile {
   cwd: string;
   /** How the file's name ends: an object's unless this says otherwise. */
   ending?: string;
-  /** What else decides what comes of it: with another value it is another command. */
-  also?: string;
+  /** What else decides what comes of it, now that these files were read: once it is something else, the file is made again. */
+  also?: (read: readonly string[]) => string;
 }
 
-type Ran = Awaited<ReturnType<typeof run>>;
+/** What one call of a compiler came to. */
+export type Ran = Awaited<ReturnType<typeof run>> & {
+  /** The files it read, by their full paths: none when it does not list them, or did not come to its end. */
+  read: string[];
+};
 
 /** Calls the compiler with the arguments of the command, or with these instead; what it makes is the cache's to name. */
 export type Compiler = (args?: readonly string[]) => Promise<Ran>;
 
 export interface Made<T> {
   file: string;
+  /** What compilers read for it, by the full paths. */
+  read: readonly string[];
   /** What was said of it when it was made. */
   said: T;
   /** It was there already. */
@@ -47,12 +54,13 @@ export interface Made<T> {
 interface Known<T> extends Pick<Made<T>, 'said'> {
   /** Its name in the folder. */
   file: string;
-  /** The files read for it, and how they were (`stateOf`); null when its compiler did not list them. */
+  /** The files read for it, and how they were (`stateOf`); null when it is not to be used again. */
   read: [path: string, state: string | null][] | null;
+  also?: string;
 }
 
 /** Another one when what is known of a file is written down in another way, or means something else. */
-const FORMAT = 1;
+const FORMAT = 2;
 
 /** The compilers that list what they read, by what they say of themselves (`--version`). */
 const LISTS_WHAT_IT_READ = /\bclang\b|Free Software Foundation/;
@@ -62,59 +70,66 @@ const READ_BY_COMPILERS = /^(CPATH|\w+_INCLUDE_PATH|COMPILER_PATH|GCC_EXEC_PREFI
 
 /** Of each `what`, this many commands are remembered: programs may build a source each in their own way. */
 const COMMANDS = 4;
-/** What was not used for a month is cleared away. */
-const UNUSED_MS = 30 * 24 * 3_600_000;
 /** A file nobody knows of was left by a process that ended, unless one is just making it. */
 const LEFT_MS = 24 * 3_600_000;
-/** A file as new as this may have been written while it was read: the clocks of some file systems count two seconds. */
-const NEW_MS = 2_000;
 
 /** A name in the folder: `<what>-<command>`, and what follows. */
 const NAMED = /^((.+-[\da-f]{8})-[\da-f]{16})(.*)$/;
 
 export class BuildCache {
   private readonly folder: string;
+  /** What compilers are given of the environment, and what they read of it. */
+  private readonly env = { ...process.env };
+  private readonly told = Object.keys(this.env).filter((name) => READ_BY_COMPILERS.test(name)).sort().map((name) => [name, this.env[name]]);
   /** How files are, by their paths: looked at once, so that all that is made is said to be made of them as they were then. */
-  private readonly states = new Map<string, string | undefined>();
+  private readonly states = new Map<string, string>();
   private readonly versions = new Map<string, Promise<string>>();
   private tidied = false;
 
-  /** Kept in the first of these folders that can be written to. A cache is for one build: the next looks at the files anew. */
-  constructor(folders: readonly (string | undefined)[], private readonly o: { timeoutMs: number; signal?: AbortSignal }) {
+  /**
+   * Kept in the first of these folders that can be written to. A cache is for one build: the next looks at the files anew.
+   * `settled`: a folder whose files do not change in this build any more once a compiler is told to read them.
+   */
+  constructor(folders: readonly (string | undefined)[], private readonly o: { timeoutMs: number; signal?: AbortSignal; settled?: string }) {
     const given = folders.flatMap((f) => f ?? []);
     this.folder = path.join(given.find(canHold) ?? given[given.length - 1], 'compiled');
   }
 
   /** The files are now as compilers will find them: what is made of files that were only just written is kept too. */
   look(files: Iterable<string>): void {
-    for (const file of files) this.stateOf(file);
+    for (const file of files) {
+      const state = stateOf(file);
+      if (state !== undefined) this.states.set(file, state);
+    }
   }
 
   /** What one call of a compiler makes, or why it makes nothing. */
-  async compile(c: Compile): Promise<{ file: string } | { error: string }> {
+  async compile(c: Compile): Promise<{ file: string; kept: boolean } | { error: string }> {
     let error = '';
     const made = await this.make(c, async (compiler) => {
       const r = await compiler();
-      if (r.code === 0) return true;
+      if (r.code === 0) return { said: null };
       error = r.error ?? r.stderr;
       return undefined;
     });
-    return made ? { file: made.file } : { error };
+    return made ?? { error };
   }
 
   /**
    * What a command makes: the file it made before while that is still what it would make, else a new one. `make` calls
-   * the compiler, more than once where it has to; the last call counts. What it returns is said again whenever the file
-   * is used; undefined when nothing was made.
+   * the compiler, more than once where it has to: the last call counts, and every file that one of them read (of those
+   * with the same arguments, the last). What it says is said again whenever the file is used (`keep`: false for a file
+   * that is for this time alone); undefined when nothing was made.
    */
-  async make<T>(c: Compile, make: (compiler: Compiler) => Promise<T | undefined>): Promise<Made<T> | undefined> {
-    const version = await this.version(c.cmd, c.cwd);
-    const command = `${stem(c.what)}-${digest(c.what, 8)}-${digest([FORMAT, c.cmd, c.args, c.cwd, c.also, version, environment()], 16)}`;
+  async make<T>(c: Compile, make: (compiler: Compiler) => Promise<{ said: T; keep?: boolean } | undefined>): Promise<Made<T> | undefined> {
+    const version = await this.version(c);
+    const command = `${stem(c.what)}-${digest(c.what, 8)}-${digest([FORMAT, c.cmd, c.args, c.cwd, version, this.told], 16)}`;
     const note = this.at(`${command}.json`);
-    const last = known<T>(note);
-    if (last && this.isAsItWas(last)) {
+    const last = readLeft<Known<T>>(note);
+    const same = last && this.asItWas(last, c);
+    if (same) {
       touch(note);
-      return { file: this.at(last.file), said: last.said, kept: true };
+      return { file: this.at(last.file), read: same, said: last.said, kept: true };
     }
 
     fs.mkdirSync(this.folder, { recursive: true });
@@ -122,58 +137,60 @@ export class BuildCache {
     const file = `${command}-${crypto.randomBytes(4).toString('hex')}${c.ending ?? '.o'}`;
     const list = `${this.at(file)}.d`;
     const listing = LISTS_WHAT_IT_READ.test(version) ? ['-MD', '-MT', 'made', '-MF', list] : [];
-    let used = c.args;
-    let began = 0;
-    const said = await make((args = c.args) => {
-      used = args;
-      began = Date.now();
-      return run(c.cmd, [...args, '-o', this.at(file), ...listing], { cwd: c.cwd, timeoutMs: this.o.timeoutMs, signal: this.o.signal });
+    const began = Date.now();
+    const read = new Map<string, readonly string[]>();
+    let listed = false;
+    const came = await make(async (args = c.args) => {
+      const r = await run(c.cmd, [...args, '-o', this.at(file), ...listing], { cwd: c.cwd, timeoutMs: this.o.timeoutMs, signal: this.o.signal, env: this.env });
+      const files = filesRead(readText(list) ?? '').map((f) => path.resolve(c.cwd, f));
+      remove(list);
+      listed = files.length > 0;
+      read.set(args.join('\0'), [...files, ...filesNamed(args, c.cwd)]);
+      return { ...r, read: files };
     });
-    const listed = filesRead(textOf(list));
-    remove(list);
-    if (said === undefined) {
+    if (!came) {
       remove(this.at(file));
       return undefined;
     }
-    const read = new Set([...listed, ...filesNamed([...c.args, ...used], c.cwd)].map((f) => path.resolve(c.cwd, f)));
-    write(note, { file, said, read: listed.length ? Array.from(read, (f) => [f, this.stateOf(f, began) ?? null]) : null } satisfies Known<T>);
+    const { said, keep = true } = came;
+    const files = [...new Set([...read.values()].flat())];
+    leave(note, { file, said, read: listed && keep ? files.map((f) => [f, this.stateOf(f, began) ?? null]) : null, also: c.also?.(files) } satisfies Known<T>);
     if (last) remove(this.at(last.file));
-    return { file: this.at(file), said, kept: false };
+    return { file: this.at(file), read: files, said, kept: false };
   }
 
   private at(name: string): string {
     return path.join(this.folder, name);
   }
 
-  private isAsItWas({ file, read }: Known<unknown>): boolean {
-    return !!read?.every(([f, state]) => state !== null && this.stateOf(f) === state) && fs.existsSync(this.at(file));
+  /** The files that were read for what a command made, if it would make the same again. */
+  private asItWas({ file, read, also }: Known<unknown>, c: Compile): string[] | undefined {
+    if (!read?.every(([f, state]) => state !== null && this.stateOf(f) === state) || !fs.existsSync(this.at(file))) return undefined;
+    const files = read.map(([f]) => f);
+    return also === c.also?.(files) ? files : undefined;
   }
 
-  /**
-   * How a file is: something else once it was written again, or another took its place. Undefined where there is none.
-   * One that was first looked at after a compiler `began` to read it may have changed in between: undefined too, unless
-   * it is older than that.
-   */
-  private stateOf(file: string, began = Infinity): string | undefined {
-    if (this.states.has(file)) return this.states.get(file);
-    let state: string | undefined;
-    try {
-      const { mtimeMs, size, ino } = fs.statSync(file);
-      if (mtimeMs > began - NEW_MS) return undefined;
-      state = `${mtimeMs} ${size} ${ino}`;
-    } catch {
-      /* there is none */
+  /** How a file is: looked at once in a build. One that was first looked at after a compiler `began` may have changed since. */
+  private stateOf(file: string, began?: number): string | undefined {
+    let state = this.states.get(file);
+    if (state === undefined) {
+      const { settled } = this.o;
+      const asItIs = began === undefined || (settled !== undefined && file.startsWith(settled + path.sep));
+      state = asItIs ? stateOf(file) : stateSince(file, began);
+      if (state !== undefined) this.states.set(file, state);
     }
-    this.states.set(file, state);
     return state;
   }
 
   /** What a compiler says it is: another one under the same name makes another command. */
-  private version(cmd: string, cwd: string): Promise<string> {
-    const key = /[\\/]/.test(cmd) ? path.resolve(cwd, cmd) : cmd;
+  private version({ cmd, args, cwd }: Compile): Promise<string> {
+    // `ccache g++ -c …`: the compiler is the one that it calls
+    const options = args.findIndex((a) => /^[-@]/.test(a));
+    const called = options > 0 ? args.slice(0, options) : [];
+    const key = [/[\\/]/.test(cmd) ? path.resolve(cwd, cmd) : cmd, ...called].join(' ');
     let version = this.versions.get(key);
     if (!version) {
-      version = run(cmd, ['--version'], { cwd, timeoutMs: 10_000, signal: this.o.signal }).then((r) => (r.code === 0 ? r.stdout + r.stderr : ''));
+      version = run(cmd, [...called, '--version'], { cwd, timeoutMs: 10_000, signal: this.o.signal, env: this.env }).then((r) => (r.code === 0 ? r.stdout + r.stderr : ''));
       this.versions.set(key, version);
     }
     return version;
@@ -202,8 +219,10 @@ export class BuildCache {
     }
     const noted = new Set(notes.map((n) => n.command));
     for (const [command, made] of files) {
-      const its = made.length === 1 && noted.has(command) ? made[0] : known(this.at(`${command}.json`))?.file;
-      for (const name of made) if (name !== its && now - (modified(this.at(name)) ?? now) > LEFT_MS) remove(this.at(name));
+      // (a compiler may put more beside the file: what debuggers read, `-gsplit-dwarf`)
+      const its = made.length === 1 && noted.has(command) ? made[0] : readLeft<Known<unknown>>(this.at(`${command}.json`))?.file;
+      const stays = its && path.parse(its).name;
+      for (const name of made) if (!(stays && name.startsWith(stays)) && now - (modified(this.at(name)) ?? now) > LEFT_MS) remove(this.at(name));
     }
   }
 }
@@ -212,12 +231,6 @@ export class BuildCache {
 const stem = (what: string): string => path.parse(what).name.replace(/[^\w.+]/g, '_').slice(0, 40);
 
 const digest = (of: unknown, letters: number): string => crypto.createHash('sha256').update(JSON.stringify(of)).digest('hex').slice(0, letters);
-
-const environment = (): [name: string, value: string | undefined][] =>
-  Object.keys(process.env)
-    .filter((name) => READ_BY_COMPILERS.test(name))
-    .sort()
-    .map((name) => [name, process.env[name]]);
 
 /** The files in a list that gcc or clang wrote for make: `made: a.c a.h \⏎ b\ c.h`. */
 export function filesRead(list: string): string[] {
@@ -228,32 +241,13 @@ export function filesRead(list: string): string[] {
 /** The files that arguments name: compilers do not list all of them (`@flags`, `-specs=…`, `-fprofile-use=…`). */
 function filesNamed(args: readonly string[], cwd: string): string[] {
   const words = new Set(args.flatMap((a) => [a, a.replace(/^@/, ''), a.slice(a.indexOf('=') + 1)]));
-  return [...words].filter((word) => {
+  return Array.from(words, (word) => path.resolve(cwd, word)).filter((file) => {
     try {
-      return fs.statSync(path.resolve(cwd, word)).isFile();
+      return fs.statSync(file).isFile();
     } catch {
       return false;
     }
   });
-}
-
-function known<T>(note: string): Known<T> | undefined {
-  try {
-    return JSON.parse(fs.readFileSync(note, 'utf8')) as Known<T>;
-  } catch {
-    return undefined; // there is none, or none that is whole
-  }
-}
-
-/** That a note cannot be written is no failure: the file is made again. */
-function write(note: string, what: Known<unknown>): void {
-  const next = `${note}.${process.pid}`;
-  try {
-    fs.writeFileSync(next, JSON.stringify(what));
-    fs.renameSync(next, note);
-  } catch {
-    remove(next);
-  }
 }
 
 /** Whether files can be written to a folder; it is made where there is none. */
@@ -267,36 +261,10 @@ function canHold(folder: string): boolean {
   }
 }
 
-function textOf(file: string): string {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch {
-    return '';
-  }
-}
-
 function modified(file: string): number | undefined {
   try {
     return fs.statSync(file).mtimeMs;
   } catch {
     return undefined;
-  }
-}
-
-/** It was used now. */
-function touch(file: string): void {
-  const now = new Date();
-  try {
-    fs.utimesSync(file, now, now);
-  } catch {
-    /* it is cleared away sooner */
-  }
-}
-
-function remove(file: string): void {
-  try {
-    fs.rmSync(file, { force: true });
-  } catch {
-    /* somebody uses it: the next time */
   }
 }

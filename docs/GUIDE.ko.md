@@ -217,6 +217,7 @@
 - **C / C++**
   - 소스 복사본의 함수 본문마다 `{` 줄에 프로브 삽입 → 컴파일러 줄 번호 유지
   - 작은 런타임의 기록 항목: 스레드별 호출, 인자·반환값, `this`·포인터 식별자. 첫 실행 때 한 번만 컴파일하고(2~3초) 이후 모든 프로그램에 다시 사용
+  - 다시 실행할 때: 바뀐 내용과 관련된 소스만 다시 컴파일하고 나머지는 그대로 링크
   - 함수의 `return e;`마다 같은 줄에서 값을 기록한 뒤 반환하는 형태로 변환(이동·참조 유지)
   - 크래시(`SIGSEGV`, 잡히지 않은 예외) 시 모든 스레드의 현재 함수 기록
 - **프로젝트 방식 그대로의 빌드**
@@ -440,7 +441,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - `trace`: 확장과 같은 `<프로젝트>/.codegraph.json` 사용, 명령줄 옵션 우선, 요약 뒤에 가장 뜨거운 함수, 전체 프로파일은 JSON의 `prof`
   - 이어서 실행이 쓴 파일과 소켓을 많이 쓴 순으로(`talked to:`), 함수별 호출과 바이트는 JSON의 `io`, `--no-io`는 기록 안 함
   - Ctrl+C: ■ 멈추기처럼 프로그램을 멈추고 그때까지의 기록 유지, 한 번 더 누르면 바로 종료
-  - 컴파일한 추적기 부분: 다음 실행을 위해 사용자 캐시 폴더에 보관(`~/.cache/code-graph`, macOS `~/Library/Caches/code-graph`, Windows `%LOCALAPPDATA%\code-graph\Cache`), 환경 변수 `CODE_GRAPH_CACHE`로 다른 폴더 지정, 빈 값으로 두면 보관 안 함
+  - 빌드한 결과(추적기, 추적 코드를 넣은 프로그램의 소스): 다음 실행을 위해 사용자 캐시 폴더에 보관(`~/.cache/code-graph`, macOS `~/Library/Caches/code-graph`, Windows `%LOCALAPPDATA%\code-graph\Cache`), 환경 변수 `CODE_GRAPH_CACHE`로 다른 폴더 지정, 빈 값으로 두면 보관 안 함
 - `impact`: git 작업 트리에서 `--base`(기본 HEAD) 대비 변경과 영향 범위 요약, `--merge-base`는 그 브랜치에서 분기된 지점과 비교, `-o`는 JSON
 - `--only 경로`(여러 번 가능): 그 폴더·파일과 그것이 include·import 하는 헤더·모듈만 분석, 나머지 파일은 경로만(JSON의 `partial`), `--only` 없이 `--max-files`(기본 5,000개)를 넘으면 경로만 쓰고 안내 출력
 

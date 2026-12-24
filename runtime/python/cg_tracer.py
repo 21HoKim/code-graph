@@ -261,7 +261,9 @@ class _Local(_thread._local):
 
 # -- calibration: a function doing nothing called in a loop (fids -2 and -3 while it runs); it takes an argument and
 #    returns it, as most functions do, so the events written for it are like theirs ----------------------------------
-_CAL_N = 2000
+_CAL_N = 250  # calls in one go: over before the machine interrupts it, most of the time
+_CAL_GOES = 6  # at least: the first only warms up
+_CAL_SHARE, _CAL_LONGEST = 0.02, 0.05  # and more of them for this part of the time the program ran, but not for longer (s)
 
 
 def _cal_empty(x):
@@ -277,7 +279,7 @@ def _cal_loop(n):
 class _Trial:
     """Where the calibration's events go (as the program's go to the `Tracer`): nowhere, once they are made."""
     zero = 0.0
-    room = 4000
+    room = 2 * _CAL_N
     max_events = sys.maxsize
 
     def __init__(self):
@@ -594,10 +596,10 @@ def _after_import(name, fn):
     if name in sys.modules:
         fn()
         return
-    import importlib.abc
     import importlib.util
 
-    class Finder(importlib.abc.MetaPathFinder):
+    # (not of importlib.abc's class: that takes 20 ms to import, and brings 40 modules the program may never ask for)
+    class Finder:
         busy = False
 
         def find_spec(self, fullname, path=None, target=None):
@@ -2472,7 +2474,8 @@ class Tracer:
         self.roots = tuple(os.path.realpath(r).rstrip(os.sep) + os.sep for r in roots if r)
         # file paths are relative to the one root, or to / when there are several
         self.root = self.roots[0] if len(self.roots) == 1 else os.sep
-        self.self_file = os.path.realpath(__file__)
+        here = os.path.dirname(os.path.realpath(__file__))
+        self.own_files = {os.path.join(here, name) for name in ("cg_tracer.py", "cg_start.py")}
         self.program = None  # what `main` ran
         self.limit = max_events
         self.values = values
@@ -2819,7 +2822,7 @@ class Tracer:
     def place(self, name):
         """A file of code as the trace names it, from the root on; None when it is under none, or is a library's there."""
         real = os.path.realpath(name)
-        if real == self.self_file or not real.startswith(self.roots):
+        if real in self.own_files or not real.startswith(self.roots):
             return None
         file = real[len(self.root):].replace(os.sep, "/")
         return None if any(part in _SKIP_DIRS for part in file.split("/")[:-1]) else file
@@ -3145,8 +3148,9 @@ class Tracer:
     def calibrate(self):
         """What a traced call costs beyond what the callbacks time of themselves (calling them, the interpreter's part,
         and caches cooled by writing events): an empty function called in a loop through the installed hooks, its
-        events not written, then written. Returns per mode the time of the empty calls and that of the loop (best of
-        five after a warm-up, seconds), or None; `calibrated` finishes it once the hooks are gone."""
+        events not written, then written. Returns per mode the time of the empty calls and that of the loop (seconds,
+        the best of all goes), or None; `calibrated` finishes it once the hooks are gone. The more calls there are to
+        correct, the longer it looks: a short run is not kept waiting."""
         for fid, code in ((-2, _cal_empty.__code__), (-3, _cal_loop.__code__)):
             self.known[id(code)] = _Code(code, fid, _arguments(code) if self.values else ())
             if self.tool is not None:
@@ -3155,9 +3159,11 @@ class Tracer:
             sys.setprofile(self.profile)
         had = self.local.__dict__.get("s")
         rounds = ([], [])
+        began, r = _clock(), 0
+        until = began + min(_CAL_SHARE * (began - _T0 / 1e9), _CAL_LONGEST)
         try:
-            # the modes take turns (the machine's moods hit both alike); the first turn only warms up
-            for r in range(6):
+            # the modes take turns (the machine's moods hit both alike)
+            while r < _CAL_GOES or _clock() < until:
                 for written in (0, 1):
                     self.trial = self.local.s = s = _Thread(0, _Trial(), _clock())
                     s.extra = written
@@ -3167,6 +3173,7 @@ class Tracer:
                     took = {row.fid: row.time for row in s.rows}
                     if r and -2 in took and -3 in took:
                         rounds[written].append((took[-2], took[-3]))
+                r += 1
         finally:
             self.trial = None
             self.local.__dict__.clear()
@@ -3179,7 +3186,7 @@ class Tracer:
         """ns per call [inside the callee's own time, in all] for calls not written, then for calls written: the loop's
         own time traced less its time untraced."""
         plain = None
-        for r in range(6):
+        for r in range(_CAL_GOES):
             a = _now()
             _cal_loop(_CAL_N)
             d = _now() - a

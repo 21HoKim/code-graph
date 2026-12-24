@@ -17,6 +17,7 @@
  */
 import { LANGS } from '../../shared/langs';
 import { push } from '../../shared/table';
+import { several } from '../several';
 import type { FileFacts, Lang, Loc, RawCall, RawEntity } from './model';
 
 /**
@@ -435,14 +436,8 @@ export async function askAll(
   const kinds = new Map<string, Question[]>();
   for (const q of questions) if (q.ask === 'kind') push(kinds, q.file, q);
   const targets = questions.filter((q) => q.ask === 'target');
-  const requests = [...[...kinds].map(([file, qs]) => () => askKinds(file, qs)), ...targets.map((q) => () => askTarget(q))].values();
-  const some = async () => {
-    for (const request of requests) {
-      if (signal?.aborted) return;
-      await request();
-    }
-  };
-  await Promise.all(Array.from({ length: AT_ONCE }, some));
+  const requests = [...[...kinds].map(([file, qs]) => () => askKinds(file, qs)), ...targets.map((q) => () => askTarget(q))];
+  await several(requests, AT_ONCE, (request) => request(), () => !signal?.aborted);
   return news;
 }
 

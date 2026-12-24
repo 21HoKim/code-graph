@@ -87,7 +87,7 @@ describe('command line: a traced run', { skip: !all && 'needs C and C++ compiler
     assert.deepEqual(run('app.py'), ['python app.py: exit 0', ['<module>', 'twice'], 0]);
   });
 
-  it('the parts of the tracer it compiles stay in the user’s cache folder, but not with an empty CODE_GRAPH_CACHE', () => {
+  it('what it compiles stays in the user’s cache folder, but not with an empty CODE_GRAPH_CACHE', () => {
     const dir = project(files);
     const home = project({});
     // (each system's folder for what programs can make again is under one of these)
@@ -98,7 +98,7 @@ describe('command line: a traced run', { skip: !all && 'needs C and C++ compiler
     };
     assert.deepEqual(run(''), []);
     const kept = run(undefined);
-    assert.equal(kept.length, 1, kept.join(' '));
+    assert.equal(kept.length, 2, `the tracer’s part and the program’s own: ${kept.join(' ')}`);
     assert.deepEqual(run(undefined), kept);
   });
 

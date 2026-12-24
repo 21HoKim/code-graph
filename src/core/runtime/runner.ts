@@ -81,6 +81,8 @@ export interface RunInput {
   io?: boolean;
   /** A folder kept between runs, for what every program gets alike: the runtime's own parts. Without it they are built in workDir. */
   cacheDir?: string;
+  /** Another one, for what is built of this workspace's own sources: a program is then built again only as far as they changed. */
+  buildDir?: string;
   signal?: AbortSignal;
   /** Ends the program now and keeps its trace (a Stop button); `signal` cancels the run instead. */
   finish?: AbortSignal;
@@ -126,11 +128,11 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   const env: NodeJS.ProcessEnv = { ...process.env, ...o.env, CODE_GRAPH_IO: o.io === false ? '0' : '1' };
   const made = await LAUNCHERS[o.entry.family].prepare(o, { traceFile, env, note: (text) => notes.push(text) });
   if ('problems' in made) return { ok: false, stage: 'build', buildDiagnostics: made.problems, runtimeDiagnostics: [], notes, output: made.output, command: '' };
-  const { cmd, args, fns, copy } = made;
+  const { cmd, args, functions, copy } = made;
   Object.assign(env, made.env);
   if (o.pauses) {
     const control = path.join(o.workDir, 'control');
-    o.pauses.setFunctions(fns);
+    o.pauses.setFunctions(functions);
     o.pauses.begin(control, { several: () => traces().length > 1 });
     env.CODE_GRAPH_CONTROL = control;
   }
@@ -143,7 +145,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   let tail: LiveTail | undefined;
   if (o.live) {
     env.CODE_GRAPH_LIVE = '1';
-    tail = new LiveTail({ graph: o.graph, sources: () => traces().map((file) => ({ file, fns })), onUpdate: o.live });
+    tail = new LiveTail({ graph: o.graph, sources: () => traces().map((file) => ({ file, functions })), onUpdate: o.live });
     tail.begin();
   }
   const stopBy = o.stopBy ?? stopWay();
@@ -187,7 +189,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   const program = found.findLast((p) => p.header?.pid === header?.pid)!;
   const stops = { timedOut: r.timedOut, stopped: r.stopped || undefined };
   const read = readProcesses(found, o.graph, (p) => ({
-    fns,
+    functions,
     command,
     started,
     output,

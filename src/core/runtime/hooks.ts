@@ -19,7 +19,8 @@
  * Pure: used by the extension host, the CLI and the webview.
  */
 import type { CodeGraph, Entity } from '../analysis/model';
-import { numbersFunctions, type ArgVal, type TraceFn } from './trace';
+import type { FunctionTable } from './functiontable';
+import { numbersFunctions, type ArgVal } from './trace';
 import { sameFamily } from '../../shared/langs';
 import { lookup, table } from '../../shared/table';
 
@@ -402,14 +403,13 @@ export function qualTail(e: Entity): string {
 }
 
 /**
- * The hooks as the runtimes of one run find them: by the instrumenter's numbers (`fns`), or by where the function is.
+ * The hooks as the runtimes of one run find them: by the numbers of `functions`, or by where the function is.
  * `unplaced`: hooks no runtime of this run can stop at (the function is not part of the build, or its condition does
  * not parse).
  */
-export function placeHooks(hooks: readonly Hook[], g: CodeGraph, fns: readonly TraceFn[] | undefined): { hooks: ControlHook[]; unplaced: string[] } {
+export function placeHooks(hooks: readonly Hook[], g: CodeGraph, functions: FunctionTable | undefined): { hooks: ControlHook[]; unplaced: string[] } {
   const byId = new Map(g.entities.map((e) => [e.id, e]));
-  const fids = new Map<string, number[]>();
-  fns?.forEach((f, i) => f.id && (fids.get(f.id) ?? fids.set(f.id, []).get(f.id)!).push(i));
+  const numbers = functions?.byEntity();
   const out: ControlHook[] = [];
   const unplaced: string[] = [];
   const placeOf = (e: Entity | undefined): FnPlace | undefined => {
@@ -440,8 +440,8 @@ export function placeHooks(hooks: readonly Hook[], g: CodeGraph, fns: readonly T
       out.push({ id: h.id, by: 'place', callee, caller, rpn: cond.rpn });
       continue;
     }
-    const callees = fids.get(e.id) ?? [];
-    const callers = from ? (fids.get(from.id) ?? []) : [-1];
+    const callees = numbers?.get(e.id) ?? [];
+    const callers = from ? (numbers?.get(from.id) ?? []) : [-1];
     if (!callees.length || !callers.length) {
       unplaced.push(h.id);
       continue;

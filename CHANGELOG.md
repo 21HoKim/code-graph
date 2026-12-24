@@ -111,12 +111,14 @@
   - A call recorded in detail costs a third (Python 3.13: 10.8 → 3.3 µs, 3.8: 16.3 → 6.6 µs), one past `run.maxEvents`, only counted, little more than a quarter (3.3 → 0.9 µs, 5.5 → 2.2 µs)
   - A program of Django that takes 0.3 s: 1.3 s traced with every function of Django's own (before: 3.7 s), 0.4 s with those of the program alone (0.65 s)
   - The length of a function no longer adds to what a call of it costs (Python 3.12 and later; one of 100 instructions: 1.5 µs more)
-- Run & Trace starts sooner: the parts of the tracer that a compiler has to build are built once and kept for every program, in every language, no longer built again at each run of a C or C++ program
-  - From the second run on, a C program of 14 lines is built, run and its trace read in 0.13 s (before: 2.4 s), one of C++ in 0.48 s (3.7–4.2 s)
-  - On the command line, from the command to the trace: C 2.7 → 0.4 s, C++ 4.0 → 0.8 s, Python 1.1 → 0.4 s
+- Run & Trace starts and ends sooner, in every language: what was built stays for the next run, and only what a change is about is built again
+  - The parts of the tracer that a compiler has to build: once, for every program (before: at each run of a C or C++ program)
+  - A C or C++ program: only the sources compiled again that something has changed for. With nothing changed, one of 240 files of C runs 0.2 s after the command (before: 3.7–4.2 s, every time), one of 101 files of C++ 0.3 s (16 s)
+  - From the second run on, a C program of 14 lines is built, run and its trace read in 0.05 s (before: 2.4 s), one of C++ in 0.13 s (3.7–4.2 s), one of Python in 0.06 s (0.16 s). The tracer itself now takes 6 ms of a small C program's time to begin and end (before: 69), and about 50 ms in Python (150–200)
+  - On the command line, from the command to the trace: C 2.7 → 0.25 s, C++ 4.0 → 0.4 s, Python 1.1 → 0.2 s
   - The first run: the tracer built beside the program (C++ 3.7–4.2 → 2.5 s)
-  - Built again when the extension, the compiler or a system header has changed
-  - On the command line kept in the user's cache folder, or in the one `CODE_GRAPH_CACHE` names
+  - Built again when something it was made of has changed: a source, a header of the workspace or the system, the command, the compiler, the extension
+  - Kept in the folder VS Code has on this machine for the workspace, on the command line in the user's cache folder or in the one `CODE_GRAPH_CACHE` names, until it was not used for 30 days
 - A workspace opened again is not read again: what was read of its files, what language servers said and the last graph stay from one session to the next, in the folder VS Code has on this machine for the workspace
   - Nothing changed since: the circuit there 0.9 s after it was asked for in a workspace of 2,761 files of Python (before: 6.5 s, every time), 0.6 s in one of 761 files of C (5.2 s)
   - Files changed since: only those read, and the circuit shown once, up to date (with one of them 2.1 s and 1.4 s)
@@ -212,6 +214,10 @@
   - C and C++: a program that starts one thread after another kept 21 KB of memory for each of them (over 80 KB on Windows), and those past the 1,024th were missing from the live view, from a crash's stacks and, if they still ran at the end, from the trace; now a thread that has ended leaves nothing in memory, and any number of them is recorded
 - Run & Trace of a program that runs for long, in every language: what the view shows of it live was added to its trace five times a second, so that the trace grew by over 1 GB an hour in a large program, until it could not be read when the program ended. Now each process keeps the latest picture of itself in a small file of its own; processes too short-lived for the view to see are shown too, with all their calls
 - Run & Trace, in every language: a process that was running when a run was stopped could be shown as ended by itself, since the moment was reckoned from when it began, by a clock that drifts from the system's. Each process now writes the time of day it ended at
+- Run & Trace of C and C++
+  - A `return` right behind the `{` of its function (`int size() {return n;}`) spoiled the copy with probes, and all functions of that file were missing from the run
+  - With `run.build` or Docker Compose, files outside the workspace that a link in it leads to could be overwritten by their copies with probes; now nothing but the traced copy is written to
+  - What runs before `main` (objects outside of functions, constructor functions) could run in another order each time, as the program was linked in the order in which its sources happened to be compiled
 - Run & Trace of Python: the whole trace was lost when an exception's message or a file's name held what is no character (a name that is not UTF-8), and a small list of large texts was written out in full at every call for the 60 characters shown of it
 - Run & Trace of C and C++: a long text could be cut in the middle of a character, shown as `�`
 - Run & Trace of a C program with a part in C++ that nothing in its code names, only the link (a function called through a pointer): it did not link, for want of the C++ library

@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { crc32 } from 'node:zlib';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
+import { FunctionTable } from '../src/core/runtime/functiontable';
 import { LiveTail, liveForProc, pictureFile, type LiveUpdate } from '../src/core/runtime/live';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
@@ -76,7 +77,7 @@ describe('live view', () => {
     const tail = new LiveTail({
       graph: g,
       sources: () => [
-        { file: c, proc: 'node-a', fns: [{ id: 'cc:main', name: 'main' }, { id: 'cc:serve', name: 'serve' }] },
+        { file: c, proc: 'node-a', functions: new FunctionTable([{ id: 'cc:main', name: 'main' }, { id: 'cc:serve', name: 'serve' }]) },
         { file: py, proc: 'worker', mapFile: () => (f) => f.replace(/^src\//, '') },
       ],
       onUpdate: (u) => updates.push(u),
@@ -193,7 +194,8 @@ describe('live view', () => {
     fs.writeFileSync(file, '{"k":"h","schema":"code-graph-trace/1","lang":"cpp","pid":7}\n');
     fs.writeFileSync(pictureFile(file), pictured({ th: ids.map((_, i) => [i + 2, `thread-${i + 2}`, [i]]) }));
     const updates: LiveUpdate[] = [];
-    new LiveTail({ graph: g, sources: () => [{ file, fns: ids.map((id, i) => ({ id, name: names[i] })) }], onUpdate: (u) => updates.push(u) }).tick();
+    const functions = new FunctionTable(ids.map((id, i) => ({ id, name: names[i] })));
+    new LiveTail({ graph: g, sources: () => [{ file, functions }], onUpdate: (u) => updates.push(u) }).tick();
     assert.deepEqual(updates[0].threads.map((x) => x.name), names);
   });
 

@@ -55,6 +55,7 @@ import { isStopSignal, signalName, type ExitInfo } from './ending';
 import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 import { familyTraits, langNamed, languageOf, LANGS, type Lang } from '../../shared/langs';
 import { atOnce } from '../../shared/slices';
+import type { FunctionTable } from './functiontable';
 
 export type ValKind = 'i' | 'd' | 'b' | 's' | 'n' | 'c' | 'o';
 /** [kind, repr, identity?, size?] */
@@ -358,8 +359,8 @@ export interface RunTrace extends Run {
 }
 
 export interface ParseTraceOptions {
-  /** C/C++: function table produced by the instrumenter (fid → entity). */
-  fns?: TraceFn[];
+  /** The functions of a program built with probes, whose trace names them by number. */
+  functions?: FunctionTable;
   /** Python: maps the tracer's root-relative paths to workspace paths (a container's root is elsewhere). */
   mapFile?: (file: string) => string;
   /** The absolute paths of the files the program used → workspace-relative ones, for files in the workspace. */
@@ -603,12 +604,8 @@ export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   }
   const lang = langNamed(header.lang);
   const numbered = numbersFunctions(lang);
-  const fns = numbered ? (opts.fns ?? []) : told;
-  const F = (fid: unknown): number => {
-    const n = Number(fid);
-    if (!numbered) return toldAt.get(n) ?? -1;
-    return n >= 0 && n < fns.length ? n : -1;
-  };
+  const fns = numbered ? (opts.functions?.fns ?? []) : told;
+  const F = (fid: unknown): number => (numbered ? opts.functions?.places[Number(fid)] : toldAt.get(Number(fid))) ?? -1;
   const self = receiverArg(lang);
   for (const [id, fid] of startedBy) {
     const th = threads.get(id);

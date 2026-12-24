@@ -1,11 +1,12 @@
 /**
  * Long work in slices: a generator that gives way every so often (src/shared/slices.ts), kept and shared by whoever asks
  * for it, and gone on with between everything else the page (src/webview/giveway.ts) or a thread of Node's
- * (src/core/giveway.ts) has to do.
+ * (src/core/giveway.ts) has to do. And work that others do, several at a time (src/core/several.ts).
  */
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 import { inSlices as inSlicesOfAThread } from '../src/core/giveway';
+import { several } from '../src/core/several';
 import { atOnce, onceFor, Shared } from '../src/shared/slices';
 import { inSlices, inTurn, whenIdle } from '../src/webview/giveway';
 
@@ -136,5 +137,42 @@ describe('giving way', () => {
     // nothing waits any more: the next one is taken in at once
     take({ name: 'alone', steps: 0 });
     assert.equal(taken.at(-1), 'alone');
+  });
+});
+
+describe('several at a time', () => {
+  /** Notes what begins and what ends; `fails`: the ones that do. */
+  function noted(fails: number[] = []) {
+    const log = { begun: [] as number[], under: 0, most: 0 };
+    const work = async (n: number) => {
+      log.begun.push(n);
+      log.most = Math.max(log.most, ++log.under);
+      await new Promise((goOn) => setTimeout(goOn, 6 - n));
+      log.under--;
+      if (fails.includes(n)) throw new Error(`no ${n}`);
+    };
+    return { log, work };
+  }
+
+  it('in their order, and no more than that', async () => {
+    const { log, work } = noted();
+    await several([1, 2, 3, 4, 5], 2, work);
+    assert.deepEqual(log, { begun: [1, 2, 3, 4, 5], under: 0, most: 2 });
+    await several([], 2, work);
+    await several([6], 5, work);
+    assert.deepEqual(log.begun, [1, 2, 3, 4, 5, 6]);
+  });
+
+  it('none is begun once one has failed, and that is told when the others are over', async () => {
+    const { log, work } = noted([2]);
+    await assert.rejects(several([1, 2, 3, 4, 5], 2, work), /no 2/);
+    assert.equal(log.under, 0);
+    assert.deepEqual(log.begun, [1, 2]);
+  });
+
+  it('as long as it is wanted', async () => {
+    const { log, work } = noted();
+    await several([1, 2, 3, 4, 5], 1, work, () => log.begun.length < 3);
+    assert.deepEqual(log.begun, [1, 2, 3]);
   });
 });
