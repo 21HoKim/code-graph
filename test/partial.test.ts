@@ -141,13 +141,9 @@ describe('partial analysis: C, C++ and Python', () => {
   it('re-parses only changed files, and links another version with the same part', async () => {
     const dir = workspace('cg-partial-', files);
     const pool = new ParsePool(WASM, WORKER, 0);
-    let parsed = 0;
-    const orig = pool.parse.bind(pool);
-    pool.parse = async (jobs, p) => {
-      parsed += jobs.length;
-      return orig(jobs, p);
-    };
     const session = new AnalysisSession(dir, pool);
+    let parsed = 0;
+    session.onRead = ({ files: read }) => (parsed += read.length);
     const refs = () => walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel }));
     await session.analyzePartial(refs(), ['app'], 10);
     assert.equal(parsed, 2, 'app/main.c and the header it includes');

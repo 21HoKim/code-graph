@@ -41,6 +41,8 @@
     "thousand steps to link them": 7.7,
     "thousand steps to give the view their graph": 46,
     "thousand steps when one is saved": 63.8,
+    "thousand steps to open them again": 0.8,
+    "thousand steps to open them again, one changed": 119.5,
     "thousand steps that hold the page, at most": 4.6,
     "thousand steps of the page to show them": 19.8,
     "thousand steps of the page ahead of a click": 11.7,
@@ -60,6 +62,8 @@
     "thousand steps to link them": 95,
     "thousand steps to give the view their graph": 569.3,
     "thousand steps when one is saved": 258.1,
+    "thousand steps to open them again": 7.3,
+    "thousand steps to open them again, one changed": 778.6,
     "thousand steps that hold the page, at most": 7,
     "thousand steps of the page to show them": 251.5,
     "thousand steps of the page ahead of a click": 146.1,
@@ -79,6 +83,8 @@
     "thousand steps to link them": 7.6,
     "thousand steps to give the view their graph": 34.7,
     "thousand steps when one is saved": 53.7,
+    "thousand steps to open them again": 0.8,
+    "thousand steps to open them again, one changed": 107.5,
     "thousand steps that hold the page, at most": 4.5,
     "thousand steps of the page to show them": 15.3,
     "thousand steps of the page ahead of a click": 14.1,
@@ -98,6 +104,8 @@
     "thousand steps to link them": 94,
     "thousand steps to give the view their graph": 429.3,
     "thousand steps when one is saved": 224.5,
+    "thousand steps to open them again": 7.3,
+    "thousand steps to open them again, one changed": 658.2,
     "thousand steps that hold the page, at most": 7.3,
     "thousand steps of the page to show them": 192.1,
     "thousand steps of the page ahead of a click": 183,
@@ -117,6 +125,8 @@
     "thousand steps to link them": 5.6,
     "thousand steps to give the view their graph": 43.8,
     "thousand steps when one is saved": 60,
+    "thousand steps to open them again": 0.5,
+    "thousand steps to open them again, one changed": 112.6,
     "thousand steps that hold the page, at most": 4.7,
     "thousand steps of the page to show them": 19.1,
     "thousand steps of the page ahead of a click": 16,
@@ -136,6 +146,8 @@
     "thousand steps to link them": 70.3,
     "thousand steps to give the view their graph": 549.5,
     "thousand steps when one is saved": 234.9,
+    "thousand steps to open them again": 3.6,
+    "thousand steps to open them again, one changed": 752.2,
     "thousand steps that hold the page, at most": 6.5,
     "thousand steps of the page to show them": 241.6,
     "thousand steps of the page ahead of a click": 208.9,
@@ -149,6 +161,12 @@
   },
   "600 programs of Python, their files and functions of the same names": {
     "thousand steps to link them": 204.3
+  },
+  "100 compile commands of 60 arguments": {
+    "thousand steps to find their include folders": 22.8
+  },
+  "1200 compile commands of 60 arguments": {
+    "thousand steps to find their include folders": 272.5
   },
   "2000 messages of 20 connections": {
     "thousand steps to find who received them": 42.6
@@ -195,7 +213,7 @@
     "thousand steps to draw the last 30 seconds": 2
   },
   "the extension, in kilobytes": {
-    "cli.js": 460.8,
+    "cli.js": 487.2,
     "extension.js": 1502.5,
     "parseWorker.js": 232.1,
     "runtime": 410.1,

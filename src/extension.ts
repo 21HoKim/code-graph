@@ -24,7 +24,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   ctx.subscriptions.push(svc);
   initHooks(ctx);
   // a graph linked again with a language server's answers replaces the one shown
-  ctx.subscriptions.push(svc.onDidRefine(() => void CircuitPanel.current?.postGraph('update')));
+  ctx.subscriptions.push(svc.onDidRefine(() => void CircuitPanel.current?.postGraph()));
 
   const activeRel = (uri?: vscode.Uri): string | undefined => {
     const u = uri ?? vscode.window.activeTextEditor?.document.uri;
@@ -60,7 +60,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('codeGraph.reanalyze', async () => {
       const p = CircuitPanel.show(ctx, svc);
-      await p.refresh('update', true);
+      await p.refresh(true);
     }),
     vscode.commands.registerCommand('codeGraph.verify', async () => {
       const p = CircuitPanel.show(ctx, svc);
@@ -102,22 +102,21 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let timer: NodeJS.Timeout | undefined;
   const refreshIn = (ms: number) => {
     clearTimeout(timer);
-    timer = setTimeout(() => void CircuitPanel.current?.refresh('update'), ms);
+    timer = setTimeout(() => void CircuitPanel.current?.refresh(), ms);
   };
+  ctx.subscriptions.push({ dispose: () => clearTimeout(timer) });
   const saved = (uri: vscode.Uri) => {
     const rel = svc.isSupported(uri) ? svc.rel(uri) : undefined;
     if (rel === undefined) return;
     svc.saved(rel);
-    CircuitPanel.current?.noteSaved(rel);
     refreshIn(SAVED_MS);
   };
   const listed = (uri: vscode.Uri) => {
-    if (!svc.isSupported(uri)) return;
-    svc.filesChanged();
+    const rel = svc.isSupported(uri) ? svc.rel(uri) : undefined;
+    if (rel === undefined) return;
+    svc.listed(rel);
     // it can add or remove a folder of the sidebar's list
     home.foldersChanged();
-    const rel = svc.rel(uri);
-    if (rel !== undefined) CircuitPanel.current?.noteSaved(rel);
     refreshIn(SETTLED_MS);
   };
   const watcher = vscode.workspace.createFileSystemWatcher(SOURCE_GLOB);
@@ -137,12 +136,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
       }
       if (!e.affectsConfiguration('codeGraph') || !CircuitPanel.current) return;
       if (e.affectsConfiguration('codeGraph.exclude') || e.affectsConfiguration('codeGraph.maxFiles') || e.affectsConfiguration('codeGraph.cpp')) {
-        void CircuitPanel.current.refresh('update', true);
+        void CircuitPanel.current.refresh(true);
       } else if (e.affectsConfiguration('codeGraph.verify.editorDiagnostics')) {
         CircuitPanel.current.postEditorDiagnostics();
       } else if (e.affectsConfiguration('codeGraph.verify')) {
         if (verifyMode() !== 'manual') void CircuitPanel.current.verify();
-      } else if (svc.analysis) void CircuitPanel.current.postGraph('update');
+      } else if (svc.analysis) void CircuitPanel.current.postGraph();
     }),
   );
 
@@ -193,7 +192,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
       const p = CircuitPanel.current;
       if (!p || !svc.analysis) return;
-      void p.postGraph('update');
+      void p.postGraph();
       if (verifyMode() !== 'manual') void p.verify();
     }),
   );
@@ -224,8 +223,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
   ctx.subscriptions.push(item, vscode.window.onDidChangeActiveTextEditor(sync));
 }
 
-export function deactivate(): void {
+/** (The editor waits for it, a few seconds at most.) */
+export async function deactivate(): Promise<void> {
   stopRun();
-  service?.dispose();
+  await service?.close();
   service = undefined;
 }

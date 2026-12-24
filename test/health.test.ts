@@ -57,6 +57,11 @@ describe('compiler output parsing', () => {
     const args = splitCommand('/usr/bin/c++ -DX=1 -I"inc dir" -o CMakeFiles/a.o -c /w/src/a.cpp -MD -MF a.d');
     assert.deepEqual(syntaxOnly(args), ['-DX=1', '-Iinc dir', '/w/src/a.cpp', '-fsyntax-only']);
   });
+
+  it('splits a command as a shell does, but for the backslashes of Windows paths, which stay', () => {
+    const command = String.raw`cc -DA="x y"z -D'B="1"' -DC=\"s\ t\"  "a\"b\\c\d" '' C:\dir\x.c${'\t'}-o a\ b tail` + '\\';
+    assert.deepEqual(splitCommand(command), ['cc', '-DA=x yz', '-DB="1"', '-DC="s t"', String.raw`a"b\c\d`, '', String.raw`C:\dir\x.c`, '-o', 'a b', 'tail\\']);
+  });
 });
 
 describe('broken C++ sample', () => {

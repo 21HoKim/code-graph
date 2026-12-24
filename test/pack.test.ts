@@ -83,6 +83,7 @@ describe('data as bytes', () => {
       const all = new Uint8Array(before + bytes.length);
       all.set(bytes, before);
       assert.deepEqual(unpack(all.subarray(before)), value, `${before} bytes before it`);
+      assert.deepEqual(unpack(Buffer.from(all.buffer).subarray(before)), value, `${before} bytes before it, in a buffer of Node`);
     }
   });
 

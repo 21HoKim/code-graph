@@ -98,6 +98,8 @@ CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
 | a call resolved across files | `src/core/analysis/link/` | `test/analyzer.test.ts` | the same |
 | network and file APIs (*Outside*) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside/` | `test/outside.test.ts` | |
 | compile check | `src/core/verify/` | `test/preproc.test.ts`, `test/buildflags.test.ts` | |
+| what is read, kept and sent when a workspace is opened or a file saved | `src/core/workspace/` | `test/workspace.test.ts` | |
+| what the extension does in the editor: commands, files saved, a view opened and closed | `src/extension.ts`, `src/host/` | `test/extension.test.ts`: the built extension run with a stand-in for VS Code (`test/vscode.ts`) | |
 | Run & Trace, the tracers | `src/core/runtime/`, `runtime/` | `test/trace.test.ts`; `test/unchanged.test.ts` for a program that tracing disturbed | |
 | the circuit view | `src/webview/` | `test/projection.test.ts` and its neighbours; `test/ui/behavior.spec.ts` for what is clicked | a picture before and after |
 | words on the screen | `src/webview/i18n.ts`, `l10n/`, `package.nls*.json` | `test/strings.test.ts` (there already) | English and Korean |
@@ -232,7 +234,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
   - Fewer: a failure too, until the count comes down — `npm run lint -- --lower-baseline` (it only lowers)
   - A new rule that finds old code: `npm run lint -- --baseline-rule <rule>`, once, in the pull request that turns it on
 - How much is done, counted (`scripts/lint/work.json`), on made-up programs, small and large
-  - Before the view (`test/host-work.ts`), in every language: the steps (calls of functions, turns of loops) to read a program, link it, take in a saved file, open a run; to place the blocks of a picture and draw its wires; and to draw a thread's swimlane, of a few calls or many
+  - Before the view (`test/host-work.ts`), in every language: the steps (calls of functions, turns of loops) to read a program, link it, take in a saved file, open it again in another session, open a run; to place the blocks of a picture and draw its wires; and to draw a thread's swimlane, of a few calls or many
   - On the view's page (the same file), in every language: the steps to show a program, a saved file and what is worked out ahead, and the most done in one go before the page may answer (`src/shared/slices.ts`)
   - In the view (`test/work.ts`): shapes drawn and pixels copied for a still view, a pan, a zoom, the pointer, a selection, a frame of a replay, a slide
   - The extension itself: the size of every file it ships

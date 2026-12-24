@@ -6,7 +6,8 @@ import { codeLines, type CodeLines } from '../core/source/lexical';
 import { returnStatements, statementAt } from '../core/source/snippets';
 import { inContainers, processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
-import { normalizePath } from '../core/analysis/partial';
+import { isUnder, normalizePath } from '../core/analysis/partial';
+import type { Analysis } from '../core/workspace/api';
 import { languageNames, languageOf, type Lang } from '../shared/langs';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
@@ -95,6 +96,9 @@ export function viewSettings(): ViewSettings {
 export type VerifyMode = 'onOpenAndSave' | 'onOpen' | 'manual';
 export const verifyMode = (): VerifyMode => vscode.workspace.getConfiguration('codeGraph.verify').get<VerifyMode>('mode', 'onOpenAndSave');
 
+/** Something to bring into view: a file, a file or folder opened in the whole picture, a folder drawn alone. */
+type Place = Extract<HostMessage, { type: 'focusFile' | 'revealPath' | 'showFolder' }>;
+
 export class CircuitPanel implements vscode.Disposable {
   static current?: CircuitPanel;
   /** One view per process (container) of the current trace, by process name. */
@@ -102,18 +106,18 @@ export class CircuitPanel implements vscode.Disposable {
   /** Set for a view of one process: the trace it shows is that process's part of the current one. */
   private scope?: string;
   private disposables: vscode.Disposable[] = [];
+  /** The page is there to be told things; what is said before waits for it. */
   private ready = false;
   private queue: Exclude<HostMessage, { type: 'graph' }>[] = [];
+  /** The page has started and waits for its first graph; it has been sent one since. */
+  private opening = false;
+  private open = false;
+  /** What to bring into view once there is a graph to show it in, the last of each kind. */
+  private readonly places = new Map<Place['type'], Place>();
   /** The number of the graph the view holds: the next one is sent as what changed since. */
   private held?: number;
   /** The graphs asked for so far are sent. */
   private graphs: Promise<void> = Promise.resolve();
-  private pendingFocus?: string;
-  /** A folder to show once the first graph is there (picked in the explorer while the view opened). */
-  private pendingReveal?: string;
-  /** A folder to draw alone (`showFolder`), once the view has its first graph. */
-  private pendingFolder?: string;
-  private saved = new Set<string>();
   /** Change impact on: the git version it compares with (recomputed after every analysis). */
   private changeBase?: { base: string; mergeBase: boolean };
   /** The comparison turned off last, for Back in the view to bring back. */
@@ -252,9 +256,13 @@ export class CircuitPanel implements vscode.Disposable {
       panel.webview.onDidReceiveMessage((m: WebviewMessage) => this.onMessage(m)),
       onHooksChanged((h) => this.post({ type: 'hooks', ...h })),
     );
+    // the code is read while the page starts, which is told if that fails (`opened`)
+    if (!scope && (!service.analysis || service.behind)) this.analyze().then(undefined, () => undefined);
   }
 
   dispose(): void {
+    // (nothing can be said to it any more)
+    this.ready = false;
     this.verifyAbort?.abort();
     if (CircuitPanel.current === this) CircuitPanel.current = undefined;
     if (this.scope && CircuitPanel.scoped.get(this.scope) === this) CircuitPanel.scoped.delete(this.scope);
@@ -278,28 +286,33 @@ export class CircuitPanel implements vscode.Disposable {
     this.queue.push(m);
   }
 
+  /** Brings a file or folder into view, as soon as there is a graph to show it in. */
+  private bring(place: Place): void {
+    if (this.open) this.post(place);
+    else this.places.set(place.type, place);
+  }
+
   /** The newest graph with the settings as they are now, once the view is there to take it (it gets it as it starts). */
-  postGraph(reason: 'initial' | 'update'): Promise<void> {
+  postGraph(): Promise<void> {
     // one after the other: each is told by the one before
-    this.graphs = this.graphs.then(() => this.sendGraph(reason)).catch((e: unknown) => this.note(`the graph could not be shown: ${String(e)}`));
+    this.graphs = this.graphs.then(() => this.sendGraph()).catch((e: unknown) => this.note(`the graph could not be shown: ${String(e)}`));
     return this.graphs;
   }
 
-  private async sendGraph(reason: 'initial' | 'update'): Promise<void> {
+  private async sendGraph(): Promise<void> {
     if (!this.ready) return;
     const { held } = this;
     const graph = await this.service.graph(held);
     // the view started anew meanwhile: it holds none, and has asked for one
-    if (this.held !== held) return;
+    if (!this.ready || this.held !== held) return;
     this.held = graph.seq;
+    const reason = this.open ? 'update' : 'initial';
+    const delivered = this.panel.webview.postMessage({ type: 'graph', ...graph, settings: viewSettings(), reason } satisfies HostMessage);
+    this.open = true;
+    for (const place of this.places.values()) this.post(place);
+    this.places.clear();
     // not delivered (the view is being disposed): the next one goes whole
-    const delivered = await this.panel.webview.postMessage({ type: 'graph', ...graph, settings: viewSettings(), reason } satisfies HostMessage);
-    if (!delivered && this.held === graph.seq) this.held = undefined;
-  }
-
-  /** Remember a saved file so the next refresh re-checks only the units it affects. */
-  noteSaved(rel: string): void {
-    this.saved.add(rel);
+    if (!(await delivered) && this.held === graph.seq) this.held = undefined;
   }
 
   /** Compile-check everything (or `units`) and push the result to the webview. */
@@ -337,15 +350,16 @@ export class CircuitPanel implements vscode.Disposable {
     this.post({ type: 'diagnostics', set: 'editor', diagnostics: on ? this.service.editorDiagnostics() : [] });
   }
 
-  /** Compile-checks what is new to the view: everything at first, then the files saved and those that include them. */
-  private async checkSaved(reason: 'initial' | 'update'): Promise<void> {
-    const saved = [...this.saved];
-    this.saved.clear();
+  /** Compile-checks what has not been: everything at first, then the files saved and those that include them. */
+  private async checkSaved(): Promise<void> {
+    const changed = this.service.takeUnchecked();
     const mode = verifyMode();
     if (mode === 'manual' || !vscode.workspace.isTrusted) return;
-    if (reason === 'initial' || !this.service.verified) await this.verify();
-    else if (mode === 'onOpenAndSave' && saved.length) {
-      const units = await this.service.affectedBy(saved);
+    if (!this.service.verified) {
+      // (unless that is under way, and nothing changed since)
+      if (changed.length || !this.verifyAbort) await this.verify();
+    } else if (mode === 'onOpenAndSave' && changed.length) {
+      const units = await this.service.affectedBy(changed);
       if (units.length) await this.verify(units);
     }
   }
@@ -398,19 +412,18 @@ export class CircuitPanel implements vscode.Disposable {
   }
 
   focusFile(rel: string): void {
-    if (this.service.analysis) this.post({ type: 'focusFile', file: rel });
-    else this.pendingFocus = rel;
+    this.bring({ type: 'focusFile', file: rel });
   }
 
   /** Focus on a file; in a workspace analyzed in part, the file (with its folder) is analyzed first when it is not. */
   async showFile(rel: string): Promise<void> {
     this.service.wantFile(rel);
-    if (await this.service.isRead(rel)) {
+    await this.told(async () => {
+      // (the first analysis of a view that opens takes it in)
+      if (!this.service.analysis) await this.service.analyzed();
+      if (!(await this.service.isRead(rel))) await this.refresh();
       this.focusFile(rel);
-      return;
-    }
-    this.pendingFocus = rel;
-    await this.refresh('update');
+    });
   }
 
   /**
@@ -419,9 +432,7 @@ export class CircuitPanel implements vscode.Disposable {
    * folder picked inside it.
    */
   showFolder(path: string): void {
-    const rel = normalizePath(path);
-    if (this.service.analysis) this.post({ type: 'showFolder', path: rel });
-    else this.pendingFolder = rel;
+    this.bring({ type: 'showFolder', path: normalizePath(path) });
   }
 
   /**
@@ -431,16 +442,18 @@ export class CircuitPanel implements vscode.Disposable {
    */
   async analyzePath(path: string, explorer = false): Promise<void> {
     const rel = normalizePath(path);
-    if (!this.service.analysis) {
-      // the view is opening: its first analysis takes the path in
-      this.service.addAnalyzedPath(rel);
-      this.pendingReveal = rel;
-      return;
-    }
-    if (!this.service.partial) {
-      this.post({ type: 'revealPath', path: rel });
-      return;
-    }
+    const { analysis } = this.service;
+    // the first analysis of a view that opens takes the path in
+    if (!analysis) this.service.addAnalyzedPath(rel);
+    await this.told(async () => {
+      const { partial } = analysis ?? (await this.service.analyzed());
+      if (!partial) this.bring({ type: 'revealPath', path: rel });
+      // (the view opens the part analyzed last itself)
+      else if (analysis || !partial.paths.some((p) => isUnder(rel, p))) await this.addPath(rel, explorer);
+    });
+  }
+
+  private async addPath(rel: string, explorer: boolean): Promise<void> {
     const files = this.service.filesUnder(rel);
     const max = this.service.maxFiles;
     const refuse = (message: string) => {
@@ -449,38 +462,64 @@ export class CircuitPanel implements vscode.Disposable {
     };
     if (!files) return refuse(vscode.l10n.t('CodeGraph: no {0} source files in {1}', languageNames(vscode.env.language), rel || '.'));
     if (files > max) {
-      this.post({ type: 'revealPath', path: rel });
+      this.bring({ type: 'revealPath', path: rel });
       return refuse(vscode.l10n.t('CodeGraph: {0} has {1} source files, more than codeGraph.maxFiles ({2}) — pick a folder inside it.', rel || '.', files, max));
     }
     this.service.addAnalyzedPath(rel);
-    await this.refresh('update');
+    await this.refresh();
   }
 
-  async refresh(reason: 'initial' | 'update', invalidate = false): Promise<void> {
-    if (invalidate) this.service.invalidate();
+  /** Analyzes the workspace; the view and the status bar say how far that is. */
+  private analyze(): Thenable<Analysis> {
+    return vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'CodeGraph' }, (progress) =>
+      this.service.analyze(({ done, total }) => {
+        progress.report({ message: `${done}/${total}` });
+        this.post({ type: 'progress', done, total });
+      }),
+    );
+  }
+
+  /** The page has started: it gets the graph as soon as there is one, and all there is to say of it. */
+  private async opened(): Promise<void> {
+    this.opening = true;
     try {
-      const { partial } = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Window, title: 'CodeGraph' },
-        (progress) =>
-          this.service.analyze(({ done, total }) => {
-            progress.report({ message: `${done}/${total}` });
-            this.post({ type: 'progress', done, total });
-          }),
-      );
-      await this.postGraph(reason);
-      if (this.pendingFolder !== undefined) {
-        this.post({ type: 'showFolder', path: this.pendingFolder });
-        this.pendingFolder = undefined;
+      await this.service.analyzed();
+      await this.postGraph();
+    } finally {
+      this.opening = false;
+    }
+    // grammars and theme ready before the first hover
+    void warmPreview(this.note);
+    const { verified, lastTrace } = this.service;
+    if (verified) this.post({ type: 'diagnostics', set: 'compile', diagnostics: verified.diagnostics, info: verified.info });
+    if (this.scope) void this.postScopedTrace();
+    else if (lastTrace) this.post({ type: 'trace', trace: lastTrace.trace, notes: lastTrace.notes });
+    if (this.changeBase) void this.postChanges();
+    this.postEditorDiagnostics();
+    this.post({ type: 'hooks', ...hooksNow() });
+    if (!this.scope) await this.checkSaved();
+  }
+
+  /** Analyzes what changed since the last time (or all of it anew), and shows it. */
+  async refresh(anew = false): Promise<void> {
+    if (anew) this.service.invalidate();
+    await this.told(async () => {
+      await this.analyze();
+      if (!this.open) {
+        // (a page that starts gets all this then; one that started when the code could not be read, now)
+        if (this.ready && !this.opening) await this.opened();
+        return;
       }
+      await this.postGraph();
       if (this.changeBase) void this.postChanges();
-      if (this.pendingFocus) {
-        this.post({ type: 'focusFile', file: this.pendingFocus });
-        this.pendingFocus = undefined;
-      }
-      // analyzed in part, the view opens the newest part itself
-      if (this.pendingReveal !== undefined && !partial) this.post({ type: 'revealPath', path: this.pendingReveal });
-      this.pendingReveal = undefined;
-      await this.checkSaved(reason);
+      await this.checkSaved();
+    });
+  }
+
+  /** The view says why what was asked of it failed. */
+  private async told(work: () => Promise<void>): Promise<void> {
+    try {
+      await work();
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       this.service.log.appendLine('analysis failed: ' + ((e as Error)?.stack ?? msg));
@@ -493,37 +532,17 @@ export class CircuitPanel implements vscode.Disposable {
       case 'ready': {
         this.ready = true;
         // a view (re)loaded holds no graph
+        this.open = false;
         this.held = undefined;
-        // grammars and theme ready before the first hover
-        void warmPreview(this.note);
         const q = this.queue;
         this.queue = [];
         for (const msg of q) this.post(msg);
-        if (this.service.analysis) {
-          // (one under way, asked for from elsewhere: as it ends)
-          await this.service.analyzed();
-          await this.postGraph('initial');
-          if (this.pendingFocus) {
-            this.post({ type: 'focusFile', file: this.pendingFocus });
-            this.pendingFocus = undefined;
-          }
-          const v = this.service.verified;
-          if (v) this.post({ type: 'diagnostics', set: 'compile', diagnostics: v.diagnostics, info: v.info });
-          else if (!this.scope) void this.checkSaved('initial');
-          const tr = this.service.lastTrace;
-          if (this.scope) void this.postScopedTrace();
-          else if (tr) this.post({ type: 'trace', trace: tr.trace, notes: tr.notes });
-          if (this.changeBase) void this.postChanges();
-          // files saved while no view was open
-          if (this.service.behind) await this.refresh('update');
-        } else await this.refresh('initial');
-        this.postEditorDiagnostics();
-        this.post({ type: 'hooks', ...hooksNow() });
+        await this.told(() => this.opened());
         break;
       }
       case 'needGraph':
         this.held = undefined;
-        await this.postGraph('update');
+        await this.postGraph();
         break;
       case 'changes':
         // off: the view turned it off itself (perhaps for a what-if of its own), nothing to send back
@@ -607,7 +626,7 @@ export class CircuitPanel implements vscode.Disposable {
         break;
       }
       case 'reanalyze':
-        await this.refresh('update', true);
+        await this.refresh(true);
         break;
       case 'analyzePath':
         await this.analyzePath(m.path);

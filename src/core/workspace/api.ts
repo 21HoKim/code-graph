@@ -103,6 +103,8 @@ export interface WorkspaceCalls {
   changes(ask: { base?: string; mergeBase: boolean }): Promise<ChangeSet>;
   /** Writes the graph to a file, as JSON. */
   exportTo(file: string): Promise<void>;
+  /** The session ends: over once all that the next one can use is written. Nothing is asked after it. */
+  close(): Promise<void>;
 }
 
 /** What the workspace asks the extension. */

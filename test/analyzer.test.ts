@@ -809,13 +809,9 @@ describe('robustness & incremental updates', () => {
     fs.writeFileSync(path.join(dir, 'a.py'), 'def f(:\n    return g(\n\ndef g():\n    pass\n');
     fs.writeFileSync(path.join(dir, 'b.cpp'), 'int h() { return 1 +; }\nint k() { return h(); }\n');
     const pool = new ParsePool(WASM, WORKER, 0);
-    let parsed = 0;
-    const orig = pool.parse.bind(pool);
-    pool.parse = async (jobs, p) => {
-      parsed += jobs.length;
-      return orig(jobs, p);
-    };
     const session = new AnalysisSession(dir, pool);
+    let parsed = 0;
+    session.onRead = ({ files }) => (parsed += files.length);
     const g1 = await session.analyze(walk(dir).files);
     assert.equal(parsed, 2);
     assert.ok(g1.entities.some((e) => e.name === 'k'));

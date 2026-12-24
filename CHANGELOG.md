@@ -99,6 +99,11 @@
   - The circuit opened: held for 3.9 → 0.2–0.4 s, at most 0.08 s at a time (before: 2.6 s); with the compile check, in the workspace of C, 13.3 → 1.3 s
   - The graph handed to the view as bytes, a third of the size: VS Code's window hardly stands still for it (the workspace of Python: 0.8 → 0.08 s)
   - The files of the workspace looked for again only when some may have come or gone, no longer at every save
+- A workspace opened again is not read again: what was read of its files, what language servers said and the last graph stay from one session to the next, in the folder VS Code has on this machine for the workspace
+  - Nothing changed since: the circuit there 0.9 s after it was asked for in a workspace of 2,761 files of Python (before: 6.5 s, every time), 0.6 s in one of 761 files of C (5.2 s)
+  - Files changed since: only those read, and the circuit shown once, up to date (with one of them 2.1 s and 1.4 s)
+  - After an update of the extension, or where what was kept is damaged: read as if for the first time
+  - The first time too: the files read while the view is still starting
 - Circuit view of a large workspace: the page takes in a new graph a few milliseconds at a time, between everything else it has to do, and no longer stands still for it
   - A file saved: the page held for 0.5 s at a time, and again while it rested → 0.02 s, or 0.06 s where the browser clears its memory (a workspace of 2,761 files of Python); 0.2 → 0.05 s (761 files of C)
   - Only what the saved file holds is worked out again
@@ -212,6 +217,11 @@
 - Live view: a thread running an overloaded function was called after its parameters (`string)`) instead of the function
 - Focus: a container counted calls and problems of functions that are not in the picture, depending on what had been shown before; now the blocks that are left show what they show in the whole picture
 - A circuit view closed and opened again showed files saved in between as they had been, until the next save
+- A circuit view opened by **Show in Circuit View** or **Show Folder in CodeGraph**, with the code analyzed before: the file or folder was not brought into view
+- Problems of files saved while no circuit view was open: not checked again when one was opened
+- Circuit view just opened: the red dots of hooks and the errors the editor shows came only when the compile check of the whole workspace was over
+- A folder of a large workspace picked while it was still analyzed for the first time: taken in only at the next analysis
+- **Verify** with no circuit view open: the compile check ran twice
 - `codeGraph.cpp.includePaths`: a change of the setting had no effect until VS Code was started again
 - Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
 - Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen

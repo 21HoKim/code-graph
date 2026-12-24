@@ -98,6 +98,8 @@ CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
 | 여러 파일에 걸친 호출 연결 | `src/core/analysis/link/` | `test/analyzer.test.ts` | 위와 같음 |
 | 네트워크·파일 API(**외부 통신**) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside/` | `test/outside.test.ts` | |
 | 컴파일 검사 | `src/core/verify/` | `test/preproc.test.ts`, `test/buildflags.test.ts` | |
+| 워크스페이스를 열거나 파일을 저장할 때 읽고 보관하고 보내는 것 | `src/core/workspace/` | `test/workspace.test.ts` | |
+| 편집기 안에서 확장이 하는 일: 명령, 파일 저장, 회로도 열기와 닫기 | `src/extension.ts`, `src/host/` | `test/extension.test.ts`: 빌드한 확장을 VS Code 대역(`test/vscode.ts`)으로 실행 | |
 | 실행 & 추적, 추적기 | `src/core/runtime/`, `runtime/` | `test/trace.test.ts`, 추적이 프로그램 동작을 바꾼 경우 `test/unchanged.test.ts` | |
 | 회로도 화면 | `src/webview/` | `test/projection.test.ts`와 관련 테스트, 클릭 동작은 `test/ui/behavior.spec.ts` | 변경 전후 그림 |
 | 화면의 문구 | `src/webview/i18n.ts`, `l10n/`, `package.nls*.json` | `test/strings.test.ts`(이미 있음) | 영어와 한국어 |
@@ -232,7 +234,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
   - 기록보다 적어도 개수를 낮출 때까지 실패 — `npm run lint -- --lower-baseline`(낮추기만 가능)
   - 기존 코드가 걸리는 새 규칙: 규칙을 켜는 풀 리퀘스트에서 한 번 `npm run lint -- --baseline-rule <rule>`
 - 하는 일의 양(`scripts/lint/work.json`): 작은 프로그램과 큰 프로그램을 만들어 세는 방식
-  - 화면 이전(`test/host-work.ts`), 모든 언어: 프로그램 읽기, 연결, 저장한 파일 반영, 실행 기록 열기에 드는 단계(함수 호출과 반복 횟수), 그림의 블록을 배치하고 전선을 그리는 단계, 그리고 호출이 적거나 많은 스레드의 레인을 그리는 단계
+  - 화면 이전(`test/host-work.ts`), 모든 언어: 프로그램 읽기, 연결, 저장한 파일 반영, 다음 세션에서 다시 열기, 실행 기록 열기에 드는 단계(함수 호출과 반복 횟수), 그림의 블록을 배치하고 전선을 그리는 단계, 그리고 호출이 적거나 많은 스레드의 레인을 그리는 단계
   - 회로도 페이지(같은 파일), 모든 언어: 프로그램과 저장한 파일을 표시하고 다음에 볼 것을 미리 계산하는 단계, 그리고 페이지가 응답하기 전에 한 번에 하는 가장 긴 일(`src/shared/slices.ts`)
   - 화면(`test/work.ts`): 멈춘 화면, 이동, 확대, 마우스 올리기, 선택, 재생 한 프레임, 화면 전환에서 그린 도형과 복사한 픽셀의 수
   - 확장 자체: 배포하는 파일마다의 크기

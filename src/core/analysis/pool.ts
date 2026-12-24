@@ -1,11 +1,12 @@
 /**
  * Parses files on worker threads, several at once. A few files are parsed here, when no worker is running yet, and so is
- * whatever the workers cannot do.
+ * whatever the workers cannot do. What a worker read of some files comes as bytes (shared/pack.ts).
  */
 import * as fs from 'fs';
 import * as os from 'os';
 import { Worker } from 'worker_threads';
 import { talk, type Line } from '../../shared/calls';
+import { Packed } from '../../shared/pack';
 import { blankFacts, extractFile, loadParsers, type Parsers } from './extract';
 import type { FileFacts } from './model';
 
@@ -16,9 +17,16 @@ export interface ParseJob {
   text?: string;
 }
 
+/** Files read together, and what each of them holds, in the same order. */
+export interface Batch<File = ParseJob> {
+  files: readonly File[];
+  facts: Packed<FileFacts[]>;
+}
+
 /** What a parse worker does (parseWorker.ts). */
 export interface ParseCalls {
-  parse(jobs: ParseJob[]): Promise<FileFacts[]>;
+  /** What each file holds (`FileFacts[]`), packed. */
+  parse(jobs: readonly ParseJob[]): Promise<ArrayBuffer>;
 }
 
 export type Progress = (done: number, total: number) => void;
@@ -30,8 +38,8 @@ interface Reader {
   batches: number;
 }
 
-/** Files a worker is given at once. */
-const BATCH = 24;
+/** Files a worker is given at once, and so the size of a batch. */
+export const BATCH = 24;
 /** Fewer files than this do not wait for a worker to start. */
 const FEW = 12;
 /** After this long with nothing to parse, one worker is kept for the next save and the others give their memory back. */
@@ -55,46 +63,59 @@ export class ParsePool {
     private size: number,
   ) {}
 
-  async parse(jobs: ParseJob[], onProgress?: Progress): Promise<FileFacts[]> {
-    if (!jobs.length) return [];
-    if (this.broken || !this.workerScript || this.size <= 0 || (jobs.length < FEW && !this.readers.length)) return this.parseHere(jobs, onProgress);
-    const batches: ParseJob[][] = [];
-    for (let i = 0; i < jobs.length; i += BATCH) batches.push(jobs.slice(i, i + BATCH));
-    try {
-      while (this.readers.length < Math.min(this.size, batches.length)) this.readers.push(this.start(this.workerScript));
-    } catch {
-      this.broken = true;
-      return this.parseHere(jobs, onProgress);
-    }
-    const results = new Array<FileFacts[]>(batches.length);
-    let next = 0;
-    let done = 0;
-    const work = async (reader: Reader): Promise<void> => {
-      while (next < batches.length) {
-        const i = next++;
-        results[i] = await this.ask(reader, batches[i]).catch(() => this.parseHere(batches[i]));
-        done += batches[i].length;
-        onProgress?.(done, jobs.length);
-      }
-    };
-    await Promise.all(this.readers.map(work));
-    this.restLater();
-    return results.flat();
+  /** What each file holds. */
+  async parse(jobs: readonly ParseJob[], onProgress?: Progress): Promise<FileFacts[]> {
+    return (await this.read(jobs, onProgress)).flatMap((b) => b.facts.value);
   }
 
-  private async parseHere(jobs: ParseJob[], onProgress?: Progress): Promise<FileFacts[]> {
+  /** The same, batch by batch: `came` hears of each as soon as it was read. */
+  async read<File extends ParseJob>(files: readonly File[], onProgress?: Progress, came?: (batch: Batch<File>) => void): Promise<Batch<File>[]> {
+    const batches = inBatches(files);
+    const readers = files.length < FEW && !this.readers.length ? [] : this.readersFor(batches.length);
+    const read = new Array<Batch<File>>(batches.length);
+    let next = 0;
+    let done = 0;
+    const work = async (parse: (jobs: readonly ParseJob[]) => Promise<Packed<FileFacts[]>>) => {
+      while (next < batches.length) {
+        const i = next++;
+        read[i] = { files: batches[i], facts: await parse(batches[i]) };
+        done += batches[i].length;
+        came?.(read[i]);
+        onProgress?.(done, files.length);
+      }
+    };
+    const here = (jobs: readonly ParseJob[]) => this.parseHere(jobs);
+    if (readers.length) {
+      await Promise.all(readers.map((reader) => work((jobs) => this.ask(reader, jobs).catch(() => here(jobs)))));
+      this.restLater();
+    } else await work(here);
+    return read;
+  }
+
+  /** Has a worker ready for the next file, which else starts with the parsers being loaded. */
+  getReady(): void {
+    if (!this.readers.length) this.readersFor(1);
+  }
+
+  /** The workers there are, and as many more as there is work for; none where there can be none. */
+  private readersFor(batches: number): readonly Reader[] {
+    if (this.broken || !this.workerScript) return [];
+    try {
+      while (this.readers.length < Math.min(this.size, batches)) this.readers.push(this.start(this.workerScript));
+    } catch {
+      this.broken = true;
+      return [];
+    }
+    return this.readers;
+  }
+
+  private async parseHere(jobs: readonly ParseJob[]): Promise<Packed<FileFacts[]>> {
     this.parsers ??= loadParsers(this.wasmDir);
     const parsers = await this.parsers;
-    const out: FileFacts[] = [];
-    for (let i = 0; i < jobs.length; i++) {
-      out.push(await parseOne(parsers, jobs[i]));
-      if (i % 16 === 15) {
-        onProgress?.(i + 1, jobs.length);
-        await new Promise((r) => setImmediate(r)); // stay responsive
-      }
-    }
-    onProgress?.(jobs.length, jobs.length);
-    return out;
+    const facts: FileFacts[] = [];
+    for (const job of jobs) facts.push(await parseOne(parsers, job));
+    await new Promise((goOn) => setImmediate(goOn)); // whatever else is due here comes between two batches
+    return Packed.of(facts);
   }
 
   dispose(): void {
@@ -115,10 +136,10 @@ export class ParsePool {
     return reader;
   }
 
-  private async ask(reader: Reader, jobs: ParseJob[]): Promise<FileFacts[]> {
+  private async ask(reader: Reader, jobs: readonly ParseJob[]): Promise<Packed<FileFacts[]>> {
     if (!reader.batches++) reader.worker.ref(); // …but busy ones must
     try {
-      return await reader.line.theirs.parse(jobs);
+      return Packed.from(new Uint8Array(await reader.line.theirs.parse(jobs)));
     } finally {
       if (!--reader.batches) reader.worker.unref();
     }
@@ -135,6 +156,13 @@ export class ParsePool {
     this.readers = this.readers.filter((r) => !readers.includes(r));
     for (const r of readers) void r.worker.terminate();
   }
+}
+
+/** Files as they are read together. */
+export function inBatches<T>(files: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < files.length; i += BATCH) out.push(files.slice(i, i + BATCH));
+  return out;
 }
 
 export async function parseOne(parsers: Parsers, job: ParseJob): Promise<FileFacts> {

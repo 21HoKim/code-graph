@@ -8,6 +8,10 @@
  * Each is counted for a small program and one twelve times its size: a number that grows by much more than twelve
  * times is what makes a large workspace slow.
  */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { includeDirsFromCompileCommands } from '../src/core/analysis/analyze';
 import { extractFile, loadParsers } from '../src/core/analysis/extract';
 import { link } from '../src/core/analysis/link';
 import type { CodeGraph, FileFacts } from '../src/core/analysis/model';
@@ -16,6 +20,7 @@ import { buildHeat } from '../src/core/runtime/heat';
 import { exchangesOf } from '../src/core/runtime/ioflow';
 import { numbersFunctions, parseTrace, type IoConn, type IoFlow, type RunIo, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { healthOf } from '../src/core/verify/health';
+import { Workspace } from '../src/core/workspace/workspace';
 import { graphFrom, receiveGraph, sendGraph, type GraphSent } from '../src/shared/graphpatch';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
@@ -48,6 +53,7 @@ const MODULES = [10, 120];
 /** Every how many modules one opens a connection and a file. */
 const TALKING = 10;
 const CALLS = 20_000;
+const COMMANDS = [100, 1_200];
 const MESSAGES = [2_000, 24_000];
 const DEPTHS = [1_000, 10_000];
 /** Of one thread, in its lane. */
@@ -81,6 +87,7 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
           receiveGraph(sendGraph({ seq: 2, graph: await savedAs(`${saved.text}\n`) }, held), held);
         },
       };
+      yield* openedAgain(of, files, wasmDir);
       const page = new Page();
       const first = { seq: 1, graph };
       // (all it holds is a line further down)
@@ -112,6 +119,11 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
       const alike = await read(programsAlikeIn(lang, 5 * modules));
       yield { of: `${5 * modules} programs of ${LANGS[lang].name}, their files and functions of the same names`, what: 'thousand steps to link them', run: () => link(alike, { root: 'made-up' }) };
     }
+  for (const n of COMMANDS) {
+    const root = compiledBy(n);
+    yield { of: `${n} compile commands of 60 arguments`, what: 'thousand steps to find their include folders', run: () => includeDirsFromCompileCommands(root) };
+    fs.rmSync(root, { recursive: true });
+  }
   for (const n of MESSAGES) {
     const io = exchanged(n);
     yield { of: `${n} messages of 20 connections`, what: 'thousand steps to find who received them', run: () => exchangesOf(io, { of: [0, 1], links: [{ client: 0, server: 1 }] }) };
@@ -122,6 +134,42 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
   }
   yield* pictures();
   yield* lanes();
+}
+
+/** A workspace on disk that was opened before: as it was left, when nothing of it has to be read, and with one file changed since. */
+async function* openedAgain(of: string, files: readonly SourceFile[], wasmDir: string): AsyncGenerator<Task> {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'code-graph-work-'));
+  const root = path.join(folder, 'code');
+  const write = ({ rel, text }: SourceFile) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  };
+  files.forEach(write);
+  const nothing = async () => undefined;
+  let workspace!: Workspace;
+  const open = async () => {
+    workspace = new Workspace({ tokenTypes: nothing, definition: nothing, refined: nothing, log: nothing }, { wasmDir, parseWorker: __filename, workers: 0, storage: path.join(folder, 'kept') });
+    await workspace.analyze({ folders: [{ abs: root, prefix: '' }], files: files.map((f) => f.rel), includePaths: [], maxFiles: files.length, paths: [] });
+    await workspace.graph(undefined);
+  };
+  await open();
+  await workspace.close();
+  yield { of, what: 'thousand steps to open them again', run: open };
+  await workspace.close();
+  const [last] = files.slice(-1);
+  write({ rel: last.rel, text: `${last.text}\n` });
+  yield { of, what: 'thousand steps to open them again, one changed', run: open };
+  await workspace.close();
+  fs.rmSync(folder, { recursive: true });
+}
+
+/** A workspace whose build wrote down `n` commands, which name the same 20 of its folders. */
+function compiledBy(n: number): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'code-graph-work-'));
+  const flags = Array.from({ length: 56 }, (_, i) => (i < 20 ? `-I${root}/include/part${i}` : `-DSETTING_${i}="${i}"`)).join(' ');
+  const commands = Array.from({ length: n }, (_, i) => ({ directory: root, file: `src/unit${i}.c`, command: `cc ${flags} -c src/unit${i}.c -O2` }));
+  fs.writeFileSync(path.join(root, 'compile_commands.json'), JSON.stringify(commands));
+  return root;
 }
 
 /** `n` messages, over 20 connections, each received in two parts, by another function each time. */
