@@ -42,6 +42,9 @@
 ## The circuit view
 
 - **C, C++ and Python**: parsed with tree-sitter (WebAssembly, no native dependencies)
+- **Opened again**: only files that changed since are read, and with none changed the last circuit is there at once
+  - Kept for that: what was read of each file, the last circuit, the answers of language servers; on this machine, in the folder VS Code has for the workspace (`workspaceStorage` in its user data), nothing in the workspace itself
+  - Everything read again: `CodeGraph: Re-analyze Workspace`
 - **Levels per language**
   - C++: Folder → File → Namespace → Class → Function
   - C: File → Function

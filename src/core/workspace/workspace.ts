@@ -4,17 +4,19 @@
  * asks for it (api.ts), on a thread of its own (thread.ts); nothing here knows of the editor or of threads.
  *
  * A save reads one file and links them all; the graph is then given as what changed since the one given before
- * (shared/graphpatch.ts).
+ * (shared/graphpatch.ts). A workspace opened again as it was left is not read at all (kept.ts).
  */
 import * as fs from 'fs';
+import * as path from 'path';
 import type { With } from '../../shared/calls';
-import { sendGraph, type GraphSent, type NumberedGraph } from '../../shared/graphpatch';
+import { sendGraph, type GraphSent } from '../../shared/graphpatch';
 import { ALL_FAMILIES, familyOf } from '../../shared/langs';
-import { AnalysisSession, sourceFiles, statAll, type FileRef, type SourceFile } from '../analysis/analyze';
+import { Packed } from '../../shared/pack';
+import { AnalysisSession, sourceFiles, statAll, type FileEntry, type FileRef, type Part, type SourceFile } from '../analysis/analyze';
 import { readChanges } from '../analysis/changes';
 import { graphJson } from '../analysis/graphfile';
 import type { ChangeSet } from '../analysis/impact';
-import { askInRounds, type LanguageOracle, type Question } from '../analysis/langserver';
+import { askInRounds, type LanguageOracle } from '../analysis/langserver';
 import type { CodeGraph } from '../analysis/model';
 import { pathsWith } from '../analysis/partial';
 import { ParsePool } from '../analysis/pool';
@@ -24,7 +26,7 @@ import { databaseFiles, loadCompileCommands } from '../verify/compiledb';
 import { checkedText, detectToolchain, type Toolchain } from '../verify/verify';
 import type { Analysis, Build, CheckSettings, EditorCalls, Progress, Reading, ToolSettings, WorkspaceCalls } from './api';
 import { Folders } from './folders';
-import { Store } from './store';
+import { Kept, type Linked } from './kept';
 
 export interface WorkspaceParts {
   /** The parsers, shipped beside the extension's scripts. */
@@ -32,30 +34,26 @@ export interface WorkspaceParts {
   parseWorker: string;
   /** How many threads read files. */
   workers: number;
-  /** A folder for what is kept for the next session (store.ts); left out: nothing is. */
+  /** A folder for what is kept for the next session (kept.ts); left out: nothing is. */
   storage?: string;
 }
 
 /** The wait before a language server is asked something the first time, the second …: it may still be indexing. */
 const WAITS_MS = [0, 3000, 10000, 30000];
-/** How long the first graph waits for what they say. */
+/** How long the first graph waits for what they say, when they never said anything. */
 const FIRST_ROUND_MS = 2000;
-/** What they said, in the store. */
-const ANSWERS = 'language-servers';
 
-/** The workspace as it was read last. */
-interface Read {
+/** The workspace as it was read last: its graph, by its number. */
+interface Read extends Linked {
+  seq: number;
   session: AnalysisSession;
   /** The files whose code was read, not their path alone. */
   files: readonly FileRef[];
-  now: NumberedGraph;
-  /** What a language server could tell more exactly. */
-  questions: readonly Question[];
 }
 
 export class Workspace implements WorkspaceCalls {
   private readonly pool: ParsePool;
-  private readonly store: Store;
+  private readonly kept: Kept;
   private folders = new Folders([]);
   /** Every source file there is, in the order they are read. */
   private listed: FileRef[] = [];
@@ -64,8 +62,9 @@ export class Workspace implements WorkspaceCalls {
   private built: string[] = [];
   private read?: Read;
   private seq = 0;
-  /** The graph given out last: who asks for the next one holds it, most often. */
-  private given?: NumberedGraph;
+  /** What was read when a graph was given out last: who asks for the next one holds that, most often. */
+  private given?: Read;
+  private closed = false;
 
   /** The newest reading asked for, until it is taken; the readings under way; and the asking of servers after one. */
   private next?: { ask: Reading; news?: (p: Progress) => void };
@@ -81,12 +80,19 @@ export class Workspace implements WorkspaceCalls {
     parts: WorkspaceParts,
   ) {
     this.pool = new ParsePool(parts.wasmDir, parts.parseWorker, parts.workers);
-    this.store = new Store(parts.storage);
+    this.kept = new Kept(parts.storage, versionOf(parts));
   }
 
   dispose(): void {
     this.asking?.abort();
     this.pool.dispose();
+  }
+
+  close(): Promise<void> {
+    this.closed = true;
+    this.asking?.abort();
+    if (this.read) this.kept.keepGraph(this.read.session, this.read);
+    return this.kept.written();
   }
 
   // ---------------------------------------------------------------- reading
@@ -122,66 +128,90 @@ export class Workspace implements WorkspaceCalls {
     session.includePaths = [...new Set([...this.built, ...ask.includePaths])];
     if (ask.anew) session.invalidate();
 
-    let files: readonly FileRef[];
-    let graph: CodeGraph;
-    if (all.length > ask.maxFiles) {
-      const paths = ask.also === undefined ? ask.paths : pathsWith(ask.paths, ask.also, all, ask.maxFiles);
-      graph = await session.analyzePartial(all, paths, ask.maxFiles, progress);
-      const byPath = new Set(graph.files.filter((f) => f.partial).map((f) => f.path));
-      files = all.filter((f) => !byPath.has(f.rel));
-      const { total, limit, paths: kept, analyzed, dependencies, dropped } = graph.partial!;
-      this.log(
-        `${total} source files, more than codeGraph.maxFiles (${limit}): analyzed ${analyzed} under ${kept.join(', ') || '(nothing yet)'} ` +
-          `and ${dependencies} they include or import${dropped?.length ? `; left out: ${dropped.join(', ')}` : ''}`,
-      );
-    } else {
-      const entries = await statAll(all);
-      files = entries;
-      graph = await session.analyze(entries, progress);
-    }
-    const analysis = this.took(session, files, graph);
-    const s = graph.stats;
-    this.log(
-      `[${new Date().toLocaleTimeString()}] ${s.files} files, ${s.functions} functions, ${s.relations} relations, ${s.resolvedCalls}/${s.callSites} calls resolved: ` +
-        `parse ${s.parseMs} ms cpu, link ${s.linkMs} ms, total ${Date.now() - t0} ms`,
-    );
-    for (const w of graph.warnings ?? []) this.log('  warn: ' + w);
-    return (await this.refine(ask, session)) ?? analysis;
+    const limit = ask.maxFiles;
+    const part: Part | undefined = all.length > limit ? { all, limit, paths: ask.also === undefined ? ask.paths : pathsWith(ask.paths, ask.also, all, limit) } : undefined;
+    const entries = part ? undefined : await statAll(all);
+    const before = this.read ? undefined : await this.asKept(session, entries, part);
+    if (!before) this.took(session, linkedOf(session, part ? await session.analyzePartial(all, part.paths, limit, progress) : await session.analyze(entries!, progress)));
+    this.kept.tidy(session);
+    this.tell(Date.now() - t0, before);
+    return (await this.refine(ask, session)) ?? this.analysis();
   }
 
   private async sessionOf(root: string): Promise<AnalysisSession> {
     if (this.session?.root !== root) {
-      this.session = new AnalysisSession(root, this.pool);
-      this.built = this.session.includePaths;
+      const session = new AnalysisSession(root, this.pool);
+      this.built = session.includePaths;
       this.targets = undefined;
-      // what was said in an earlier session holds for the files that have not changed since (AnswerBook.read)
-      this.session.answers.restore(await this.store.read(ANSWERS));
+      await this.kept.restore(session);
+      this.session = session;
     }
     return this.session;
   }
 
-  /** A graph was linked: it is the newest from now on. */
-  private took(session: AnalysisSession, files: readonly FileRef[], linked: CodeGraph): Analysis {
-    const { questions = [], ...graph } = linked;
-    this.read = { session, files, questions, now: { seq: ++this.seq, graph } };
-    return {
-      seq: this.seq,
-      partial: graph.partial,
-      families: ALL_FAMILIES.filter((f) => graph.files.some((x) => familyOf(x.lang) === f)),
-      guesses: questions.length,
-      includePaths: session.includePaths,
-      compileCommands: databaseFiles(session.root).length > 0,
-    };
+  /** The graph the last session ended with, where it is the graph of the workspace as it is now: nothing has to be read. */
+  private async asKept(session: AnalysisSession, entries: readonly FileEntry[] | undefined, part: Part | undefined): Promise<Linked | undefined> {
+    const kept = await this.kept.graph();
+    if (!kept) return undefined;
+    const read = new Set(kept.read);
+    if (!session.resume(entries ?? (await statAll(this.listed.filter((f) => read.has(f.rel)))), part)) return undefined;
+    const linked = kept.isOf(session);
+    if (linked) {
+      this.took(session, linked);
+      void this.getReady(this.read!);
+    }
+    return linked;
+  }
+
+  /** A graph was linked, or found as it was kept: it is the newest from now on. */
+  private took(session: AnalysisSession, linked: Linked): void {
+    const read = new Set(linked.read);
+    this.read = { ...linked, seq: ++this.seq, session, files: this.listed.filter((f) => read.has(f.rel)) };
+  }
+
+  /** What there is to say of the workspace as it was read last. */
+  private analysis(): Analysis {
+    const { seq, about, session } = this.last;
+    return { seq, ...about, includePaths: session.includePaths, compileCommands: databaseFiles(session.root).length > 0 };
+  }
+
+  private tell(ms: number, asKept: Linked | undefined): void {
+    const { about, files, graph } = this.last;
+    if (about.partial) {
+      const { total, limit, paths, analyzed, dependencies, dropped } = about.partial;
+      this.log(
+        `${total} source files, more than codeGraph.maxFiles (${limit}): analyzed ${analyzed} under ${paths.join(', ') || '(nothing yet)'} ` +
+          `and ${dependencies} they include or import${dropped?.length ? `; left out: ${dropped.join(', ')}` : ''}`,
+      );
+    }
+    const at = `[${new Date().toLocaleTimeString()}]`;
+    if (asKept) {
+      this.log(`${at} ${files.length} files as they were at the end of the last session: ${ms} ms`);
+      return;
+    }
+    const { stats: s, warnings = [] } = graph.value;
+    this.log(`${at} ${s.files} files, ${s.functions} functions, ${s.relations} relations, ${s.resolvedCalls}/${s.callSites} calls resolved: parse ${s.parseMs} ms cpu, link ${s.linkMs} ms, total ${ms} ms`);
+    for (const w of warnings) this.log('  warn: ' + w);
+  }
+
+  /** What the next save needs is read back of what was kept, and a parser started, while there is nothing else to do. */
+  private async getReady(read: Read): Promise<void> {
+    this.pool.getReady();
+    for (const work of [read.graph.read(), read.session.getReady()])
+      while (!work.next().done) {
+        await new Promise((goOn) => setImmediate(goOn));
+        if (this.closed || this.read !== read) return;
+      }
   }
 
   /**
    * Puts what was guessed to the language servers there are. The first graph waits for them a moment, so that it is
-   * shown as it will stay; a later one does not, being what the one before was but for what was saved (`AnswerBook`).
+   * shown as it will stay; one that is what they said before but for what was saved since (`AnswerBook`) does not.
    */
   private refine({ servers = [] }: Reading, session: AnalysisSession): Promise<Analysis | undefined> {
-    const { files, questions } = this.read!;
-    const asked = questions.filter((q) => servers.includes(familyOf(q.lang)));
-    if (!asked.length || this.next) return Promise.resolve(undefined);
+    if (!servers.length || this.next) return Promise.resolve(undefined);
+    const asked = this.last.questions.value.filter((q) => servers.includes(familyOf(q.lang)));
+    if (!asked.length) return Promise.resolve(undefined);
     const { signal } = (this.asking = new AbortController());
     const oracle: LanguageOracle = {
       tokenTypes: (file, at) => this.editor.tokenTypes({ file, at }),
@@ -190,9 +220,12 @@ export class Workspace implements WorkspaceCalls {
     return askInRounds(asked, oracle, session.answers, this.lines(), {
       signal,
       waitsMs: WAITS_MS,
-      firstMs: this.given ? 0 : FIRST_ROUND_MS,
-      asked: () => void this.store.write(ANSWERS, session.answers),
-      relink: () => this.took(session, files, session.link()),
+      firstMs: this.given || session.answers.size ? 0 : FIRST_ROUND_MS,
+      asked: () => this.kept.keepAnswers(session),
+      relink: () => {
+        this.took(session, linkedOf(session, session.link()));
+        return this.analysis();
+      },
       refined: (a) => void this.editor.refined(a),
       log: (line) => this.log(`language server: ${line}`),
     });
@@ -216,10 +249,12 @@ export class Workspace implements WorkspaceCalls {
   }
 
   async graph(held: number | undefined): Promise<GraphSent> {
-    const { now } = this.last;
-    const theirs = [now, this.given].find((g) => g && g.seq === held);
+    const now = this.last;
+    const theirs = [now, this.given].find((r) => r && r.seq === held);
     this.given = now;
-    return sendGraph(now, theirs);
+    // (a copy, to hand over)
+    if (!theirs) return { seq: now.seq, bytes: new Uint8Array(now.graph.bytes).buffer };
+    return sendGraph({ seq: now.seq, graph: now.graph.value }, { seq: theirs.seq, graph: theirs.graph.value });
   }
 
   async isRead(file: string): Promise<boolean> {
@@ -227,22 +262,22 @@ export class Workspace implements WorkspaceCalls {
   }
 
   async sources(): Promise<SourceFile[]> {
-    return sourceFiles(this.last.files, this.last.now.graph);
+    return sourceFiles(this.last.files, this.last.graph.value);
   }
 
   async exportTo(file: string): Promise<void> {
-    const { now, questions } = this.last;
-    await fs.promises.writeFile(file, graphJson({ ...now.graph, questions: [...questions] }, 2));
+    const { graph, questions } = this.last;
+    await fs.promises.writeFile(file, graphJson({ ...graph.value, questions: [...questions.value] }, 2));
   }
 
   /** In every folder that is in a git work tree; when none is, it fails with why the first is not. */
   async changes({ base = 'HEAD', mergeBase }: { base?: string; mergeBase: boolean }): Promise<ChangeSet> {
-    const { session, now } = this.last;
+    const { session, graph } = this.last;
     const found: ChangeSet[] = [];
     let why: unknown;
     for (const { abs: root, prefix } of this.folders.list) {
       try {
-        found.push(await readChanges({ root, prefix, session, pool: this.pool, graph: now.graph, base, mergeBase }));
+        found.push(await readChanges({ root, prefix, session, pool: this.pool, graph: graph.value, base, mergeBase }));
       } catch (e) {
         why ??= e;
         this.log(`change impact: ${root}: ${e instanceof Error ? e.message : String(e)}`);
@@ -255,13 +290,13 @@ export class Workspace implements WorkspaceCalls {
   // ---------------------------------------------------------------- compiling
 
   async check({ units, settings }: { units?: string[]; settings: CheckSettings }, w: With<Progress> = {}): Promise<Checked> {
-    const { session, files, now } = this.last;
+    const { session, files, graph } = this.last;
     const { root, includePaths } = session;
     const checked = await this.checks.check(
       {
         root,
         includePaths,
-        files: sourceFiles(files, now.graph),
+        files: sourceFiles(files, graph.value),
         toolchain: await this.toolchain(settings.tools),
         compileCommands: settings.asBuilt ? await this.commands(root) : undefined,
         extraFlags: settings.extraFlags,
@@ -289,7 +324,7 @@ export class Workspace implements WorkspaceCalls {
   }
 
   async affectedBy(saved: string[]): Promise<string[]> {
-    return unitsAffectedBy(saved, this.last.now.graph);
+    return unitsAffectedBy(saved, this.last.graph.value);
   }
 
   async toolchain(settings: ToolSettings): Promise<Toolchain> {
@@ -333,4 +368,27 @@ function textOf(abs: string | undefined): string {
   } catch {
     return '';
   }
+}
+
+/** The graph the session linked just now. */
+function linkedOf(session: AnalysisSession, { questions = [], ...graph }: CodeGraph): Linked {
+  return {
+    graph: Packed.of(graph),
+    questions: Packed.of(questions),
+    about: { partial: graph.partial, families: ALL_FAMILIES.filter((f) => graph.files.some((x) => familyOf(x.lang) === f)), guesses: questions.length },
+    read: graph.files.filter((f) => f.partial !== 'skipped').map((f) => f.path),
+    madeOf: session.madeOf(),
+    edition: session.answers.edition,
+  };
+}
+
+/** The scripts and parsers that read and link: as they were built, or installed. */
+function versionOf({ wasmDir, parseWorker }: WorkspaceParts): string {
+  const parsers = fs.readdirSync(wasmDir).map((name) => path.join(wasmDir, name));
+  return JSON.stringify(
+    [__filename, parseWorker, ...parsers].map((file) => {
+      const { mtimeMs, size } = fs.statSync(file);
+      return [file, mtimeMs, size];
+    }),
+  );
 }

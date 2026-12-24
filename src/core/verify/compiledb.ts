@@ -12,6 +12,9 @@ export interface CompileCommand {
   args: string[];
 }
 
+/** What stands for itself in a command line, outside of quotes and between either kind: nearly all of it. */
+const PLAIN = { '': /[^\s'"\\]+/y, '"': /[^"\\]+/y, "'": /[^']+/y };
+
 /**
  * Split a shell command line (compile_commands "command") into arguments: POSIX quoting, and Windows paths, whose
  * backslashes stay (see buildinfo.ts shellCommands).
@@ -19,12 +22,19 @@ export interface CompileCommand {
 export function splitCommand(cmd: string): string[] {
   const out: string[] = [];
   let cur = '';
-  let quote: string | null = null;
+  let quote: keyof typeof PLAIN = '';
   let has = false;
   for (let i = 0; i < cmd.length; i++) {
+    const plain: RegExp = PLAIN[quote];
+    plain.lastIndex = i;
+    if (plain.test(cmd)) {
+      cur += cmd.slice(i, plain.lastIndex);
+      i = plain.lastIndex;
+      if (i === cmd.length) break;
+    }
     const ch = cmd[i];
     if (quote) {
-      if (ch === quote) quote = null;
+      if (ch === quote) quote = '';
       else if (ch === '\\' && quote === '"' && i + 1 < cmd.length && '"\\$`'.includes(cmd[i + 1])) cur += cmd[++i];
       else cur += ch;
     } else if (ch === '"' || ch === "'") {

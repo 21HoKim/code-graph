@@ -84,6 +84,8 @@ const questionAt = (q: Pick<Question, 'ask' | 'line' | 'name'>): string => `${q.
  */
 export class AnswerBook implements Answers {
   private readonly files = new Map<string, Said>();
+  /** Goes up whenever it says something else than before, for a graph linked with it to be told from the next one. */
+  edition = 0;
   /** When questions were put for the first time, the second … (`performance.now()`), the last of each. */
   private readonly last: number[] = [];
 
@@ -104,9 +106,10 @@ export class AnswerBook implements Answers {
   /** A server said what a name is. Whether that is news. */
   setKind(file: string, name: string, kind: NameKind): boolean {
     const { kinds } = this.of(file);
-    const news = kinds.get(name) !== kind;
+    if (kinds.get(name) === kind) return false;
     kinds.set(name, kind);
-    return news;
+    this.edition++;
+    return true;
   }
 
   /** A server said where a call goes; undefined: to nothing in the workspace. Whether that is news. */
@@ -116,7 +119,9 @@ export class AnswerBook implements Answers {
     const before = targets.get(at);
     if (to) targets.set(at, to);
     else targets.delete(at);
-    return before?.file !== to?.file || before?.line !== to?.line;
+    const news = before?.file !== to?.file || before?.line !== to?.line;
+    if (news) this.edition++;
+    return news;
   }
 
   /** The question was put and answered, or cannot be put: not asked again while its file is as it is. */
@@ -158,8 +163,8 @@ export class AnswerBook implements Answers {
     return { ask: ask.slice(0, MAX_QUESTIONS), inMs: Math.max(0, waitsMs[least] - since) };
   }
 
-  /** These files were read (again), `before` being what was read of one the time before. */
-  read(files: readonly { now: FileFacts; before?: FileFacts }[]): void {
+  /** These files were read (again), `before` being what was read of one the time before, `now` then all it holds now. */
+  read(files: readonly ({ now: FileFacts; before?: FileFacts } | { now: Pick<FileFacts, 'path' | 'hash'>; before?: undefined })[]): void {
     const changes = new Map<string, Changes | undefined>();
     for (const { now, before } of files) {
       const said = this.of(now.path);
@@ -179,11 +184,13 @@ export class AnswerBook implements Answers {
 
   clear(): void {
     this.files.clear();
+    this.edition++;
   }
 
   /** Files changed, or (undefined) are no longer known as they were: what was said is found again where it is now. */
   private follow(changes: ReadonlyMap<string, Changes | undefined>): void {
     if (!changes.size) return;
+    this.edition++;
     for (const [file, change] of changes) {
       const said = this.of(file);
       said.put.clear();
@@ -232,6 +239,7 @@ export class AnswerBook implements Answers {
    */
   restore(saved: unknown): void {
     if (!isSaved(saved)) return;
+    this.edition++;
     for (const [file, { hash, kinds, targets, answered }] of Object.entries(saved.files))
       this.files.set(file, { hash, kinds: new Map(kinds), targets: new Map(targets), put: new Map(answered.map((q) => [q, ANSWERED])) });
   }

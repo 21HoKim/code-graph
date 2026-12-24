@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { before, describe, it } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph, Entity, Relation } from '../src/core/analysis/model';
-import { ParsePool } from '../src/core/analysis/pool';
+import { ParsePool, type Batch } from '../src/core/analysis/pool';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -804,18 +804,27 @@ describe('where the value of a call goes (every language)', () => {
 });
 
 describe('robustness & incremental updates', () => {
+  it('what the parse workers read is the same whether it is kept, as bytes, or not', async () => {
+    const pool = new ParsePool(WASM, WORKER, 2);
+    const files = walk(path.join(ROOT, 'examples')).files;
+    const kept: Batch[] = [];
+    const [plain, asBytes] = [await pool.read(files), await pool.read(files, { keep: (batch) => kept.push(batch) })];
+    pool.dispose();
+    assert.ok(files.length > 24, `${files.length} files are more than one batch`);
+    assert.deepEqual(new Set(kept), new Set(asBytes));
+    // (bytes hold what JSON does; how long it took is another time each time)
+    const said = (batches: readonly Batch[]) => batches.map((b) => JSON.stringify(b.facts.value.map((f) => ({ ...f, parseMs: 0 }))));
+    assert.deepEqual(said(asBytes), said(plain));
+  });
+
   it('survives syntax errors and only re-parses changed files', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
     fs.writeFileSync(path.join(dir, 'a.py'), 'def f(:\n    return g(\n\ndef g():\n    pass\n');
     fs.writeFileSync(path.join(dir, 'b.cpp'), 'int h() { return 1 +; }\nint k() { return h(); }\n');
     const pool = new ParsePool(WASM, WORKER, 0);
-    let parsed = 0;
-    const orig = pool.parse.bind(pool);
-    pool.parse = async (jobs, p) => {
-      parsed += jobs.length;
-      return orig(jobs, p);
-    };
     const session = new AnalysisSession(dir, pool);
+    let parsed = 0;
+    session.onRead = ({ files }) => (parsed += files.length);
     const g1 = await session.analyze(walk(dir).files);
     assert.equal(parsed, 2);
     assert.ok(g1.entities.some((e) => e.name === 'k'));

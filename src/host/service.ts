@@ -33,6 +33,8 @@ export class AnalysisService implements vscode.Disposable {
   private stale = true;
   /** Files changed since the last analysis began. */
   behind = false;
+  /** The files that changed since they were asked for last, to be compile-checked. */
+  private readonly unchecked = new Set<string>();
   /** The files the workspace was given last. */
   private given?: ReadonlySet<string>;
   /** Folders and files analyzed in a workspace over the limit, the one added last at the end (core/analysis/partial.ts). */
@@ -41,6 +43,7 @@ export class AnalysisService implements vscode.Disposable {
   private wanted?: string;
   private anew = false;
   private reading?: Promise<Analysis>;
+  private closing?: Promise<void>;
   private whole?: NumberedGraph;
   /** What the last analysis found; none yet, or the workspace's thread has ended since. */
   analysis?: Analysis;
@@ -89,9 +92,16 @@ export class AnalysisService implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.remote.dispose();
-    this.refined.dispose();
-    this.log.dispose();
+    void this.close();
+  }
+
+  /** The session ends: over once what the next one can use is written. */
+  close(): Promise<void> {
+    this.closing ??= this.remote.close().finally(() => {
+      this.refined.dispose();
+      this.log.dispose();
+    });
+    return this.closing;
   }
 
   // ---------------------------------------------------------------- files
@@ -123,7 +133,21 @@ export class AnalysisService implements vscode.Disposable {
   /** A file was saved: one that is not known yet is new. */
   saved(rel: string): void {
     this.behind = true;
+    this.unchecked.add(rel);
     if (!this.files.has(rel)) this.filesChanged();
+  }
+
+  /** A file came or went. */
+  listed(rel: string): void {
+    this.unchecked.add(rel);
+    this.filesChanged();
+  }
+
+  /** The files that changed since this was asked last: they are to be compile-checked. */
+  takeUnchecked(): string[] {
+    const changed = [...this.unchecked];
+    this.unchecked.clear();
+    return changed;
   }
 
   /** The path of every source file on disk, `codeGraph.exclude` left out, analyzed or not. */

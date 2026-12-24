@@ -13,8 +13,8 @@
 | --- | --- |
 | `extension.ts` | commands, file watcher, cursor follow, status bar |
 | `host/home.ts` | the activity bar sidebar (page: `webview/home.ts`): the main actions, the folders holding source code for the folder box, what the page may run |
-| `host/service.ts` | the workspace as the extension has it: its source files found, what the views need asked of its thread, the latest results; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
-| `host/panel.ts` | webview panel: content security policy, messages, verify on open and on save |
+| `host/service.ts` | the workspace as the extension has it: its source files found, what the views need asked of its thread, the latest results, the files that changed since the last compile check; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
+| `host/panel.ts` | webview panel: content security policy, messages, the analysis started with the panel, what the view is opened for (a file, a folder) brought into it once it has a graph, verify on open and on save |
 | `host/run.ts` | Run & Trace: entry point choice, check, build, run, trace sent to the view |
 | `host/hooks.ts` | hooks kept in the workspace state, the run in progress following them (`PauseSession`), resume / one step / a debugger attached to a stopped C/C++ process |
 | `host/langserver.ts` | the language servers installed, asked through VS Code's commands (none required) what the workspace's thread puts to them; what a user without one is told |
@@ -30,16 +30,17 @@
 | `workspace/workspace.ts` | the answers: files read when they changed, the graph linked and given as what changed, guesses put to language servers, the compile check, the build's programs, change impact, the export |
 | `workspace/thread.ts`, `workspace/remote.ts` | the thread it runs on, and the extension's end of the line to it |
 | `workspace/folders.ts` | the folders of a workspace, and the paths of their files in the graph |
-| `workspace/store.ts` | what is kept for the next session: files in a folder the editor has for the workspace |
+| `workspace/kept.ts` | what a session leaves to the next one: what was read of each file, what language servers said, the last graph (see "A workspace opened again") |
+| `workspace/store.ts` | the files it is written to, in a folder the editor has for the workspace: rows of pieces, each with a digest, so that one cut off or damaged is not taken for whole |
 | **analysis/** | *reading the code: per-file facts, the linked graph, change impact* |
-| `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads |
+| `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads, a batch of files at a time; what is kept for the next session comes from them as bytes, read back when it is needed |
 | `analysis/extract/` | tree-sitter (WebAssembly) syntax trees → per-file facts (`cpp.ts` for C and C++, `python.ts`); `cppnames.ts`: meaning of a C/C++ name, table of library names; `net-cpp.ts`, `net-python.ts`: socket, HTTP, server and file calls with what the function tells of their sockets and addresses, the APIs they know in `net-cpp-apis.ts`, `net-python-apis.ts`; `newer-syntax.ts`: what the grammars do not know, read as the language reads it; `macros.ts`: the macros in C/C++ declarations, read past |
 | `analysis/link/` | facts of all files → one `CodeGraph`, plus problems found without a compiler and the questions for a language server (what it had to guess): `index.ts` links what is the same for every language, `draft.ts` holds the graph in the making and its lookups, `cc.ts` and `python.ts` say what a name means in the files of a family of languages (`rules.ts`: what a family has to answer); `namesakes.ts`, `paths.ts`: of things that share a name, the one nearest to the place that names it |
 | `analysis/ids.ts` | ids of entities (§ 2): made here, and followed here when a file is renamed; no other place takes one apart |
 | `analysis/langserver.ts` | questions and answers of a language server, editor-free: what a name is (value or type), where a call goes; `AnswerBook`, kept across saves and sessions, `askInRounds` |
 | `analysis/outside/` | the network and file facts of all files → endpoints outside the program (servers, clients, files) and `net` wires to and from them, each address or path followed back to where it is written: `index.ts` makes them, `handovers.ts` follows a socket or a file from function to function, `results.ts` through what functions return; `program.ts` is the linked program as they ask about it, `places.ts` the parameters, variables and members that can hold one |
 | `analysis/urls.ts` | addresses as libraries write them: URLs and schemes, `host:port`, connection strings, databases named by a library, file databases |
-| `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time; partial analysis of a workspace over the limit (`analyzePartial`) |
+| `analysis/analyze.ts` | file walk, `compile_commands.json`, cache by modification time and size, which another session can be given (`onRead`, `restore`); partial analysis of a workspace over the limit (`analyzePartial`) |
 | `analysis/folders.ts` | the folders holding source code with their file counts, the folders inside one, folders matching what is typed, a typed path made a workspace path |
 | `analysis/partial.ts` | a workspace over the limit: workspace paths, which folders fit under it (newest first), which dependencies are read (most used first) |
 | `analysis/preproc.ts` | C/C++ conditional compilation read from the text (`#if` expressions evaluated as the preprocessor does): the fewest defines that get past a configuration guard's `#error` for the compile check; for the parser, which chains cut a statement and the branch to read of each |
@@ -194,6 +195,8 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 **Opening the view**
 
 1. `host/service.ts`: the source files listed (`findFiles`), again only when some may have come or gone, and given to the workspace's thread with the settings (`analyze`); those that changed parsed on worker threads of its own (`extract/`)
+   - Started with the panel, while its page is still loaded; the page gets the graph as soon as both are there, and all else after it (the last check's problems, a run, the changes, hooks)
+   - A file or folder to bring into view waits for the graph: a view knows none of them before
 2. `link/`: names resolved across files, endpoints outside the program (`outside/`) → `CodeGraph`, asked for by the panel and posted to the webview
    - As bytes (`pack`): about a third of the size of its JSON and quicker to read, handed from thread to thread and to the view without a copy. The host's thread only passes them on
    - Each graph numbered; after the first, what changed since the one the view holds (`sendGraph`: entities, relations and files as runs of the view's items kept and new items, everything else whole), or the whole graph when most of it changed. A save in a workspace of 2,800 files: 33 kB instead of 11 MB
@@ -215,6 +218,21 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - After 20 s with nothing to parse one parse worker is kept for the next save, and the others end
 - Should it end (out of memory with a very large workspace): what it was asked fails, the editor goes on, and the next thing asked starts it anew
 - The host keeps what only it can do: finding files, settings, language servers, the views. Runs and their traces are still worked out there (`host/run.ts`), with a graph of their own (`wholeGraph`)
+
+**A workspace opened again** (`workspace/kept.ts`)
+
+- Why: reading and linking a workspace takes seconds, and most of its files are as they were when it was closed
+- Kept on the user's machine, in the folder the editor has for the workspace (`storageUri`), nothing among its files. Without one (the CLI, a window with no folder): nothing is kept
+  - `files`: what was read of each file, with the file's time and size. The bytes a parse worker hands over are written as they are, batch by batch (`BATCH`), at the end of what is there; of a file read more than once the last counts, and once most of it is of how files were before, it is written anew (`tidy`)
+  - `language-servers`: what they said (§ 2), with an id that changes when something else is said
+  - `graph`: the last graph, written when the session ends (`close`, called from `deactivate`, which the editor waits for)
+- Opened again: a file whose time and size are the same is not read
+  - The kept graph has a digest of all it was linked from: the folders, include folders and Compose's environment, the files with time and size, the part read of a workspace over the limit, the answers of language servers. The digest is the same now → it is the graph: nothing is read, linked or asked before it is shown
+  - What the first save needs is got ready afterwards, a little at a time: the graph and what was read as objects, a parse worker
+  - Another digest → the files that changed are read, all is linked, and the graph is shown once, as it will stay. The old one is not shown meanwhile: it would change under the hand
+- Not used: what another version of the extension made (`versionOf`: its scripts and parsers), and whatever follows a damaged piece. Then the files are read as if nothing was kept
+- Nothing about it knows a language: it is plain data, whatever a language's extractor says of a file
+- Tests: `test/workspace.test.ts` (the graph is always the one reading all the files at once gives), `test/extension.test.ts` (the built extension from opening to closing, with a stand-in for VS Code: `test/vscode.ts`)
 
 ## 1. Extraction (per file)
 
@@ -986,7 +1004,8 @@ end
 | `TALKING` | `test/ioflow.test.ts` | each language | two functions that send and two that receive over one connection |
 | `FORKING` | `test/ioflow.test.ts` | each language | a server that forks and goes on with one connection in its child |
 | `ANYWHERE` | `test/ioflow.test.ts` | each language | whether its sockets are recorded on other systems than Linux |
-| `ONE_MORE` | `test/workspace.test.ts` | each language | a function with a mistake that a compile check finds, and without |
+| `ONE_MORE` | `test/disk.ts` | each language | a function with a mistake that a compile check finds, and without |
+| `INSTALLED` | `test/extension.test.ts` | each family | one of the extensions `SERVERS` names, installed in a test |
 | `THREADS` | `test/trace.test.ts` | each language | a program whose threads run at the same time, one after another and past its end |
 | `UNIT` | `test/buildflags.test.ts` | each C/C++ language | a program over a library's header, and its compiler in a build script |
 | `BUILDS` | `test/runtime-hygiene.test.ts` | each C/C++ language | its compilers, standards and strictest warnings, under which the tracer adds none (`test/hygiene/user.<ending>`) |

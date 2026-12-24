@@ -17,7 +17,7 @@
  * their size, the texts one after the other.
  */
 
-import { atOnce } from './slices';
+import { atOnce, Shared } from './slices';
 
 /** Where a column's values are. Those of a number, a text (its number) and a `pick` (its place among `of`) are in a row. */
 type Column =
@@ -231,8 +231,8 @@ const STEP = { texts: 500, items: 100 };
 
 /** What was packed, in slices. Anything but bytes of `pack` is an error, or nonsense: files are checked by who reads them. */
 export function* unpacked<T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): Generator<void, T> {
-  // (rows of numbers start at multiples of their size)
-  const { buffer, byteOffset } = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes.byteOffset % 8 ? bytes.slice() : bytes;
+  // (rows of numbers start at multiples of their size; `slice` of a Node buffer is no copy)
+  const { buffer, byteOffset } = bytes instanceof ArrayBuffer || bytes.byteOffset % 8 ? new Uint8Array(bytes) : bytes;
   const sizes = new Uint32Array(buffer, byteOffset, ROOMS.length + 2);
   let at = byteOffset + up(sizes.length * 4);
   const utf8 = new TextDecoder();
@@ -258,6 +258,41 @@ export function* unpacked<T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): Gene
 
 /** The same at once. */
 export const unpack = <T>(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): T => atOnce(unpacked<T>(bytes));
+
+/** Plain data that comes as bytes, or is to be given as bytes: either is made of the other when it is asked for. */
+export class Packed<T> {
+  private constructor(
+    private made: { value: T } | undefined,
+    private raw?: Uint8Array<ArrayBuffer>,
+    private reading?: Shared<T>,
+  ) {}
+
+  static of<T>(value: T): Packed<T> {
+    return new Packed({ value });
+  }
+
+  static from<T>(bytes: Uint8Array<ArrayBuffer>): Packed<T> {
+    return new Packed<T>(undefined, bytes, new Shared(unpacked<T>(bytes)));
+  }
+
+  /** The data, read of its bytes in slices, whoever asks first. */
+  *read(): Generator<void, T> {
+    if (!this.made) {
+      this.made = { value: yield* this.reading!.get() };
+      this.raw = this.reading = undefined;
+    }
+    return this.made.value;
+  }
+
+  get value(): T {
+    return this.made ? this.made.value : atOnce(this.read());
+  }
+
+  /** (Not to be changed, nor handed over: they may be needed here.) */
+  get bytes(): Uint8Array<ArrayBuffer> {
+    return this.raw ?? new Uint8Array(pack(this.made!.value));
+  }
+}
 
 /** The value of a column that holds one: what is large is a list, or an object with lists in it. */
 function* whole(c: Column, rooms: readonly ArrayLike<number>[], texts: readonly string[]): Generator<void, unknown> {

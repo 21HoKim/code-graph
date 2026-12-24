@@ -10,6 +10,7 @@ import type { WorkspaceParts } from './workspace';
 
 export class RemoteWorkspace {
   private running?: { worker: Worker; line: Line<WorkspaceCalls> };
+  private closed = false;
 
   /** `ended`: it is gone with all it had read. */
   constructor(
@@ -20,21 +21,29 @@ export class RemoteWorkspace {
   ) {}
 
   get calls(): WorkspaceCalls {
-    this.running ??= this.start();
+    if (!this.running) {
+      if (this.closed) throw new Error('the workspace was closed');
+      this.running = this.start();
+    }
     return this.running.line.theirs;
   }
 
-  dispose(): void {
-    void this.running?.worker.terminate();
+  /** Ends it, once what the next session can use of it is written: it is not started again. */
+  async close(): Promise<void> {
+    this.closed = true;
+    const { running } = this;
+    if (!running) return;
+    await running.line.theirs.close().catch(() => undefined);
+    await running.worker.terminate();
   }
 
   private start(): { worker: Worker; line: Line<WorkspaceCalls> } {
     const worker = new Worker(this.script, { workerData: this.parts });
     const line = talk<WorkspaceCalls, EditorCalls>(worker, () => this.editor);
     const gone = (why: Error) => {
-      if (this.running?.worker !== worker) return;
-      this.running = undefined;
       line.hangUp(why);
+      if (this.closed || this.running?.worker !== worker) return;
+      this.running = undefined;
       this.ended(why);
     };
     worker.on('error', gone);

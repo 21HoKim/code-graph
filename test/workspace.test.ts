@@ -1,12 +1,11 @@
 /**
- * The workspace as the extension asks for it (core/workspace). Whatever was saved, asked for at the same time or said
- * by a language server in between, its graph has to be the one that reading all the files at once gives, and the view,
- * told only what changed, has to hold that same graph; on a thread of its own it does the same.
+ * The workspace as the extension asks for it (core/workspace). Whatever was saved, asked for at the same time, said by a
+ * language server in between or kept from the last session, its graph has to be the one that reading all the files at
+ * once gives, and the view, told only what changed, has to hold that same graph; on a thread of its own it does the same.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
@@ -19,53 +18,13 @@ import { RemoteWorkspace } from '../src/core/workspace/remote';
 import { Store } from '../src/core/workspace/store';
 import { Workspace, type WorkspaceParts } from '../src/core/workspace/workspace';
 import { receiveGraph, type GraphSent, type NumberedGraph } from '../src/shared/graphpatch';
-import { ALL_LANGS, familyOf, LANGS, type Lang } from '../src/shared/langs';
+import { ALL_LANGS, familyOf, LANGS } from '../src/shared/langs';
+import { atOnce, called, DIST, Disk, linesOf, ONE_MORE, saysThe } from './disk';
 import { GUESSED, programIn, type Guessed } from './programs';
 import { noToolchain, sourceName } from './toolchain';
 
-const DIST = path.resolve(__dirname, '..', 'dist');
 /** (Without threads of its own to read files with.) */
 const PARTS: WorkspaceParts = { wasmDir: path.join(DIST, 'wasm'), parseWorker: path.join(DIST, 'parseWorker.js'), workers: 0 };
-
-/** Folders with files in them, which are saved, added and removed. */
-class Disk {
-  readonly folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-workspace-'));
-  /** Every save is later than the one before, however quickly they follow each other. */
-  private time = Date.now() / 1000;
-
-  constructor(files: Record<string, string> = {}) {
-    for (const [rel, text] of Object.entries(files)) this.save(rel, text);
-  }
-
-  static of(program: readonly { rel: string; text: string }[]): Disk {
-    return new Disk(Object.fromEntries(program.map((f) => [f.rel, f.text])));
-  }
-
-  save(rel: string, text: string): void {
-    const file = path.join(this.folder, rel);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, text);
-    this.time += 10;
-    fs.utimesSync(file, this.time, this.time);
-  }
-
-  add(rel: string, text: string): void {
-    this.save(rel, fs.readFileSync(path.join(this.folder, rel), 'utf8') + text);
-  }
-
-  remove(rel: string): void {
-    fs.rmSync(path.join(this.folder, rel));
-  }
-
-  get files(): string[] {
-    return walk(this.folder).files.map((f) => f.rel);
-  }
-
-  /** What the extension says of it, to have it read. */
-  reading(more: Partial<Reading> = {}): Reading {
-    return { folders: [{ abs: this.folder, prefix: '' }], files: this.files, includePaths: [], maxFiles: 5000, paths: [], servers: [], ...more };
-  }
-}
 
 /** The extension's side: a language server that answers with `says`, and what it was told. */
 class Editor implements EditorCalls {
@@ -104,35 +63,10 @@ class View {
   }
 }
 
-/** A graph as JSON, but for what is another each time it is made. */
-function saysThe(g: CodeGraph): unknown {
-  const { generatedAt: _, questions: _q, stats, ...rest } = g;
-  return JSON.parse(JSON.stringify({ ...rest, stats: { ...stats, parseMs: 0, linkMs: 0 } }));
-}
-
-/** The graph that reading all the files at once gives. */
-async function atOnce(disk: Disk): Promise<unknown> {
-  return saysThe(await new AnalysisSession(disk.folder, new ParsePool(PARTS.wasmDir, undefined, 0)).analyze(walk(disk.folder).files));
-}
-
-function open(t: TestContext, editor = new Editor(), storage?: string): Workspace {
-  const workspace = new Workspace(editor, { ...PARTS, storage });
+function open(t: TestContext, editor = new Editor(), storage?: string, parts: Partial<WorkspaceParts> = {}): Workspace {
+  const workspace = new Workspace(editor, { ...PARTS, storage, ...parts });
   t.after(() => workspace.dispose());
   return workspace;
-}
-
-/** A function no program here has, with a mistake that a compile check finds and without. */
-const ONE_MORE: Readonly<Record<Lang, { wrong: string; right: string }>> = {
-  c: { wrong: 'int one_more(void) { return missing; }\n', right: 'int one_more(void) { return 1; }\n' },
-  cpp: { wrong: 'int one_more() { return missing; }\n', right: 'int one_more() { return 1; }\n' },
-  python: { wrong: 'def one_more(:\n    pass\n', right: 'def one_more():\n    pass\n' },
-};
-
-const linesOf = ({ files }: Guessed) => Object.fromEntries(Object.entries(files).map(([rel, lines]) => [rel, lines.join('\n') + '\n']));
-/** How sure the graph is of the call that could only be guessed, and what it calls. */
-function called(g: CodeGraph, { call }: Guessed): [string, string][] {
-  const names = new Map(g.entities.map((e) => [e.id, e.qname]));
-  return g.relations.filter((r) => r.kind === 'call' && r.sites?.some((s) => s.file === call.file && s.line === call.line)).map((r) => [names.get(r.to)!, r.conf]);
 }
 
 describe('the workspace: read once, then what changes', () => {
@@ -261,7 +195,7 @@ describe('the workspace: what was guessed is put to the language servers', () =>
 
     it(`${LANGS[lang].name}: what one says at once is in the first graph, and known in the next session`, async (t) => {
       const disk = new Disk(linesOf(guess));
-      const storage = path.join(disk.folder, '.kept', 'here');
+      const { storage } = disk;
       const editor = new Editor(says);
       const [workspace, view] = [open(t, editor, storage), new View()];
       const { guesses } = await workspace.analyze(disk.reading({ servers }));
@@ -270,7 +204,7 @@ describe('the workspace: what was guessed is put to the language servers', () =>
       assert.deepEqual(called(view.graph, guess), exact);
       assert.equal(editor.refinements.length, 0);
 
-      const kept = path.join(storage, 'language-servers.json');
+      const kept = disk.kept('language-servers');
       for (let i = 0; i < 100 && !fs.existsSync(kept); i++) await new Promise((resolve) => setTimeout(resolve, 10));
       const none = new Editor();
       const next = open(t, none, storage);
@@ -438,25 +372,276 @@ describe('the folders of a workspace', () => {
   });
 });
 
-describe('what is kept for the next session', () => {
-  it('the newest under each name, as it is when it is written', async () => {
-    const folder = path.join(new Disk().folder, 'kept', 'here');
-    const store = new Store(folder);
-    const value = { n: 1 };
-    const written = [store.write('one', value), store.write('two', 'old'), store.write('two', 'new')];
-    value.n = 2;
-    await Promise.all(written);
-    assert.deepEqual(await Promise.all(['one', 'two', 'three'].map((name) => new Store(folder).read(name))), [{ n: 2 }, 'new', undefined]);
-    assert.deepEqual(fs.readdirSync(folder).sort(), ['one.json', 'two.json']);
+describe('what is kept in files', () => {
+  const bytes = (...of: number[]) => new Uint8Array(of);
+  const said = async (store: Store, name = 'one') => {
+    const { pieces, whole } = await store.read(name);
+    return { pieces: pieces.map((p) => [p.head, [...p.bytes]]), whole };
+  };
+
+  it('pieces under a name: written in place of those before, or added to them', async () => {
+    const { storage } = new Disk();
+    const store = new Store(storage);
+    const made: string[] = [];
+    const pieces = (function* () {
+      for (const head of ['a', 'b']) {
+        made.push(head);
+        yield { head, bytes: bytes(1, 2, 3) };
+      }
+    })();
+    void store.write('one', [{ head: 'old' }]);
+    void store.write('one', pieces);
+    void store.add('one', { head: { n: 'ㄱ' } });
+    void store.add('two', { head: null, bytes: bytes(4) });
+    assert.deepEqual(made, [], 'made when they are written');
+    await store.written();
+    const later = new Store(storage);
+    assert.deepEqual(await said(later), { pieces: [['a', [1, 2, 3]], ['b', [1, 2, 3]], [{ n: 'ㄱ' }, []]], whole: true });
+    assert.deepEqual(await said(later, 'two'), { pieces: [[null, [4]]], whole: true });
+    assert.deepEqual(await said(later, 'three'), { pieces: [], whole: true });
+    assert.deepEqual(fs.readdirSync(storage).sort(), ['one.kept', 'two.kept']);
   });
 
-  it('damaged, or without a place for it: there is nothing, and nothing fails', async () => {
-    const disk = new Disk({ 'one.json': '{"n":' });
-    assert.equal(await new Store(disk.folder).read('one'), undefined);
-    for (const store of [new Store(undefined), new Store(path.join(disk.folder, 'one.json', 'below a file'))]) {
-      await store.write('one', 1);
-      assert.equal(await store.read('one'), undefined);
+  it('cut off, or damaged anywhere: the pieces before that place are there, and it is said that there was more', async () => {
+    const disk = new Disk();
+    const store = new Store(disk.storage);
+    for (const head of ['a', 'b', 'c']) void store.add('one', { head, bytes: bytes(1, 2, 3, 4, 5, 6, 7, 8, 9) });
+    await store.written();
+    const file = fs.readFileSync(disk.kept('one'));
+    const size = file.length / 3;
+    for (let at = 0; at < file.length; at += 5) {
+      const before = Math.floor(at / size);
+      const expected = { pieces: ['a', 'b', 'c'].slice(0, before).map((head) => [head, [1, 2, 3, 4, 5, 6, 7, 8, 9]]), whole: false };
+      const damaged = Buffer.from(file);
+      damaged[at] ^= 0x10;
+      fs.writeFileSync(disk.kept('one'), damaged);
+      assert.deepEqual(await said(store), expected, `damaged at ${at}`);
+      fs.writeFileSync(disk.kept('one'), file.subarray(0, at));
+      assert.deepEqual(await said(store), { ...expected, whole: at % size === 0 }, `cut off at ${at}`);
     }
+  });
+
+  it('without a place for them: there is nothing, and nothing fails', async () => {
+    const disk = new Disk({ 'a.file': '' });
+    for (const store of [new Store(undefined), new Store(path.join(disk.folder, 'a.file', 'below it'))]) {
+      await store.write('one', [{ head: 1 }]);
+      await store.add('one', { head: 1 });
+      assert.deepEqual(await said(store), { pieces: [], whole: true });
+    }
+  });
+});
+
+describe('the workspace opened again', () => {
+  /** A session with it: how many files are read, and when its graph was linked. */
+  async function session(t: TestContext, disk: Disk, more: Partial<Reading> = {}, parts: Partial<WorkspaceParts> = {}) {
+    const workspace = open(t, new Editor(), disk.storage, parts);
+    let read = 0;
+    const view = new View();
+    const analysis = await workspace.analyze(disk.reading(more), { news: (n) => (read = n.total) });
+    await view.show(workspace);
+    return { workspace, view, analysis, read, linked: view.graph.generatedAt, end: () => workspace.close() };
+  }
+
+  for (const lang of ALL_LANGS)
+    it(`${LANGS[lang].name}: as it was left, its graph is there and no file is read; what is saved then changes it`, async (t) => {
+      const disk = Disk.of(programIn(lang, 10));
+      const first = await session(t, disk);
+      assert.equal(first.read, disk.files.length);
+      await first.end();
+
+      const { workspace, view, analysis, ...again } = await session(t, disk);
+      assert.deepEqual([again.read, again.linked], [0, first.linked], 'the graph of the session before');
+      assert.equal(JSON.stringify(analysis), JSON.stringify(first.analysis));
+      assert.deepEqual(saysThe(view.graph), await atOnce(disk));
+      assert.deepEqual(await workspace.sources(), await first.workspace.sources());
+
+      const source = sourceName('src/part0/unit3', lang);
+      disk.add(source, ONE_MORE[lang].right);
+      let read = 0;
+      await workspace.analyze(disk.reading({ files: undefined }), { news: (n) => (read = n.total) });
+      const saved = await view.show(workspace);
+      assert.equal(read, 1);
+      assert.equal(saved.base, analysis.seq, 'what changed since');
+      assert.ok(saved.bytes!.byteLength < 20_000, `${saved.bytes!.byteLength} bytes`);
+      assert.deepEqual(saysThe(view.graph), await atOnce(disk));
+    });
+
+  it('changed meanwhile: what was saved or is new is read, what is gone is gone', async (t) => {
+    const disk = Disk.of(programIn('c', 10));
+    await (await session(t, disk)).end();
+    const [saved, gone] = ['src/part0/unit3.c', 'src/part0/unit4.c'];
+    for (const change of [() => disk.add(saved, ONE_MORE.c.right), () => disk.save('src/part0/new.c', ONE_MORE.c.right), () => disk.remove(gone)]) {
+      const before = (await session(t, disk)).linked;
+      change();
+      const { read, linked, view, end } = await session(t, disk);
+      assert.equal(read, change.toString().includes('remove') ? 0 : 1);
+      assert.notEqual(linked, before);
+      assert.deepEqual(saysThe(view.graph), await atOnce(disk));
+      await end();
+    }
+  });
+
+  it('a session that was not ended: what it read is there, and only linked again', async (t) => {
+    const disk = Disk.of(programIn('python', 10));
+    const first = await session(t, disk);
+    const isWritten = async () => (await new Store(disk.storage).read('files')).pieces.length > 1;
+    for (let i = 0; i < 100 && !(await isWritten()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const next = await session(t, disk);
+    assert.equal(next.read, 0);
+    assert.notEqual(next.linked, first.linked);
+    assert.deepEqual(saysThe(next.view.graph), await atOnce(disk));
+  });
+
+  it('what else the graph is made of is another: it is linked again', async (t) => {
+    const disk = Disk.of(programIn('cpp', 3));
+    disk.save('src/env.cpp', '#include <cstdlib>\nconst char *peer() { return std::getenv("PEER"); }\n');
+    const compose = (peer: string) => fs.writeFileSync(path.join(disk.folder, 'compose.yaml'), `services:\n  app:\n    image: app\n    environment:\n      PEER: ${peer}\n`);
+    const changes: [what: string, more: Partial<Reading>, change?: () => void][] = [
+      ['the settings', { includePaths: ['src/part0'] }],
+      ['the compose file', {}, () => compose('one')],
+      ['what it says', {}, () => compose('other')],
+      ['a folder of headers', {}, () => fs.mkdirSync(path.join(disk.folder, 'inc'))],
+    ];
+    let linked = '';
+    for (const [what, more, change] of changes) {
+      change?.();
+      const { end, ...now } = await session(t, disk, more);
+      assert.notEqual(now.linked, linked, what);
+      await end();
+      const again = await session(t, disk, more);
+      ({ linked } = again);
+      assert.deepEqual([again.read, linked], [0, now.linked], what);
+      await again.end();
+    }
+  });
+
+  it('by another version of the extension: every file is read again', async (t) => {
+    const disk = Disk.of(programIn('c', 3));
+    const parseWorker = path.join(disk.folder, 'parseWorker.js');
+    fs.copyFileSync(PARTS.parseWorker, parseWorker);
+    await (await session(t, disk, {}, { parseWorker })).end();
+    assert.equal((await session(t, disk, {}, { parseWorker })).read, 0);
+    fs.appendFileSync(parseWorker, ' ');
+    const next = await session(t, disk, {}, { parseWorker });
+    assert.equal(next.read, disk.files.length);
+    await next.end();
+    assert.equal((await session(t, disk, {}, { parseWorker })).read, 0, 'and that is what is kept then');
+  });
+
+  it('what is kept is damaged: what is lost is read again, and kept whole', async (t) => {
+    const disk = Disk.of(programIn('c', 60));
+    await (await session(t, disk)).end();
+    const all = disk.files.length;
+    for (const [name, least, most] of [['files', 1, all - 1], ['graph', 0, 0]] as const) {
+      const file = fs.readFileSync(disk.kept(name));
+      file[Math.floor(file.length / 2)] ^= 1;
+      fs.writeFileSync(disk.kept(name), file);
+      const { read, view, end } = await session(t, disk);
+      assert.ok(least <= read && read <= most, `${name}: ${read} of ${all} files read`);
+      assert.deepEqual(saysThe(view.graph), await atOnce(disk));
+      await end();
+      const next = await session(t, disk);
+      assert.equal(next.read, 0);
+      assert.deepEqual(saysThe(next.view.graph), await atOnce(disk));
+      await next.end();
+    }
+  });
+
+  it('a file that could not be read is tried again', async (t) => {
+    const disk = Disk.of(programIn('python', 3));
+    fs.mkdirSync(path.join(disk.folder, 'a_folder.py'));
+    const files = [...disk.files, 'a_folder.py'];
+    for (const read of [files.length, 1, 1]) {
+      const now = await session(t, disk, { files });
+      assert.equal(now.read, read);
+      await now.end();
+    }
+  });
+
+  it('too large to be read at once: the part read is there; files elsewhere count by their path', async (t) => {
+    const disk = Disk.of(programIn('c', 30));
+    const part = { maxFiles: 30, paths: ['src/part0'] };
+    const first = await session(t, disk, part);
+    await first.end();
+    const elsewhere = 'src/part2/unit25.c';
+    assert.equal(await first.workspace.isRead(elsewhere), false);
+    disk.add(elsewhere, ONE_MORE.c.right);
+    const again = await session(t, disk, part);
+    assert.deepEqual([again.read, again.linked], [0, first.linked]);
+    assert.deepEqual(again.analysis.partial, first.analysis.partial);
+    assert.deepEqual([await again.workspace.isRead(elsewhere), await again.workspace.isRead('src/part0/unit1.c')], [false, true]);
+
+    // linked again from what is kept: the same part, and the others by their path
+    disk.add('src/part0/unit1.c', ONE_MORE.c.right);
+    await again.workspace.analyze(disk.reading({ ...part, files: undefined }));
+    await again.view.show(again.workspace);
+    const fresh = await new AnalysisSession(disk.folder, new ParsePool(PARTS.wasmDir, undefined, 0)).analyzePartial(walk(disk.folder).files, part.paths, part.maxFiles);
+    assert.deepEqual(saysThe(again.view.graph), saysThe(fresh));
+    await again.end();
+
+    disk.save('src/part2/new.c', ONE_MORE.c.right);
+    const more = await session(t, disk, part);
+    assert.equal(more.read, 0);
+    assert.equal(more.view.graph.files.length, first.view.graph.files.length + 1, 'a new file elsewhere');
+  });
+
+  it('what language servers said is in it; what they say now is not waited for', async (t) => {
+    const guess = GUESSED.python;
+    const disk = new Disk(linesOf(guess));
+    const servers = [familyOf('python')];
+    const says = new Editor(async (file, line) => (file === guess.call.file && line === guess.call.line ? guess.to : undefined));
+    const first = open(t, says, disk.storage);
+    await first.analyze(disk.reading({ servers }));
+    await first.close();
+    // one that does not answer: the graph is there all the same
+    const [silent, view] = [new Editor(() => new Promise(() => undefined)), new View()];
+    const next = open(t, silent, disk.storage);
+    const t0 = performance.now();
+    await next.analyze(disk.reading({ servers }));
+    assert.ok(performance.now() - t0 < 1000, 'not waited for');
+    await view.show(next);
+    assert.deepEqual(called(view.graph, guess), [[guess.to.qname, 'exact']]);
+  });
+
+  it('ended while a language server answers: what is known then is linked in the next session', async (t) => {
+    const guess = GUESSED.python;
+    const disk = new Disk(linesOf(guess));
+    disk.save('second.py', disk.text(guess.call.file));
+    const servers = [familyOf('python')];
+    let answered = 0;
+    let isAnswered: () => void = () => undefined;
+    const some = new Promise<void>((resolve) => (isAnswered = resolve));
+    // the first question is answered, the others wait for ever
+    const slow = new Editor((file, line) => {
+      if (file !== guess.call.file || line !== guess.call.line) return new Promise(() => undefined);
+      answered++;
+      setImmediate(isAnswered);
+      return Promise.resolve(guess.to);
+    });
+    const first = open(t, slow, disk.storage);
+    const reading = first.analyze(disk.reading({ servers }));
+    await some;
+    await first.close();
+    await reading;
+    assert.equal(answered, 1);
+    const { view } = await session(t, disk, { servers: [] });
+    assert.deepEqual(saysThe(view.graph), await atOnce(disk), 'no graph, nor an answer that is in none');
+  });
+
+  it('saved again and again: what is kept does not grow with it', async (t) => {
+    const disk = Disk.of(programIn('python', 3));
+    const { workspace } = await session(t, disk);
+    const sizes: number[] = [];
+    for (let i = 0; i < 500; i++) {
+      disk.save('src/part0/unit1.py', `x = ${i}\n`);
+      await workspace.analyze(disk.reading({ files: undefined }));
+      if (i % 50 === 0) sizes.push(fs.statSync(disk.kept('files')).size);
+    }
+    await workspace.close();
+    assert.ok(Math.max(...sizes) < 200_000, sizes.join());
+    const { read, view } = await session(t, disk);
+    assert.equal(read, 0);
+    assert.deepEqual(saysThe(view.graph), await atOnce(disk));
   });
 });
 
@@ -469,7 +654,7 @@ describe('the workspace on a thread of its own', () => {
     for (const [rel, text] of Object.entries(linesOf(guess))) disk.save(rel, text);
     const editor = new Editor(async (file, line) => (file === guess.call.file && line === guess.call.line ? guess.to : undefined));
     const remote = new RemoteWorkspace(editor, script, { ...PARTS, workers: 1 }, () => undefined);
-    t.after(() => remote.dispose());
+    t.after(() => remote.close());
     const view = new View();
     const news: Progress[] = [];
     await remote.calls.analyze(disk.reading({ servers: ['py'] }), { news: (n) => news.push(n) });
@@ -495,7 +680,7 @@ describe('the workspace on a thread of its own', () => {
     );
     const why: string[] = [];
     const remote = new RemoteWorkspace(new Editor(), ends, PARTS, (e) => why.push(e.message));
-    t.after(() => remote.dispose());
+    t.after(() => remote.close());
     await assert.rejects(Promise.all([remote.calls.analyze(disk.reading()), remote.calls.isRead('src/part0/unit1.c')]), /ended/);
     assert.equal(why.length, 1, why.join());
     await remote.calls.analyze(disk.reading());

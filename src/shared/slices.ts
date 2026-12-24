@@ -15,10 +15,11 @@ export function atOnce<T>(slices: Generator<void, T>): T {
 export class Shared<T> {
   /** What it came to: the result, or the error thrown again. */
   private end?: () => T;
-  constructor(private readonly work: Generator<void, T>) {}
+  /** `work` is let go of when it is done: a generator holds all it was given as long as it is there. */
+  constructor(private work: Generator<void, T> | undefined) {}
 
   *get(): Generator<void, T> {
-    while (!this.end) {
+    while (this.work) {
       try {
         const step = this.work.next();
         if (step.done) {
@@ -30,9 +31,10 @@ export class Shared<T> {
           throw err;
         };
       }
-      if (!this.end) yield;
+      if (this.end) this.work = undefined;
+      else yield;
     }
-    return this.end();
+    return this.end!();
   }
 }
 

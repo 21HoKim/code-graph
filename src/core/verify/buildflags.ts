@@ -355,15 +355,14 @@ function compilerSearchDirs(compiler: string, lang: 'c' | 'c++'): string[] {
   return dirs;
 }
 
-/** Include folders in compile arguments (-I, -isystem, -iquote, -idirafter), resolved from `cwd`. */
-export function includeDirsOf(args: string[], cwd: string): string[] {
+/** Include folders in compile arguments (-I, -isystem, -iquote, -idirafter), as they are written there. */
+export function includeFlagsOf(args: readonly string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    const m = /^-(I|isystem|iquote|idirafter)(.*)$/.exec(a);
+    const m = /^-(I|isystem|iquote|idirafter)(.*)$/.exec(args[i]);
     if (!m) continue;
-    const d = m[2] || args[++i];
-    if (d) out.push(path.resolve(cwd, d));
+    const dir = m[2] || args[++i];
+    if (dir) out.push(dir);
   }
   return out;
 }
@@ -410,7 +409,7 @@ function locateHeader(
 ): FoundHeader | undefined {
   if (path.isAbsolute(header) || header.split('/').includes('..')) return undefined;
   const env = o.env ?? process.env;
-  const roots = [...new Set([...includeDirsOf(o.args, o.cwd), ...compilerSearchDirs(o.compiler, o.lang)])];
+  const roots = [...new Set([...includeFlagsOf(o.args).map((dir) => path.resolve(o.cwd, dir)), ...compilerSearchDirs(o.compiler, o.lang)])];
   const searched = new Set(roots.map((d) => path.normalize(d)));
   const has = (dir: string) => {
     try {

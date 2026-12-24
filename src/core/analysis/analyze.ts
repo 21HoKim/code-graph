@@ -6,15 +6,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { readComposeEnv } from '../docker/composeenv';
 import { composeFilesOf, loadProjectConfig } from '../config';
-import { includeDirsOf } from '../verify/buildflags';
+import { includeFlagsOf } from '../verify/buildflags';
 import { compileDatabases } from '../verify/compiledb';
 import { fileKind, languageOf, roleOf, type Lang } from '../../shared/langs';
+import { pack, Packed } from '../../shared/pack';
 import { blankFacts } from './extract';
 import { AnswerBook } from './langserver';
 import { fileDependencies, link, type LinkOptions } from './link';
 import type { CodeGraph, FileFacts, FileReading, PartialInfo } from './model';
-import { dependenciesOf, planPartial } from './partial';
-import type { ParsePool, Progress } from './pool';
+import { dependenciesOf, planPartial, type PartialPlan } from './partial';
+import { inBatches, type Batch, type ParsePool, type Progress } from './pool';
 
 export const DEFAULT_EXCLUDE_DIRS = [
   'node_modules', '.git', '.hg', '.svn', 'build', 'out', 'dist', '.venv', 'venv', 'env', '__pycache__',
@@ -91,31 +92,62 @@ export function walk(root: string, opts: { excludeDirs?: string[]; maxFiles?: nu
 /** Include directories (workspace-relative) from every compile_commands.json, as the compile check reads them, and conventional layouts. */
 export function includeDirsFromCompileCommands(root: string): string[] {
   const dirs = new Set<string>();
-  for (const db of compileDatabases(root))
-    for (const c of db.slice(0, 5000))
-      for (const abs of includeDirsOf(c.args, c.directory || root)) {
-        const rel = path.relative(root, abs);
-        if (!rel.startsWith('..') && !path.isAbsolute(rel)) dirs.add(toPosix(rel));
-      }
+  // thousands of commands name the same few folders: each is worked out once
+  const named = new Map<string, Set<string>>();
+  for (const { args, directory } of compileDatabases(root).flat()) {
+    const from = directory || root;
+    let known = named.get(from);
+    if (!known) named.set(from, (known = new Set()));
+    for (const dir of includeFlagsOf(args)) {
+      if (known.has(dir)) continue;
+      known.add(dir);
+      const rel = path.relative(root, path.resolve(from, dir));
+      if (!rel.startsWith('..') && !path.isAbsolute(rel)) dirs.add(toPosix(rel));
+    }
+  }
   // conventional layouts
   for (const d of ['include', 'inc', 'src']) if (fs.existsSync(path.join(root, d))) dirs.add(d);
   return [...dirs];
 }
 
-interface CacheEntry {
+/** A file as it was when it was read: it holds what it held while it has the time and size it had. */
+export interface FileRead {
+  rel: string;
   mtimeMs: number;
   size: number;
-  facts: FileFacts;
+  /** Of its text (`FileFacts.hash`); '' for one that could not be read. */
+  hash: string;
+}
+
+/** Files read together, and what they hold, in the same order, as bytes (`FileFacts[]`, shared/pack.ts). */
+export interface FilesRead {
+  files: readonly FileRead[];
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
+/** What is known of a file: number `at` of those it was read with. */
+interface Known extends FileRead {
+  facts: Packed<FileFacts[]>;
+  at: number;
+}
+
+/** Part of a workspace to analyze: the paths, the most recent last, and how many files at most (core/analysis/partial.ts). */
+export interface Part {
+  all: readonly FileRef[];
+  paths: readonly string[];
+  limit: number;
 }
 
 /** Keeps per-file facts between runs so that saving one file re-parses one file. */
 export class AnalysisSession {
-  private cache = new Map<string, CacheEntry>();
+  private known = new Map<string, Known>();
   /** Set while only part of the workspace is analyzed: the files known by their path, and how each was read. */
   private partial?: { pathOnly: FileFacts[]; files: Map<string, FileReading>; info: PartialInfo };
   includePaths: string[];
   /** What a language server said about the guesses of earlier links (core/analysis/langserver.ts); empty in the CLI. */
   readonly answers = new AnswerBook();
+  /** Hears of the files as they are read, to give them back to the next session (`restore`). */
+  onRead?: (read: FilesRead) => void;
 
   constructor(
     public readonly root: string,
@@ -126,7 +158,7 @@ export class AnalysisSession {
   }
 
   /** Analyze every file of `entries`. */
-  async analyze(entries: FileEntry[], onProgress?: Progress): Promise<CodeGraph> {
+  async analyze(entries: readonly FileEntry[], onProgress?: Progress): Promise<CodeGraph> {
     this.partial = undefined;
     this.keepOnly(new Set(entries.map((e) => e.rel)));
     await this.parse(entries, onProgress);
@@ -147,30 +179,13 @@ export class AnalysisSession {
     before = await this.parse(await statAll(plan.files), progress);
     // what the analyzed files include or import, resolved over the whole workspace (the other files by their path)
     const others = all.filter((f) => !analyzed.has(f.rel));
-    const pathOnly = new Map(others.map((f) => [f.rel, blankFacts(f.rel)]));
-    const read = plan.files.flatMap((f) => this.cache.get(f.rel)?.facts ?? []);
+    const read = plan.files.flatMap((f) => this.factsOf(f.rel) ?? []);
     const opts = { root: path.basename(this.root), includePaths: this.includePaths };
-    const wanted = new Set(dependenciesOf(fileDependencies([...read, ...pathOnly.values()], opts), analyzed, limit));
+    const wanted = new Set(dependenciesOf(fileDependencies([...read, ...others.map((f) => blankFacts(f.rel))], opts), analyzed, limit));
     await this.parse(await statAll(others.filter((f) => wanted.has(f.rel))), progress);
-    const deps = new Set([...wanted].filter((rel) => this.cache.has(rel)));
+    const deps = new Set([...wanted].filter((rel) => this.known.has(rel)));
     this.keepOnly(new Set([...analyzed, ...deps]));
-    const files = new Map<string, FileReading>();
-    for (const f of others) {
-      files.set(f.rel, deps.has(f.rel) ? 'dependency' : 'skipped');
-      if (deps.has(f.rel)) pathOnly.delete(f.rel);
-    }
-    this.partial = {
-      pathOnly: [...pathOnly.values()],
-      files,
-      info: {
-        total: all.length,
-        limit,
-        paths: plan.paths,
-        analyzed: analyzed.size,
-        dependencies: deps.size,
-        ...(plan.dropped.length ? { dropped: plan.dropped } : {}),
-      },
-    };
+    this.partial = partOf({ all, paths, limit }, plan, deps);
     return this.link();
   }
 
@@ -195,23 +210,38 @@ export class AnalysisSession {
   }
 
   /** Parse the entries whose cached facts are missing or older than the file; returns how many it parsed. */
-  private async parse(entries: FileEntry[], onProgress?: Progress): Promise<number> {
-    const todo = entries.filter((e) => !fresh(this.cache.get(e.rel), e));
-    const parsed = await this.pool.parse(todo, onProgress);
-    this.answers.read(parsed.map((now) => ({ now, before: this.cache.get(now.path)?.facts })));
-    parsed.forEach((facts, i) => this.cache.set(todo[i].rel, { mtimeMs: todo[i].mtimeMs, size: todo[i].size, facts }));
+  private async parse(entries: readonly FileEntry[], onProgress?: Progress): Promise<number> {
+    const todo = entries.filter((e) => !fresh(this.known.get(e.rel), e));
+    const { onRead } = this;
+    const keep = ({ files, facts }: Batch<FileEntry>) => {
+      // (the bytes first: once they are read they are let go of)
+      const { bytes } = facts;
+      onRead!({ files: files.map((f, i) => readAs(f, facts.value[i])), bytes });
+    };
+    const batches = await this.pool.read(todo, { onProgress, keep: onRead && keep });
+    this.answers.read(batches.flatMap(({ facts }) => facts.value.map((now) => ({ now, before: this.factsOf(now.path) }))));
+    for (const { files, facts } of batches) this.know(files.map((f, i) => readAs(f, facts.value[i])), facts);
     return todo.length;
+  }
+
+  private know(files: readonly FileRead[], facts: Packed<FileFacts[]>): void {
+    files.forEach((f, at) => this.known.set(f.rel, { ...f, facts, at }));
   }
 
   /** Forget the facts of files not in `live`, and what a server said about them. */
   private keepOnly(live: ReadonlySet<string>): void {
-    for (const k of this.cache.keys()) if (!live.has(k)) this.cache.delete(k);
+    for (const k of this.known.keys()) if (!live.has(k)) this.known.delete(k);
     this.answers.keepOnly(live);
+  }
+
+  private factsOf(rel: string): FileFacts | undefined {
+    const known = this.known.get(rel);
+    return known && known.facts.value[known.at];
   }
 
   /** Facts of every file, as last analyzed. */
   facts(): FileFacts[] {
-    return [...this.cache.values()].map((c) => c.facts);
+    return [...this.known.values()].map((k) => k.facts.value[k.at]);
   }
 
   /**
@@ -226,17 +256,85 @@ export class AnalysisSession {
   }
 
   invalidate(rel?: string): void {
-    if (rel) this.cache.delete(rel);
-    else this.cache.clear();
+    if (rel) this.known.delete(rel);
+    else this.known.clear();
   }
 
   get size(): number {
-    return this.cache.size;
+    return this.known.size;
+  }
+
+  // ---------------------------------------------------------------- from one session to the next
+
+  /**
+   * Take back what an earlier session read (`onRead`, the newest last) and what language servers said in it
+   * (`AnswerBook.toJSON`): it holds for the files that have not changed since. Nothing is looked at before it is needed.
+   */
+  restore(read: Iterable<FilesRead>, answers: unknown): void {
+    this.answers.restore(answers);
+    for (const { files, bytes } of read) this.know(files, Packed.from(bytes));
+    // one that could not be read may be now
+    for (const [rel, { hash }] of this.known) if (!hash) this.known.delete(rel);
+    this.answers.read([...this.known.values()].map(({ rel, hash }) => ({ now: { path: rel, hash } })));
+  }
+
+  /** What is known of the files, for `restore`. */
+  *everythingRead(): Generator<FilesRead> {
+    for (const files of inBatches([...this.known.values()])) yield { files, bytes: new Uint8Array(pack(files.map((k) => k.facts.value[k.at]))) };
+  }
+
+  /**
+   * Have the files analyzed that `analyze`, or `analyzePartial` for a part, would analyze, of which these are all that
+   * have to be read: when what they hold is known, there is nothing to do but to link them. Whether that is so.
+   */
+  resume(files: readonly FileEntry[], part?: Part): boolean {
+    if (!files.every((e) => fresh(this.known.get(e.rel), e))) return false;
+    const read = new Set(files.map((f) => f.rel));
+    this.keepOnly(read);
+    this.partial = undefined;
+    if (part) {
+      const plan = planPartial(part.all, part.paths, part.limit);
+      const analyzed = new Set(plan.files.map((f) => f.rel));
+      this.partial = partOf(part, plan, new Set([...read].filter((rel) => !analyzed.has(rel))));
+    }
+    return true;
+  }
+
+  /** What a session holds back of what it knows until it is needed (`restore`), a little at a time. */
+  *getReady(): Generator<void> {
+    for (const facts of new Set([...this.known.values()].map((k) => k.facts))) yield* facts.read();
+  }
+
+  /** All that its graph is made of but what language servers said, in words: where it is the same, the graph is too. */
+  madeOf(): string {
+    const { root, includePaths, composeEnv, partial } = this.linkOptions();
+    const files = [...this.known.values()].map(({ rel, mtimeMs, size }) => [rel, mtimeMs, size] as const).sort(([a], [b]) => (a < b ? -1 : 1));
+    return JSON.stringify([root, includePaths, [...(composeEnv ?? [])], files, partial && [partial.info, [...partial.files]]]);
   }
 }
 
-function fresh(c: CacheEntry | undefined, e: FileEntry): boolean {
-  return !!c && c.mtimeMs === e.mtimeMs && c.size === e.size;
+/** What the graph is told of the files besides those `plan` picks for a part, of which these are read too. */
+function partOf({ all, limit }: Part, plan: PartialPlan<FileRef>, deps: ReadonlySet<string>) {
+  const analyzed = new Set(plan.files);
+  const others = all.filter((f) => !analyzed.has(f));
+  return {
+    pathOnly: others.filter((f) => !deps.has(f.rel)).map((f) => blankFacts(f.rel)),
+    files: new Map(others.map((f): [string, FileReading] => [f.rel, deps.has(f.rel) ? 'dependency' : 'skipped'])),
+    info: {
+      total: all.length,
+      limit,
+      paths: plan.paths,
+      analyzed: analyzed.size,
+      dependencies: deps.size,
+      ...(plan.dropped.length ? { dropped: plan.dropped } : {}),
+    },
+  };
+}
+
+const readAs = ({ rel, mtimeMs, size }: FileEntry, { hash }: FileFacts): FileRead => ({ rel, mtimeMs, size, hash });
+
+function fresh(known: FileRead | undefined, e: FileEntry): boolean {
+  return !!known && known.mtimeMs === e.mtimeMs && known.size === e.size;
 }
 
 /** The files with their modification time and size; files that vanished are left out. */
