@@ -15,7 +15,7 @@ function setup(t: TestContext) {
   const bin = path.join(root, 'bin');
   const log = path.join(root, 'calls.log');
   for (const d of ['scripts', 'test/ui', 'bin']) fs.mkdirSync(path.join(root, d), { recursive: true });
-  fs.copyFileSync('scripts/dev.mjs', path.join(root, 'scripts', 'dev.mjs'));
+  for (const f of ['dev.mjs', 'checks.mjs']) fs.copyFileSync(path.join('scripts', f), path.join(root, 'scripts', f));
   for (const d of ['', 'test/ui']) fs.writeFileSync(path.join(root, d, 'package-lock.json'), '{}');
 
   /** A command that notes its name and arguments, and fails when they contain `failOn`. */
@@ -59,13 +59,13 @@ test('dev script: without a step, installs the packages once, then packages and 
   assert.deepEqual(dev().calls, ['npm ci', PACKAGE, INSTALL], 'package-lock.json changed since');
 });
 
-test('dev script: check runs every check also after one fails, and nothing after it', (t) => {
+test('dev script: quick runs every one of its checks also after one fails, and nothing after it', (t) => {
   const { standIn, installed, dev } = setup(t);
   installed('');
   installed('test/ui');
   standIn('npm', 'lint');
   standIn('code');
-  const r = dev('check', 'install');
+  const r = dev('quick', 'install');
   assert.deepEqual(r.calls, ['npm run typecheck', 'npm run lint', 'npm run test']);
   assert.equal(r.status, 1);
   assert.match(r.out, /✓ typecheck\n✗ lint\n✓ test/);
@@ -84,7 +84,7 @@ test('dev script: try builds and opens the folder in the editor named', (t) => {
 test('dev script: an unknown step or option runs nothing and shows the usage', (t) => {
   const { standIn, dev } = setup(t);
   standIn('npm');
-  for (const args of [['instal'], ['toString'], ['--nope'], ['check', 'nope']]) {
+  for (const args of [['instal'], ['toString'], ['--nope'], ['quick', 'nope']]) {
     const r = dev(...args);
     assert.equal(r.status, 2);
     assert.deepEqual(r.calls, []);

@@ -3,11 +3,13 @@
  * The npm commands of everyday work on the repository, bundled: ./scripts/dev.mjs [step ...] [options]
  *
  *   install   build this checkout, package it and install it in the editor (what runs when no step is given)
- *   check     type check, lint and tests, every one reported also after one fails
+ *   check     every check of a pull request that this machine can run, on the last commit (scripts/checks.mjs)
+ *   quick     type check, lint and tests of the files as they are, every one reported also after one fails
+ *   hooks     from now on, git stops the push of a commit that `check` did not pass
  *   try       build, then open a folder in an editor window that runs this checkout, nothing installed
  *
- * Steps run in the order given and stop at the first that fails: `./scripts/dev.mjs check install`. Every step first
- * installs the npm packages when package-lock.json changed since they were installed. On Windows:
+ * Steps run in the order given and stop at the first that fails: `./scripts/dev.mjs check install`. Those that work on
+ * the files as they are first install the npm packages when package-lock.json changed since they were installed. On Windows:
  * `node scripts/dev.mjs`. A new step is a function in `STEPS`.
  */
 import { spawnSync } from 'node:child_process';
@@ -15,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkCommit, pushed } from './checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** One name for every version, so that an older package is never the one installed. */
@@ -25,12 +28,17 @@ const USAGE = `Usage: ./scripts/dev.mjs [step ...] [options]     (Windows: node 
 
 Steps, run in the order given (install when none is):
   install            build, package and install the extension in the editor
-  check              type check, lint and tests
+  check              every check of a pull request that this machine can run, on the last commit
+  quick              type check, lint and tests of the files as they are
+  hooks              git stops the push of a commit that \`check\` did not pass
   try                build and open a folder with this checkout, nothing installed
 
 Options:
   --editor <command> the editor's command (default: code), for example codium or cursor
   --folder <path>    the folder \`try\` opens (default: examples/cpp/router)
+  --only <checks>    of \`check\`, these alone, for example ui,visual
+  --ui-change        the look is meant to change: \`check\` lists the differences and passes
+  --perf-change      the same for the speed
   -h, --help         this text`;
 
 /**
@@ -85,12 +93,31 @@ const STEPS = {
   },
 
   check() {
+    const meant = ['ui-change', 'perf-change'].filter((label) => options[label]);
+    return checkCommit(ROOT, { only: options.only?.split(',').map((s) => s.trim()), meant });
+  },
+
+  quick() {
     // the lint reads the types of the browser tests' packages
     if (!packages() || !packages('test/ui')) return false;
     const results = ['typecheck', 'lint', 'test'].map((script) => ({ script, ok: run('npm', ['run', script]) === 0 }));
-    console.log('\n── check');
+    console.log('\n── quick');
     for (const r of results) console.log(`${r.ok ? '✓' : '✗'} ${r.script}`);
     return results.every((r) => r.ok);
+  },
+
+  hooks() {
+    if (run('git', ['config', 'core.hooksPath', '.githooks']) !== 0) return false;
+    console.log('\nA push now needs `./scripts/dev.mjs check` passed first. Off again: git config --unset core.hooksPath');
+    return true;
+  },
+
+  /** What the hook before a push runs (.githooks/pre-push): git writes what is pushed on the standard input. */
+  pushed() {
+    const missing = pushed(ROOT, fs.readFileSync(0, 'utf8').split('\n').filter(Boolean));
+    for (const m of missing) console.error(`${m.commit}\n  not checked on this machine: ${m.checks.join(', ')}`);
+    if (missing.length) console.error('Run `./scripts/dev.mjs check` first (to push all the same: git push --no-verify).');
+    return !missing.length;
   },
 
   try() {
@@ -106,6 +133,9 @@ function readArgs() {
       options: {
         editor: { type: 'string', default: 'code' },
         folder: { type: 'string', default: path.join(ROOT, 'examples', 'cpp', 'router') },
+        only: { type: 'string' },
+        'ui-change': { type: 'boolean', default: false },
+        'perf-change': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
@@ -121,4 +151,11 @@ function readArgs() {
 
 const { options, steps } = readArgs();
 if (options.help) console.log(USAGE);
-else process.exitCode = steps.every((s) => STEPS[s]()) ? 0 : 1;
+else {
+  process.exitCode = 0;
+  for (const step of steps) {
+    if (await STEPS[step]()) continue;
+    process.exitCode = 1;
+    break;
+  }
+}

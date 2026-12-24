@@ -23,7 +23,7 @@
 import { chromium } from '@playwright/test';
 import path from 'node:path';
 import { judge, report as write } from '../compare.mjs';
-import { openDemo, pickSample, relayout, SAMPLE, settle, spotOf } from './demo.mjs';
+import { BROWSER, openDemo, pickSample, relayout, SAMPLE, settle, spotOf } from './demo.mjs';
 
 /** A scenario got slower when its value passed before × RATIO + SLACK (per unit; repeated runs on one machine differ by a few percent). */
 const RATIO = { busy: 1.25, ms: 1.15, layout: 1.2, lag: 1.3 };
@@ -356,8 +356,7 @@ async function main() {
     console.error('usage: node test/ui/perf.mjs <before.html> <after.html> <report-dir> [--allow] [--runs N]');
     process.exit(2);
   }
-  // CHROMIUM: a browser of the machine instead of Playwright's own
-  const browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
+  const browser = await chromium.launch(BROWSER);
   const results = [];
   for (const s of SCENARIOS) {
     const got = { before: [], after: [] };
