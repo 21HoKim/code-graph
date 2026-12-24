@@ -14,8 +14,8 @@ function setup(t: TestContext) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const bin = path.join(root, 'bin');
   const log = path.join(root, 'calls.log');
-  for (const d of ['scripts', 'test/ui', 'bin']) fs.mkdirSync(path.join(root, d), { recursive: true });
-  for (const f of ['dev.mjs', 'checks.mjs']) fs.copyFileSync(path.join('scripts', f), path.join(root, 'scripts', f));
+  for (const d of ['scripts/lint', 'test/ui', 'bin']) fs.mkdirSync(path.join(root, d), { recursive: true });
+  for (const f of ['dev.mjs', 'checks.mjs', 'lint/text.mjs']) fs.copyFileSync(path.join('scripts', f), path.join(root, 'scripts', f));
   for (const d of ['', 'test/ui']) fs.writeFileSync(path.join(root, d, 'package-lock.json'), '{}');
 
   /** A command that notes its name and arguments, and fails when they contain `failOn`. */

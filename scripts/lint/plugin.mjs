@@ -10,6 +10,7 @@ import nameTable from './rules/name-table.mjs';
 import rawHtml from './rules/raw-html.mjs';
 import redrawCost from './rules/redraw-cost.mjs';
 import regexTime from './rules/regex-time.mjs';
+import timedStop from './rules/timed-stop.mjs';
 
 export default {
   meta: { name: 'codegraph' },
@@ -20,5 +21,6 @@ export default {
     'raw-html': rawHtml,
     'redraw-cost': redrawCost,
     'regex-time': regexTime,
+    'timed-stop': timedStop,
   },
 };

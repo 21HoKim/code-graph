@@ -317,25 +317,24 @@ static uint64_t cgt_wall(void) {
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-/* A moment for another thread to get on: a tenth of a millisecond, or the shortest pause there is (nanosleep on Windows
-   counts whole milliseconds: anything less is no pause at all). So a wait is measured by the clock (cgt_raw_now), never by
-   how many such pauses it took. */
 #define CGT_MS 1000000ull
-static void cgt_moment(void) {
+/* This thread pauses for so long (ns), or for the shortest pause there is: on Windows nanosleep counts whole
+   milliseconds. So a wait is measured by the clock (cgt_raw_now), not by how many pauses it took. */
+static void cgt_sleep(uint64_t ns) {
 #ifdef _WIN32
-  struct timespec pause = {0, 1000 * 1000};
-#else
-  struct timespec pause = {0, 100 * 1000};
+  if (ns < CGT_MS) ns = CGT_MS;
 #endif
-  nanosleep(&pause, 0);
+  struct timespec pause = {(time_t)(ns / (1000 * CGT_MS)), (long)(ns % (1000 * CGT_MS))};
+  nanosleep(&pause, 0); // NOLINT(bugprone-unsafe-functions): the one place that calls it
 }
+
+/* A moment for another thread to get on. */
+static void cgt_moment(void) { cgt_sleep(CGT_MS / 10); }
 
 /* The pause of a thread of the runtime's own until its next round, which comes the later the longer one takes (`spent`): a
    program with thousands of threads or functions gives it a twentieth of a processor at most. */
 static void cgt_rest(uint64_t spent, uint64_t least) {
-  uint64_t rest = 20 * spent > least ? 20 * spent : least;
-  struct timespec pause = {(time_t)(rest / (1000 * CGT_MS)), (long)(rest % (1000 * CGT_MS))};
-  nanosleep(&pause, 0);
+  cgt_sleep(20 * spent > least ? 20 * spent : least);
 }
 
 /* This thread goes in to record something: 0 when the trace has ended, or another thread is ending it (this one then
@@ -1907,8 +1906,7 @@ static int cgt_inside(const cgt_ts *ts) { return ts != t_ts && __atomic_load_n(&
 /* A thread of the program at a probe while another ends the trace: it stands still, for good when the process was asked to
    end (ten seconds at most, should ending the trace never come to an end). */
 static void cgt_meanwhile(void) {
-  struct timespec pause = {0, 1000 * 1000};
-  for (uint64_t until = cgt_raw_now() + 10000 * CGT_MS; g_end && !t_ender && cgt_raw_now() < until;) nanosleep(&pause, 0);
+  for (uint64_t until = cgt_raw_now() + 10000 * CGT_MS; g_end && !t_ender && cgt_raw_now() < until;) cgt_sleep(CGT_MS);
 }
 
 /*
@@ -2258,8 +2256,7 @@ static LONG WINAPI cgt_on_fault(EXCEPTION_POINTERS *e) {
 
 static void *cgt_stop_loop(void *arg) {
   (void)arg;
-  struct timespec pause = {0, 50 * 1000 * 1000};
-  while (g_on && access(g_stop_file, F_OK) != 0) nanosleep(&pause, 0);
+  while (g_on && access(g_stop_file, F_OK) != 0) cgt_sleep(50 * CGT_MS);
   if (!g_on) return 0;
   g_stop_asked = 1;
   cgt_stop(SIGTERM);

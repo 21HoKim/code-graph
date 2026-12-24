@@ -115,7 +115,7 @@ const STEPS = {
   /** What the hook before a push runs (.githooks/pre-push): git writes what is pushed on the standard input. */
   pushed() {
     const missing = pushed(ROOT, fs.readFileSync(0, 'utf8').split('\n').filter(Boolean));
-    for (const m of missing) console.error(`${m.commit}\n  not checked on this machine: ${m.checks.join(', ')}`);
+    for (const m of missing) console.error(m);
     if (missing.length) console.error('Run `./scripts/dev.mjs check` first (to push all the same: git push --no-verify).');
     return !missing.length;
   },

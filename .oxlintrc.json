@@ -127,7 +127,7 @@
     {
       // the tests try one language or another, name its files, and look at what was drawn
       "files": ["test/**"],
-      "rules": { "codegraph/lang-branch": ["error", { "only": "branches" }], "codegraph/file-ending": "off", "codegraph/redraw-cost": "off" }
+      "rules": { "codegraph/lang-branch": ["error", { "only": "branches" }], "codegraph/file-ending": "off", "codegraph/redraw-cost": "off", "codegraph/timed-stop": "error" }
     },
     {
       // programs that print on purpose

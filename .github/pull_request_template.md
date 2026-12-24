@@ -21,6 +21,7 @@ Closes #
 <!-- Delete the lines that do not apply. / 해당하지 않는 줄은 지우세요. -->
 
 - [ ] `./scripts/dev.mjs check` passing on the last commit (what it left to CI: said above)
+- [ ] Something learnt not to do: a lint rule or a test, not only a comment
 - [ ] Same change in every language it applies to (C, C++, Python), or why not
 - [ ] What a user notices: a line under `## Unreleased` in `CHANGELOG.md` and `CHANGELOG.ko.md`, and the guide (`docs/GUIDE.md`, `docs/GUIDE.ko.md`)
 - [ ] New or changed words on the screen: English and Korean

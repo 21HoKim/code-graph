@@ -67,7 +67,7 @@ describe('the checks before a push', () => {
     };
     spawnSync('git', ['init', '-q', '--bare', path.join(dir, 'remote')]);
     spawnSync('git', ['init', '-q', '-b', 'main', work]);
-    for (const f of ['scripts/dev.mjs', 'scripts/checks.mjs', '.githooks/pre-push']) {
+    for (const f of ['scripts/dev.mjs', 'scripts/checks.mjs', 'scripts/lint/text.mjs', '.githooks/pre-push']) {
       fs.mkdirSync(path.dirname(path.join(work, f)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, f), path.join(work, f));
     }
@@ -89,7 +89,8 @@ describe('the checks before a push', () => {
     note({ typecheck: 'passed', lint: 'passed' });
     assert.match(git('push', 'origin', 'fix/one').out, /not checked on this machine: test\n/);
     note({ typecheck: 'passed', lint: 'left to CI: no such tool', test: 'passed' });
-    assert.ok(git('commit', '--amend', '-m', 'reworded').ok);
+    assert.match(git('push', 'origin', 'fix/one').out, /second\.md\n {2}the area, a colon/, 'the title of the commit');
+    assert.ok(git('commit', '--amend', '-m', 'Docs: a second file').ok);
     const out = git('push', 'origin', 'fix/one');
     assert.ok(out.ok, out.out);
     assert.ok(git('push', 'origin', '--delete', 'fix/one').ok);

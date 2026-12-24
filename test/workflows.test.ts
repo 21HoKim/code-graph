@@ -59,6 +59,13 @@ describe('the checks of a pull request', () => {
     }
   });
 
+  it('use one version of an action everywhere', () => {
+    const uses = new Set(files.flatMap((f) => [...read('workflows', f).matchAll(/uses: ([\w/-]+@\w+ # \S+)/g)].map((m) => m[1])));
+    const actions = [...uses].map((u) => u.slice(0, u.indexOf('@')));
+    assert.ok(actions.length);
+    assert.deepEqual(actions.sort(), [...new Set(actions)].sort(), [...uses].join('\n'));
+  });
+
   it('that a label lets pass: CONTRIBUTING.md says how the label is made', () => {
     const labels = files.flatMap((f) => [...read('workflows', f).matchAll(/labels\.\*\.name, '([\w-]+)'/g)].map((m) => m[1]));
     assert.ok(labels.length >= 2, labels.join(', '));
