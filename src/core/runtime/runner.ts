@@ -11,6 +11,7 @@ import { ALL_FAMILIES, type Family } from '../../shared/langs';
 import type { SourceFile } from '../analysis/analyze';
 import type { Parsers } from '../analysis/extract';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
+import { inSlices } from '../giveway';
 import { inside, realPath } from '../paths';
 import type { BuildTarget } from '../verify/buildinfo';
 import type { CompileCommand } from '../verify/compiledb';
@@ -35,6 +36,14 @@ export interface EntryPoint {
   /** Python package run with -m (a package's __main__.py). */
   module?: string;
   label: string;
+}
+
+/** What a run is at, and how far that is. */
+export interface RunStage {
+  stage: 'build' | 'run' | 'trace';
+  message?: string;
+  done?: number;
+  total?: number;
 }
 
 export interface RunInput {
@@ -81,7 +90,9 @@ export interface RunInput {
   live?: (u: LiveUpdate) => void;
   /** Hooks that stop the program (core/runtime/pauses.ts); the time limit waits while it is stopped. */
   pauses?: PauseSession;
-  onStage?: (stage: 'build' | 'run' | 'trace', message?: string, done?: number, total?: number) => void;
+  /** As in `ProgramOptions`. */
+  running?: (pid: number | undefined) => void;
+  onStage?: (stage: RunStage['stage'], message?: string, done?: number, total?: number) => void;
   log?: (line: string) => void;
 }
 
@@ -141,7 +152,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     fs.rmSync(stopFile, { force: true });
     env.CODE_GRAPH_STOP_FILE = stopFile;
   }
-  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish, paused: o.pauses && (() => o.pauses!.isPaused()), stopFile, traces });
+  const r = await runProgram(cmd, args, { cwd, env, timeoutMs: o.timeoutMs, signal: o.signal, finish: o.finish, paused: o.pauses && (() => o.pauses!.isPaused()), stopFile, traces, running: o.running });
   tail?.end();
   if (o.pauses) {
     o.pauses.end();
@@ -175,7 +186,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   const { header } = found.find((p) => p.file === traceFile)!;
   const program = found.findLast((p) => p.header?.pid === header?.pid)!;
   const stops = { timedOut: r.timedOut, stopped: r.stopped || undefined };
-  const processes = readProcesses(found, o.graph, (p) => ({
+  const read = readProcesses(found, o.graph, (p) => ({
     fns,
     command,
     started,
@@ -183,7 +194,8 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
     exit: p === program ? { code: r.code, signal: r.signal ?? undefined, ...stops } : { code: null, ...stops },
     stoppedAt: r.stoppedAt,
     mapPath,
-  })).filter((p) => p.file === program.file || p.trace.spans.t.length > 0);
+  }));
+  const processes = (await inSlices(read)).filter((p) => p.file === program.file || p.trace.spans.t.length > 0);
   const names = processNames(undefined, processes.map((p) => p.header));
   const trace =
     processes.length === 1

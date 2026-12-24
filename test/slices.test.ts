@@ -1,9 +1,11 @@
 /**
  * Long work in slices: a generator that gives way every so often (src/shared/slices.ts), kept and shared by whoever asks
- * for it, and gone on with between everything else the page has to do (src/webview/giveway.ts).
+ * for it, and gone on with between everything else the page (src/webview/giveway.ts) or a thread of Node's
+ * (src/core/giveway.ts) has to do.
  */
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
+import { inSlices as inSlicesOfAThread } from '../src/core/giveway';
 import { atOnce, onceFor, Shared } from '../src/shared/slices';
 import { inSlices, inTurn, whenIdle } from '../src/webview/giveway';
 
@@ -78,26 +80,31 @@ describe('giving way', () => {
     assert.equal(log.done, 3);
   });
 
-  it('lets what is due go first every few milliseconds of long work', async () => {
-    const { work, log } = counted(12, 'made', 2);
-    const seen: number[] = [];
-    const timer = setInterval(() => seen.push(log.done), 0);
-    assert.equal(await inSlices(work), 'made');
-    clearInterval(timer);
-    assert.ok(seen.length >= 2 && seen[0] < 12, `timers had their turn after ${seen.join(', ')} of 12 steps`);
-  });
+  for (const [where, giving] of [
+    ['on the page', inSlices],
+    ['on a thread', inSlicesOfAThread],
+  ] as const) {
+    it(`${where}: lets what is due go first every few milliseconds of long work`, async () => {
+      const { work, log } = counted(12, 'made', 2);
+      const seen: number[] = [];
+      const timer = setInterval(() => seen.push(log.done), 0);
+      assert.equal(await giving(work), 'made');
+      clearInterval(timer);
+      assert.ok(seen.length >= 2 && seen[0] < 12, `timers had their turn after ${seen.join(', ')} of 12 steps`);
+    });
 
-  it('stops when nobody wants it any more', async () => {
-    const { work, log } = counted(1000, 'made', 1);
-    let wanted = true;
-    const made = inSlices(work, () => wanted);
-    wanted = false;
-    assert.equal(await made, undefined);
-    assert.ok(log.done < 1000);
-    const { done } = log;
-    await later();
-    assert.equal(log.done, done);
-  });
+    it(`${where}: stops when nobody wants it any more`, async () => {
+      const { work, log } = counted(1000, 'made', 1);
+      let wanted = true;
+      const made = giving(work, () => wanted);
+      wanted = false;
+      assert.equal(await made, undefined);
+      assert.ok(log.done < 1000);
+      const { done } = log;
+      await later();
+      assert.equal(log.done, done);
+    });
+  }
 
   it('begins work done ahead only when nothing else is due', async () => {
     const { work, log } = counted(3, 'made');

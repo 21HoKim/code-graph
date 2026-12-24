@@ -1,21 +1,26 @@
 /**
  * What the extension and the workspace ask of each other. All that is worked out of the source files lives in the
  * workspace (workspace.ts), on a thread of its own (thread.ts), so that the editor, whose extensions share one thread,
- * goes on while a large workspace is read, linked or compiled. The extension keeps what only it can do: finding the
- * files, the settings, the language servers, the views. The two talk as in shared/calls.ts.
+ * goes on while a large workspace is read, linked, compiled or run. The extension keeps what only it can do: finding
+ * the files, the settings, the language servers, the views. The two talk as in shared/calls.ts.
  *
- * Something new to do with the code is a line in `WorkspaceCalls` and a function of the `Workspace`.
+ * Something new to do with the code is a line in `WorkspaceCalls` and a function of the `Workspace`; something new to do
+ * with its programs, one in `RunCalls` and in the `Runs` (runs.ts).
  */
 import type { With } from '../../shared/calls';
 import type { GraphSent } from '../../shared/graphpatch';
 import type { Family } from '../../shared/langs';
-import type { SourceFile } from '../analysis/analyze';
 import type { ChangeSet } from '../analysis/impact';
 import type { Position } from '../analysis/langserver';
 import type { PartialInfo } from '../analysis/model';
+import type { ComposeRunInput } from '../docker/compose';
+import type { ExitInfo } from '../runtime/ending';
+import type { Hook } from '../runtime/hooks';
+import type { LiveUpdate } from '../runtime/live';
+import type { PauseState } from '../runtime/pauses';
+import type { EntryPoint, RunInput, RunResult, RunStage } from '../runtime/runner';
 import type { BuildTarget } from '../verify/buildinfo';
 import type { Checked } from '../verify/checks';
-import type { Toolchain } from '../verify/verify';
 import type { Folder } from './folders';
 
 export interface Progress {
@@ -70,12 +75,6 @@ export interface CheckSettings {
   timeoutMs: number;
 }
 
-export interface Build {
-  targets: BuildTarget[];
-  from?: BuildTarget['from'];
-  error?: string;
-}
-
 /** What the workspace does when it is asked. Whatever needs its code fails until it was read once (`analyze`). */
 export interface WorkspaceCalls {
   /**
@@ -88,23 +87,100 @@ export interface WorkspaceCalls {
   graph(held: number | undefined): Promise<GraphSent>;
   /** Whether a file's code was read, not its path alone. */
   isRead(file: string): Promise<boolean>;
-  /** The files that can be checked and run. */
-  sources(): Promise<SourceFile[]>;
   /** Compiles every source file, or `units`, to find the problems in them; those of the others stay. */
   check(ask: { units?: string[]; settings: CheckSettings }, w?: With<Progress>): Promise<Checked>;
   /** The files to check again after these were saved. */
   affectedBy(saved: string[]): Promise<string[]>;
-  toolchain(settings: ToolSettings): Promise<Toolchain>;
-  /** The programs the project's own build makes, and how. */
-  build(): Promise<Build>;
-  /** A build file changed: `build` reads them again. */
+  /** A build file changed: what the project's own build makes, and how, is read again when it is next needed. */
   buildChanged(): Promise<void>;
   /** What changed since a commit, branch or tag, or since the branch checked out left it (`mergeBase`). */
   changes(ask: { base?: string; mergeBase: boolean }): Promise<ChangeSet>;
   /** Writes the graph to a file, as JSON. */
   exportTo(file: string): Promise<void>;
-  /** The session ends: over once all that the next one can use is written. Nothing is asked after it. */
+  /** Its programs. */
+  runs: RunCalls;
+  /** The session ends: over once a program that runs has ended, and all that the next session can use is written. */
   close(): Promise<void>;
+}
+
+/** A program the project's own build makes. Its name and folder say which: one name may be made in several folders. */
+export interface Program {
+  name: string;
+  /** Where it is made, as a path in the workspace. */
+  folder: string;
+  from: BuildTarget['from'];
+  /** What it is built with that others made of the same file may not be: defines and libraries. */
+  options: string[];
+}
+
+/** A run of a program on this machine, as in runtime/runner.ts. */
+export interface RunAsk extends Pick<RunInput, 'entry' | 'args' | 'cwd' | 'env' | 'buildFlags' | 'linkFlags' | 'customBuild' | 'timeoutMs' | 'maxEvents' | 'values' | 'io'> {
+  tools: ToolSettings;
+  /** Compile as the project's build does, as far as it can be told. */
+  asBuilt: boolean;
+  /** Which program to build of the entry point; left out: one of the sources the graph follows from it. */
+  program?: Pick<Program, 'name' | 'folder'>;
+  hooks: Hook[];
+}
+
+/** A run of a Docker Compose project, as in docker/compose.ts. */
+export interface ComposeAsk
+  extends Pick<ComposeRunInput, 'composeFiles' | 'profiles' | 'services' | 'config' | 'docker' | 'timeoutMs' | 'startTimeoutMs' | 'maxEvents' | 'values' | 'io'> {
+  hooks: Hook[];
+}
+
+/** How a run goes: a line for its log, what it is doing, what runs right now, which threads the hooks stopped. */
+export type RunNews =
+  | { is: 'log'; line: string }
+  | ({ is: 'stage' } & RunStage)
+  | { is: 'live'; update: LiveUpdate }
+  | { is: 'pauses'; state: PauseState };
+
+/** What came of a run, but for its trace, which is asked for by itself (`RunCalls.trace`). */
+export interface RunEnd extends Pick<RunResult, 'notes' | 'output' | 'buildDiagnostics' | 'runtimeDiagnostics'> {
+  /** Undefined when nothing was recorded. */
+  recorded?: Recorded;
+  /** CodeGraph has to be told about some of its services (`.codegraph.json`) to trace them. */
+  needsConfig?: boolean;
+}
+
+/** What there is to say of a trace in a line or two. */
+export interface Recorded {
+  threads: number;
+  calls: number;
+  exit: ExitInfo;
+  /** Each of its processes, when it has several. */
+  processes: { name: string; threads: number; calls: number; exit: ExitInfo }[];
+  inContainers: boolean;
+}
+
+/** The runs of the workspace's programs, and the trace of the last one. One at a time: a new one ends the one before. */
+export interface RunCalls {
+  /** The programs CodeGraph can start by itself. */
+  entries(): Promise<EntryPoint[]>;
+  /** Those the project's own build makes of an entry point's file. */
+  programs(file: string): Promise<Program[]>;
+  /** The services of a Docker Compose project that run the workspace's code; all of them when none seems to. */
+  services(ask: Pick<ComposeRunInput, 'composeFiles' | 'docker'>): Promise<string[]>;
+  /** Builds a program, runs it to its end and reads what it recorded. Undefined when it was cancelled. */
+  run(ask: RunAsk, w?: With<RunNews>): Promise<RunEnd | undefined>;
+  /** The same with the containers of a Docker Compose project. */
+  compose(ask: ComposeAsk, w?: With<RunNews>): Promise<RunEnd | undefined>;
+  /** Ends the run in progress, whose trace is read (Stop). */
+  finish(): Promise<void>;
+  /** Ends the run in progress, and nothing comes of it. */
+  cancel(): Promise<void>;
+  /** Reads a trace from files, one process each when there are several. */
+  open(files: string[]): Promise<RunEnd>;
+  /** The trace there is, or the part of one of its processes: a `ShownRun` (runtime/values.ts) as bytes (shared/pack.ts). */
+  trace(process: string | undefined): Promise<ArrayBuffer | undefined>;
+  /** Lets go of the trace. */
+  clear(): Promise<void>;
+  /** The hooks are these from now on, for the run in progress. */
+  setHooks(hooks: Hook[]): Promise<void>;
+  /** Every thread the hooks stopped goes on; or the one of this pause, to its next call. */
+  resume(): Promise<void>;
+  step(pause: string): Promise<void>;
 }
 
 /** What the workspace asks the extension. */
@@ -115,6 +191,15 @@ export interface EditorCalls {
   definition(ask: { file: string; at: Position }): Promise<{ file: string; line: number } | null | undefined>;
   /** Language servers said more about the workspace after `analyze` was over: there is a newer graph. */
   refined(a: Analysis): Promise<void>;
+  /** These services of a Docker Compose project run already: may they be started again, traced, and put back afterwards? */
+  confirmRestart(services: string[]): Promise<boolean>;
   /** A line for the log. */
   log(line: string): Promise<void>;
+}
+
+/** What the workspace's thread asks the one that started it. */
+export interface HostCalls {
+  editor: EditorCalls;
+  /** The number of the program a run has just started, undefined when it has ended: who hears of it ends it, should the thread end before. */
+  running(pid: number | undefined): Promise<void>;
 }

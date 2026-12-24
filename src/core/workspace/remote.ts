@@ -1,11 +1,12 @@
 /**
  * The workspace on its own thread (thread.ts), for the extension: it starts when it is first asked for something. Should
- * it end, out of memory with a very large workspace, what it was asked fails, the editor goes on, and the next thing
- * asked starts it anew.
+ * it end, out of memory with a very large workspace, what it was asked fails, a program it runs is ended, the editor goes
+ * on, and the next thing asked starts it anew.
  */
 import { Worker } from 'node:worker_threads';
 import { talk, type Line } from '../../shared/calls';
-import type { EditorCalls, WorkspaceCalls } from './api';
+import { abandon } from '../runtime/program';
+import type { EditorCalls, HostCalls, WorkspaceCalls } from './api';
 import type { WorkspaceParts } from './workspace';
 
 export class RemoteWorkspace {
@@ -39,8 +40,18 @@ export class RemoteWorkspace {
 
   private start(): { worker: Worker; line: Line<WorkspaceCalls> } {
     const worker = new Worker(this.script, { workerData: this.parts });
-    const line = talk<WorkspaceCalls, EditorCalls>(worker, () => this.editor);
+    let program: number | undefined;
+    const running = async (pid: number | undefined) => {
+      program = pid;
+    };
+    const line = talk<WorkspaceCalls, HostCalls>(worker, () => ({ editor: this.editor, running }));
+    // (a thread that is ended, alone or with its process, has no say in it any more)
+    const abandoned = () => program !== undefined && abandon(program);
+    process.once('exit', abandoned);
     const gone = (why: Error) => {
+      process.removeListener('exit', abandoned);
+      abandoned();
+      program = undefined;
       line.hangUp(why);
       if (this.closed || this.running?.worker !== worker) return;
       this.running = undefined;

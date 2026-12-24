@@ -120,6 +120,10 @@ export class Page {
     this.heard.fire(m);
   }
 
+  get isClosed(): boolean {
+    return !this.open;
+  }
+
   /** The person closes it. */
   close(): void {
     if (!this.open) return;
@@ -138,11 +142,17 @@ export class Page {
   }
 }
 
-/** What one session leaves to the next: `vscode.ExtensionContext.workspaceState`. */
+/**
+ * What one session leaves to the next: `vscode.ExtensionContext.workspaceState`. A value is there at once; the editor
+ * says later that it is kept (longer than a traced program takes to see what it is told: 50 ms).
+ */
 class Memento {
   private readonly kept = new Map<string, unknown>();
   get = (key: string, otherwise?: unknown): unknown => this.kept.get(key) ?? otherwise;
-  update = async (key: string, value: unknown): Promise<void> => void this.kept.set(key, value);
+  update = (key: string, value: unknown): Promise<void> => {
+    this.kept.set(key, value);
+    return new Promise((goOn) => setTimeout(goOn, 100));
+  };
 }
 
 export interface Session {
@@ -152,6 +162,10 @@ export interface Session {
   after?: VsCode;
   /** How often looking for files fails before it works. */
   searchFails?: number;
+  /** What the person picks of what they are offered, in a list or beside a message; nothing: they wave it away. */
+  picks?: (offered: string[]) => string | undefined;
+  /** The files they choose when they are asked for some. */
+  chooses?: () => string[];
   /** An extension with a language server that is installed, and where that says a call goes. */
   server?: { id: string; definition: (file: string, line: number) => { file: string; line: number } | undefined };
 }
@@ -163,6 +177,12 @@ export class VsCode {
   readonly pages: Page[] = [];
   /** What it said to the user in a box. */
   readonly said: string[] = [];
+  /** The lines of the log of its runs. */
+  readonly runLog: string[] = [];
+  /** What it told the editor for menus and keys (`setContext`). */
+  readonly contexts = new Map<string, unknown>();
+  /** The documents it opened, in order. */
+  readonly documents: string[] = [];
   private readonly extension: typeof Extension;
   private readonly commands = new Map<string, (...args: unknown[]) => unknown>();
   private readonly state: Memento;
@@ -229,8 +249,12 @@ export class VsCode {
   private api(): object {
     const nothing = { dispose: () => undefined };
     const never = () => nothing;
-    const says = async (text: string) => void this.said.push(text);
-    const { settings = {}, server } = this.session;
+    const { settings = {}, server, picks = () => undefined, chooses } = this.session;
+    const says = async (text: string, ...offered: unknown[]) => {
+      this.said.push(text);
+      return picks(offered.filter((o) => typeof o === 'string'));
+    };
+    const logged = (lines: string[]) => (line: string) => (assert.ok(!this.over, `logged after the end: ${line}`), lines.push(line));
     return {
       Uri,
       EventEmitter: Emitter,
@@ -256,12 +280,19 @@ export class VsCode {
           this.commands.set(name, run);
           return nothing;
         },
-        executeCommand: async (name: string, ...args: unknown[]) => (name === 'vscode.executeDefinitionProvider' ? this.definition(args as [Uri, { line: number }]) : undefined),
+        executeCommand: async (name: string, ...args: unknown[]) => {
+          if (name === 'vscode.executeDefinitionProvider') return this.definition(args as [Uri, { line: number }]);
+          if (name === 'setContext') return void this.contexts.set(String(args[0]), args[1]);
+          return this.commands.get(name)?.(...args);
+        },
       },
       window: {
         activeColorTheme: { kind: 2 },
         visibleTextEditors: [],
-        createOutputChannel: () => ({ ...nothing, appendLine: (line: string) => (assert.ok(!this.over, `logged after the end: ${line}`), this.log.push(line)) }),
+        createOutputChannel: (name: string) => {
+          const log = logged(name === 'CodeGraph' ? this.log : this.runLog);
+          return { ...nothing, append: log, appendLine: log, clear: () => undefined, show: () => undefined };
+        },
         createStatusBarItem: () => ({ ...nothing, show: () => undefined, hide: () => undefined }),
         createWebviewPanel: () => {
           this.pages.push(new Page());
@@ -272,9 +303,17 @@ export class VsCode {
         onDidChangeTextEditorSelection: never,
         registerWebviewPanelSerializer: never,
         registerWebviewViewProvider: never,
+        setStatusBarMessage: (text: string) => (this.said.push(text), nothing),
         showErrorMessage: says,
         showInformationMessage: says,
         showWarningMessage: says,
+        showOpenDialog: async () => chooses?.().map(Uri.file),
+        showQuickPick: async (items: { label: string }[], { canPickMany = false } = {}) => {
+          const label = picks(items.map((i) => i.label));
+          const picked = items.filter((i) => i.label === label);
+          return canPickMany ? picked : picked[0];
+        },
+        showTextDocument: async (uri: Uri) => void this.documents.push(uri.fsPath),
         withProgress: async (_: object, work: (progress: object, token: object) => unknown) => work({ report: () => undefined }, { onCancellationRequested: never }),
       },
       workspace: {

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { atOnce } from '../src/shared/slices';
 import { liveWindow } from '../src/webview/livelanes';
 import { nextSelection, sparkPath } from '../src/webview/procbar';
 import { ReplayCards, countUpTo } from '../src/webview/replaycards';
-import { TraceModel } from '../src/webview/traceview';
+import { modelOf } from '../src/webview/traceview';
 import type { RunTrace } from '../src/core/runtime/trace';
 
 describe('container cards', () => {
@@ -62,7 +63,7 @@ describe('container cards in a replay', () => {
   }
   const cards = () => {
     const tr = run();
-    return new ReplayCards(tr, new TraceModel(tr), (k, v) => (v ? `${k} ${JSON.stringify(v)}` : k));
+    return new ReplayCards(atOnce(modelOf(tr)), (k, v) => (v ? `${k} ${JSON.stringify(v)}` : k));
   };
 
   it('before the replay starts: the whole run and how each container ended', () => {
@@ -75,7 +76,7 @@ describe('container cards in a replay', () => {
     const words = (exit: RunTrace['exit']) => {
       const tr = run();
       tr.procs![0].exit = exit;
-      const [card] = new ReplayCards(tr, new TraceModel(tr), (k, v) => (v ? `${k} ${JSON.stringify(v)}` : k)).at(0, true);
+      const [card] = new ReplayCards(atOnce(modelOf(tr)), (k, v) => (v ? `${k} ${JSON.stringify(v)}` : k)).at(0, true);
       return [card.state, card.status];
     };
     assert.deepEqual(words({ code: 0 }), ['ok', 'exitOk']);

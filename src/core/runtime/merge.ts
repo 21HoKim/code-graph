@@ -5,7 +5,7 @@
  */
 import { endingOf } from './ending';
 import type { CodeGraph } from '../analysis/model';
-import { collectObjects, objectLabeler, recordedCalls, type Val, type ArgVal, type TraceFn, type TraceThread, type TraceProcess, type IoEndpoint, type IoConn, type IoFlow, type IoRow, type RunIo, type Spans, type RunTrace } from './trace';
+import { collectObjects, objectLabeler, recordedCalls, type Val, type ArgVal, type TraceFn, type TraceThread, type TraceProcess, type IoEndpoint, type IoConn, type IoFlow, type IoRow, type RunIo, type Run, type Spans, type RunTrace } from './trace';
 
 /** One process of several that ran together. */
 export interface ProcessPart {
@@ -24,9 +24,9 @@ export interface ProcessPart {
  * kept apart per process (the same address in two processes is not the same object).
  */
 export function mergeTraces(input: ProcessPart[], g: CodeGraph, o: { command: string; output?: string; started?: string }): RunTrace {
-  const anchor = (tr: RunTrace) => tr.clock?.mono;
+  const anchor = (tr: Run) => tr.clock?.mono;
   // the process that started first comes first (a server before its clients)
-  const start = (tr: RunTrace) => tr.clock?.mono ?? tr.clock?.wall;
+  const start = (tr: Run) => tr.clock?.mono ?? tr.clock?.wall;
   const parts = input.every((p) => start(p.trace) !== undefined) ? [...input].sort((a, b) => start(a.trace)! - start(b.trace)!) : input;
   const useMono = parts.every((p) => anchor(p.trace) !== undefined);
   const useWall = !useMono && parts.every((p) => p.trace.clock?.wall !== undefined);
@@ -217,7 +217,7 @@ function mergeIo(parts: (RunIo | undefined)[], F: (p: number, f: number) => numb
 }
 
 /** Whether a run's processes ran on other machines than this one: the containers of a Compose project. */
-export const inContainers = (tr: RunTrace | undefined): boolean => !!tr?.procs?.some((p) => p.machine !== '');
+export const inContainers = (tr: Run | undefined): boolean => !!tr?.procs?.some((p) => p.machine !== '');
 
 /**
  * One process of a trace of several (a container of a Compose run, one file of several loaded): its

@@ -5,7 +5,6 @@ import type { Hook } from '../core/runtime/hooks';
 import type { LiveUpdate } from '../core/runtime/live';
 import type { PauseState } from '../core/runtime/pauses';
 import type { Peek } from '../core/source/peek';
-import type { RunTrace } from '../core/runtime/trace';
 import type { GraphSent } from './graphpatch';
 import type { Lang } from './langs';
 
@@ -67,10 +66,10 @@ export type HostMessage =
   | { type: 'showFolder'; path: string }
   | { type: 'diagnostics'; set: DiagSet; diagnostics: Diagnostic[]; info?: VerifyInfo }
   | { type: 'task'; task: 'verify' | 'build' | 'run'; state: 'start' | 'progress' | 'done' | 'error'; message?: string; done?: number; total?: number }
-  /** `scope`: a view of one process (container) of a trace of several. */
-  | { type: 'trace'; trace: RunTrace | null; notes?: string[]; scope?: string }
+  /** A recorded run (`ShownRun`, core/runtime/values.ts) as bytes (./pack.ts); null: none. `scope`: a view of one process (container) of several. */
+  | { type: 'trace'; trace: ArrayBuffer | null; notes?: string[]; scope?: string }
   | { type: 'showProblems' }
-  /** A run in progress: what runs right now ('tick', every 250 ms), until 'end' (its trace follows). */
+  /** A run in progress: what runs right now ('tick', every 250 ms), until its trace comes, or its 'end' without one. */
   | { type: 'live'; state: 'tick' | 'end'; update?: LiveUpdate }
   /** Another view of the same run played, paused, jumped or changed speed: follow it. */
   | { type: 'replay'; t: number; playing: boolean; speed: number }

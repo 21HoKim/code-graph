@@ -11,6 +11,27 @@ export function atOnce<T>(slices: Generator<void, T>): T {
   }
 }
 
+/** How long work goes on before it gives way (ms): a page's frame has 8 on a fast screen, and needs some of them for itself. */
+const SLICE_MS = 5;
+
+export const always = (): boolean => true;
+
+/**
+ * Goes on for a few milliseconds at a time, and lets what else is due go first in between: `giveWay`, which is another on
+ * each kind of thread (webview/giveway.ts, core/giveway.ts). As long as it is `wanted`, and else it comes to nothing.
+ */
+export async function inSlicesOf<T>(work: Generator<void, T>, giveWay: () => Promise<void>, wanted: () => boolean): Promise<T | undefined> {
+  for (;;) {
+    const until = performance.now() + SLICE_MS;
+    do {
+      const step = work.next();
+      if (step.done) return step.value;
+    } while (performance.now() < until);
+    await giveWay();
+    if (!wanted()) return undefined;
+  }
+}
+
 /** Work whose result is kept: whoever asks for it goes on with it where it stands, and has it at once when it is done. */
 export class Shared<T> {
   /** What it came to: the result, or the error thrown again. */

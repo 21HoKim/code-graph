@@ -35,6 +35,7 @@ import { CPP_RETURNS, fnDeclarator, type FnDeclarator } from '../analysis/extrac
 import { attributeMacros } from '../analysis/extract/macros';
 import { parseNewer } from '../analysis/extract/newer-syntax';
 import type { CodeGraph, Entity } from '../analysis/model';
+import { giveWay } from '../giveway';
 import type { TraceFn } from './trace';
 
 export interface InstrumentInput {
@@ -86,6 +87,7 @@ export async function instrumentSources(o: InstrumentInput): Promise<InstrumentR
   const macros = new HeadMacros(files);
 
   for (const f of files) {
+    await giveWay();
     const text = readSource(f);
     if (text === undefined) continue;
     const isHeader = roleOf(f.rel) === 'header';

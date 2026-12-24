@@ -41,6 +41,13 @@ export interface BuildTarget {
   linkFlags: string[];
 }
 
+/** The programs the project's own build makes, as far as it could be read. */
+export interface BuildInfo {
+  targets: BuildTarget[];
+  from?: BuildTarget['from'];
+  error?: string;
+}
+
 export interface Invocation {
   cwd: string;
   argv: string[];
@@ -491,7 +498,7 @@ export function cmakeBuildDir(compileCommands: CompileCommand[]): string | undef
 export async function readBuildTargets(
   root: string,
   o: { compileCommands?: CompileCommand[]; make?: string; signal?: AbortSignal } = {},
-): Promise<{ targets: BuildTarget[]; from?: BuildTarget['from']; error?: string }> {
+): Promise<BuildInfo> {
   const buildDir = o.compileCommands?.length ? cmakeBuildDir(o.compileCommands) : undefined;
   if (buildDir) {
     const targets = await readCMakeTargets(buildDir, o.compileCommands, { ...o, root });

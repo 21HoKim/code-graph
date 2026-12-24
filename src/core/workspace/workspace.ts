@@ -12,7 +12,7 @@ import type { With } from '../../shared/calls';
 import { sendGraph, type GraphSent } from '../../shared/graphpatch';
 import { ALL_FAMILIES, familyOf } from '../../shared/langs';
 import { Packed } from '../../shared/pack';
-import { AnalysisSession, sourceFiles, statAll, type FileEntry, type FileRef, type Part, type SourceFile } from '../analysis/analyze';
+import { AnalysisSession, sourceFiles, statAll, type FileEntry, type FileRef, type Part } from '../analysis/analyze';
 import { readChanges } from '../analysis/changes';
 import { graphJson } from '../analysis/graphfile';
 import type { ChangeSet } from '../analysis/impact';
@@ -20,17 +20,18 @@ import { askInRounds, type LanguageOracle } from '../analysis/langserver';
 import type { CodeGraph } from '../analysis/model';
 import { pathsWith } from '../analysis/partial';
 import { ParsePool } from '../analysis/pool';
-import { compileCommandsOf, readBuildTargets } from '../verify/buildinfo';
+import { giveWay, inSlices } from '../giveway';
+import { compileCommandsOf, readBuildTargets, type BuildInfo } from '../verify/buildinfo';
 import { CompileChecks, unitsAffectedBy, type Checked } from '../verify/checks';
 import { databaseFiles, loadCompileCommands } from '../verify/compiledb';
 import { checkedText, detectToolchain, type Toolchain } from '../verify/verify';
-import type { Analysis, Build, CheckSettings, EditorCalls, Progress, Reading, ToolSettings, WorkspaceCalls } from './api';
+import type { Analysis, CheckSettings, EditorCalls, Progress, Reading, ToolSettings, WorkspaceCalls } from './api';
 import { Folders } from './folders';
 import { Kept, type Linked } from './kept';
+import { Runs, type Code, type CodeCalls, type RunParts } from './runs';
 
-export interface WorkspaceParts {
-  /** The parsers, shipped beside the extension's scripts. */
-  wasmDir: string;
+export interface WorkspaceParts extends RunParts {
+  /** The script of the threads that read files, shipped beside the extension's. */
   parseWorker: string;
   /** How many threads read files. */
   workers: number;
@@ -51,7 +52,8 @@ interface Read extends Linked {
   files: readonly FileRef[];
 }
 
-export class Workspace implements WorkspaceCalls {
+export class Workspace implements WorkspaceCalls, CodeCalls {
+  readonly runs: Runs;
   private readonly pool: ParsePool;
   private readonly kept: Kept;
   private folders = new Folders([]);
@@ -73,14 +75,17 @@ export class Workspace implements WorkspaceCalls {
 
   private readonly checks = new CompileChecks();
   private tools?: { for: string; found: Toolchain };
-  private targets?: Promise<Build>;
+  private targets?: Promise<BuildInfo>;
 
+  /** `running`: told which program a run has just started, and when it has ended (`HostCalls.running`). */
   constructor(
     private readonly editor: EditorCalls,
     parts: WorkspaceParts,
+    running?: (pid: number | undefined) => unknown,
   ) {
     this.pool = new ParsePool(parts.wasmDir, parts.parseWorker, parts.workers);
     this.kept = new Kept(parts.storage, versionOf(parts));
+    this.runs = new Runs(this, editor, parts, running);
   }
 
   dispose(): void {
@@ -88,11 +93,11 @@ export class Workspace implements WorkspaceCalls {
     this.pool.dispose();
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     this.closed = true;
     this.asking?.abort();
     if (this.read) this.kept.keepGraph(this.read.session, this.read);
-    return this.kept.written();
+    await Promise.all([this.runs.close(), this.kept.written()]);
   }
 
   // ---------------------------------------------------------------- reading
@@ -197,11 +202,9 @@ export class Workspace implements WorkspaceCalls {
   /** What the next save needs is read back of what was kept, and a parser started, while there is nothing else to do. */
   private async getReady(read: Read): Promise<void> {
     this.pool.getReady();
-    for (const work of [read.graph.read(), read.session.getReady()])
-      while (!work.next().done) {
-        await new Promise((goOn) => setImmediate(goOn));
-        if (this.closed || this.read !== read) return;
-      }
+    const wanted = () => !this.closed && this.read === read;
+    await giveWay();
+    for (const work of [read.graph.read(), read.session.getReady()]) if (wanted()) await inSlices<unknown>(work, wanted);
   }
 
   /**
@@ -261,8 +264,9 @@ export class Workspace implements WorkspaceCalls {
     return this.last.files.some((f) => f.rel === file);
   }
 
-  async sources(): Promise<SourceFile[]> {
-    return sourceFiles(this.last.files, this.last.graph.value);
+  code(): Code {
+    const { session, files, graph } = this.last;
+    return { root: session.root, graph: graph.value, files: sourceFiles(files, graph.value), includePaths: session.includePaths };
   }
 
   async exportTo(file: string): Promise<void> {
@@ -290,13 +294,12 @@ export class Workspace implements WorkspaceCalls {
   // ---------------------------------------------------------------- compiling
 
   async check({ units, settings }: { units?: string[]; settings: CheckSettings }, w: With<Progress> = {}): Promise<Checked> {
-    const { session, files, graph } = this.last;
-    const { root, includePaths } = session;
+    const { root, includePaths, files } = this.code();
     const checked = await this.checks.check(
       {
         root,
         includePaths,
-        files: sourceFiles(files, graph.value),
+        files,
         toolchain: await this.toolchain(settings.tools),
         compileCommands: settings.asBuilt ? await this.commands(root) : undefined,
         extraFlags: settings.extraFlags,
@@ -337,7 +340,7 @@ export class Workspace implements WorkspaceCalls {
     return this.tools.found;
   }
 
-  build(): Promise<Build> {
+  build(): Promise<BuildInfo> {
     const { root } = this.last.session;
     this.targets ??= readBuildTargets(root, { compileCommands: loadCompileCommands(root) }).then(
       (r) => {

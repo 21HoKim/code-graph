@@ -22,9 +22,10 @@ import { ALL_LANGS, familyOf, LANGS } from '../src/shared/langs';
 import { atOnce, called, DIST, Disk, linesOf, ONE_MORE, saysThe } from './disk';
 import { GUESSED, programIn, type Guessed } from './programs';
 import { noToolchain, sourceName } from './toolchain';
+import { until } from './vscode';
 
-/** (Without threads of its own to read files with.) */
-const PARTS: WorkspaceParts = { wasmDir: path.join(DIST, 'wasm'), parseWorker: path.join(DIST, 'parseWorker.js'), workers: 0 };
+/** (Its programs are run in runs.test.ts.) */
+const PARTS: WorkspaceParts = new Disk().parts;
 
 /** The extension's side: a language server that answers with `says`, and what it was told. */
 class Editor implements EditorCalls {
@@ -42,6 +43,9 @@ class Editor implements EditorCalls {
   }
   async refined(a: Analysis): Promise<void> {
     this.refinements.push(a);
+  }
+  async confirmRestart(): Promise<boolean> {
+    return false;
   }
   async log(): Promise<void> {}
 }
@@ -165,7 +169,7 @@ describe('the workspace: read once, then what changes', () => {
     assert.equal(await workspace.isRead(far), true);
     await view.show(workspace);
     assert.equal(view.graph.files.length, disk.files.length, 'every file is in the graph, by its path');
-    assert.ok((await workspace.sources()).every((f) => f.rel.startsWith('src/')));
+    assert.ok(workspace.code().files.every((f) => f.rel.startsWith('src/')));
   });
 
   it('exported: the graph and what was guessed in it', async (t) => {
@@ -204,8 +208,7 @@ describe('the workspace: what was guessed is put to the language servers', () =>
       assert.deepEqual(called(view.graph, guess), exact);
       assert.equal(editor.refinements.length, 0);
 
-      const kept = disk.kept('language-servers');
-      for (let i = 0; i < 100 && !fs.existsSync(kept); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      await until('what it said, written', () => fs.existsSync(disk.kept('language-servers')));
       const none = new Editor();
       const next = open(t, none, storage);
       assert.equal((await next.analyze(disk.reading({ servers: [] }))).guesses, guesses);
@@ -453,7 +456,7 @@ describe('the workspace opened again', () => {
       assert.deepEqual([again.read, again.linked], [0, first.linked], 'the graph of the session before');
       assert.equal(JSON.stringify(analysis), JSON.stringify(first.analysis));
       assert.deepEqual(saysThe(view.graph), await atOnce(disk));
-      assert.deepEqual(await workspace.sources(), await first.workspace.sources());
+      assert.deepEqual(workspace.code().files, first.workspace.code().files);
 
       const source = sourceName('src/part0/unit3', lang);
       disk.add(source, ONE_MORE[lang].right);
@@ -635,7 +638,8 @@ describe('the workspace opened again', () => {
     for (let i = 0; i < 500; i++) {
       disk.save('src/part0/unit1.py', `x = ${i}\n`);
       await workspace.analyze(disk.reading({ files: undefined }));
-      if (i % 50 === 0) sizes.push(fs.statSync(disk.kept('files')).size);
+      // (what was read is written while the workspace goes on)
+      if (i % 50 === 0) sizes.push(await until('what was read, written', () => fs.statSync(disk.kept('files'), { throwIfNoEntry: false })?.size));
     }
     await workspace.close();
     assert.ok(Math.max(...sizes) < 200_000, sizes.join());

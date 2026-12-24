@@ -15,6 +15,12 @@ interface Library {
   print(size: number): Promise<{ bytes: ArrayBuffer }>;
   /** Asks who asked. */
   greet(from: string): Promise<string>;
+  /** A part of it. */
+  loans: Loans;
+}
+
+interface Loans {
+  extend(days: number, w?: With<string>): Promise<number>;
 }
 
 interface Reader {
@@ -22,6 +28,15 @@ interface Reader {
 }
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+class Extended implements Loans {
+  constructor(private days: number) {}
+
+  async extend(days: number, { news }: With<string> = {}): Promise<number> {
+    news?.(`${days} more`);
+    return (this.days += days);
+  }
+}
 
 /** A library and a reader who talk; what the library was asked, and what it was told to stop. */
 function together(t: TestContext) {
@@ -47,6 +62,7 @@ function together(t: TestContext) {
     weigh: async (bytes) => bytes.byteLength,
     print: async (size) => ({ bytes: new Uint8Array(size).fill(7).buffer }),
     greet: async (from) => `${from} greets ${await reader.name(true)}`,
+    loans: new Extended(14),
   }));
   const line: Line<Library> = talk<Library, Reader>(port2, () => ({ name: async (polite) => (polite ? 'dear reader' : 'reader') }));
   return { library: line.theirs, line, heard, port: port1 };
@@ -61,6 +77,16 @@ describe('calls between threads', () => {
   it('both sides ask, one while it is asked', async (t) => {
     const { library } = together(t);
     assert.equal(await library.greet('the library'), 'the library greets dear reader');
+  });
+
+  it('a part of the other side is asked as it is', async (t) => {
+    const { library } = together(t);
+    const { loans } = library;
+    const news: string[] = [];
+    assert.equal(await loans.extend(7, { news: (n) => news.push(n) }), 21);
+    assert.equal(await loans.extend(7), 28, 'by the same object');
+    assert.deepEqual(news, ['7 more']);
+    await assert.rejects((loans as unknown as { end(): Promise<void> }).end(), /no such call: loans\.end/);
   });
 
   it('news of a call come in order, before its answer, and to who asked for them only', async (t) => {

@@ -7,14 +7,15 @@ import { endsReady, entitiesOf, entitiesReady, relationsFrom } from '../core/ana
 import type { CodeGraph, Relation } from '../core/analysis/model';
 import { buildHeat, type HeatModel } from '../core/runtime/heat';
 import { ioMoves, ioWires, overlayIo, type IoWire } from '../core/runtime/runio';
-import { langOfThread, outermost, receiverArg, spansByThread, type ArgVal, type RunTrace, type Val } from '../core/runtime/trace';
+import { langOfThread, outermost, receiverArg, SPANS_STEP, spansByThread, type ArgVal, type Run, type Val } from '../core/runtime/trace';
+import { Values, type CallValues, type RunWithValues } from '../core/runtime/values';
 import { familyTraits, LANGS, type Lang } from '../shared/langs';
 import { atOnce, onceFor } from '../shared/slices';
 import { IoTimes } from './iotimes';
 import { runOnly } from './layout/sheet';
 import { wireBetween, type PEdge, type Projection } from './projection';
 
-/** How many functions or calls are gone through before giving way (shared/slices.ts): a few tenths of a millisecond of it. */
+/** How many functions, or pairs of them, are gone through before giving way (shared/slices.ts): a few tenths of a millisecond of it. */
 const STEP = 500;
 
 export interface Sighting {
@@ -41,40 +42,58 @@ interface Calls {
 }
 
 export class TraceModel {
-  readonly byThread: ReadonlyMap<number, readonly number[]>;
-  readonly stats: FnStat[];
   /** Spans that are no calls of their process (`Spans.inherited`). */
   private readonly inherited: ReadonlySet<number>;
-  private objIndex?: Map<string, Sighting[]>;
+  private readonly threadLang: (th: number) => Lang | undefined;
+  private readonly values: Values;
   /** What is worked out once for the graph shown: what went to the outside, and when. */
   private io?: { graph: CodeGraph; wires?: IoWire[]; times?: IoTimes };
   private hot?: { model: HeatModel | undefined };
-  private threadLang: (th: number) => Lang | undefined;
 
-  constructor(readonly tr: RunTrace) {
+  private constructor(
+    readonly tr: RunWithValues,
+    /** The spans of each thread, in the order they began. */
+    readonly byThread: ReadonlyMap<number, readonly number[]>,
+    readonly stats: readonly FnStat[],
+    /** The calls of each function, in the order they began. */
+    private readonly calls: readonly (readonly number[])[],
+  ) {
+    this.inherited = new Set(tr.spans.inherited);
     this.threadLang = langOfThread(tr);
+    this.values = new Values(tr);
+  }
+
+  static *of(tr: RunWithValues): Generator<void, TraceModel> {
     const s = tr.spans;
-    this.inherited = new Set(s.inherited);
-    this.byThread = spansByThread(s);
-    const stats: FnStat[] = tr.fns.map(() => ({ n: 0, ns: 0, threads: [] }));
-    const thr = tr.fns.map(() => new Set<number>());
-    // inclusive time without double counting recursion
-    const outer = outermost(s, this.byThread);
-    for (const [th, spans] of this.byThread) {
-      for (const i of spans) {
-        const f = s.fn[i];
-        if (f < 0) continue;
-        stats[f].n++;
-        if (!outer[i]) continue;
-        stats[f].ns += Math.max(0, s.end[i] - s.t[i]);
-        thr[f].add(th);
-      }
+    const byThread = yield* spansByThread(s);
+    const inherited = new Set(s.inherited);
+    const calls = tr.fns.map((): number[] => []);
+    for (let i = 0; i < s.t.length; i++) {
+      if (i % SPANS_STEP === 0) yield;
+      if (s.fn[i] >= 0 && !inherited.has(i)) calls[s.fn[i]].push(i);
     }
-    for (const i of this.inherited) if (s.fn[i] >= 0) stats[s.fn[i]].n--;
-    for (const [f, n] of tr.calls) if (f >= 0 && n > stats[f].n) stats[f].n = n;
-    for (const [, f, th] of tr.edges) if (f >= 0) thr[f].add(th);
-    stats.forEach((st, f) => (st.threads = [...thr[f]].sort((a, b) => a - b)));
-    this.stats = stats;
+    // inclusive time without double counting recursion
+    const outer = yield* outermost(s, byThread);
+    const ns = tr.fns.map(() => 0);
+    const threads = tr.fns.map((): number[] => []);
+    let gone = 0;
+    for (const [th, spans] of byThread)
+      for (const i of spans) {
+        if (++gone % SPANS_STEP === 0) yield;
+        const f = s.fn[i];
+        if (f < 0 || !outer[i]) continue;
+        ns[f] += Math.max(0, s.end[i] - s.t[i]);
+        if (threads[f].at(-1) !== th) threads[f].push(th);
+      }
+    // (counts cover the whole run, past the calls recorded in detail)
+    for (const [, f, th] of tr.edges) if (f >= 0 && threads[f].at(-1) !== th) threads[f].push(th);
+    const counted = new Map(tr.calls);
+    const stats: FnStat[] = [];
+    for (let f = 0; f < tr.fns.length; f++) {
+      if (f % STEP === 0) yield;
+      stats.push({ n: Math.max(calls[f].length, counted.get(f) ?? 0), ns: ns[f], threads: inOrder(threads[f]) });
+    }
+    return new TraceModel(tr, byThread, stats, calls);
   }
 
   /** The language of the program a call ran in: what its values are shown by. */
@@ -159,73 +178,64 @@ export class TraceModel {
     return out.reverse();
   }
 
+  /** What a call was passed, what it gave back and the object it ran on, where that was recorded. */
+  valuesOf(span: number): CallValues {
+    return this.values.of(span);
+  }
+
   /** Every place an object (identity) appeared, in time order. */
   sightings(id: string): Sighting[] {
-    if (!this.objIndex) {
-      const m = new Map<string, Sighting[]>();
-      const add = (oid: string | null | undefined, s: Sighting) => {
-        if (!oid) return;
-        (m.get(oid) ?? m.set(oid, []).get(oid)!).push(s);
-      };
-      for (const [k, list] of Object.entries(this.tr.args)) {
-        const span = Number(k);
-        const self = receiverArg(this.langOf(span));
-        for (const a of list) if (a[1] === 'o' || a[1] === 'c') add(a[3], { span, role: a[0] === self ? 'self' : 'arg', name: a[0] });
-      }
-      for (const [k, v] of Object.entries(this.tr.rets)) if (v[0] === 'o' || v[0] === 'c') add(v[2], { span: Number(k), role: 'ret' });
-      for (const [k, v] of Object.entries(this.tr.selfs)) {
-        const span = Number(k);
-        if (receiverArg(this.langOf(span)) === undefined) add(v, { span, role: 'self', name: this.selfName(span) });
-      }
-      for (const list of m.values()) list.sort((a, b) => this.tr.spans.t[a.span] - this.tr.spans.t[b.span]);
-      this.objIndex = m;
+    const out: Sighting[] = [];
+    const isIt = (kind: string, object?: string | null) => (kind === 'o' || kind === 'c') && object === id;
+    for (const span of this.values.naming(id)) {
+      const { args = [], ret, self } = this.valuesOf(span);
+      const receiver = receiverArg(this.langOf(span));
+      for (const [name, kind, , object] of args) if (isIt(kind, object)) out.push({ span, role: name === receiver ? 'self' : 'arg', name });
+      if (ret && isIt(ret[0], ret[2])) out.push({ span, role: 'ret' });
+      if (self === id && receiver === undefined) out.push({ span, role: 'self', name: this.selfName(span) });
     }
-    return this.objIndex.get(id) ?? [];
+    return out;
   }
 
   /** Recent calls of a function with their arguments / return values (newest last). */
-  recentCalls(f: number, max = 8): number[] {
-    const out: number[] = [];
-    const fn = this.tr.spans.fn;
-    for (let i = fn.length - 1; i >= 0 && out.length < max; i--) if (fn[i] === f && !this.inherited.has(i)) out.push(i);
-    return out.reverse();
+  recentCalls(f: number, max = 8): readonly number[] {
+    return this.calls[f].slice(-max);
   }
-
-  private byFn?: number[][];
 
   /** The last call of function `f` begun at or before `t` that `ok` accepts (a thread shown), -1 if none. */
   lastCallOf(f: number, t: number, ok: (span: number) => boolean = () => true): number {
-    const s = this.tr.spans;
-    if (!this.byFn) {
-      const by: number[][] = this.tr.fns.map(() => []);
-      for (let i = 0; i < s.t.length; i++) if (s.fn[i] >= 0 && !this.inherited.has(i)) by[s.fn[i]]?.push(i);
-      this.byFn = by;
-    }
-    const list = this.byFn[f] ?? [];
-    for (let k = upper(list.length, (j) => s.t[list[j]] <= t) - 1; k >= 0; k--) if (ok(list[k])) return list[k];
+    const list = this.calls[f];
+    const began = this.tr.spans.t;
+    for (let k = upper(list.length, (j) => began[list[j]] <= t) - 1; k >= 0; k--) if (ok(list[k])) return list[k];
     return -1;
   }
 }
 
-const callsKnown = new WeakMap<RunTrace, Calls[]>();
+/** A run as the view looks at it: worked out once for each. */
+export const modelOf = onceFor((tr: RunWithValues) => TraceModel.of(tr));
 
 /** The calls of a run by the functions they went between, all threads together: worked out once. */
-function callsOf(tr: RunTrace): readonly Calls[] {
-  const known = callsKnown.get(tr);
-  if (known) return known;
+const callsOf = onceFor(function* (tr: Run): Generator<void, readonly Calls[]> {
   const byEnds = new Map<number, Calls>();
+  let read = 0;
   for (const [from, to, th, n] of tr.edges) {
+    if (++read % STEP === 0) yield;
     if (from < 0 || to < 0) continue;
     const key = from * tr.fns.length + to;
     let c = byEnds.get(key);
     if (!c) byEnds.set(key, (c = { from, to, n: 0, threads: [] }));
     c.n += n;
-    if (!c.threads.includes(th)) c.threads.push(th);
+    c.threads.push(th);
   }
   const all = [...byEnds.values()];
-  for (const c of all) c.threads.sort((a, b) => a - b);
-  callsKnown.set(tr, all);
+  for (const c of all) c.threads = inOrder(c.threads);
   return all;
+});
+
+/** The numbers sorted, each once. */
+function inOrder(numbers: number[]): number[] {
+  if (numbers.length < 2) return numbers;
+  return numbers.sort((a, b) => a - b).filter((x, i, all) => x !== all[i - 1]);
 }
 
 /** Index of the first k in [0, n) for which pred(k) is false (pred must be monotone true→false). */
@@ -246,7 +256,7 @@ function upper(n: number, pred: (k: number) => boolean): number {
  * their own. What it talked to outside itself goes on the Outside block (core/runtime/runio.ts overlayIo). Kept for a
  * graph with the run last laid over it.
  */
-export const graphWithRun = onceFor(function* (g: CodeGraph, tr: RunTrace): Generator<void, CodeGraph> {
+export const graphWithRun = onceFor(function* (g: CodeGraph, tr: Run): Generator<void, CodeGraph> {
   yield* entitiesReady(g);
   yield* endsReady(g, 'from');
   const entities = entitiesOf(g);
@@ -254,7 +264,9 @@ export const graphWithRun = onceFor(function* (g: CodeGraph, tr: RunTrace): Gene
   const kindOf = (id: string) => entities.get(id)?.kind;
   const known = (from: string, to: string) => outOf(from).some((r) => r.to === to && (r.kind === 'call' || r.kind === 'spawn' || r.kind === 'instantiate'));
   const extra = new Map<string, Relation>();
-  for (const { from: a, to: b, n } of callsOf(tr)) {
+  let read = 0;
+  for (const { from: a, to: b, n } of yield* callsOf(tr)) {
+    if (++read % STEP === 0) yield;
     const from = tr.fns[a]?.id;
     const to = tr.fns[b]?.id;
     if (!from || !to || from === to) continue;
@@ -280,7 +292,7 @@ export const graphWithRun = onceFor(function* (g: CodeGraph, tr: RunTrace): Gene
 });
 
 /** The same at once. */
-export const augmentGraph = (g: CodeGraph, tr: RunTrace): CodeGraph => atOnce(graphWithRun(g, tr));
+export const augmentGraph = (g: CodeGraph, tr: Run): CodeGraph => atOnce(graphWithRun(g, tr));
 
 export interface RuntimeOverlay {
   /** `bytes`: an endpoint's, what went through it */
@@ -335,8 +347,7 @@ export class RuntimeMap {
       if (node && st.n) blocks.add(node, st);
     }
     const wires = new Ran<PEdge>();
-    yield;
-    for (const c of callsOf(tr)) {
+    for (const c of yield* callsOf(tr)) {
       if (++read % STEP === 0) yield;
       const e = this.wireOf(c.from, c.to);
       if (e) wires.add(e, c);

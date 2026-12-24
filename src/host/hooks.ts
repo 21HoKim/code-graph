@@ -4,9 +4,9 @@
  * a debugger attaches to its process (native programs on this machine).
  */
 import * as vscode from 'vscode';
-import type { CodeGraph } from '../core/analysis/model';
 import { newHookId, type Hook } from '../core/runtime/hooks';
-import { PauseSession, type Pause, type PauseState } from '../core/runtime/pauses';
+import type { Pause, PauseState } from '../core/runtime/pauses';
+import type { RunCalls } from '../core/workspace/api';
 import { ALL_FAMILIES, FAMILIES, familyOf, type Family } from '../shared/langs';
 import type { RunPauses } from '../shared/protocol';
 
@@ -18,10 +18,18 @@ export interface HooksNow {
   pauses: RunPauses | null;
 }
 
+/** A run that follows the hooks, as `followHooks` is told of it. */
+export interface Followed {
+  /** The hooks as they are when it starts. */
+  hooks: Hook[];
+  /** Threads stopped, or went on. */
+  changed: (s: PauseState) => void;
+  /** It is over. */
+  end: () => void;
+}
+
 let ctx: vscode.ExtensionContext | undefined;
-let session: PauseSession | undefined;
-let local = true;
-let state: PauseState | null = null;
+let run: { calls: RunCalls; local: boolean; state: PauseState } | undefined;
 const changed = new vscode.EventEmitter<HooksNow>();
 
 /** Views listen: the hooks or the stopped threads changed. */
@@ -32,7 +40,7 @@ export function initHooks(c: vscode.ExtensionContext): void {
 }
 
 export function hooksNow(): HooksNow {
-  return { hooks: hooks(), pauses: state && { ...state, local } };
+  return { hooks: hooks(), pauses: run ? { ...run.state, local: run.local } : null };
 }
 
 function hooks(): Hook[] {
@@ -41,7 +49,7 @@ function hooks(): Hook[] {
 
 function publish(): void {
   changed.fire(hooksNow());
-  void vscode.commands.executeCommand('setContext', 'codeGraph.paused', !!state?.paused.length);
+  void vscode.commands.executeCommand('setContext', 'codeGraph.paused', !!run?.state.paused.length);
 }
 
 /** Adds a hook, or changes the one with its id. */
@@ -58,50 +66,43 @@ export async function removeHooks(ids?: string[]): Promise<void> {
 }
 
 async function save(next: Hook[]): Promise<void> {
-  await ctx?.workspaceState.update(KEY, next);
-  session?.setHooks(next);
+  const kept = ctx?.workspaceState.update(KEY, next);
+  // (now, not once they are kept: a view that takes a hook away and lets the program go on means it to pass there)
+  void run?.calls.setHooks(next);
   publish();
+  await kept;
 }
 
-/**
- * A run starts: it follows the workspace's hooks. `onRun`: on this machine (a debugger can attach), not in containers.
- * `mapFile`: the files a container's programs name, as the workspace names them.
- */
-export function startPauses(graph: CodeGraph, onRun: boolean, mapFile?: (hello: Record<string, unknown>) => ((f: string) => string) | undefined): PauseSession {
-  session?.end();
-  local = onRun;
+/** A run starts, and follows the hooks from now on. `local`: on this machine (a debugger can attach), not in containers. */
+export function followHooks(calls: RunCalls, local: boolean): Followed {
+  const mine = (run = { calls, local, state: { paused: [], stepping: false, unplaced: [], held: { n: 0, ms: 0 } } as PauseState });
   let shown = 0;
-  session = new PauseSession({
-    graph,
+  publish();
+  return {
     hooks: hooks(),
-    mapFile,
-    onChange: (s) => {
-      state = s;
+    changed: (s) => {
+      if (run !== mine) return;
+      mine.state = s;
       // a new stop: bring the circuit forward
       const n = s.paused.filter((p) => p.why !== 'hold').length;
       if (n > shown) void vscode.commands.executeCommand('codeGraph.open');
       shown = n;
       publish();
     },
-  });
-  state = session.state();
-  publish();
-  return session;
-}
-
-export function endPauses(s: PauseSession | undefined): void {
-  if (!s || s !== session) return;
-  session = undefined;
-  state = null;
-  publish();
+    end: () => {
+      if (run !== mine) return;
+      run = undefined;
+      publish();
+    },
+  };
 }
 
 export function resumeRun(): void {
-  session?.resume();
+  void run?.calls.resume();
 }
 
 export function stepRun(key: string): void {
-  session?.step(key);
+  void run?.calls.step(key);
 }
 
 /** An extension whose debugger attaches to a running process, and what it is started with. */
@@ -130,11 +131,11 @@ const DEBUGGERS: Readonly<Record<Family, readonly Debugger[]>> = {
  * CodeGraph: a process held by a debugger reads no hooks.
  */
 export async function debugPause(key: string): Promise<void> {
-  const p = state?.paused.find((x) => x.key === key);
-  if (!p) return;
+  const p = run?.state.paused.find((x) => x.key === key);
+  if (!run || !p) return;
   const family = p.lang && familyOf(p.lang);
   const debuggers = family ? DEBUGGERS[family] : [];
-  if (!debuggers.length || !local) {
+  if (!debuggers.length || !run.local) {
     void vscode.window.showInformationMessage(
       debuggers.length
         ? vscode.l10n.t('A debugger attaches to programs on this machine only, not inside containers.')

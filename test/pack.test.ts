@@ -61,20 +61,37 @@ describe('data as bytes', () => {
     same(JSON.parse(`[${Array.from({ length: 100 }, (_, i) => `{"n${i}": 1, "__proto__": ${i}}`).join()}]`));
   });
 
+  it('one object of many names: few are fields, more are data, and a hundred thousand are no trouble', () => {
+    const of = (names: number, value: (i: number) => unknown) => Object.fromEntries(Array.from({ length: names }, (_, i) => [`name ${i}`, value(i)]));
+    for (const names of [63, 64, 65, 500]) {
+      same(of(names, (i) => i));
+      same([of(names, String), of(names - 1, (i) => [i]), { 'name 1': 1 }, {}], `${names} names, in a list with smaller ones`);
+    }
+    // (an object per call of a run, by its number)
+    same({ calls: Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => [i, { of: i % 7 }])) });
+  });
+
   it('values of several kinds in one list, and what JSON has no word for', () => {
     same([1, 'one', null, [1], { one: 1 }, true, 'two', 2.5, [], [[['deep']]]]);
     same([undefined, 1, undefined, 'x']);
   });
 
-  it('a long list is read in many slices, also inside an object', () => {
-    const value = { name: 'long', list: Array.from({ length: 10_000 }, (_, i) => ({ id: `item ${i}`, i })) };
-    const work = unpacked<typeof value>(pack(value));
-    let slices = 1;
-    let step = work.next();
-    for (; !step.done; step = work.next()) slices++;
-    assert.deepEqual(step.value, value);
-    assert.ok(slices > 20, `${slices} slices`);
-  });
+  const long = <T>(length: number, item: (i: number) => T) => Array.from({ length }, (_, i) => item(i));
+  for (const [what, list] of Object.entries({
+    objects: long(10_000, (i) => ({ id: `item ${i}`, i })),
+    'small numbers': long(300_000, (i) => i % 200),
+    'numbers of any size': long(300_000, (i) => i * 1.5),
+    texts: long(300_000, (i) => `text ${i % 50}`),
+  }))
+    it(`a long list of ${what} is read in many slices, also inside an object`, () => {
+      const value = { name: 'long', list };
+      const work = unpacked<typeof value>(pack(value));
+      let slices = 1;
+      let step = work.next();
+      for (; !step.done; step = work.next()) slices++;
+      assert.deepEqual(step.value, value);
+      assert.ok(slices > 20, `${slices} slices`);
+    });
 
   it('read from the middle of other bytes, as from a file', () => {
     const value = { rows: [1.5, 2.5], names: ['a', 'b'] };

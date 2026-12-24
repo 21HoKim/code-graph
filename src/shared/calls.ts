@@ -5,6 +5,7 @@
  *   interface Library {
  *     find(title: string): Promise<Book | undefined>;
  *     copy(book: Book, w?: With<Page>): Promise<void>;    // tells of each page as it goes, and can be stopped
+ *     loans: Loans;                                       // a part of it: an interface of the same kind
  *   }
  *
  * One side has the object that does it (`talk(port, () => library)`), the other gets one that asks for it
@@ -21,8 +22,8 @@ export interface With<News = never> {
   signal?: AbortSignal;
 }
 
-/** An interface whose functions can be called from another thread: of one value, and a `With`. */
-export type Calls<T> = { [K in keyof T]: (ask: never, w: never) => Promise<unknown> };
+/** An interface whose functions can be called from another thread: of one value, and a `With`; and its parts. */
+export type Calls<T> = { [K in keyof T]: ((ask: never, w: never) => Promise<unknown>) | Calls<T[K]> };
 
 /** The end of a line between two threads, as Node's workers and message ports have it. */
 export interface Port {
@@ -30,7 +31,10 @@ export interface Port {
   on(event: 'message', listener: (message: unknown) => void): unknown;
 }
 
-/** `id`: the number its asker gave the call. The first two go to who does it, the others come back. */
+/**
+ * `id`: the number its asker gave the call. The first two go to who does it, the others come back. The name of a function
+ * of a part has the part's in front (`loans.extend`).
+ */
 type Message =
   | { is: 'call'; id: number; name: string; ask: unknown }
   | { is: 'stop'; id: number }
@@ -92,10 +96,8 @@ export function talk<Theirs extends Calls<Theirs>, Mine extends Calls<Mine> = Ca
     const stop = new AbortController();
     doing.set(id, stop);
     try {
-      const does = (self as Record<string, unknown>)[name];
-      if (typeof does !== 'function') throw new Error(`no such call: ${name}`);
       const w: With<unknown> = { news: (news) => send({ is: 'news', id, news }, news), signal: stop.signal };
-      const said = (await does.call(self, value, w)) as unknown;
+      const said = await named(self, name)(value, w);
       send({ is: 'answer', id, answer: said }, said);
     } catch (e) {
       send({ is: 'error', id, error: e instanceof Error ? e : new Error(String(e)) });
@@ -104,8 +106,10 @@ export function talk<Theirs extends Calls<Theirs>, Mine extends Calls<Mine> = Ca
     }
   };
 
-  // every name is a call of the other side's; not a promise itself, should it be awaited
-  const theirs = new Proxy({}, { get: (_, name) => (name === 'then' ? undefined : (value: unknown, w?: With<never>) => ask(String(name), value, w)) }) as Theirs;
+  // every name is a call of the other side's, or a part of it with names of its own; not a promise, should it be awaited
+  const under = (part: string): object =>
+    new Proxy((value: unknown, w?: With<never>) => ask(part, value, w), { get: (_, name) => (name === 'then' ? undefined : under(part ? `${part}.${String(name)}` : String(name))) });
+  const theirs = under('') as Theirs;
   const self = mine(theirs);
   port.on('message', (message) => {
     const m = message as Message;
@@ -135,6 +139,18 @@ export function talk<Theirs extends Calls<Theirs>, Mine extends Calls<Mine> = Ca
       for (const stop of doing.values()) stop.abort();
     },
   };
+}
+
+/** The function of this name, in the part it is of. */
+function named(mine: object, name: string): (value: unknown, w: With<unknown>) => unknown {
+  let of: unknown;
+  let found: unknown = mine;
+  for (const part of name.split('.')) {
+    of = found;
+    found = (of as Record<string, unknown> | undefined)?.[part];
+  }
+  if (typeof found !== 'function') throw new Error(`no such call: ${name}`);
+  return found.bind(of) as (value: unknown, w: With<unknown>) => unknown;
 }
 
 function buffersIn(value: unknown): ArrayBuffer[] {

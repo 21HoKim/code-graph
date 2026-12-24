@@ -8,7 +8,7 @@ import type { CodeGraph } from '../src/core/analysis/model';
 import { outermost, parseTrace, type RunTrace, type TraceFn } from '../src/core/runtime/trace';
 import { atOnce } from '../src/shared/slices';
 import { ALL_KINDS, project, type ProjectOptions, type Projection } from '../src/webview/projection';
-import { augmentGraph, TraceModel, type RuntimeMap } from '../src/webview/traceview';
+import { augmentGraph, modelOf, type RuntimeMap } from '../src/webview/traceview';
 import { buildTree } from '../src/webview/tree';
 import { madeUp, numbers } from './made-up';
 
@@ -49,7 +49,7 @@ const inOrder = (threads: Iterable<number>) => [...new Set(threads)].sort((a, b)
 
 describe('a run, call by call', () => {
   const tr = run(CODE, 4000);
-  const model = new TraceModel(tr);
+  const model = atOnce(modelOf(tr));
   const { t, end, th, fn, parent } = tr.spans;
   const all = [...t.keys()];
   const above = (i: number): number[] => (parent[i] < 0 ? [] : [parent[i], ...above(parent[i])]);
@@ -57,7 +57,7 @@ describe('a run, call by call', () => {
   it('has the calls of each function, the threads that made them, and its time: a recursion’s once', () => {
     const outer = all.filter((i) => !above(i).some((p) => fn[p] === fn[i]));
     assert.ok(outer.length < all.length, 'functions call themselves, some through others');
-    assert.deepEqual([...outermost(tr.spans)].flatMap((x, i) => (x ? [i] : [])), outer);
+    assert.deepEqual([...atOnce(outermost(tr.spans, model.byThread))].flatMap((x, i) => (x ? [i] : [])), outer);
     model.stats.forEach((stat, f) => {
       const mine = all.filter((i) => fn[i] === f);
       const ns = outer.filter((i) => fn[i] === f).reduce((sum, i) => sum + end[i] - t[i], 0);
@@ -94,7 +94,7 @@ describe('a run on what the view shows', () => {
       lost: 0,
     },
   ]);
-  const model = new TraceModel(tr);
+  const model = atOnce(modelOf(tr));
   const graph = augmentGraph(CODE, tr);
   const tree = buildTree(graph, 'files');
   const see = (o: Partial<ProjectOptions>): Projection =>

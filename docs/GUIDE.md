@@ -234,6 +234,7 @@
   - Block or wire click: kept selected through the updates, with only its activity (the threads in it, the calls along its wires, its call counts); Esc or a click on empty space: everything again
   - Duration: until the program ends or Stop (`run.timeoutSeconds` for a limit; 0, the default, none)
   - After Stop: everything recorded kept, replay right away
+  - Started again while it runs: the program in progress is ended, and the new run takes its place
 - **How a run ended**, the same for C, C++ and Python, on this machine or in a container: **crashed** (a fault such as `SIGSEGV`, an uncaught exception), **failed** (an exit code other than 0, or a signal that is neither a fault nor a stop, such as `SIGKILL` when memory runs out), **stopped** (■ Stop, a cancel, `SIGTERM` / `SIGINT` / `SIGHUP`, a service's `stop_signal`), **timed out**, or ended normally
   - Long runs: first `run.maxEvents` calls in detail in the replay, the whole run in the live view
 - **Every process of the program**, the same for C, C++ and Python (Linux, macOS): one made by `fork` has a trace of its own, on the same timeline

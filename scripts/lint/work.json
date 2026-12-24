@@ -47,9 +47,14 @@
     "thousand steps of the page to show them": 19.8,
     "thousand steps of the page ahead of a click": 11.7,
     "thousand steps of the page to show one saved": 8.8,
-    "thousand steps to read a run of 20000 calls": 581,
-    "thousand steps to show the run": 265.9,
-    "thousand steps to show its functions": 5.8
+    "thousand steps to put a probe in each function": 301.9,
+    "thousand steps of a run that hold the workspace, at most": 321,
+    "thousand steps to read a run of 20000 calls": 541,
+    "thousand steps to give the view the run": 689.9,
+    "thousand steps of a run that hold the page, at most": 4,
+    "thousand steps of the page to show the run": 295.7,
+    "thousand steps to find where its time went": 158.5,
+    "thousand steps to show its functions": 6.2
   },
   "22 files of C, some talking to the outside": {
     "thousand steps to link them": 10.6
@@ -68,8 +73,13 @@
     "thousand steps of the page to show them": 251.5,
     "thousand steps of the page ahead of a click": 146.1,
     "thousand steps of the page to show one saved": 99.1,
-    "thousand steps to read a run of 20000 calls": 587.1,
-    "thousand steps to show the run": 383,
+    "thousand steps to put a probe in each function": 3690.8,
+    "thousand steps of a run that hold the workspace, at most": 327.1,
+    "thousand steps to read a run of 20000 calls": 547.1,
+    "thousand steps to give the view the run": 747.7,
+    "thousand steps of a run that hold the page, at most": 11.7,
+    "thousand steps of the page to show the run": 453.3,
+    "thousand steps to find where its time went": 169.1,
     "thousand steps to show its functions": 77.7
   },
   "264 files of C, some talking to the outside": {
@@ -89,8 +99,13 @@
     "thousand steps of the page to show them": 15.3,
     "thousand steps of the page ahead of a click": 14.1,
     "thousand steps of the page to show one saved": 6.7,
-    "thousand steps to read a run of 20000 calls": 560.9,
-    "thousand steps to show the run": 265.7,
+    "thousand steps to put a probe in each function": 248.1,
+    "thousand steps of a run that hold the workspace, at most": 300.9,
+    "thousand steps to read a run of 20000 calls": 520.9,
+    "thousand steps to give the view the run": 689.9,
+    "thousand steps of a run that hold the page, at most": 4,
+    "thousand steps of the page to show the run": 293.5,
+    "thousand steps to find where its time went": 158.5,
     "thousand steps to show its functions": 5
   },
   "22 files of C++, some talking to the outside": {
@@ -110,8 +125,13 @@
     "thousand steps of the page to show them": 192.1,
     "thousand steps of the page ahead of a click": 183,
     "thousand steps of the page to show one saved": 73.1,
-    "thousand steps to read a run of 20000 calls": 566,
-    "thousand steps to show the run": 376.1,
+    "thousand steps to put a probe in each function": 3039.5,
+    "thousand steps of a run that hold the workspace, at most": 306.1,
+    "thousand steps to read a run of 20000 calls": 526.1,
+    "thousand steps to give the view the run": 747.7,
+    "thousand steps of a run that hold the page, at most": 10.4,
+    "thousand steps of the page to show the run": 422.6,
+    "thousand steps to find where its time went": 169.1,
     "thousand steps to show its functions": 65.1
   },
   "264 files of C++, some talking to the outside": {
@@ -131,8 +151,12 @@
     "thousand steps of the page to show them": 19.1,
     "thousand steps of the page ahead of a click": 16,
     "thousand steps of the page to show one saved": 8.5,
-    "thousand steps to read a run of 20000 calls": 401.6,
-    "thousand steps to show the run": 267.8,
+    "thousand steps of a run that hold the workspace, at most": 141.4,
+    "thousand steps to read a run of 20000 calls": 361.7,
+    "thousand steps to give the view the run": 692.5,
+    "thousand steps of a run that hold the page, at most": 4.3,
+    "thousand steps of the page to show the run": 297.4,
+    "thousand steps to find where its time went": 158.7,
     "thousand steps to show its functions": 5.9
   },
   "12 files of Python, some talking to the outside": {
@@ -152,8 +176,12 @@
     "thousand steps of the page to show them": 241.6,
     "thousand steps of the page ahead of a click": 208.9,
     "thousand steps of the page to show one saved": 95.2,
-    "thousand steps to read a run of 20000 calls": 415.3,
-    "thousand steps to show the run": 407,
+    "thousand steps of a run that hold the workspace, at most": 153,
+    "thousand steps to read a run of 20000 calls": 376.2,
+    "thousand steps to give the view the run": 790.7,
+    "thousand steps of a run that hold the page, at most": 13.1,
+    "thousand steps of the page to show the run": 493,
+    "thousand steps to find where its time went": 171.1,
     "thousand steps to show its functions": 77.8
   },
   "144 files of Python, some talking to the outside": {
@@ -175,10 +203,10 @@
     "thousand steps to find who received them": 504.6
   },
   "a run 1000 calls deep": {
-    "thousand steps to show it": 25
+    "thousand steps to show it": 27
   },
   "a run 10000 calls deep": {
-    "thousand steps to show it": 250
+    "thousand steps to show it": 270.1
   },
   "a picture of 81 blocks, 130 wires": {
     "thousand steps to place its blocks": 145.9,
@@ -214,7 +242,7 @@
   },
   "the extension, in kilobytes": {
     "cli.js": 487.2,
-    "extension.js": 1502.5,
+    "extension.js": 1273.7,
     "parseWorker.js": 232.1,
     "runtime": 410.1,
     "wasm/onig.wasm": 466.6,
@@ -226,6 +254,6 @@
     "webview/home.js": 55.9,
     "webview/main.css": 26.5,
     "webview/main.js": 473.4,
-    "workspace.js": 369.5
+    "workspace.js": 499.4
   }
 }

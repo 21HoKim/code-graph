@@ -4,7 +4,6 @@ import * as vscode from 'vscode';
 import { peekLines, type Peek } from '../core/source/peek';
 import { codeLines, type CodeLines } from '../core/source/lexical';
 import { returnStatements, statementAt } from '../core/source/snippets';
-import { inContainers, processTrace } from '../core/runtime/merge';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { isUnder, normalizePath } from '../core/analysis/partial';
 import type { Analysis } from '../core/workspace/api';
@@ -38,7 +37,6 @@ async function sourceText(abs: string): Promise<string | undefined> {
   }
 }
 
-/** Syntax colours in the editor's theme; the preview stays plain when the theme or the grammar is not at hand. */
 /** Tabs to spaces, common indentation off, very long lines cut. */
 function tidy(lines: string[], width = 140): string[] {
   const exp = lines.map((l) => {
@@ -54,6 +52,7 @@ function tidy(lines: string[], width = 140): string[] {
   });
 }
 
+/** Syntax colours in the editor's theme; the preview stays plain when the theme or the grammar is not at hand. */
 async function colour(peek: Peek, lang: Lang | undefined, log: (line: string) => void): Promise<void> {
   if (!lang) return;
   try {
@@ -176,19 +175,24 @@ export class CircuitPanel implements vscode.Disposable {
     return p;
   }
 
+  /** The circuit view, and those of one process each. */
+  static get all(): CircuitPanel[] {
+    return [...(CircuitPanel.current ? [CircuitPanel.current] : []), ...CircuitPanel.scoped.values()];
+  }
+
   /** The latest update of the run followed live right now. */
   static liveNow?: LiveUpdate;
 
   /** A live update: the circuit view gets all of it, each container's view its part. */
   static publishLive(u: LiveUpdate): void {
     CircuitPanel.liveNow = u;
-    CircuitPanel.current?.post({ type: 'live', state: 'tick', update: u });
-    for (const p of CircuitPanel.scoped.values()) p.post({ type: 'live', state: 'tick', update: liveForProc(u, p.scope!) });
+    for (const p of CircuitPanel.all) p.post({ type: 'live', state: 'tick', update: p.scope ? liveForProc(u, p.scope) : u });
   }
 
+  /** The run followed live is over. A view that has its trace by now has gone from the one to the other. */
   static endLive(): void {
     CircuitPanel.liveNow = undefined;
-    for (const p of [CircuitPanel.current, ...CircuitPanel.scoped.values()]) p?.post({ type: 'live', state: 'end' });
+    for (const p of CircuitPanel.all) p.post({ type: 'live', state: 'end' });
   }
 
   static isScopedOpen(name: string): boolean {
@@ -208,25 +212,27 @@ export class CircuitPanel implements vscode.Disposable {
     return p;
   }
 
-  /** The current trace changed: the main view shows it, each process view its part (or closes). */
-  static publishTrace(service: AnalysisService): void {
-    const last = service.lastTrace;
-    CircuitPanel.current?.post({ type: 'trace', trace: last?.trace ?? null, notes: last?.notes });
-    for (const p of CircuitPanel.scoped.values()) void p.postScopedTrace();
+  /** There is another trace now, or none: over once every view has been given it, or its part of it. */
+  static async publishTrace(): Promise<void> {
+    await Promise.all(CircuitPanel.all.map((p) => p.postTrace()));
   }
 
-  private async postScopedTrace(): Promise<void> {
-    const last = this.service.lastTrace;
-    const part = last && processTrace(last.trace, this.scope!, await this.service.wholeGraph());
-    // another trace meanwhile: its part is on the way
-    if (this.service.lastTrace !== last) return;
-    // opened while the run is followed live: its trace comes when the run ends
-    if (!part && CircuitPanel.liveNow) return;
-    if (!part) {
-      this.panel.dispose();
-      return;
+  /** The trace there is, or this view's part of it. A view of one process closes when it has none. */
+  private async postTrace(): Promise<void> {
+    // (a page that starts gets it after the graph)
+    if (!this.open) return;
+    const { service, scope } = this;
+    const last = service.lastTrace;
+    try {
+      const trace = last && (await (await service.runs()).trace(scope));
+      // there is another one meanwhile, which is on its way
+      if (service.lastTrace !== last) return;
+      if (trace || !scope) this.post({ type: 'trace', trace: trace ?? null, notes: last?.notes, scope });
+      // opened while the run is followed live: its trace comes when the run ends
+      else if (!CircuitPanel.liveNow) this.panel.dispose();
+    } catch (e) {
+      this.note(`the trace could not be shown: ${String(e)}`);
     }
-    this.post({ type: 'trace', trace: part, notes: last!.notes, scope: this.scope });
   }
 
   static revive(panel: vscode.WebviewPanel, ctx: vscode.ExtensionContext, service: AnalysisService): void {
@@ -492,8 +498,8 @@ export class CircuitPanel implements vscode.Disposable {
     void warmPreview(this.note);
     const { verified, lastTrace } = this.service;
     if (verified) this.post({ type: 'diagnostics', set: 'compile', diagnostics: verified.diagnostics, info: verified.info });
-    if (this.scope) void this.postScopedTrace();
-    else if (lastTrace) this.post({ type: 'trace', trace: lastTrace.trace, notes: lastTrace.notes });
+    if (lastTrace && !this.scope) this.post({ type: 'diagnostics', set: 'runtime', diagnostics: lastTrace.problems });
+    if (lastTrace || this.scope) void this.postTrace();
     if (this.changeBase) void this.postChanges();
     this.postEditorDiagnostics();
     this.post({ type: 'hooks', ...hooksNow() });
@@ -559,7 +565,7 @@ export class CircuitPanel implements vscode.Disposable {
         await this.verify();
         break;
       case 'runTrace':
-        await vscode.commands.executeCommand(m.again && inContainers(this.service.lastTrace?.trace) ? 'codeGraph.runCompose' : 'codeGraph.runTrace');
+        await vscode.commands.executeCommand(m.again && this.service.lastTrace?.recorded.inContainers ? 'codeGraph.runCompose' : 'codeGraph.runTrace');
         break;
       case 'loadTrace':
         await vscode.commands.executeCommand('codeGraph.loadTrace');
@@ -592,7 +598,7 @@ export class CircuitPanel implements vscode.Disposable {
         break;
       case 'replay':
         // views of one run play together: the containers' calls line up across them
-        for (const p of [CircuitPanel.current, ...CircuitPanel.scoped.values()]) if (p && p !== this) p.post({ type: 'replay', t: m.t, playing: m.playing, speed: m.speed });
+        for (const p of CircuitPanel.all) if (p !== this) p.post({ type: 'replay', t: m.t, playing: m.playing, speed: m.speed });
         break;
       case 'peek': {
         // only files of the analyzed graph: the view cannot ask for anything else on disk

@@ -9,6 +9,7 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import type { Reading } from '../src/core/workspace/api';
+import type { WorkspaceParts } from '../src/core/workspace/workspace';
 import type { Lang } from '../src/shared/langs';
 import type { Guessed } from './programs';
 
@@ -57,6 +58,12 @@ export class Disk {
   /** A folder beside its files for what is kept from one session to the next. */
   get storage(): string {
     return path.join(this.folder, '.kept', 'here');
+  }
+
+  /** What a workspace of these files works with: without threads of its own to read them with, and without keeping anything. */
+  get parts(): WorkspaceParts {
+    const beside = (kind: string) => `${this.folder}-${kind}`;
+    return { wasmDir: WASM, parseWorker: path.join(DIST, 'parseWorker.js'), workers: 0, runtimeDir: path.join(DIST, 'runtime'), scratch: beside('scratch'), cache: beside('cache') };
   }
 
   /** One of the files in it (store.ts). */

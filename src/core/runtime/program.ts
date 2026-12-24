@@ -43,6 +43,8 @@ export interface ProgramOptions {
   stopFile?: string;
   /** The trace files its processes have made so far. */
   traces?: () => string[];
+  /** Told its number when it has started, and undefined when it has ended. */
+  running?: (pid: number | undefined) => void;
 }
 
 export interface ProgramEnd {
@@ -61,6 +63,14 @@ export interface ProgramEnd {
 /** The variable that says a process is this run's: whoever has it was started by the program, or by one it started. */
 const MARK = 'CODE_GRAPH_RUN';
 
+/** A program is started in a group of its own, so that a stop reaches what it starts too (Windows has none: taskkill walks its tree). */
+const GROUPED = process.platform !== 'win32';
+
+/** Ends a program that `runProgram` started, at once: whoever ran it goes, and it must not go on alone. */
+export function abandon(pid: number): void {
+  sendTo(GROUPED ? -pid : pid, 'SIGKILL');
+}
+
 /** Runs a program: no stdin, its output captured. */
 export function runProgram(cmd: string, args: string[], o: ProgramOptions): Promise<ProgramEnd> {
   return new Promise((resolve) => {
@@ -70,10 +80,8 @@ export function runProgram(cmd: string, args: string[], o: ProgramOptions): Prom
     let stoppedAt: number | undefined;
     let child: ChildProcess;
     const mark = `${process.pid}-${Date.now()}`;
-    // a group of its own, so that a stop reaches what it starts too (Windows has none: taskkill walks its tree)
-    const grouped = process.platform !== 'win32';
     try {
-      child = spawn(cmd, args, { cwd: o.cwd, env: { ...o.env, [MARK]: mark }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: grouped });
+      child = spawn(cmd, args, { cwd: o.cwd, env: { ...o.env, [MARK]: mark }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: GROUPED });
     } catch (e) {
       resolve({ code: null, signal: null, timedOut, output, error: String(e) });
       return;
@@ -84,20 +92,17 @@ export function runProgram(cmd: string, args: string[], o: ProgramOptions): Prom
     };
     child.stdout?.on('data', take);
     child.stderr?.on('data', take);
+    if (child.pid !== undefined) o.running?.(child.pid);
 
     const inBackground = new Background(o.traces ?? (() => []), mark);
     /** Sends a signal to the program's group and to the traced processes that left it. */
     const reach = async (signal: 'SIGTERM' | 'SIGKILL') => {
-      if (!grouped) {
+      if (!GROUPED) {
         if (child.pid) await run('taskkill', ['/PID', String(child.pid), '/T', '/F'], { cwd: o.cwd, timeoutMs: PATIENCE });
         return;
       }
       sendTo(-child.pid!, signal);
       for (const p of await inBackground.running()) if (p.group !== child.pid) sendTo(p.pid, signal);
-    };
-    const abandon = () => {
-      if (grouped) sendTo(-child.pid!, 'SIGKILL');
-      else child.kill('SIGKILL');
     };
 
     let given = false;
@@ -137,12 +142,14 @@ export function runProgram(cmd: string, args: string[], o: ProgramOptions): Prom
       s?.addEventListener('abort', finish);
       if (s?.aborted) finish();
     }
-    process.once('exit', abandon); // it does not outlive this process
+    const gone = () => child.pid !== undefined && abandon(child.pid);
+    process.once('exit', gone); // it does not outlive this process
 
     const end = (r: Pick<ProgramEnd, 'code' | 'signal' | 'error'>) => {
       timer?.clear();
       for (const t of waiting) clearTimeout(t);
-      process.removeListener('exit', abandon);
+      process.removeListener('exit', gone);
+      o.running?.(undefined);
       o.signal?.removeEventListener('abort', finish);
       o.finish?.removeEventListener('abort', finish);
       resolve({ ...r, timedOut, stopped, stoppedAt, output: output.length > OUTPUT_MAX ? '…' + output.slice(-OUTPUT_MAX) : output });
@@ -151,7 +158,7 @@ export function runProgram(cmd: string, args: string[], o: ProgramOptions): Prom
     // the program has ended and its output is closed
     child.on('close', (code, signal) => {
       const over = async () => {
-        if (grouped && !given && (await inBackground.running()).length) waiting.push(setTimeout(() => void over(), LOOK));
+        if (GROUPED && !given && (await inBackground.running()).length) waiting.push(setTimeout(() => void over(), LOOK));
         else end({ code, signal });
       };
       void over();

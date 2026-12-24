@@ -53,6 +53,7 @@
 import { isStopSignal, signalName, type ExitInfo } from './ending';
 import type { CodeGraph, Diagnostic, Entity } from '../analysis/model';
 import { familyTraits, langNamed, languageOf, LANGS, type Lang } from '../../shared/langs';
+import { atOnce } from '../../shared/slices';
 
 export type ValKind = 'i' | 'd' | 'b' | 's' | 'n' | 'c' | 'o';
 /** [kind, repr, identity?, size?] */
@@ -90,7 +91,7 @@ export interface TraceProcess {
   /** Its language, as its runtime names it: not the others' where a client in one talks to a server in another. */
   lang?: Lang;
   pid?: number;
-  exit: RunTrace['exit'];
+  exit: ExitInfo;
   /** Its threads (ids in the merged trace). */
   threads: number[];
   /** Its machine's own addresses (a container's), from its "io" record. */
@@ -238,13 +239,17 @@ export function callsByThread(s: Spans): Map<number, number> {
   return out;
 }
 
+/** How many spans are gone through before giving way (shared/slices.ts): a few tenths of a millisecond of it. */
+export const SPANS_STEP = 1_000;
+
 /** The spans (indices) of each thread, in start order. */
-export function spansByThread(s: Spans): Map<number, number[]> {
+export function* spansByThread(s: Spans): Generator<void, Map<number, number[]>> {
   const out = new Map<number, number[]>();
   // (most come one after another on one thread: it is looked up once for them all)
   let on = NaN;
   let mine: number[] = [];
   for (let i = 0; i < s.th.length; i++) {
+    if (i % SPANS_STEP === 0) yield;
     if (s.th[i] !== on) {
       on = s.th[i];
       mine = out.get(on) ?? [];
@@ -256,7 +261,7 @@ export function spansByThread(s: Spans): Map<number, number[]> {
 }
 
 /** Which spans are the outermost of their function: 1 where no call of it is above them (a recursion counts once). */
-export function outermost(s: Spans, byThread: ReadonlyMap<number, readonly number[]> = spansByThread(s)): Uint8Array {
+export function* outermost(s: Spans, byThread: ReadonlyMap<number, readonly number[]>): Generator<void, Uint8Array> {
   const out = new Uint8Array(s.t.length);
   /** Per function its calls on the stack of the thread looked at. */
   const open: number[] = [];
@@ -264,8 +269,10 @@ export function outermost(s: Spans, byThread: ReadonlyMap<number, readonly numbe
   const leave = (to: number) => {
     while (stack.length && stack[stack.length - 1] !== to) open[s.fn[stack.pop()!] + 1]--;
   };
+  let gone = 0;
   for (const spans of byThread.values()) {
     for (const i of spans) {
+      if (++gone % SPANS_STEP === 0) yield;
       leave(s.parent[i]);
       const f = s.fn[i] + 1;
       open[f] = (open[f] ?? 0) + 1;
@@ -278,9 +285,9 @@ export function outermost(s: Spans, byThread: ReadonlyMap<number, readonly numbe
 }
 
 /** The calls recorded in detail, as `RunTrace.edges`: those of the threads that are none of `but`. */
-function recordedEdges(s: Spans, but: ReadonlySet<number>): RunTrace['edges'] {
+function recordedEdges(s: Spans, but: ReadonlySet<number>): Run['edges'] {
   const inherited = new Set(s.inherited);
-  const out = new Map<string, RunTrace['edges'][number]>();
+  const out = new Map<string, Run['edges'][number]>();
   for (let i = 0; i < s.t.length; i++) {
     const th = s.th[i];
     const fn = s.fn[i];
@@ -295,13 +302,14 @@ function recordedEdges(s: Spans, but: ReadonlySet<number>): RunTrace['edges'] {
 }
 
 /** The calls of each function, whoever made them. */
-function callsOf(edges: RunTrace['edges']): RunTrace['calls'] {
+function callsOf(edges: Run['edges']): Run['calls'] {
   const out = new Map<number, number>();
   for (const [, to, , n] of edges) out.set(to, (out.get(to) ?? 0) + n);
   return [...out];
 }
 
-export interface RunTrace {
+/** A run but for the values its calls passed (`RunTrace`). */
+export interface Run {
   schema: 1;
   /** The program's language, as its runtime names it (of several: the first one's, see `langOfThread`). */
   lang?: Lang;
@@ -318,9 +326,6 @@ export interface RunTrace {
   fns: TraceFn[];
   threads: TraceThread[];
   spans: Spans;
-  args: Record<number, ArgVal[]>;
-  rets: Record<number, Val>;
-  selfs: Record<number, string>;
   exceptions: TraceException[];
   /** Complete call counts per function. */
   calls: [number, number][];
@@ -344,6 +349,13 @@ export interface RunTrace {
   io?: RunIo;
 }
 
+/** A run with the values recorded, each by its call (span): what it was passed, what it gave back, and the object it ran on. */
+export interface RunTrace extends Run {
+  args: Record<number, ArgVal[]>;
+  rets: Record<number, Val>;
+  selfs: Record<number, string>;
+}
+
 export interface ParseTraceOptions {
   /** C/C++: function table produced by the instrumenter (fid → entity). */
   fns?: TraceFn[];
@@ -352,19 +364,17 @@ export interface ParseTraceOptions {
   /** The absolute paths of the files the program used → workspace-relative ones, for files in the workspace. */
   mapPath?: (abs: string) => string;
   command?: string;
-  exit?: RunTrace['exit'];
+  exit?: ExitInfo;
   /** When the run was stopped (`exit.stopped`, `exit.timedOut`), in ms since 1970: a process that had ended by then ended by itself. */
   stoppedAt?: number;
   output?: string;
   started?: string;
   /** What a traced call costs, for a trace that does not say it itself: its parent's (`calibrationOf`). */
   cal?: number[];
-  /** Finds the functions a trace names; given when many traces are read on one graph, which it indexes once. */
-  locator?: EntityLocator;
 }
 
 /** The language each thread's program is written in: what its values and receivers are read by. */
-export function langOfThread(tr: Pick<RunTrace, 'lang' | 'procs'>): (th: number) => Lang | undefined {
+export function langOfThread(tr: Pick<Run, 'lang' | 'procs'>): (th: number) => Lang | undefined {
   const { procs } = tr;
   if (!procs) return () => tr.lang;
   const own = new Map(procs.flatMap((p) => p.threads.map((th) => [th, p.lang] as const)));
@@ -384,14 +394,25 @@ export function receiverArg(lang: Lang | undefined): string | undefined {
 /** Whether a program's runtime calls its functions by the instrumenter's numbers; otherwise its own records name them. */
 export const numbersFunctions = (lang: Lang | undefined): boolean => !!lang && familyTraits(lang).functions === 'numbered';
 
+const locators = new WeakMap<CodeGraph, EntityLocator>();
+
 /** Finds the static entity of a function a runtime names by where it is. */
 export class EntityLocator {
   private byId = new Map<string, Entity>();
   private byDef = new Map<string, Entity>();
   private byFile = new Map<string, Entity[]>();
   private byQname = new Map<string, Entity[]>();
+  /** The module a file is, by its path. */
+  private modules = new Map<string, Entity>();
 
-  constructor(private g: CodeGraph) {
+  /** The one of a graph: a run asks it while it goes on, at its hooks and when its traces are read. */
+  static of(g: CodeGraph): EntityLocator {
+    let known = locators.get(g);
+    if (!known) locators.set(g, (known = new EntityLocator(g)));
+    return known;
+  }
+
+  private constructor(g: CodeGraph) {
     for (const e of g.entities) {
       this.byId.set(e.id, e);
       const loc = e.def ?? e.decl;
@@ -400,16 +421,14 @@ export class EntityLocator {
         this.byDef.set(`${loc.file}:${loc.line}`, e);
         (this.byFile.get(loc.file) ?? this.byFile.set(loc.file, []).get(loc.file)!).push(e);
       }
+      if (e.kind === 'namespace' && e.sub === 'module' && !this.modules.has(loc.file)) this.modules.set(loc.file, e);
       const tail = e.qname.split(/::|\./).slice(-2).join('.');
       (this.byQname.get(tail) ?? this.byQname.set(tail, []).get(tail)!).push(e);
     }
   }
 
   locate(file: string, line: number, name: string, qual?: string): string {
-    if (name === '<module>') {
-      const m = this.g.entities.find((e) => e.kind === 'namespace' && e.sub === 'module' && (e.def ?? e.decl)?.file === file);
-      return m?.id ?? 'f:' + file;
-    }
+    if (name === '<module>') return this.modules.get(file)?.id ?? 'f:' + file;
     const exact = this.byDef.get(`${file}:${line}`);
     if (exact && exact.name === name) return exact.id;
     const inFile = this.byFile.get(file) ?? [];
@@ -470,17 +489,13 @@ export function textOf(v: unknown, or = ''): string {
 /** A field of a runtime's record that holds a list: its items, each still to be checked, or none. */
 const items = (v: unknown): readonly unknown[] => (Array.isArray(v) ? (v as unknown[]) : []);
 
-export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions = {}): RunTrace {
-  const lines: Line[] = [];
-  let bad = 0;
-  for (const raw of text.split('\n')) {
-    if (!raw) continue;
-    try {
-      lines.push(JSON.parse(raw) as Line);
-    } catch {
-      bad++; // a line cut off by a crash or a kill
-    }
-  }
+/** How many lines, or events, are read before giving way (shared/slices.ts): a millisecond of it at most. */
+const STEP = { lines: 200, events: 1_000 };
+
+export const parseTrace = (text: string, g: CodeGraph, opts?: ParseTraceOptions): RunTrace => atOnce(readTrace(text, g, opts));
+
+/** Reads a trace: a hundred thousand calls take a few tenths of a second, so it gives way. */
+export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions = {}): Generator<void, RunTrace> {
   /** The functions the trace's own records name, and where in here the one of a number is. */
   const told: TraceFn[] = [];
   const toldAt = new Map<number, number>();
@@ -498,13 +513,24 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   let crash: string | undefined;
   let stopSignal: string | undefined;
   let header: Record<string, unknown> = {};
-  let locator = opts.locator;
+  const locator = () => EntityLocator.of(g);
   /** thread id → fid of the function that started it, as written (mapped once the function table is complete) */
   const startedBy = new Map<number, number>();
   /** The calls threads were in when the trace began, as events of their own: ['in', t, th, fid]. */
   const within: unknown[][] = [];
 
-  for (const l of lines) {
+  let bad = 0;
+  let steps = 0;
+  for (const raw of text.split('\n')) {
+    if (++steps % STEP.lines === 0) yield;
+    if (!raw) continue;
+    let l: Line;
+    try {
+      l = JSON.parse(raw) as Line;
+    } catch {
+      bad++; // a line cut off by a crash or a kill
+      continue;
+    }
     if (Array.isArray(l)) {
       events.push(l);
       continue;
@@ -519,10 +545,9 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
         const line = Number(l.line ?? 0);
         const name = textOf(l.name, '?');
         const qual = typeof l.q === 'string' ? l.q : name;
-        locator ??= new EntityLocator(g);
-        const id = locator.locate(file, line, name, qual);
+        const id = locator().locate(file, line, name, qual);
         toldAt.set(Number(l.id), told.length);
-        told.push({ id, name: qual === name ? locator.qualname(id, name) : qual, file, line });
+        told.push({ id, name: qual === name ? locator().qualname(id, name) : qual, file, line });
         break;
       }
       case 't': {
@@ -602,6 +627,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
   const leaving = new Map<number, TraceException>();
   let tMax = 0;
   for (const ev of timeline) {
+    if (++steps % STEP.events === 0) yield;
     const kind = ev[0];
     const t = Number(ev[1]);
     const th = Number(ev[2]);
@@ -720,7 +746,7 @@ export function parseTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
 
   // a thread's calls as its runtime counted them; where it could not write that (killed), those recorded in detail
   const finalEdges = [
-    ...counted.map(([a, b, th, n]): RunTrace['edges'][number] => [a < 0 ? -1 : F(a), F(b), th, n]).filter(([, to]) => to >= 0),
+    ...counted.map(([a, b, th, n]): Run['edges'][number] => [a < 0 ? -1 : F(a), F(b), th, n]).filter(([, to]) => to >= 0),
     ...recordedEdges(spans, new Set(counted.map(([, , th]) => th))),
   ];
   const finalCalls = calls.length ? calls.map(([f, n]): [number, number] => [F(f), n]).filter(([f]) => f >= 0) : callsOf(finalEdges);
@@ -982,7 +1008,7 @@ export function busyStretch(threads: readonly number[][], callsOf: ReadonlyMap<n
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
 /** Labels for objects from what the static graph knows: `this` → its class, a pointer argument → its declared type. */
-export function objectLabeler(tr: RunTrace, g: CodeGraph): (span: number, role: 'arg' | 'ret' | 'self', name?: string) => string | undefined {
+export function objectLabeler(tr: Run, g: CodeGraph): (span: number, role: 'arg' | 'ret' | 'self', name?: string) => string | undefined {
   let ent: Map<string, Entity> | undefined;
   return (span, role, name) => {
     ent ??= new Map(g.entities.map((e) => [e.id, e]));
@@ -1087,7 +1113,7 @@ export function collectObjects(
 }
 
 /** Runtime failures → diagnostics on the function where they happened. */
-export function traceDiagnostics(tr: RunTrace, g: CodeGraph): Diagnostic[] {
+export function traceDiagnostics(tr: Run, g: CodeGraph): Diagnostic[] {
   const byId = new Map(g.entities.map((e) => [e.id, e]));
   const out: Diagnostic[] = [];
   for (const x of tr.exceptions) {

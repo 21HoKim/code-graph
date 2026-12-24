@@ -7,7 +7,7 @@
  * function that did them: one that sends each time it is called sends when it is called.
  */
 import type { IoMove } from '../core/runtime/runio';
-import type { RunTrace } from '../core/runtime/trace';
+import type { Run } from '../core/runtime/trace';
 
 /** Times kept for a whole run: more than a replay can show, few enough to build at once. */
 const MAX_TIMES = 200_000;
@@ -19,7 +19,7 @@ export class IoTimes {
 
   constructor(
     readonly moves: IoMove[],
-    tr: RunTrace,
+    tr: Run,
   ) {
     const each = Math.max(1, Math.floor(MAX_TIMES / Math.max(1, moves.length)));
     const calls = callsOf(moves.filter((m) => !m.at), tr);
@@ -47,7 +47,7 @@ export class IoTimes {
 const key = (fn: number, th: number) => fn * 65536 + th;
 
 /** The calls of each function that moved something, per thread, in time order. */
-function callsOf(moves: IoMove[], tr: RunTrace): Map<number, number[]> {
+function callsOf(moves: IoMove[], tr: Run): Map<number, number[]> {
   const out = new Map<number, number[]>(moves.map((m) => [key(m.fn, m.th), []]));
   const s = tr.spans;
   if (out.size) for (let i = 0; i < s.t.length; i++) out.get(key(s.fn[i], s.th[i]))?.push(i);
@@ -61,7 +61,7 @@ function thinned(at: number[], max: number): number[] {
 }
 
 /** `n` times between the move's first and last: shared among the calls running then, evenly inside each. */
-function spread(m: IoMove, calls: number[], tr: RunTrace, n: number): number[] {
+function spread(m: IoMove, calls: number[], tr: Run, n: number): number[] {
   const s = tr.spans;
   const spans = calls.filter((i) => s.t[i] <= m.last && s.end[i] >= m.first).map((i) => [Math.max(s.t[i], m.first), Math.min(s.end[i], m.last)]);
   const out: number[] = [];
