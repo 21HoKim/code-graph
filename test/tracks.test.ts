@@ -15,6 +15,7 @@ import type { Box, Pt } from '../src/webview/layout/model';
 import { resultOf, sheetOf } from '../src/webview/layout/sheet';
 import { ALL_KINDS, buildTree, project } from '../src/webview/projection';
 import { atOnce } from '../src/webview/slices';
+import { routesOf } from './made-up';
 import { box, inRows, made, wire, wired, type Blocks, type Wired } from './pictures';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -320,8 +321,9 @@ describe('wire tracks: every language, however the blocks were placed', () => {
           const placed = { 'as the view places them': layOut(named.sheet), 'in rows': wireUp(named.sheet, inRows(named.sheet)) };
           for (const [how, laying] of Object.entries(placed)) {
             const l = resultOf(named, atOnce(laying));
-            assert.deepEqual(tooClose(l.routes), [], `blocks ${how}, ${dir}: wires too close`);
-            assert.deepEqual(nearBlocks(l.routes, l.boxes, own), [], `blocks ${how}, ${dir}: wires too close to blocks`);
+            const routes = routesOf(l);
+            assert.deepEqual(tooClose(routes), [], `blocks ${how}, ${dir}: wires too close`);
+            assert.deepEqual(nearBlocks(routes, l.boxes, own), [], `blocks ${how}, ${dir}: wires too close to blocks`);
           }
         }
       });

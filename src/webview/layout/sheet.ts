@@ -6,7 +6,7 @@
 import type { PEdge, PNode, Projection } from '../projection';
 import type { PinGeometry } from '../pins';
 import { FONT_HEAD, labelOf, leafSize, tagWidth, type Measure } from './labels';
-import type { Box, FlowDir, LayoutResult, LayoutStyle, Pt } from './model';
+import type { Box, FlowDir, LayoutResult, LayoutStyle } from './model';
 
 /** What a block is (`Sheet.kind`), as bits. */
 export const CONTAINER = 1;
@@ -189,18 +189,12 @@ function standingIn({ proj, layout }: { proj: Projection; layout: LayoutResult }
 
 /** The places of a sheet's blocks and wires, by the ids they have in the projection; `ms`: how long they were waited for. */
 export function resultOf({ blocks, wires }: NamedSheet, laid: Laid, ms = 0): LayoutResult {
-  const { boxes: b, first, points } = laid;
+  const { boxes: b, first, points, width, height } = laid;
   const boxes = new Map<string, Box>();
   const columns = new Map<string, number>();
   blocks.forEach((id, i) => {
     boxes.set(id, { x: b[4 * i], y: b[4 * i + 1], w: b[4 * i + 2], h: b[4 * i + 3] });
     if (laid.column[i] >= 0) columns.set(id, laid.column[i]);
   });
-  const routes = new Map<string, Pt[]>();
-  wires.forEach((id, i) => {
-    const pts: Pt[] = [];
-    for (let k = first[i]; k < first[i + 1]; k++) pts.push({ x: points[2 * k], y: points[2 * k + 1] });
-    routes.set(id, pts);
-  });
-  return { boxes, columns, routes, width: laid.width, height: laid.height, ms };
+  return { boxes, columns, lines: { ids: wires, first, points }, width, height, ms };
 }

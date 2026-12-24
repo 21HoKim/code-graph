@@ -11,7 +11,8 @@ import { applyGraphPatch } from '../shared/graphpatch';
 import { familyOf, languageOf } from '../shared/langs';
 import type { DiagSet, HostMessage, RunPauses, VerifyInfo, ViewSettings } from '../shared/protocol';
 import { Ahead } from './ahead';
-import { FlowLayer, makePath, type FlowMode } from './flow';
+import { currentsOf } from './currents';
+import { FlowLayer, type FlowMode } from './flow';
 import { langs, setLang, t } from './i18n';
 import type { Measure } from './layout/labels';
 import { Layouts } from './layout/layouts';
@@ -27,7 +28,6 @@ import {
   availableLevels,
   buildTree,
   effectiveLevel,
-  foldToFit,
   hasSymbolsMode,
   levelWord,
   nodeOfPath,
@@ -45,13 +45,12 @@ import { buildHeatOverlay, buildImpactOverlay, buildOverlay, type HeatOverlay, t
 import { esc } from './html';
 import { coversOf, type PinnedBlock } from './scene/picture';
 import { Scene, type Hit } from './scene/scene';
-import { lineOf } from './scene/wire';
 import { blockPins, pinGeometry, type PinLookup } from './pins';
 import { Timeline } from './timeline';
 import { LiveLanes } from './livelanes';
 import { ProcBar } from './procbar';
 import { ReplayCards } from './replaycards';
-import { RuntimeMap, TraceModel, augmentGraph, threadColor } from './traceview';
+import { augmentGraph, threadColor, type RuntimeMap, type TraceModel } from './traceview';
 import type { LiveUpdate } from '../core/runtime/live';
 import type { Peek } from '../core/source/peek';
 import type { RunTrace } from '../core/runtime/trace';
@@ -70,6 +69,7 @@ import * as tooltip from './tooltip';
 import * as hookpanel from './hookpanel';
 import * as history from './history';
 import { installHistory, ViewHistory } from './viewhistory';
+import { Views } from './views';
 
 declare global {
   interface Window {
@@ -130,15 +130,16 @@ function makeMeasure(): Measure {
   const cs = getComputedStyle(document.body);
   const fam = cs.getPropertyValue('--cc-font').trim() || 'sans-serif';
   const mono = cs.getPropertyValue('--cc-mono').trim() || 'monospace';
-  const cache = new Map<string, number>();
+  const known = new Map<string, Map<string, number>>();
   return (text, font) => {
-    const key = font + '\u0000' + text;
-    let w = cache.get(key);
+    let widths = known.get(font);
+    if (!widths) known.set(font, (widths = new Map<string, number>()));
+    let w = widths.get(text);
     if (w === undefined) {
       ctx.font = font.replace('var(--cc-font)', fam).replace('var(--cc-mono)', mono);
       w = ctx.measureText(text).width;
-      if (cache.size > 30000) cache.clear();
-      cache.set(key, w);
+      if (widths.size > 10_000) widths.clear();
+      widths.set(text, w);
     }
     return w;
   };
@@ -158,6 +159,7 @@ export class App {
   layout?: LayoutResult;
   entities = new Map<string, Entity>();
   gen = 0;
+  views = new Views();
   layouts = new Layouts(startMaker);
   ahead = new Ahead(this);
   measure: Measure;
@@ -165,8 +167,8 @@ export class App {
   flow: FlowLayer;
   vp: Viewport<Hit>;
   fileCounts = new Map<string, number>();
-  /** Blocks of the code alone (no run), when a run added some of its own (rebuildTree). */
-  codeIds?: Set<string>;
+  /** Top-level blocks only the run found: beside the circuit, which stays where the code alone puts it (rebuildTree). */
+  aside?: ReadonlySet<string>;
   /** Level and open / closed blocks of the picture on screen (put back when a change would not fit, see refresh). */
   drawn?: { level: ViewKind; expand: string[]; collapse: string[] };
   /** A workspace analyzed in part: the part revealed last (the most recently analyzed path). */
@@ -195,8 +197,7 @@ export class App {
   graphSeq?: number;
   trace?: TraceModel;
   rtmap?: RuntimeMap;
-  /** Where the run's time went (per function), and on the circuit now. */
-  heat?: HeatModel;
+  /** Where the run's time went, on the circuit now. */
   heatOverlay?: HeatOverlay;
   /** Blocks of the current projection drawn with their pins. */
   pinned = new Map<string, PinnedBlock>();
@@ -210,10 +211,9 @@ export class App {
   traceScope?: string;
   /** Applying another view's replay state: do not send it back. */
   syncing = false;
-  /** A run in progress, followed live: its bar (threads, time, Stop) and wire lookup. */
+  /** A run in progress, followed live: its bar (threads, time, Stop). */
   liveBar?: HTMLElement;
   liveThreads = '';
-  liveEnds?: { proj: Projection; map: Map<string, string> };
   replay = { t: 0, playing: false, speed: 1, raf: 0, wall: 0 };
   /** Live: the blocks whose new calls were just counted on them, and when (ms). */
   counted = new Map<string, number>();
@@ -618,8 +618,8 @@ export class App {
     }
     const part = (g: CodeGraph) => (this.state.folder ? (folderGraph(g, this.state.folder) ?? g) : g);
     this.tree = buildTree(shown ?? this.graph, this.state.mode, opts);
-    // with a run: the blocks the code alone has, so that those only the run found are kept apart (refresh)
-    this.codeIds = this.staticGraph && this.graph !== this.staticGraph ? new Set(buildTree(part(this.staticGraph), this.state.mode, opts).nodes.keys()) : undefined;
+    // (what a run adds to the code besides wires is on the Outside block)
+    this.aside = this.staticGraph && this.graph !== this.staticGraph && !part(this.staticGraph).outside?.length ? new Set([OUTSIDE]) : undefined;
     const out = this.tree.nodes.get(OUTSIDE);
     if (out) out.label = t('outside');
     for (const n of this.tree.nodes.values()) {
@@ -628,6 +628,11 @@ export class App {
       n.label = t(dirs === n.children.length ? 'restDirs' : dirs ? 'restMixed' : 'restFiles', { n: n.children.length.toLocaleString() });
     }
     this.fileCounts.clear();
+  }
+
+  /** Where the run's time went, if there is one and its trace tells. */
+  get heat(): HeatModel | undefined {
+    return this.trace?.heat;
   }
 
   /** Abstraction levels that exist for the languages in this graph (Namespace only for C++, …). */
@@ -685,18 +690,9 @@ export class App {
     return Math.max(16, Math.min(45, (window.innerWidth * window.innerHeight) / 30000));
   }
 
-  /**
-   * What a state of the view shows. A picture over the limit would freeze the panel: what else is open folds, from the
-   * inside out, before `opened` does (the block just opened or revealed).
-   */
-  projected(tree: ViewTree, graph: CodeGraph, s: UIState, opened?: string) {
-    const o = { level: s.level, expand: new Set(s.expand), collapse: new Set(s.collapse), kinds: new Set(s.kinds), minConf: s.minConf, focus: s.focus };
-    return { ...foldToFit(tree, graph, o, opened), expand: o.expand, collapse: o.collapse };
-  }
-
   /** The sheet a projection is laid out on, at a level of the view, and its blocks drawn with their pins. */
   sheet(proj: Projection, level: ViewKind): { named: NamedSheet; pinned: Map<string, PinnedBlock> } {
-    const { measure, counts, codeIds, layout } = this;
+    const { measure, counts, aside, layout } = this;
     const pinned = this.pinsOf(proj);
     const dir = this.direction();
     const named = sheetOf(proj, {
@@ -705,8 +701,7 @@ export class App {
       measure,
       counts,
       pins: new Map([...pinned].map(([id, pb]) => [id, pb.geo])),
-      // top-level blocks only the run found: beside the circuit, which stays where the code alone puts it
-      aside: codeIds && new Set(proj.roots.filter((r) => !codeIds.has(r))),
+      aside,
       // what is on the screen at this level stays in its order; another level is a picture of its own
       ...(this.proj && layout && this.drawn?.level === level && this.dir === dir ? { after: { proj: this.proj, layout } } : {}),
     });
@@ -718,7 +713,7 @@ export class App {
     if (!this.graph || !this.tree) return;
     const gen = ++this.gen;
     const s = this.state;
-    const { proj, folded, expand, collapse } = this.projected(this.tree, this.graph, s, opened);
+    const { proj, folded, expand, collapse } = this.views.of(this.tree, this.graph, s, opened);
     const n = (x: number) => x.toLocaleString();
     const tooBig = overLimit(proj);
     if (tooBig && this.proj && this.drawn) {
@@ -870,24 +865,12 @@ export class App {
         ? buildOverlay(proj, this.graph, this.health)
         : undefined;
     if (had !== (this.overlay ? (this.overlay.impact ? 'impact' : 'problems') : '')) this.buildLegend();
-    this.rtmap = this.trace ? new RuntimeMap(this.trace, proj, this.graph) : undefined;
+    this.rtmap = this.trace?.on(proj, this.graph);
     const rt = this.rtmap?.overlay;
     const rm = this.rtmap;
     this.heatOverlay = s.heat && this.heat && rm ? buildHeatOverlay(proj, this.heat, this.heatMetric(), rm.fnNode, (a, b) => rm.edgeOf(a, b)) : undefined;
     const pic = this.scene.draw({ proj, layout, style: s.style, dir: this.dir, measure: this.measure, counts: this.counts, overlay: this.overlay, runtime: rt, heat: this.heatOverlay, pinned: this.pinned });
-    const { wires } = pic;
-    const edges = new Map(proj.edges.map((e) => [e.id, e]));
-    this.flow.setPaths(
-      wires.ids.map((id, i) => {
-        const e = edges.get(id)!;
-        const structural = e.kind === 'include' || e.kind === 'import' || e.kind === 'inherit';
-        let st: 'ok' | 'cut' | 'dead' = this.overlay?.wires.get(id) ?? 'ok';
-        // with a trace, current only flows where the program actually went
-        const ran = rt?.wires.get(id);
-        if (rt && !ran && st === 'ok') st = 'dead';
-        return makePath(id, e.kind, lineOf(wires, i, s.style), ran ? ran.n : e.count, e.returns, structural || e.conf === 'guess', st);
-      }),
-    );
+    this.flow.setWires(currentsOf(proj, pic, this.overlay, rt));
     this.flow.setCovers(coversOf(pic));
     // a soloed thread or chosen containers stay lit on the new picture
     if (this.trace && (this.soloThread !== null || this.procThreads)) this.setSolo(this.soloThread, false);
@@ -1056,7 +1039,7 @@ export class App {
       const chip = h('button', { class: 'btn trace-chip', title: t('traceHint') }, `◉ ${esc(label)}`);
       chip.onclick = () => this.showTraceSummary();
       tb.append(chip);
-      if (this.heat) {
+      if (this.trace.timed) {
         const hb = h('button', { class: `btn heat${this.state.heat ? ' on' : ''}`, 'data-role': 'heat', title: t('heatHint') }, `♨ ${esc(t('heat'))}`);
         hb.onclick = () => (this.state.heat && this.details.dataset.panel !== 'heat' ? this.showHeat() : this.setHeat(!this.state.heat));
         tb.append(hb);

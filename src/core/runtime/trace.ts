@@ -238,6 +238,45 @@ export function callsByThread(s: Spans): Map<number, number> {
   return out;
 }
 
+/** The spans (indices) of each thread, in start order. */
+export function spansByThread(s: Spans): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  // (most come one after another on one thread: it is looked up once for them all)
+  let on = NaN;
+  let mine: number[] = [];
+  for (let i = 0; i < s.th.length; i++) {
+    if (s.th[i] !== on) {
+      on = s.th[i];
+      mine = out.get(on) ?? [];
+      out.set(on, mine);
+    }
+    mine.push(i);
+  }
+  return out;
+}
+
+/** Which spans are the outermost of their function: 1 where no call of it is above them (a recursion counts once). */
+export function outermost(s: Spans, byThread: ReadonlyMap<number, readonly number[]> = spansByThread(s)): Uint8Array {
+  const out = new Uint8Array(s.t.length);
+  /** Per function its calls on the stack of the thread looked at. */
+  const open: number[] = [];
+  const stack: number[] = [];
+  const leave = (to: number) => {
+    while (stack.length && stack[stack.length - 1] !== to) open[s.fn[stack.pop()!] + 1]--;
+  };
+  for (const spans of byThread.values()) {
+    for (const i of spans) {
+      leave(s.parent[i]);
+      const f = s.fn[i] + 1;
+      open[f] = (open[f] ?? 0) + 1;
+      if (open[f] === 1) out[i] = 1;
+      stack.push(i);
+    }
+    leave(-1);
+  }
+  return out;
+}
+
 /** The calls recorded in detail, as `RunTrace.edges`: those of the threads that are none of `but`. */
 function recordedEdges(s: Spans, but: ReadonlySet<number>): RunTrace['edges'] {
   const inherited = new Set(s.inherited);

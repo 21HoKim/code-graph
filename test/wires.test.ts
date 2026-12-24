@@ -16,6 +16,7 @@ import { GAP, NEAR } from '../src/webview/layout/ways';
 import { obstaclesOf } from '../src/webview/layout/wires';
 import { ALL_KINDS, buildTree, project, type PEdge, type Projection } from '../src/webview/projection';
 import { atOnce } from '../src/webview/slices';
+import { routesOf } from './made-up';
 import { around, box, cheapest, costOf, inRows, lengthOf, made, OUT, passes, titleOf, TURN, wire, wired, type Blocks } from './pictures';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -321,7 +322,8 @@ function laidOut(p: Projection, style: LayoutStyle, dir: FlowDir, placed: Placed
   const named = sheetOf(p, { style, dir, measure, counts: () => '' });
   const laid = atOnce(PLACED[placed](named.sheet));
   const ob = obstaclesOf(named.sheet, laid.boxes);
-  return { ...resultOf(named, laid), passes: (e: PEdge, pts: readonly Pt[]) => passes(named.sheet, ob, named.wires.indexOf(e.id), pts) };
+  const l = resultOf(named, laid);
+  return { ...l, routes: routesOf(l), passes: (e: PEdge, pts: readonly Pt[]) => passes(named.sheet, ob, named.wires.indexOf(e.id), pts) };
 }
 
 /** A level of an example as the view opens it. */
@@ -426,7 +428,7 @@ describe('a run does not move the circuit', () => {
         const code = runLayout(p, o);
         const run = runLayout(ran, o);
         assert.deepEqual([...run.boxes], [...code.boxes], `${dir}: every block in the same place`);
-        assert.ok((run.routes.get('rt')?.length ?? 0) >= 2, `${dir}: the run's wire drawn`);
+        assert.ok((routesOf(run).get('rt')?.length ?? 0) >= 2, `${dir}: the run's wire drawn`);
       }
     });
 });

@@ -6,7 +6,7 @@
  */
 import { exceptionHtml, exceptionType } from './endflag';
 import { t } from './i18n';
-import type { PNode, Projection } from './projection';
+import { wireBetween, type PNode } from './projection';
 import { esc } from './html';
 import type { Passed, PinValues } from './scene/scene';
 import { Timeline, replayRate } from './timeline';
@@ -16,7 +16,6 @@ import { ReplayCards } from './replaycards';
 import { TraceModel, argsBesideSelf, argsText, augmentGraph, fmtNs, retText, threadColor, valText } from './traceview';
 import type { LiveUpdate } from '../core/runtime/live';
 import { receiverArg, type RunTrace } from '../core/runtime/trace';
-import { buildHeat } from '../core/runtime/heat';
 import { api, readPalette, h } from './common';
 import type { App } from './main';
 
@@ -36,7 +35,6 @@ export function clearTraceState(this: App): void {
   this.trace = undefined;
   this.rtmap = undefined;
   this.applyFlowMode();
-  this.heat = undefined;
   this.heatOverlay = undefined;
   this.follow = null;
   this.soloThread = null;
@@ -54,7 +52,6 @@ export function setTrace(this: App, tr: RunTrace | null, notes: string[]): void 
     this.trace = new TraceModel(tr);
     this.fnOfEntity = new Map(tr.fns.flatMap((f, i) => (f.id ? [[f.id, i] as [string, number]] : [])));
     this.applyFlowMode();
-    this.heat = buildHeat(tr);
     this.timeline = new Timeline(this.trace, {
       seek: (x) => this.seek(x),
       togglePlay: () => this.togglePlay(),
@@ -225,15 +222,12 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
   }
   if (focused) for (const n of active.keys()) this.liveLit.nodes.add(n);
   // charges flow along the shown threads' call stacks, as in a replay
-  if (this.liveEnds?.proj !== proj) this.liveEnds = { proj, map: wireMap(proj) };
   const running = new Set<string>();
   for (const st of u.stacks) {
     if (!shows(st.th)) continue;
     for (let i = 1; i < st.fns.length; i++) {
-      const a = proj.repOf(st.fns[i - 1]);
-      const b = proj.repOf(st.fns[i]);
-      const edge = a && b && a !== b ? this.liveEnds.map.get(a + '\u0001' + b) : undefined;
-      if (edge) running.add(edge);
+      const e = wireBetween(proj, st.fns[i - 1], st.fns[i]);
+      if (e) running.add(e.id);
     }
   }
   this.flow.setRunning(running);
@@ -249,16 +243,14 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
   let fired = 0;
   for (const [a, b, , p] of u.edges) {
     if (fired >= 40 || !a || !procOk(p) || !onPath(a, b)) continue;
-    const na = proj.repOf(a);
-    const nb = proj.repOf(b);
-    const edge = na && nb && na !== nb ? this.liveEnds.map.get(na + '\u0001' + nb) : undefined;
-    if (!edge) continue;
-    if (focused) this.liveLit.edges.add(edge);
-    if (lit && !lit.edges.has(edge)) continue;
+    const e = wireBetween(proj, a, b);
+    if (!e) continue;
+    if (focused) this.liveLit.edges.add(e.id);
+    if (lit && !lit.edges.has(e.id)) continue;
     const th = owner.get(b) ?? owner.get(a);
     const color = th !== undefined ? threadColor(th) : pal.call;
-    this.flow.pulse(edge, color, false, 600);
-    if (nb) this.scene.blink(nb, color);
+    this.flow.pulse(e.id, color, false, 600);
+    this.scene.blink(e.dst, color);
     fired++;
   }
   // the busiest functions of the last moment, each at most about once a second
@@ -803,11 +795,4 @@ export function runtimeSection(this: App, n: PNode): string {
     html += '</ul>';
   }
   return html;
-}
-
-/** The wire between two blocks, by `from\u0001to` (a call wire where there are several kinds). */
-function wireMap(proj: Projection): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const e of proj.edges) if (!map.has(e.src + '\u0001' + e.dst) || e.kind === 'call') map.set(e.src + '\u0001' + e.dst, e.id);
-  return map;
 }

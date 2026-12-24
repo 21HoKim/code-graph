@@ -51,7 +51,7 @@ export function runLegend(this: App): string {
     `<div class="lg-x" title="${esc(t('lgOnTopHint'))}"><span class="sw-r top"></span>${esc(t('lgOnTop'))}</div>` +
     `<div class="lg-x" title="${esc(t('lgBlinkHint'))}"><span class="sw-r blink"></span>${esc(t('lgBlink'))}</div>` +
     (this.liveBar ? `<div class="lg-x" title="${esc(t('lgRecentHint'))}"><span class="lg-n">+N</span>${esc(t('lgRecent'))}</div>` : '') +
-    (this.heat && !this.heatOverlay ? `<div class="lg-x lg-sub">♨ ${esc(t('lgHeatOff'))}</div>` : '')
+    (this.trace?.timed && !this.heatOverlay ? `<div class="lg-x lg-sub">♨ ${esc(t('lgHeatOff'))}</div>` : '')
   );
 }
 

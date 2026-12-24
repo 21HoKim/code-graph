@@ -305,21 +305,21 @@ test.describe('wires pass under blocks', () => {
       type B = { x: number; y: number; w: number; h: number };
       const app = (window as unknown as {
         codeGraph: {
-          layout: { boxes: Map<string, B>; routes: Map<string, { x: number; y: number }[]> };
+          layout: { boxes: Map<string, B>; lines: { first: Uint32Array; points: Float64Array } };
           proj: { nodes: Map<string, { container: boolean }>; edges: { id: string; src: string; dst: string }[] };
           lit: { nodes: Set<string> } | null;
           select(id: string | null): void;
           paint(): void;
         };
       }).codeGraph;
-      const { boxes, routes } = app.layout;
+      const { boxes, lines } = app.layout;
       const e = app.proj.edges[0];
       app.select(e.src);
       const lit = new Set(app.lit?.nodes ?? [e.src]);
       app.select(null);
       const [id, bx] = [...boxes].find(([b]) => !app.proj.nodes.get(b)?.container && !lit.has(b) && b !== e.dst)!;
       const y = bx.y + bx.h / 2;
-      routes.set(e.id, [{ x: bx.x - 60, y }, { x: bx.x + bx.w + 60, y }]);
+      for (let k = 0; k < lines.first[1]; k++) lines.points.set([k ? bx.x + bx.w + 60 : bx.x - 60, y], 2 * k);
       app.paint();
       return { edge: e.id, from: e.src, block: id, x: bx.x + bx.w / 2, y };
     });
@@ -328,7 +328,7 @@ test.describe('wires pass under blocks', () => {
   test('a wire across a block does not show through it, even dimmed', async ({ page }) => {
     const c = await crossing(page);
     type AppLike = {
-      layout: { routes: Map<string, unknown> };
+      layout: { lines: { first: Uint32Array; points: Float64Array } };
       vp: { x: number; y: number; k: number; fit(...a: unknown[]): void };
       stage: HTMLElement;
       scene: { dataLabels(items: [], measure: () => number): void };
@@ -354,12 +354,13 @@ test.describe('wires pass under blocks', () => {
     const inBlock = () => pixels(page, { x: place.x - 3, y: place.y - 3, w: 7, h: 7 });
     const whole = () => pixels(page);
     const [covered, before] = [await inBlock(), await whole()];
-    // the same picture without the wire
-    await page.evaluate((s) => {
+    // the same picture without the wire: far away from it
+    await page.evaluate(() => {
       const app = (window as unknown as { codeGraph: AppLike }).codeGraph;
-      app.layout.routes.delete(s.edge);
+      const { first, points } = app.layout.lines;
+      points.fill(-1e6, 0, 2 * first[1]);
       app.paint();
-    }, c);
+    });
     await page.evaluate(select, c);
     await settle(page);
     expect(apart(before, await whole()).most, 'the wire is seen beside the block').toBeGreaterThan(20);

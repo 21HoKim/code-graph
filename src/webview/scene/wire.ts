@@ -86,10 +86,10 @@ export function arrowOf({ start, points }: Wires, i: number, wide: boolean): [Pt
 const BEND_STEPS = 6;
 
 /** A wire's line as x, y pairs, for what travels along it: with its bends where they are wide enough to be seen. */
-export function lineOf({ start, points }: Wires, i: number, style: LayoutStyle): Float32Array {
+export function lineOf({ start, points }: Pick<Wires, 'start' | 'points'>, i: number, style: LayoutStyle): Float32Array {
   const a = start[i] * 2;
   const z = start[i + 1] * 2;
-  if (style === 'circuit' || z - a < 6) return points.slice(a, z);
+  if (style === 'circuit' || z - a < 6) return points.subarray(a, z);
   const out: number[] = [points[a], points[a + 1]];
   for (let p = a + 2; p < z - 2; p += 2) {
     const [x, y] = [points[p], points[p + 1]];

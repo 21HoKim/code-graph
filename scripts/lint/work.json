@@ -41,48 +41,48 @@
     "thousand steps to link them": 8.9,
     "thousand steps when one is saved": 62,
     "thousand steps to read a run of 20000 calls": 581,
-    "thousand steps to show the run": 335.8,
-    "thousand steps to show its functions": 7.5
+    "thousand steps to show the run": 265.9,
+    "thousand steps to show its functions": 5.8
   },
   "240 files of C": {
     "thousand steps to read them": 7186.7,
     "thousand steps to link them": 110.6,
     "thousand steps when one is saved": 241.8,
-    "thousand steps to read a run of 20000 calls": 587.8,
-    "thousand steps to show the run": 511.1,
-    "thousand steps to show its functions": 120.1
+    "thousand steps to read a run of 20000 calls": 587.1,
+    "thousand steps to show the run": 383,
+    "thousand steps to show its functions": 80.4
   },
   "20 files of C++": {
     "thousand steps to read them": 482.6,
     "thousand steps to link them": 8.4,
     "thousand steps when one is saved": 52,
     "thousand steps to read a run of 20000 calls": 560.9,
-    "thousand steps to show the run": 336.3,
-    "thousand steps to show its functions": 7.5
+    "thousand steps to show the run": 265.7,
+    "thousand steps to show its functions": 5.5
   },
   "240 files of C++": {
     "thousand steps to read them": 5893.4,
     "thousand steps to link them": 104.7,
     "thousand steps when one is saved": 209.4,
-    "thousand steps to read a run of 20000 calls": 566.8,
-    "thousand steps to show the run": 504.7,
-    "thousand steps to show its functions": 110.1
+    "thousand steps to read a run of 20000 calls": 566,
+    "thousand steps to show the run": 377.2,
+    "thousand steps to show its functions": 74.7
   },
   "10 files of Python": {
     "thousand steps to read them": 445.8,
     "thousand steps to link them": 5.4,
     "thousand steps when one is saved": 52.2,
-    "thousand steps to read a run of 20000 calls": 401.4,
-    "thousand steps to show the run": 332.7,
-    "thousand steps to show its functions": 3.7
+    "thousand steps to read a run of 20000 calls": 401.3,
+    "thousand steps to show the run": 264.1,
+    "thousand steps to show its functions": 3.5
   },
   "120 files of Python": {
     "thousand steps to read them": 5531.7,
     "thousand steps to link them": 66.8,
     "thousand steps when one is saved": 140.8,
-    "thousand steps to read a run of 20000 calls": 412.9,
-    "thousand steps to show the run": 453.1,
-    "thousand steps to show its functions": 46.5
+    "thousand steps to read a run of 20000 calls": 412.1,
+    "thousand steps to show the run": 357.3,
+    "thousand steps to show its functions": 46.2
   },
   "2000 messages of 20 connections": {
     "thousand steps to find who received them": 42.6
@@ -90,15 +90,25 @@
   "24000 messages of 20 connections": {
     "thousand steps to find who received them": 504.6
   },
+  "a run 1000 calls deep": {
+    "thousand steps to show it": 25
+  },
+  "a run 10000 calls deep": {
+    "thousand steps to show it": 250
+  },
   "a picture of 81 blocks, 130 wires": {
     "thousand steps to place its blocks": 145.9,
     "thousand steps to draw its wires": 411.3,
-    "thousand steps when a run found a tenth of them": 1018.7
+    "thousand steps when a run found a tenth of them": 1011.8,
+    "thousand steps of the page to show it": 7.6,
+    "thousand steps of the page to show it again": 6.8
   },
   "a picture of 973 blocks, 1444 wires": {
     "thousand steps to place its blocks": 3862.6,
     "thousand steps to draw its wires": 8010.5,
-    "thousand steps when a run found a tenth of them": 17254.9
+    "thousand steps when a run found a tenth of them": 17254.9,
+    "thousand steps of the page to show it": 90.2,
+    "thousand steps of the page to show it again": 79.6
   },
   "a thread with 10000 calls": {
     "thousand steps to sort them by depth": 20,
@@ -131,6 +141,6 @@
     "webview/home.css": 4.6,
     "webview/home.js": 55.9,
     "webview/main.css": 26.5,
-    "webview/main.js": 448.3
+    "webview/main.js": 473.4
   }
 }

@@ -91,12 +91,13 @@
 | file | role |
 | --- | --- |
 | `projection.ts` | containment tree (files or symbols, plus the Outside container) + level → visible blocks and merged wires; open containers folded to keep a picture under the view limit |
+| `views.ts` | what each state of the view shows, kept: a level or a block come back to is not worked out again |
 | `home.ts`, `home.css` | the sidebar page: open the view, a folder box (type a path, walk the folders inside it, show one alone), Verify and Run & Trace |
 | `folderscope.ts` | the view of one folder: the part of the graph living in a workspace folder (files, symbols defined there and what holds them, relations between them, outside endpoints they reach), the folders to pick from |
 | `layout/` | where every block and wire stands, worked out in a web worker (its files below) |
 | `ahead.ts` | what may be asked for next, laid out while the view rests: the block under the pointer opened or closed, the other levels |
 | `overlay.ts` | problems → red / orange / grey blocks and cut wires; change impact → changed / cut / at risk / may behave differently, the rest faded; heat → blocks, containers and wires by their share of a run |
-| `traceview.ts` | trace → what ran in the current view, time queries, data trails |
+| `traceview.ts` | trace → what ran in each picture, time queries, data trails |
 | `iotimes.ts` | when a run's data went out to the outside and came in, in time order, for the replay |
 | `timeline.ts` | thread swimlanes: scrub, play, step |
 | `livelanes.ts` | swimlanes of a live run from the sampled stacks; following now until moved |
@@ -108,6 +109,7 @@
 | `slices.ts` | long work that gives way every few milliseconds (a generator), done at once where nothing waits |
 | `pins.ts` | a function block with its pins: parameters in, the return value out, a row per call (arguments bound to parameters, what comes back, where it goes), and where each row's wire leaves |
 | `flow.ts` | canvas layer: moving charges, replay pulses, drawn by a web worker of their own (`flow-worker.ts`) |
+| `currents.ts` | what flows along each wire of a picture, in columns: what the charges are told of it |
 | `flow-engine.ts` | what draws the charges, in the worker or on the page (sprites, culling, particle budget, frame rate) |
 | `viewport.ts` | pan, zoom, pinch, tap |
 | `wheel.ts` | wheel and trackpad rules shared by the circuit and the timeline (Shift + wheel, Ctrl + wheel, sideways scrolls) |
@@ -350,6 +352,10 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - Left for the whole workspace when the folder holds no source file any more, when a file or path outside it is asked for (`focusFile`, `revealPath`, a part analyzed elsewhere)
   - From the host: the explorer command `codeGraph.showFolder` → `showFolder` message (held until the first graph)
 - *Focus*: k-hop neighbourhood of a node plus ancestors; *hide guesses*: confidence filter before lifting
+- *Cost*: worked out on the page, where whatever moves waits for it, so it goes by numbers and not by names
+  - `ViewTree.walk`: the nodes of the tree in the order of a walk, each with its place and the place after the last node inside it. A block stands for one stretch of the walk, so a view is one pass over it, and what stands for the end of a relation is a look-up in a list
+  - The ends of the relations: found in the tree once for a tree and a graph (`endsIn`), whatever the views of them
+  - A state seen before, or laid out ahead (`ahead.ts`): kept (`Views`), up to 60,000 blocks and wires
 - View limit (`VIEW_LIMIT`: 3,000 blocks, 10,000 wires; measured, a bigger picture stalls the view for seconds)
   - `foldToFit`: open containers holding no open container folded, the most blocks and wire ends first, as many per round as the excess needs; those apart from the block just opened first, never it or its ancestors
   - Still over: the picture on screen kept (`main.ts`)
@@ -405,6 +411,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - No picture laid out twice (`Layouts`): kept by its sheet, so a block closed again, a level come back to, or a save that changes nothing on screen is there in the turn it is asked for
   - Ahead of being asked (`ahead.ts`), while nothing else is laid out: the block the pointer rests on, opened or closed, and the other levels once a picture has been still for a moment (not during a live run, which may add to the code at any time)
   - Held to it: the steps to place the blocks and to draw the wires, counted in `npm run lint` (`test/host-work.ts`, `scripts/lint/work.json`), `test/layouts.test.ts`, and in a browser `test/ui/view.spec.ts`
+- What is left to the page when the view changes: what it shows (§ 3), its sheet, the run on it (§ 7), the picture as data and what flows along its wires (`Currents`). A few milliseconds for the largest view, held to it by the steps counted in `npm run lint` ("steps of the page to show it")
 - Drawing (`scene/`): canvases drawn on in a web worker, not elements of the page
   - Why: with an element for every line of every block, whatever changed on the screen cost what the whole picture holds (77,000 elements for 2,900 blocks): style, layers, hit testing and painting go over all of them, in a browser with a graphics card too. A frame now costs what changed in it
   - The page makes the picture as data (`pictureOf`) and says what is selected, lit or under the pointer; the engine draws. No element per block: a click asks the picture what is there (`pick.ts`)
@@ -780,7 +787,11 @@ end
 - `augmentGraph`: relations for calls and thread starts only the run revealed (`via: 'runtime'`: a callback, a thread started through a function pointer)
 - `overlayIo` (`runio.ts`, § 9) at the end of `augmentGraph`: Outside endpoints marked with what the run did there, the run's own endpoints and `net` relations added
 - `RuntimeMap`: call counts and threads lifted onto the visible blocks and wires; endpoints and `net` wires with the bytes they moved (`ioWires`)
+  - One for each picture (`TraceModel.on`), from the calls summed once per pair of functions, however many threads made them
+  - A focus: what the whole picture shows on the blocks and wires that are left (a function that is not in it counts nowhere)
 - `TraceModel`: time queries with binary searches (calls started / ended in a window, every thread's active stack at *t*, every sighting of an object)
+  - Made in one pass over the calls, however deep they are: whether a call is inside another of its function is told by the stack of its thread (`outermost`), not by going up its callers
+  - What not every run is asked for (the heat, the objects' trails, what went out and came in) worked out when it is first looked at
 - Replay cards (`replaycards.ts`): per process its call start times (in order) and threads' first and last moments, so a card at the playhead is a binary search; redrawn a few times a second while playing
 - Swimlanes (`lanes.ts`, `lanerows.ts`, `axis.ts`), shared by the replay timeline and the live lanes: what they cost does not grow with the run
   - Only the lanes in view are drawn, on a canvas as large as the view that stays in place while they scroll; the time axis last, at its top

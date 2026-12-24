@@ -5,7 +5,7 @@
 import type { CodeGraph, Entity, Relation } from '../src/core/analysis/model';
 import type { Measure } from '../src/webview/layout/labels';
 import { layOut } from '../src/webview/layout/layout';
-import type { LayoutResult } from '../src/webview/layout/model';
+import type { LayoutResult, Pt } from '../src/webview/layout/model';
 import { resultOf, sheetOf, type NamedSheet, type SheetOptions } from '../src/webview/layout/sheet';
 import { ALL_KINDS, buildTree, project, type Projection, type ViewKind } from '../src/webview/projection';
 import { pictureOf, type Picture, type PictureInput } from '../src/webview/scene/picture';
@@ -76,6 +76,11 @@ export type Showing = { collapse?: string[] } & Partial<SheetOptions>;
 export function shown(graph: CodeGraph, level: ViewKind, { collapse = [], ...options }: Showing = {}): { proj: Projection; named: NamedSheet } {
   const proj = project(buildTree(graph, 'files'), graph, { level, expand: new Set(), collapse: new Set(collapse), kinds: new Set(ALL_KINDS), minConf: 'guess' });
   return { proj, named: sheetOf(proj, { style: 'circuit', dir: 'RIGHT', measure, counts: () => '2 fn', ...options }) };
+}
+
+/** The corners of every wire of a layout. */
+export function routesOf({ lines: { ids, first, points } }: LayoutResult): Map<string, Pt[]> {
+  return new Map(ids.map((id, i) => [id, Array.from({ length: first[i + 1] - first[i] }, (_, k) => ({ x: points[2 * (first[i] + k)], y: points[2 * (first[i] + k) + 1] }))]));
 }
 
 export interface Drawn {

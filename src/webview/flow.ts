@@ -7,11 +7,12 @@
  * same engine draws on the page instead, at a lower frame rate, and stops while the view moves (the last frame moves
  * with it). Either way this class is the view's one handle on the charges.
  */
-import { CANVAS_MIN, CANVAS_SCALE, FlowEngine, handle, type FlowMessage, type FlowMode, type FlowPalette, type FlowPath } from './flow-engine';
+import type { Currents } from './currents';
+import { CANVAS_MIN, CANVAS_SCALE, FlowEngine, handle, type FlowMessage, type FlowMode, type FlowPalette } from './flow-engine';
 import FLOW_WORKER from './flow-worker?worker';
 import { OffPage } from './offpage';
 
-export { makePath, type FlowMode, type FlowPalette, type FlowPath } from './flow-engine';
+export type { FlowMode, FlowPalette } from './flow-engine';
 
 /**
  * Frames a second on the page: every frame hands the whole canvas to the compositor on the page's thread, which costs
@@ -28,8 +29,6 @@ export class FlowLayer {
   private engine?: FlowEngine;
   private mode: FlowMode = 'all';
   private running: ReadonlySet<string> | null = null;
-  /** Wires drawn now: a pulse on another is not sent. */
-  private wires = new Set<string>();
   private max = 2500;
   private rate = 1;
   /** What the engine was told last, to tell it again if the worker fails and the page takes over. */
@@ -76,9 +75,8 @@ export class FlowLayer {
     this.send({ t: 'palette', palette: p });
   }
 
-  setPaths(paths: FlowPath[]): void {
-    this.wires = new Set(paths.map((p) => p.id));
-    this.send({ t: 'paths', paths });
+  setWires(wires: Currents): void {
+    this.send({ t: 'wires', wires });
   }
 
   /** What the charges pass under, x y w h each (scene/picture.ts `coversOf`). */
@@ -169,7 +167,7 @@ export class FlowLayer {
 
   /** Fire a single pulse along a wire (used by trace replay). */
   pulse(edgeId: string, color: string, reverse = false, dur = 700): void {
-    if (this.wires.has(edgeId)) this.send({ t: 'pulse', edge: edgeId, color, reverse, dur });
+    this.send({ t: 'pulse', edge: edgeId, color, reverse, dur });
   }
 
   /** What is on the canvas now (tests). */

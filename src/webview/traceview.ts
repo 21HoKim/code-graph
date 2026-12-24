@@ -4,11 +4,13 @@
  * where one object travelled (data tracking).
  */
 import type { CodeGraph, Relation } from '../core/analysis/model';
-import { ioMoves, ioWires, overlayIo } from '../core/runtime/runio';
-import { langOfThread, receiverArg, type ArgVal, type RunTrace, type Val } from '../core/runtime/trace';
+import { buildHeat, type HeatModel } from '../core/runtime/heat';
+import { ioMoves, ioWires, overlayIo, type IoWire } from '../core/runtime/runio';
+import { langOfThread, outermost, receiverArg, spansByThread, type ArgVal, type RunTrace, type Val } from '../core/runtime/trace';
 import { familyTraits, LANGS, type Lang } from '../shared/langs';
 import { IoTimes } from './iotimes';
-import type { Projection } from './projection';
+import { runOnly } from './layout/sheet';
+import { wireBetween, type PEdge, type Projection } from './projection';
 
 /** Distinct, readable on dark and light themes; thread 1 (main) gets the first. */
 const THREAD_COLORS = ['#5ce1ff', '#ff9f43', '#7ee787', '#f778ba', '#d2a8ff', '#ffd166', '#4dd4ac', '#ff7b72', '#79c0ff', '#e3b341', '#a5d6ff', '#56d364'];
@@ -28,41 +30,50 @@ export interface FnStat {
   n: number;
   /** inclusive time, ns (detailed part of the trace) */
   ns: number;
+  /** in order */
+  threads: number[];
+}
+
+/** The calls from one function to another: how many, and the threads that made them, in order. */
+interface Calls {
+  from: number;
+  to: number;
+  n: number;
   threads: number[];
 }
 
 export class TraceModel {
-  readonly byEnd: number[];
-  readonly byThread = new Map<number, number[]>();
+  readonly byThread: ReadonlyMap<number, readonly number[]>;
   readonly stats: FnStat[];
   /** Spans that are no calls of their process (`Spans.inherited`). */
   private readonly inherited: ReadonlySet<number>;
   private objIndex?: Map<string, Sighting[]>;
-  private io?: { graph: CodeGraph; times: IoTimes };
+  /** What is worked out once for the graph shown: what went to the outside, and when. */
+  private io?: { graph: CodeGraph; wires?: IoWire[]; times?: IoTimes };
+  private readonly maps = new WeakMap<Projection, RuntimeMap>();
+  private hot?: { model: HeatModel | undefined };
   private threadLang: (th: number) => Lang | undefined;
 
   constructor(readonly tr: RunTrace) {
     this.threadLang = langOfThread(tr);
     const s = tr.spans;
     this.inherited = new Set(s.inherited);
-    this.byEnd = s.t.map((_, i) => i).sort((a, b) => s.end[a] - s.end[b]);
-    for (let i = 0; i < s.t.length; i++) (this.byThread.get(s.th[i]) ?? this.byThread.set(s.th[i], []).get(s.th[i])!).push(i);
+    this.byThread = spansByThread(s);
     const stats: FnStat[] = tr.fns.map(() => ({ n: 0, ns: 0, threads: [] }));
     const thr = tr.fns.map(() => new Set<number>());
-    for (let i = 0; i < s.t.length; i++) {
-      const f = s.fn[i];
-      if (f < 0) continue;
-      if (!this.inherited.has(i)) stats[f].n++;
-      // inclusive time without double counting recursion
-      let rec = false;
-      for (let p = s.parent[i]; p >= 0; p = s.parent[p])
-        if (s.fn[p] === f) {
-          rec = true;
-          break;
-        }
-      if (!rec) stats[f].ns += Math.max(0, s.end[i] - s.t[i]);
-      thr[f].add(s.th[i]);
+    // inclusive time without double counting recursion
+    const outer = outermost(s, this.byThread);
+    for (const [th, spans] of this.byThread) {
+      for (const i of spans) {
+        const f = s.fn[i];
+        if (f < 0) continue;
+        stats[f].n++;
+        if (!outer[i]) continue;
+        stats[f].ns += Math.max(0, s.end[i] - s.t[i]);
+        thr[f].add(th);
+      }
     }
+    for (const i of this.inherited) if (s.fn[i] >= 0) stats[s.fn[i]].n--;
     for (const [f, n] of tr.calls) if (f >= 0 && n > stats[f].n) stats[f].n = n;
     for (const [, f, th] of tr.edges) if (f >= 0) thr[f].add(th);
     stats.forEach((st, f) => (st.threads = [...thr[f]].sort((a, b) => a - b)));
@@ -84,10 +95,36 @@ export class TraceModel {
     return Math.max(1, this.tr.durationNs);
   }
 
-  /** When data went out and came in, on the graph augmentGraph made of this trace: worked out once for it. */
+  /** Whether the trace tells where the run's time went (`heat`). */
+  get timed(): boolean {
+    return !!this.tr.prof?.fns.length || this.tr.spans.t.length > 0;
+  }
+
+  /** Where it went: worked out when it is first looked at. */
+  get heat(): HeatModel | undefined {
+    return (this.hot ??= { model: buildHeat(this.tr) }).model;
+  }
+
+  private ioOn(graph: CodeGraph) {
+    if (this.io?.graph !== graph) this.io = { graph };
+    return this.io;
+  }
+
+  /** What went out and came in, on the graph augmentGraph made of this trace; the threads that did it in order. */
+  ioWires(graph: CodeGraph): IoWire[] {
+    return (this.ioOn(graph).wires ??= ioWires(graph, this.tr).map((w) => ({ ...w, threads: [...w.threads].sort((a, b) => a - b) })));
+  }
+
+  /** When it did. */
   ioTimes(graph: CodeGraph): IoTimes {
-    if (this.io?.graph !== graph) this.io = { graph, times: new IoTimes(ioMoves(graph, this.tr), this.tr) };
-    return this.io.times;
+    return (this.ioOn(graph).times ??= new IoTimes(ioMoves(graph, this.tr), this.tr));
+  }
+
+  /** The run on what the view shows of that graph: worked out once for each projection. */
+  on(proj: Projection, graph: CodeGraph): RuntimeMap {
+    const map = this.maps.get(proj) ?? new RuntimeMap(this, proj, graph);
+    this.maps.set(proj, map);
+    return map;
   }
 
   /** Calls that start in (a, b]. */
@@ -99,14 +136,14 @@ export class TraceModel {
     return out;
   }
 
-  /** Calls that end in (a, b]. */
+  /** Calls that end in (a, b], in the order they do. */
   endedIn(a: number, b: number, max = 4000): number[] {
-    const e = this.tr.spans.end;
-    const be = this.byEnd;
-    let i = upper(be.length, (k) => e[be[k]] <= a);
+    const { t, end, parent } = this.tr.spans;
     const out: number[] = [];
-    for (; i < be.length && e[be[i]] <= b && out.length < max; i++) out.push(be[i]);
-    return out;
+    // those running at a, and those begun since
+    for (const inner of this.activeAt(a).values()) for (let i = inner; i >= 0; i = parent[i]) if (end[i] <= b) out.push(i);
+    for (let i = upper(t.length, (k) => t[k] <= a); i < t.length && t[i] <= b; i++) if (end[i] > a && end[i] <= b) out.push(i);
+    return out.sort((x, y) => end[x] - end[y] || x - y).slice(0, max);
   }
 
   /** Innermost running call of every thread at time t. */
@@ -177,6 +214,27 @@ export class TraceModel {
   }
 }
 
+const callsKnown = new WeakMap<RunTrace, Calls[]>();
+
+/** The calls of a run by the functions they went between, all threads together: worked out once. */
+function callsOf(tr: RunTrace): readonly Calls[] {
+  const known = callsKnown.get(tr);
+  if (known) return known;
+  const byEnds = new Map<number, Calls>();
+  for (const [from, to, th, n] of tr.edges) {
+    if (from < 0 || to < 0) continue;
+    const key = from * tr.fns.length + to;
+    let c = byEnds.get(key);
+    if (!c) byEnds.set(key, (c = { from, to, n: 0, threads: [] }));
+    c.n += n;
+    if (!c.threads.includes(th)) c.threads.push(th);
+  }
+  const all = [...byEnds.values()];
+  for (const c of all) c.threads.sort((a, b) => a - b);
+  callsKnown.set(tr, all);
+  return all;
+}
+
 /** Index of the first k in [0, n) for which pred(k) is false (pred must be monotone true→false). */
 function upper(n: number, pred: (k: number) => boolean): number {
   let lo = 0;
@@ -198,8 +256,7 @@ export function augmentGraph(g: CodeGraph, tr: RunTrace): CodeGraph {
   const kindOf = new Map(g.entities.map((e) => [e.id, e.kind]));
   const known = new Set(g.relations.filter((r) => r.kind === 'call' || r.kind === 'spawn' || r.kind === 'instantiate').map((r) => r.from + '\u0001' + r.to));
   const extra = new Map<string, Relation>();
-  for (const [a, b, , n] of tr.edges) {
-    if (a < 0 || b < 0) continue;
+  for (const { from: a, to: b, n } of callsOf(tr)) {
     const from = tr.fns[a]?.id;
     const to = tr.fns[b]?.id;
     if (!from || !to || from === to) continue;
@@ -228,17 +285,24 @@ export function augmentGraph(g: CodeGraph, tr: RunTrace): CodeGraph {
 
 export interface RuntimeOverlay {
   /** `bytes`: an endpoint's, what went through it */
-  blocks: Map<string, { n: number; threads: number[]; bytes?: number }>;
-  /** `bytes`: a wire to or from the outside, what went that way */
-  wires: Map<string, { n: number; threads: number[]; observed: boolean; bytes?: number }>;
+  blocks: Map<string, Did>;
+  /** `bytes`: a wire to or from the outside, what went that way; `observed`: only the run found it */
+  wires: Map<string, Did & { observed: boolean }>;
 }
 
-/** Runtime facts lifted onto the current projection. */
+/** What a run did: calls (operations, on the outside), the threads that did it, in order, and the bytes that moved. */
+interface Did {
+  n: number;
+  threads: readonly number[];
+  bytes?: number;
+}
+
+/** Runtime facts lifted onto a projection. */
 export class RuntimeMap {
+  /** Per function of the trace the block that shows it, and that block's number in the projection (-1: none). */
   readonly fnNode: (string | undefined)[];
-  private ends = new Map<string, string>();
+  private readonly at: Int32Array;
   readonly overlay: RuntimeOverlay;
-  private netEnds = new Map<string, string>();
 
   /** `graph`: the one augmentGraph made of the trace, for the endpoints and wires to the outside it marked */
   constructor(
@@ -248,106 +312,112 @@ export class RuntimeMap {
   ) {
     const tr = model.tr;
     this.fnNode = tr.fns.map((f) => (f.id ? proj.repOf(f.id) : undefined));
-    const rank = (k: string) => (k === 'call' ? 0 : k === 'spawn' ? 1 : k === 'instantiate' ? 2 : 3);
-    const pick = new Map<string, { id: string; r: number }>();
-    for (const e of proj.edges) {
-      const key = e.src + '\u0001' + e.dst;
-      const r = rank(e.kind);
-      const cur = pick.get(key);
-      if (!cur || r < cur.r) pick.set(key, { id: e.id, r });
-    }
-    for (const [k, v] of pick) this.ends.set(k, v.id);
+    this.at = Int32Array.from(tr.fns, (f) => (f.id ? proj.numberOf(f.id) : -1));
 
-    const blocks = new Map<string, { n: number; threads: Set<number> }>();
+    const blocks = new Ran<string>();
     model.stats.forEach((st, f) => {
       const node = this.fnNode[f];
-      if (!node || !st.n) return;
-      const b = blocks.get(node) ?? blocks.set(node, { n: 0, threads: new Set() }).get(node)!;
-      b.n += st.n;
-      for (const th of st.threads) b.threads.add(th);
+      if (node && st.n) blocks.add(node, st);
     });
-    const observed = new Set(proj.edges.filter((e) => e.rels.length && e.rels.every((r) => r.via === 'runtime')).map((e) => e.id));
-    const wires = new Map<string, { n: number; threads: Set<number> }>();
-    for (const [a, b, th, n] of tr.edges) {
-      const id = this.edgeOf(a, b);
-      if (!id) continue;
-      const w = wires.get(id) ?? wires.set(id, { n: 0, threads: new Set() }).get(id)!;
-      w.n += n;
-      w.threads.add(th);
+    const wires = new Ran<PEdge>();
+    for (const c of callsOf(tr)) {
+      const e = this.wireOf(c.from, c.to);
+      if (e) wires.add(e, c);
     }
     // thread starts travel on spawn wires
     for (const th of tr.threads) {
       if (th.parent === undefined || th.entry === undefined) continue;
-      const id = (th.by !== undefined ? this.edgeOf(th.by, th.entry) : undefined) ?? this.spawnEdge(th.parent, th.entry, th.start);
-      if (!id) continue;
-      const w = wires.get(id) ?? wires.set(id, { n: 0, threads: new Set() }).get(id)!;
-      w.n++;
-      w.threads.add(th.id);
+      const e = (th.by !== undefined ? this.wireOf(th.by, th.entry) : undefined) ?? this.spawnWire(th.parent, th.entry, th.start);
+      if (e) wires.add(e, { n: 1, threads: [th.id] });
     }
     // the outside: endpoints the run used, and the bytes on the wires to them (and between processes)
-    const bytes = new Map<string, number>();
     if (graph && tr.io) {
-      this.netEnds = new Map(proj.edges.filter((e) => e.kind === 'net').map((e) => [e.src + '\u0001' + e.dst, e.id]));
       for (const ep of graph.outside ?? []) {
         const node = ep.run ? proj.repOf(ep.id) : undefined;
-        if (!node || !ep.run) continue;
-        const b = blocks.get(node) ?? blocks.set(node, { n: 0, threads: new Set() }).get(node)!;
-        b.n += ep.run.calls;
-        bytes.set(node, (bytes.get(node) ?? 0) + ep.run.bytesOut + ep.run.bytesIn);
+        if (node && ep.run) blocks.add(node, { n: ep.run.calls, threads: [], bytes: ep.run.bytesOut + ep.run.bytesIn });
       }
-      for (const w of ioWires(graph, tr)) {
-        const a = proj.repOf(w.from);
-        const b = proj.repOf(w.to);
-        for (const [id, node] of [[w.from, a], [w.to, b]] as const) if (id.startsWith('net:') && node) for (const th of w.threads) blocks.get(node)?.threads.add(th);
-        const id = a && b && a !== b ? this.netEnds.get(a + '\u0001' + b) : undefined;
-        if (!id) continue;
-        const x = wires.get(id) ?? wires.set(id, { n: 0, threads: new Set() }).get(id)!;
-        x.n += w.n;
-        for (const th of w.threads) x.threads.add(th);
-        bytes.set(id, (bytes.get(id) ?? 0) + w.bytes);
+      for (const w of model.ioWires(graph)) {
+        for (const id of [w.from, w.to]) {
+          const node = id.startsWith('net:') ? proj.repOf(id) : undefined;
+          if (node && blocks.sums.has(node)) blocks.add(node, { n: 0, threads: w.threads });
+        }
+        const e = wireBetween(proj, w.from, w.to, 'net');
+        if (e) wires.add(e, w);
       }
     }
-    const sorted = (s: Set<number>) => [...s].sort((x, y) => x - y);
-    const withBytes = (k: string) => (bytes.get(k) ? { bytes: bytes.get(k) } : {});
     this.overlay = {
-      blocks: new Map([...blocks].map(([k, v]) => [k, { n: v.n, threads: sorted(v.threads), ...withBytes(k) }])),
-      wires: new Map([...wires].map(([k, v]) => [k, { n: v.n, threads: sorted(v.threads), observed: observed.has(k), ...withBytes(k) }])),
+      blocks: blocks.sums,
+      wires: new Map([...wires.sums].map(([e, ran]) => [e.id, { ...ran, observed: runOnly(e) }])),
     };
+  }
+
+  private wireOf(a: number, b: number): PEdge | undefined {
+    if (a < 0 || b < 0) return undefined;
+    const from = this.at[a];
+    const to = this.at[b];
+    return from < 0 || to < 0 || from === to ? undefined : this.proj.wire(from, to);
   }
 
   /** Projected wire carrying a call from fn a to fn b (undefined when both sit in the same block). */
   edgeOf(a: number, b: number): string | undefined {
-    if (a < 0 || b < 0) return undefined;
-    const na = this.fnNode[a];
-    const nb = this.fnNode[b];
-    if (!na || !nb || na === nb) return undefined;
-    return this.ends.get(na + '\u0001' + nb);
+    return this.wireOf(a, b)?.id;
   }
 
   /** What went out and came in during (a, b]: the wires it took, with the thread that moved it and the endpoint's block. */
   ioIn(a: number, b: number, max: number): { edge: string; th: number; endpoint?: string }[] {
-    if (!this.graph || !this.netEnds.size) return [];
+    if (!this.graph || !this.model.tr.io) return [];
     const times = this.model.ioTimes(this.graph);
     const out: { edge: string; th: number; endpoint?: string }[] = [];
     for (const k of times.in(a, b, max)) {
       const m = times.moves[k];
-      const from = this.proj.repOf(m.from);
-      const to = this.proj.repOf(m.to);
-      const edge = from && to && from !== to ? this.netEnds.get(from + '\u0001' + to) : undefined;
-      if (edge) out.push({ edge, th: m.th, endpoint: m.to.startsWith('net:') ? to : m.from.startsWith('net:') ? from : undefined });
+      const e = wireBetween(this.proj, m.from, m.to, 'net');
+      if (e) out.push({ edge: e.id, th: m.th, endpoint: m.to.startsWith('net:') ? e.dst : m.from.startsWith('net:') ? e.src : undefined });
     }
     return out;
   }
 
   /** Wire from whatever the parent thread was running when the child started to the child's entry. */
   spawnEdge(parentTh: number, entryFn: number, t: number): string | undefined {
+    return this.spawnWire(parentTh, entryFn, t)?.id;
+  }
+
+  private spawnWire(parentTh: number, entryFn: number, t: number): PEdge | undefined {
     const act = this.model.activeAt(t).get(parentTh);
     for (let i = act ?? -1; i >= 0; i = this.model.tr.spans.parent[i]) {
-      const id = this.edgeOf(this.model.tr.spans.fn[i], entryFn);
-      if (id) return id;
+      const e = this.wireOf(this.model.tr.spans.fn[i], entryFn);
+      if (e) return e;
     }
     return undefined;
   }
+}
+
+/** What a run did on each block, or along each wire, summed over all that it stands for. */
+class Ran<K> {
+  readonly sums = new Map<K, Did>();
+
+  add(key: K, { n, threads, bytes = 0 }: Did): void {
+    const sum = this.sums.get(key);
+    if (!sum) this.sums.set(key, { n, threads, ...(bytes ? { bytes } : {}) });
+    else {
+      sum.n += n;
+      sum.threads = merged(sum.threads, threads);
+      if (bytes) sum.bytes = (sum.bytes ?? 0) + bytes;
+    }
+  }
+}
+
+/** Two lists in order as one, each number once. */
+function merged(a: readonly number[], b: readonly number[]): readonly number[] {
+  // (most of a run's functions run on the same threads)
+  if (a.length === b.length && a.every((x, i) => x === b[i])) return a;
+  const out: number[] = [];
+  for (let i = 0, j = 0; i < a.length || j < b.length; ) {
+    const next = j >= b.length || a[i] <= b[j] ? a[i] : b[j];
+    out.push(next);
+    if (a[i] === next) i++;
+    if (b[j] === next) j++;
+  }
+  return out;
 }
 
 /** A call's arguments without the object it runs on, in a language that passes it as one. */
