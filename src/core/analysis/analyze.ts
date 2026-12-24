@@ -15,7 +15,7 @@ import { AnswerBook } from './langserver';
 import { fileDependencies, link, type LinkOptions } from './link';
 import type { CodeGraph, FileFacts, FileReading, PartialInfo } from './model';
 import { dependenciesOf, planPartial, type PartialPlan } from './partial';
-import { inBatches, type ParsePool, type Progress } from './pool';
+import { inBatches, type Batch, type ParsePool, type Progress } from './pool';
 
 export const DEFAULT_EXCLUDE_DIRS = [
   'node_modules', '.git', '.hg', '.svn', 'build', 'out', 'dist', '.venv', 'venv', 'env', '__pycache__',
@@ -212,13 +212,13 @@ export class AnalysisSession {
   /** Parse the entries whose cached facts are missing or older than the file; returns how many it parsed. */
   private async parse(entries: readonly FileEntry[], onProgress?: Progress): Promise<number> {
     const todo = entries.filter((e) => !fresh(this.known.get(e.rel), e));
-    const batches = await this.pool.read(todo, onProgress, ({ files, facts }) => {
-      const { onRead } = this;
+    const { onRead } = this;
+    const keep = ({ files, facts }: Batch<FileEntry>) => {
       // (the bytes first: once they are read they are let go of)
-      const bytes = onRead && facts.bytes;
-      const { value } = facts;
-      onRead?.({ files: files.map((f, i) => readAs(f, value[i])), bytes: bytes! });
-    });
+      const { bytes } = facts;
+      onRead!({ files: files.map((f, i) => readAs(f, facts.value[i])), bytes });
+    };
+    const batches = await this.pool.read(todo, { onProgress, keep: onRead && keep });
     this.answers.read(batches.flatMap(({ facts }) => facts.value.map((now) => ({ now, before: this.factsOf(now.path) }))));
     for (const { files, facts } of batches) this.know(files.map((f, i) => readAs(f, facts.value[i])), facts);
     return todo.length;
