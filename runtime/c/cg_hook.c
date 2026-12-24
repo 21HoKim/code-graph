@@ -152,7 +152,7 @@ static int cgt_ev_open(void) {
   if (g_ev.open) return 1;
   char p[1000];
   snprintf(p, sizeof p, "%s/ev-%s.jsonl", g_ctl_dir, g_tok);
-  if (!cgt_fopen(&g_ev, open(p, O_WRONLY | O_CREAT | O_APPEND | CGT_NOT_PASSED_ON, 0666))) return 0;
+  if (!cgt_fopen(&g_ev, open(p, CGT_OUR_FILE | O_APPEND, 0666))) return 0;
   char exe[128], path[1024];
   cgt_exe_name(exe, sizeof exe);
   cgt_exe_path(path, sizeof path);
@@ -404,7 +404,7 @@ static cgt_ctl *cgt_ctl_parse(char *text, unsigned long long *seq, int *hold, lo
       snprintf(h->id, sizeof h->id, "%s", w[1]);
       h->callee = (unsigned)strtoul(w[3], 0, 10);
       h->caller = strtoll(w[4], 0, 10);
-      if (h->callee >= CGT_NFN) continue;
+      if (h->callee >= CGT_CAL_FN) continue;
       h->ntok = 0;
       for (int i = 5; i < n && h->ntok < CGT_HOOK_TOKS; i++) h->tok[h->ntok++] = w[i];
       c->nhooks++;
@@ -431,7 +431,7 @@ static void cgt_ctl_apply(cgt_ctl *c, int hold, long long runs) {
   g_ctlv = c;
   cgt_unhook_all();
   if (c)
-    for (int i = 0; i < c->nhooks; i++) g_hooked[c->hooks[i].callee] = 1;
+    for (int i = 0; i < c->nhooks; i++) g_hooked[c->hooks[i].callee % CGT_MARKS] = 1;
   g_hold_ext = hold;
   if (runs > g_runs) {
     if (g_runs >= 0) { /* a resume: every step still going ends */
@@ -649,7 +649,7 @@ static void cgt_hold(cgt_ts *ts, unsigned fid, int at) {
 /* the arguments are in (instrumenter: last thing of every probe at a function's start) */
 static void cgt_at_slow(unsigned fid) {
   cgt_ts *ts = t_ts;
-  if (!ts || t_busy || !g_on || ts->done || ts->cal || !g_ctl || fid >= CGT_NFN) {
+  if (!ts || t_busy || !g_on || ts->done || ts->cal || !g_ctl || fid >= CGT_CAL_FN) {
     if (ts) ts->cap = 0;
     if (g_end) cgt_meanwhile();
     return;
@@ -663,7 +663,7 @@ static void cgt_at_slow(unsigned fid) {
   else {
     const char *hook = 0;
     char id[32];
-    if (g_hooked[fid]) {
+    if (cgt_hooked(fid)) {
       pthread_mutex_lock(&g_pmu);
       hook = cgt_hook_match(ts, fid, args);
       if (hook) snprintf(id, sizeof id, "%s", hook); /* the table may change once the lock is let go */
@@ -675,14 +675,14 @@ static void cgt_at_slow(unsigned fid) {
   /* deciding and stopping are the tracer's time, not the function's (the clock stood still while it waited) */
   if (d >= 0 && d < CGT_DEPTH) {
     uint64_t b = cgt_now(), spent = b > a ? b - a : 0;
-    ts->pin[d] += spent;
+    ts->frame[d].pin += spent;
     ts->tov += spent;
-    ts->t0[d] += spent;
+    ts->frame[d].t0 += spent;
   }
 }
 
 unsigned cgt_at(unsigned fid) {
-  if (__builtin_expect(!g_hooked[fid < CGT_NALL ? fid : 0] && !g_stop, 1)) {
+  if (__builtin_expect(!cgt_hooked(fid) && !g_stop, 1)) {
     cgt_ts *ts = t_ts;
     if (ts) ts->cap = 0;
     return fid;

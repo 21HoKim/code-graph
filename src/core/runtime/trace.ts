@@ -43,7 +43,8 @@
  *                                        Also conns:[[ep,own,other,outAt,inAt,flags,fid,th,t]…],
  *                                        flow:[[conn,dir,fid,th,n,bytes,first,last]…]: the sockets' connections and the
  *                                        order of the bytes of each (see IoConn, ioflow.ts; absent in older traces)
- *   {"k":"end", t, exit?, events, dropped, stopped?, crash?, held?}   stopped: the signal that asked for it (Python);
+ *   {"k":"end", t, wall, exit?, events, dropped, stopped?, crash?, held?}   wall: the time of day then, as in the
+ *                                        header; stopped: the signal that asked for it (Python);
  *                                        crash: the exception no one caught (Python); held: [how often, ns] hooks held
  *                                        the program, which no time of the trace counts
  *
@@ -693,9 +694,9 @@ export function* readTrace(text: string, g: CodeGraph, opts: ParseTraceOptions =
     }
   }
   const endT = Math.max(tMax, Number(end?.t ?? 0));
-  // the trace's clock stood still while a hook held the program
-  const held = Number(items(end?.held)[1] ?? 0);
-  const before = opts.stoppedAt !== undefined && !!end && typeof header.wall === 'number' && (header.wall + endT + held) / 1e6 < opts.stoppedAt;
+  // by the time of day, the only clock that the process has in common with who stopped it: the trace's own goes a little
+  // faster or slower, and stands still while a hook holds the program
+  const before = opts.stoppedAt !== undefined && typeof end?.wall === 'number' && end.wall / 1e6 < opts.stoppedAt;
   for (let i = 0; i < spans.t.length; i++) if (spans.end[i] < 0) spans.end[i] = endT;
   if (inherited.length) spans.inherited = inherited;
   for (const th of threads.values()) {

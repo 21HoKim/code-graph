@@ -331,7 +331,7 @@ describe('what traced programs export', () => {
   it("links the list in where the linker is GNU ld's (Linux) only: Apple's has no --dynamic-list", { skip: !(tc.cc && process.platform !== 'win32') }, () => {
     const dir = tmp('dynlist');
     const cg = path.join(dir, 'cg');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['local'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['local'], cg);
     // a stand-in compiler (a cross compiler's name: the runtime itself is still built by the real gcc) that notes
     // its arguments and writes what -o names, and a stand-in uname telling the system
     const bin = path.join(dir, 'bin');

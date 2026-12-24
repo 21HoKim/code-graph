@@ -451,7 +451,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   log(
     `tracing ${plans.map((p) => `${p.name} (${[p.mounts.length ? `mounted at ${p.mounts.map((m) => m.target).join(', ')}` : '', p.image ? `image rebuilt from the copy${p.image.builds ? ', compiles in its Dockerfile' : ''}` : '', p.prebuild ? 'pre-build' : ''].filter(Boolean).join(', ')})`).join(', ')}`,
   );
-  writeCodegraphDir(cgDir, o.runtimeDir, inst.fns.length, plans.map((p) => p.name), MOUNT, ownStandIns(o.graph));
+  writeCodegraphDir(cgDir, o.runtimeDir, plans.map((p) => p.name), MOUNT, ownStandIns(o.graph));
 
   // 4. images built from the workspace: rebuilt from the copy, shims in their Dockerfile
   const dockerfiles = new Map<string, string>();

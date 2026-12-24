@@ -223,7 +223,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
   it('wraps exactly the compilers and interpreters that are there', () => {
     const dir = tmp('setup');
     const cg = path.join(dir, 'cg');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['svc'], cg);
     const bin = path.join(dir, 'fakebin');
     fs.mkdirSync(bin);
     const names = ['gcc', 'g++-12', 'x86_64-linux-gnu-gcc-13', 'aarch64-linux-gnu-g++', 'clang++-17', 'cc', 'python3.12', 'python3', 'gcc-ar', 'x86_64-linux-gnu-gcc-ar-13', 'ccache', 'clang-format', 'python3-config', 'make'];
@@ -243,7 +243,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
   it('wraps a compiler given by full path in CC / CXX', { skip: !tc.cxx }, () => {
     const dir = tmp('cxx');
     const cg = path.join(dir, 'cg');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['svc'], cg);
     const real = spawnSync('sh', ['-c', `command -v ${tc.cxx}`], { encoding: 'utf8' }).stdout.trim();
     const home = path.join(dir, 'shims');
     const r = spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', 'echo "$CXX"; command -v "$CXX"'], {
@@ -262,7 +262,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     fs.writeFileSync(path.join(lib, 'a.c'), 'int b(void);\nint a(void) { return b() + 1; }\n');
     fs.writeFileSync(path.join(dir, 'main.c'), '#include <stdio.h>\nint a(void);\nint main(void) { printf("a=%d\\n", a()); return 0; }\n');
     const cg = path.join(dir, 'cg');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['svc'], cg);
     const env: NodeJS.ProcessEnv = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims') };
     delete env.LD_LIBRARY_PATH;
     const sh = (cmd: string) => spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', cmd], { cwd: dir, env, encoding: 'utf8' });
@@ -285,7 +285,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     fs.writeFileSync(path.join(dir, 'a.c'), 'int a(void) { cgt_enter(0, 0); cgt_leave(0); return 1; }\n');
     fs.writeFileSync(path.join(dir, 'main.c'), 'int a(void);\nint main(void) { return a() == 1 ? 0 : 1; }\n');
     const cg = path.join(dir, 'cg');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['svc'], cg);
     const env: NodeJS.ProcessEnv = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims') };
     const sh = (cmd: string) => spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', cmd], { cwd: dir, env, encoding: 'utf8' });
     const b = sh(`cc -shared -fPIC -Wl,-z,defs -o liba.so a.c && cc -o app main.c -L. -Wl,-rpath,${dir} -la`);
@@ -304,7 +304,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     fs.writeFileSync(path.join(fake, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
     fs.writeFileSync(path.join(fake, 'clang'), '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n', { mode: 0o755 });
     const cg = path.join(dir, 'cg');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['svc'], cg);
     const shims = path.join(dir, 'shims');
     fs.mkdirSync(shims);
     fs.symlinkSync(path.join(cg, 'bin', 'cg-cc'), path.join(shims, 'clang'));
@@ -326,7 +326,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     const cg = path.join(dir, 'codegraph');
     mirrorWorkspace(PAIR, mirror);
     const inst = await instrumentSources({ files, outDir: mirror, graph: g, parsers: await loadParsers(WASM) });
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), inst.fns.length, ['node-a', 'node-b'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['node-a', 'node-b'], cg);
     const env = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(dir, 'shims'), CODE_GRAPH_SERVICE: 'node-a' };
     // the service command, as the container would run it (make calls plain `g++`)
     const mk = spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', 'make node-a node-b'], { cwd: path.join(mirror, 'src'), env, encoding: 'utf8' });
@@ -365,7 +365,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     const work = path.join(dir, 'work');
     mirrorWorkspace(PIPE, work);
     const cg = path.join(dir, 'codegraph');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['shim', 'full', 'other'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['shim', 'full', 'other'], cg);
     const real = spawnSync('sh', ['-c', `command -v ${python}`], { encoding: 'utf8' }).stdout.trim();
     const runIn = (svc: string, cmd: string[]) =>
       spawnSync(path.join(cg, 'bin', 'cg-run'), cmd, {
@@ -407,7 +407,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     fs.mkdirSync(work);
     fs.writeFileSync(path.join(work, 'main.py'), 'import json\nimport sys\n\n\ndef main():\n    print(json.dumps([sys.argv[1:], sys.warnoptions, sys.flags.dev_mode]))\n\n\nmain()\n');
     const cg = path.join(dir, 'codegraph');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['svc'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['svc'], cg);
     const r = spawnSync(path.join(cg, 'bin', 'cg-run'), [python!, '-X', 'dev', '-W', 'ignore:a message, with spaces', 'main.py', 'one arg', '*', "it's"], {
       cwd: work,
       env: {
@@ -434,7 +434,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
     // what the instrumenter writes into a function
     fs.writeFileSync(path.join(dir, 'main.c'), 'int twice(int n) { cgt_enter(0, 0); cgt_leave(0); return 2 * n; }\nint main(void) { return twice(2) == 4 ? 0 : 1; }\n');
     const cg = path.join(dir, 'codegraph');
-    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), 1, ['local'], cg);
+    writeCodegraphDir(cg, path.join(ROOT, 'runtime'), ['local'], cg);
     const env: NodeJS.ProcessEnv = { ...process.env, CODE_GRAPH_SHIM_HOME: path.join(cg, 'shims'), CODE_GRAPH_SERVICE: 'local' };
     const b = spawnSync(path.join(cg, 'bin', 'cg-run'), ['sh', '-c', 'cc -o app main.c'], { cwd: dir, env, encoding: 'utf8' });
     assert.equal(b.status, 0, b.stderr);
@@ -448,7 +448,7 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
   it('every script reads as POSIX sh to ShellCheck, seen at the mount or at a folder of the host with spaces', { skip: !shellcheck && 'ShellCheck is not installed (python -m pip install -r scripts/lint/requirements.txt)' }, () => {
     // the image's own /bin/sh runs them (dash, BusyBox ash, bash …), and the host's for run.build
     for (const base of [MOUNT, '/Users/me/Library/Application Support/Code/User/workspaceStorage/0a1b/run/codegraph']) {
-      for (const [name, text] of [['cg-cc', ccShim(12, base)], ['cg-py', pyShim(base)], ['cg-setup', setupScript(base)], ['cg-run', runScript(base)]]) {
+      for (const [name, text] of [['cg-cc', ccShim(base)], ['cg-py', pyShim(base)], ['cg-setup', setupScript(base)], ['cg-run', runScript(base)]]) {
         const r = spawnSync('shellcheck', ['--shell=sh', '--format=gcc', '-'], { input: text, encoding: 'utf8' });
         assert.equal(r.status, 0, `${name} at ${base}:\n${r.stdout}${r.stderr}`);
       }

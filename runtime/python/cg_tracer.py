@@ -29,9 +29,9 @@ The trace ends last, and says how: the exit code, the exception no one caught
 viewer's file where there are none) ends trace and process from a thread of
 the tracer's own (see `Tracer.stop`): the program may be anywhere.
 
-With CODE_GRAPH_LIVE=1 the trace also gets, every 200 ms, what runs right now
-(each thread's call stack, call counts, caller → callee counts), flushed at
-once, so a viewer can follow the program while it runs.
+With CODE_GRAPH_LIVE=1 a viewer can follow the program while it runs: a file
+beside the trace (its name and ".live") says what runs right now (each thread's
+call stack, call counts, caller → callee counts), written over every 200 ms.
 
 Every call is also timed, in wall-clock and in CPU time (the time the tracer
 spends in its own callbacks taken out): the "prof" record at the end says, per
@@ -55,6 +55,7 @@ Output: JSON lines (schema code-graph-trace/1), see src/core/runtime/trace.ts.
 """
 import _thread
 import atexit
+import binascii
 import errno
 import functools
 import itertools
@@ -199,19 +200,35 @@ def _aside(fd):
     return far
 
 
+_OURS = os.O_WRONLY | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_BINARY", 0)
+
+
 def _open_new(path, first=0):
     """A new file, and its name: path, or path.1, path.2 … when another process already wrote there (from number `first`
     on). None: there are as many as there can be (MAX_TRACES in src/core/runtime/processes.ts)."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOINHERIT", 0)
     for i in range(1000):
         n = (first + i) % 1000
         name = path if n == 0 else f"{path}.{n}"
         try:
-            fd = _os_open(name, flags, 0o666)
+            fd = _os_open(name, _OURS | os.O_EXCL, 0o666)
         except FileExistsError:
             continue
         return _open(_aside(fd), "w", encoding="utf-8"), name
     return None
+
+
+# the tracer's own files, and where `_Io.kept` has their descriptors
+_TRACE, _PICTURE = 0, 1
+
+
+def _live():
+    """Whether a viewer follows the run."""
+    return os.environ.get("CODE_GRAPH_LIVE", "0") not in ("", "0")
+
+
+def _picture_of(file):
+    """The file of the live picture beside a trace (src/core/runtime/live.ts)."""
+    return file + ".live"
 
 
 def _program():
@@ -518,7 +535,7 @@ class _Io:
         self.lock = threading.RLock()  # re-entrant: counting may run a finalizer of the program's that writes a file
         self.on = False
         self.native = None  # libcg_io.so, when preloaded and started
-        self.kept = -1  # the descriptor of the tracer's own file, which is not the program's to close (`keep`)
+        self.kept = [-1, -1]  # the descriptors of the tracer's own files, which are not the program's to close (`keep`)
         self.slots = None  # thread → its slot in libcg_io.so: the function running now
         self.ssl = False
         self.skip = ()
@@ -561,12 +578,11 @@ class _Io:
             except Exception:  # noqa: BLE001 - never break the program
                 pass
 
-    def keep(self, fd):
-        """The tracer's file has descriptor `fd` from now on (-1: none)."""
+    def keep(self, file, fd):
+        """The tracer's `file` (_TRACE, _PICTURE) has descriptor `fd` from now on (-1: none)."""
+        self.kept[file] = fd
         if self.native is not None:
-            self.native.cgio_keep(fd)
-        else:
-            self.kept = fd
+            self.native.cgio_keep(file, fd)
 
     def start(self):
         if os.environ.get("CODE_GRAPH_IO", "1") in ("0", "false", "off"):
@@ -880,7 +896,7 @@ class _Io:
         o_close, o_closerange, o_dup, o_dup2 = os.close, os.closerange, os.dup, os.dup2
 
         def close(_, fd):
-            if fd == io.kept >= 0:  # not one the program has opened
+            if fd in io.kept and fd >= 0:  # not one the program has opened
                 raise OSError(errno.EBADF, os.strerror(errno.EBADF))
             io.fds.pop(fd, None)
             return o_close(fd)
@@ -888,9 +904,10 @@ class _Io:
         def closerange(_, lo, hi):
             for fd in [f for f in list(io.fds) if lo <= f < hi]:  # list(): another thread opens and closes files meanwhile
                 io.fds.pop(fd, None)
-            if lo <= io.kept < hi:
-                o_closerange(lo, io.kept)
-                lo = io.kept + 1
+            for own in sorted(io.kept):
+                if lo <= own < hi:
+                    o_closerange(lo, own)
+                    lo = own + 1
             return o_closerange(lo, hi)
 
         def dup(_, fd):
@@ -900,8 +917,8 @@ class _Io:
             return r
 
         def dup2(_, fd, fd2, *a, **k):
-            if fd2 == io.kept >= 0:
-                io.tracer.make_way()
+            if fd2 in io.kept and fd2 >= 0:
+                io.tracer.make_way(fd2)
             r = o_dup2(fd, fd2, *a, **k)
             io.fds.pop(fd2, None)
             if fd in io.fds:
@@ -1628,14 +1645,14 @@ class _Io:
             lib.cgio_quiet.argtypes = [ctypes.c_int, ctypes.c_int]
             lib.cgio_moved.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_longlong]
             lib.cgio_reset.argtypes = [ctypes.c_longlong]
-            lib.cgio_keep.argtypes = [ctypes.c_int]
+            lib.cgio_keep.argtypes = [ctypes.c_int, ctypes.c_int]
             if not lib.cgio_start(_T0, 1 if self.tracer.values else 0):
                 return False
         except (OSError, AttributeError):
             return False
         self.native = lib
-        lib.cgio_keep(self.kept)
-        self.kept = -1
+        for file, fd in enumerate(self.kept):
+            lib.cgio_keep(file, fd)
         self.c_int = ctypes.c_int
         self.string_at = ctypes.string_at
         self.slots = self.tracer.io_slots = {}
@@ -2209,6 +2226,7 @@ class Tracer:
         self.measured = False
         self.passing = False
         self.forks = 0  # the processes it made: the number its next child looks for a file from
+        self.pic = self.pictured = None  # the file of the live picture, and the checksum of what it holds (`picture`)
         self.reset()
         self.out = None if lazy else self.open()
         if hasattr(os, "register_at_fork"):
@@ -2278,7 +2296,9 @@ class Tracer:
             self.uninstall()
             return None
         out, self.file = new
-        self.io.keep(out.fileno())
+        self.io.keep(_TRACE, out.fileno())
+        if _live():
+            self.open_picture()
         self.room = 4000
         head = {"k": "h", "schema": "code-graph-trace/1", "lang": "python", "root": self.root[:-1] or "/", "clock": "ns",
                 "pid": self.pid, "ppid": self.forked or os.getppid(), "exe": _program(), "python": sys.version.split()[0],
@@ -2293,21 +2313,27 @@ class Tracer:
         """There is nothing to tell of this process: the file it began with goes."""
         out, self.out = self.out, None
         if out is not None:
-            self.io.keep(-1)
+            self.io.keep(_TRACE, -1)
             out.close()
             os.unlink(self.file)
             self.room = 1
+        if self.close_picture():
+            os.unlink(_picture_of(self.file))
 
-    def make_way(self):
-        """The program puts a file of its own on the descriptor of the trace (os.dup2): the trace takes another."""
+    def make_way(self, fd):
+        """The program puts a file of its own on descriptor `fd`, one of the tracer's (os.dup2): that file takes another."""
+        import fcntl
+
         with self.lock:
-            if self.out is not None and not self.out.closed:
-                import fcntl
-
+            other = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, fd + 1)
+            if self.io.kept[_PICTURE] == fd:
+                was, self.pic = self.pic, _open(other, "wb", 0)
+                self.io.keep(_PICTURE, other)
+            else:
                 self.out.flush()
-                was, self.out = self.out, _open(fcntl.fcntl(self.out.fileno(), fcntl.F_DUPFD_CLOEXEC, self.out.fileno() + 1), "w", encoding="utf-8")
-                self.io.keep(self.out.fileno())  # (the other one can be closed from now on)
-                was.close()
+                was, self.out = self.out, _open(other, "w", encoding="utf-8")
+                self.io.keep(_TRACE, other)
+            was.close()  # (which it can be from now on)
 
     # -- fork: the child writes a trace of its own --------------------------------
     def before_fork(self):
@@ -2348,8 +2374,9 @@ class Tracer:
         # (from a list: before Python 3.12 the interpreter tells of the calls made here too, and `fid` keeps their code)
         codes = {f: code for code, f in list(self.code_fid.items()) if f in stack} if stack else {}
         self.measured = (self.begun() or self.within > 0) and (self.measured or self.counted())
-        self.io.keep(-1)
+        self.io.keep(_TRACE, -1)
         self.out = None  # the parent's (flushed) file
+        self.close_picture()
         self.forked = self.pid
         self.within = len(stack)
         self.reset()
@@ -2401,37 +2428,66 @@ class Tracer:
             self.ctl.start()
 
     def start_live(self):
-        if os.environ.get("CODE_GRAPH_LIVE", "0") in ("", "0"):
-            return
-        _own_thread(self._live_loop)
+        if _live():
+            _own_thread(self._live_loop)
 
     def _live_loop(self):
-        pause = 0.05  # the first one soon: short programs are seen too
+        spent, least = 0, 0.05  # the first one soon: short programs are seen too
         while not self.done:
-            _sleep(pause)
-            pause = 0.2
+            _sleep(max(least, 20 * spent))  # the longer one takes, the later the next: a twentieth of the time at most
+            least = 0.2
+            a = _now()
             try:
-                self.live_tick()
-            except Exception:  # noqa: BLE001 - the next tick tries again
+                self.picture()
+            except Exception:  # noqa: BLE001 - the next one tries again
                 pass
+            spent = (_now() - a) / 1e9
 
-    def live_tick(self):
+    def picture(self, end=False):
+        """The live picture, for a viewer that follows the run: every thread's open calls right now, and the calls so far,
+        by function and by caller → callee. Its file holds the latest one alone, written over the one before, with a
+        checksum behind the text for who reads it in the middle of that: the same as the C runtime's (`cgt_picture` in
+        runtime/c/cg_trace.c)."""
         with self.lock:
-            if self.done or not self.begun():
+            if self.done and not end or not self.begun():
                 return
+            self.flush()  # the trace says what the functions are that the picture names
+            if self.out is None or self.pic is None:
+                return
+            self.out.flush()
             alive = {self.threads[i] for i in list(threading._active) if i in self.threads}
             calls, edges = {}, {}
             for _, table in self.counts():
                 for k, e in list(table.items()):
                     calls[k[1]] = calls.get(k[1], 0) + e[0]
                     edges[k] = edges.get(k, 0) + e[0]
-            self.write({"k": "live", "t": _now() - _T0,
-                        "th": [[t, self.names.get(t, "thread-%d" % t), list(st)] for t, st in list(self.stacks.items()) if t in alive],
-                        "calls": [[f, n] for f, n in calls.items()],
-                        "edges": [[a, b, n] for (a, b), n in edges.items()]})
-            self.flush()
-            if self.out is not None and not self.out.closed:
-                self.out.flush()
+            now = {"th": [[t, self.names.get(t, "thread-%d" % t), list(st)] for t, st in list(self.stacks.items()) if t in alive],
+                   "calls": [[f, n] for f, n in calls.items()], "edges": [[a, b, n] for (a, b), n in edges.items()]}
+            if end:
+                now["end"] = True
+            text = json.dumps(now, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace")
+            crc = binascii.crc32(text)
+            if crc == self.pictured:  # nothing has happened since
+                return
+            self.pictured = crc
+            self.pic.seek(0)
+            self.pic.write(text + b"\t%08x\n" % crc)
+
+    def open_picture(self):
+        try:
+            self.pic = _open(_aside(_os_open(_picture_of(self.file), _OURS | os.O_TRUNC, 0o666)), "wb", 0)
+        except OSError:
+            return  # the trace goes on without it
+        self.io.keep(_PICTURE, self.pic.fileno())
+
+    def close_picture(self):
+        """Whether there was one."""
+        pic, self.pic, self.pictured = self.pic, None, None
+        if pic is None:
+            return False
+        self.io.keep(_PICTURE, -1)
+        pic.close()
+        return True
 
     # -- output ---------------------------------------------------------------
     def write(self, obj):
@@ -3066,7 +3122,7 @@ class Tracer:
             events, self.max_events = min(n, self.max_events), sys.maxsize
             if self.ctl is not None:
                 self.ctl.end()
-            ended = _now()  # the run ends here: calibrating is not part of it
+            ended, wall = _now(), time.time_ns()  # the run ends here: calibrating is not part of it
             cal = self.take_off()
             self.close_frames(ended)
             for t in self.sched0:
@@ -3088,7 +3144,7 @@ class Tracer:
                 io = None
             did = [self.did(t) for t in list(self.stacks)]
             agg = {"k": "agg", "calls": [[f, c] for f, c in calls.items()]}
-            end = {"k": "end", "t": ended - _T0, "exit": exit_code, "events": events, "dropped": n - events}
+            end = {"k": "end", "t": ended - _T0, "wall": wall, "exit": exit_code, "events": events, "dropped": n - events}
             if exit_code is None:  # the process goes on, as another program
                 del end["exit"]
             if stopped:
@@ -3099,10 +3155,15 @@ class Tracer:
                 end["held"] = [self.ctl.held_n, self.ctl.held_ns]  # stopped by hooks: not in any call's time
             self.flush()  # the last of the events: one that a thread was in the middle of is not written after the end
             if self.out is not None:
+                try:
+                    self.picture(end=True)
+                    self.close_picture()
+                except Exception:  # noqa: BLE001 - the trace ends without it
+                    pass
                 for rec in [prof, io] + did + [agg, end]:
                     if rec is not None:
                         self.out.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")
-                self.io.keep(-1)
+                self.io.keep(_TRACE, -1)
                 self.out.close()
 
     # -- stops ------------------------------------------------------------------

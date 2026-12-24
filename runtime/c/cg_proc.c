@@ -57,9 +57,11 @@ static void cgt_at_last(void) {
    nothing to tell of it, and the file it began with goes. */
 static void cgt_withdraw(void) {
   if (!g_pending || !g_out.open) return;
-  g_out.open = 0; /* first: cgt_own_fd */
-  close(g_out.fd);
+  cgt_fclose(&g_out);
   unlink(g_file);
+  if (!g_pic.open) return;
+  cgt_fclose(&g_pic);
+  unlink(cgt_pic_file());
 }
 
 /* The program ends its process here (`status`: as what, -1 unknown), or makes another program of it: the trace ends
@@ -71,7 +73,7 @@ static int cgt_end_now(int status) {
   cgt_withdraw();
   if (!cgt_end_begin(2)) return 0;
   int locked = cgt_lock_soon();
-  g_ended = cgt_now();
+  cgt_is_over(cgt_now());
   if (status >= 0) g_exit = status & 0xFF;
   cgt_flush_all();
   cgt_clock_go();
@@ -115,6 +117,7 @@ static void cgt_new_process(int files) {
   cgt_io_child();
   g_on = g_end = g_due = t_ender = 0;
   cgt_not_ours(&g_out, files);
+  cgt_not_ours(&g_pic, files);
   cgt_not_ours(&g_ev, files);
   g_ppid = g_pid;
   g_pid = (int)getpid();
@@ -140,46 +143,19 @@ static void cgt_new_process(int files) {
 
 /* fork's child (pthread_atfork): of every way to fork the C library has, forkpty's and daemon's too */
 static void cgt_child(void) { cgt_new_process(1); }
-
-/* What is not 0 becomes 0. The rest is not written: a child's memory is its parent's, page by page, until it is. */
-static void cgt_zero(void *p, size_t bytes) {
-  uint64_t *v = (uint64_t *)p;
-  for (size_t i = 0; i < bytes / sizeof *v; i++)
-    if (v[i]) v[i] = 0;
-}
 #endif
 
 /* what a forked child's parent recorded is not the child's */
 static void cgt_forget(void) {
 #ifndef _WIN32
-  cgt_zero(g_calls, sizeof g_calls);
-  cgt_zero(g_self, sizeof g_self);
-  cgt_zero(g_tot, sizeof g_tot);
-  cgt_zero(g_outer, sizeof g_outer);
-  cgt_zero(g_oin, sizeof g_oin);
-  cgt_zero(g_tmax, sizeof g_tmax);
-  cgt_zero(g_maxin, sizeof g_maxin);
-  cgt_zero(g_cpu, sizeof g_cpu);
-  cgt_zero(g_tmin, sizeof g_tmin);
-  cgt_zero(g_written, sizeof g_written);
-  for (int e = 0; e < cgt_edges(); e++)
-    for (unsigned i = 0; i < CGT_TRIES; i++) {
-      uint64_t *place = cgt_place(g_epair[e], i);
-      if (*place && *place >> 48 == (uint64_t)e) *place = 0;
-    }
-  size_t edges = (size_t)cgt_edges() * sizeof(uint64_t);
-  cgt_zero(g_ecnt, edges);
-  cgt_zero(g_etime, edges);
-  cgt_zero(g_ein, edges);
-  cgt_zero(g_ewritten, edges);
-  for (int p = 0; t_heir && p < CGT_EDGES / CGT_PAGE; p++)
-    if (t_heir->made[p]) cgt_zero(t_heir->made[p], CGT_PAGE * sizeof(uint64_t));
-  g_nedges = 0;
+  /* (the memory of its tables is left where it is: another thread may have been in the middle of changing one) */
+  memset(&g_counted, 0, sizeof g_counted);
+  memset(&g_now, 0, sizeof g_now);
+  if (t_heir) memset(&t_heir->made, 0, sizeof t_heir->made);
   g_threads = g_newest = g_spare = 0;
   g_nthreads = g_heir;
   g_events = g_dropped = 0;
   g_cpu_sampling = 0;
-  g_ended = 0;
   g_exc[0] = 0;
 #endif
 }
@@ -194,8 +170,8 @@ static cgt_ts *cgt_inherit(void) {
   ts->next = 0;
   ts->from = ts->depth < CGT_DEPTH ? ts->depth : CGT_DEPTH;
   for (int d = 0; d < ts->from; d++) {
-    ts->edge[d] = -1;
-    ts->logged[d] = 1; /* what they return is theirs to say here */
+    ts->frame[d].row = cgt_row(&ts->made, cgt_pair(CGT_ANYBODY, ts->stack[d])); /* the call itself is the parent's */
+    ts->frame[d].logged = 1; /* what they return is theirs to say here */
   }
   return ts;
 }
@@ -483,29 +459,37 @@ CGT_STAND_IN pid_t _Fork(void) {
 
 /* A daemon closes every descriptor there may be, whether it is open or not. For the program there is none with this
    number: a trace that lost its file would be written into the next one the program opens. */
-static int cgt_own_fd(int fd) { return (g_out.open && g_out.fd == fd) || (g_ev.open && g_ev.fd == fd); }
+static cgt_file *const g_files[] = {&g_out, &g_pic, &g_ev};
+#define CGT_FILES (sizeof g_files / sizeof g_files[0])
+static cgt_file *cgt_own_file(int fd) {
+  for (size_t i = 0; i < CGT_FILES; i++)
+    if (g_files[i]->open && g_files[i]->fd == fd) return g_files[i];
+  return 0;
+}
+static int cgt_own_fd(int fd) { return cgt_own_file(fd) != 0; }
 
 #ifdef CGT_IO
 /* the first of them from number `lo` on (~0U: none) */
 __attribute__((unused)) static unsigned cgt_own_from(unsigned lo) {
-  unsigned a = g_out.open && (unsigned)g_out.fd >= lo ? (unsigned)g_out.fd : ~0U;
-  unsigned b = g_ev.open && (unsigned)g_ev.fd >= lo ? (unsigned)g_ev.fd : ~0U;
-  return a < b ? a : b;
+  unsigned first = ~0U;
+  for (size_t i = 0; i < CGT_FILES; i++)
+    if (g_files[i]->open && (unsigned)g_files[i]->fd >= lo && (unsigned)g_files[i]->fd < first) first = (unsigned)g_files[i]->fd;
+  return first;
 }
 #endif
 
 /* the program takes this very number (dup2): the runtime's file goes on with another one */
 static void cgt_make_way(int fd) {
-  cgt_file *f = g_out.open && g_out.fd == fd ? &g_out : g_ev.open && g_ev.fd == fd ? &g_ev : 0;
+  cgt_file *f = cgt_own_file(fd);
   if (!f || cgt_guest()) return;
-  int e = errno, mu = f == &g_out ? cgt_lock_soon() : cgt_take_soon(&g_pmu);
+  int e = errno, mu = f == &g_ev ? cgt_take_soon(&g_pmu) : cgt_lock_soon();
   int other = fcntl(fd, F_DUPFD_CLOEXEC, fd + 1);
   if (other < 0) other = fcntl(fd, F_DUPFD_CLOEXEC, 3);
   cgt_io_untrack(other);
   if (other >= 0) f->fd = other;
   else f->open = 0;
-  if (mu && f == &g_out) cgt_unlock();
-  else if (mu) pthread_mutex_unlock(&g_pmu);
+  if (mu && f == &g_ev) pthread_mutex_unlock(&g_pmu);
+  else if (mu) cgt_unlock();
   errno = e;
 }
 

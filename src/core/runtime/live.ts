@@ -1,15 +1,14 @@
 /**
- * Live view of a run: follows the trace files while the programs run. With CODE_GRAPH_LIVE=1 the
- * runtimes append, every 200 ms, what runs right now — each thread's call stack, the call counts and
- * the caller → callee counts so far. This turns the latest of those records, per file (process),
- * into one update for the viewer: the threads, their stacks as graph entities, and the calls since
- * the previous update. The detailed events in between are left to the trace read at the end.
+ * Live view of a run: follows its programs while they run. With CODE_GRAPH_LIVE=1 every process keeps a picture of itself in
+ * a file beside its trace, written over every 200 ms: each thread's call stack right now, the call counts and the
+ * caller → callee counts so far. This turns the latest picture of every process into one update for the viewer: the
+ * threads, their stacks as graph entities, and the calls since the previous update. The calls one by one are left to the
+ * trace, read at the end.
  */
 import * as fs from 'node:fs';
-import { StringDecoder } from 'node:string_decoder';
 import type { CodeGraph } from '../analysis/model';
 import { langNamed } from '../../shared/langs';
-import { headerIn, processNames, type TraceHeader } from './processes';
+import { headerOf, processNames, type TraceHeader } from './processes';
 import { EntityLocator, numbersFunctions, textOf, type TraceFn } from './trace';
 
 export interface LiveThread {
@@ -73,32 +72,57 @@ export interface LiveSource {
   mapFile?: (header: TraceHeader) => ((file: string) => string) | undefined;
 }
 
-interface LiveRecord {
+/** What a process says of itself while it runs (`cgt_picture` in runtime/c/cg_trace.c, `Tracer.picture` in runtime/python/cg_tracer.py). */
+interface Picture {
+  /** Each thread that runs: its number, its name, the functions of its open calls. */
   th: [number, string, number[]][];
+  /** The calls so far, of a function and by a caller (-1: none) → of a callee. */
   calls: [number, number][];
   edges: [number, number, number][];
+  /** The process has ended: there is none after it. */
+  end?: boolean;
 }
+
+/** Where the process that writes a trace keeps its picture. */
+export const pictureFile = (trace: string): string => `${trace}.live`;
+
+/** CRC-32, as the runtimes compute it (zlib's). */
+function crc32(bytes: Uint8Array): number {
+  let crc = ~0;
+  for (const b of bytes) crc = (crc >>> 8) ^ CRC[(crc ^ b) & 255];
+  return ~crc >>> 0;
+}
+const CRC = Int32Array.from({ length: 256 }, (_, i) => {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
+  return c;
+});
 
 interface FileState {
   src: LiveSource;
-  offset: number;
-  rest: string;
-  decoder: StringDecoder;
   header?: TraceHeader;
-  /** Its functions are the instrumenter's numbers (by the header's language). */
-  numbered?: boolean;
+  /** Its functions are the instrumenter's numbers (by the header's language); else its trace says what they are. */
+  numbered: boolean;
   map?: (file: string) => string;
-  /** The functions its own records name: number → entity. */
+  /** The functions the trace has told of so far, number → entity ('': none of the graph's), and how far it is read. */
   told: Map<number, string>;
-  live?: LiveRecord;
-  /** The process ended (its trace has its end record): its last moment is shown once, then it leaves. */
+  offset: number;
+  /** The latest picture, the checksum it came with, and whether an update has told of it. */
+  live?: Picture;
+  sum?: string;
+  fresh: boolean;
+  /** The process ended: its last moment is shown once, then it leaves. */
   ended?: 'now' | 'shown';
+  /** The calls so far, in all and as of the last update by function and by caller → callee. */
+  calls: number;
   prevCalls: Map<number, number>;
-  prevEdges: Map<string, number>;
+  prevEdges: Map<number, number>;
 }
 
-/** A file that names no functions needs only its latest live record: further back than this, the detailed events are skipped. */
-const TAIL = 1 << 20;
+/** A caller → callee pair as one number (functions have 24 bits, a caller may be -1). */
+const pairOf = (caller: number, callee: number): number => (caller + 1) * 0x1000000 + callee;
+
+const FUNCTION = Buffer.from('{"k":"f"');
 const MAX_READ = 64 << 20;
 
 export class LiveTail {
@@ -131,85 +155,63 @@ export class LiveTail {
     this.timer = undefined;
   }
 
-  /** Reads what the files gained and reports. */
+  /** Looks at every process and reports. */
   tick(): void {
-    try {
-      for (const src of this.o.sources()) {
-        if (!this.files.has(src.file)) this.files.set(src.file, { src, offset: 0, rest: '', decoder: new StringDecoder('utf8'), told: new Map(), prevCalls: new Map(), prevEdges: new Map() });
-      }
-      for (const st of this.files.values()) this.read(st);
-      this.o.onUpdate(this.update());
-    } catch {
-      // a file vanished mid-read, a half-written line: the next tick catches up
+    for (const src of this.o.sources()) {
+      if (!this.files.has(src.file)) this.files.set(src.file, { src, numbered: false, told: new Map(), offset: 0, fresh: false, calls: 0, prevCalls: new Map(), prevEdges: new Map() });
     }
+    for (const st of this.files.values()) this.read(st);
+    this.o.onUpdate(this.update());
   }
 
   private read(st: FileState): void {
-    if (st.ended) return; // nothing follows a trace's end
-    let fd: number;
-    try {
-      fd = fs.openSync(st.src.file, 'r');
-    } catch {
-      return;
+    if (st.ended) return; // there is no picture after the last
+    if (!st.header) {
+      st.header = headerOf(st.src.file);
+      if (!st.header) return; // its first line is not there yet
+      st.numbered = numbersFunctions(langNamed(st.header.lang));
+      st.map = st.src.mapFile?.(st.header);
     }
     try {
-      const size = fs.fstatSync(fd).size;
-      if (size <= st.offset) return;
-      let from = st.offset;
-      let partial = false;
-      if (st.numbered && size - from > TAIL) {
-        from = size - TAIL;
-        st.rest = '';
-        st.decoder = new StringDecoder('utf8');
-        partial = true;
-      }
-      const len = Math.min(size - from, MAX_READ);
-      const buf = Buffer.alloc(len);
-      const n = fs.readSync(fd, buf, 0, len, from);
-      st.offset = from + n;
-      const lines = (st.rest + st.decoder.write(buf.subarray(0, n))).split('\n');
-      st.rest = lines.pop() ?? '';
-      if (partial) lines.shift();
-      for (const l of lines) this.line(st, l);
-    } finally {
-      fs.closeSync(fd);
+      this.look(st);
+      // (after the picture: what it names, the trace told of before)
+      if (st.fresh && !st.numbered) this.functions(st);
+    } catch {
+      // not there yet, or gone while they were read: the other processes go on
     }
   }
 
-  private line(st: FileState, l: string): void {
-    if (!l) return;
-    if (!st.header) {
-      st.header = headerIn(l);
-      if (st.header) {
-        st.numbered = numbersFunctions(langNamed(st.header.lang));
-        st.map = st.src.mapFile?.(st.header);
-        return;
-      }
-    }
-    if (/^\{"k": ?"f"/.test(l)) {
-      try {
-        const r = JSON.parse(l) as Record<string, unknown>;
+  /** The process's picture, when there is a new one. */
+  private look(st: FileState): void {
+    const bytes = fs.readFileSync(pictureFile(st.src.file));
+    const end = bytes.indexOf(9); // the picture, a tab, its checksum, a line end (and what is left of a longer one)
+    const sum = bytes.toString('latin1', end + 1, end + 9);
+    if (end < 0 || sum === st.sum || crc32(bytes.subarray(0, end)) !== parseInt(sum, 16)) return; // read while it was written: next time
+    const live = JSON.parse(bytes.toString('utf8', 0, end)) as Picture;
+    // in the order they began: a runtime tells of the threads by where it keeps them, and that place may be used again
+    live.th.sort(([a], [b]) => a - b);
+    st.live = live;
+    st.sum = sum;
+    st.fresh = true;
+    if (live.end) st.ended = 'now';
+  }
+
+  /** The functions the trace has told of since the last look: the rest of it is read when the run is over. */
+  private functions(st: FileState): void {
+    const fd = fs.openSync(st.src.file, 'r');
+    try {
+      const buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size - st.offset, MAX_READ));
+      const whole = buf.lastIndexOf(10, fs.readSync(fd, buf, 0, buf.length, st.offset) - 1) + 1; // the lines that are there whole
+      for (let at = buf.indexOf(FUNCTION); at >= 0 && at < whole; at = buf.indexOf(FUNCTION, at + 1)) {
+        if (at > 0 && buf[at - 1] !== 10) continue; // in a text
+        const r = JSON.parse(buf.toString('utf8', at, buf.indexOf(10, at))) as Record<string, unknown>;
         const written = textOf(r.file);
         const file = written && st.map ? st.map(written) : written;
         st.told.set(Number(r.id), this.locator.locate(file, Number(r.line ?? 0), textOf(r.name, '?'), typeof r.q === 'string' ? r.q : undefined));
-      } catch {
-        /* half a line */
       }
-      return;
-    }
-    if (/^\{"k": ?"end"/.test(l)) {
-      st.ended ??= 'now';
-      return;
-    }
-    // a live record, possibly right after a line a thread had not finished (C/C++ buffers)
-    const i = l.search(/\{"k": ?"live"/);
-    if (i < 0) return;
-    try {
-      const r = JSON.parse(l.slice(i)) as Partial<LiveRecord>;
-      // in the order they began: a runtime tells of the threads by where it keeps them, and that place may be used again
-      st.live = { th: (r.th ?? []).sort(([a], [b]) => a - b), calls: r.calls ?? [], edges: r.edges ?? [] };
-    } catch {
-      /* cut off: the next one comes in 200 ms */
+      st.offset += whole;
+    } finally {
+      fs.closeSync(fd);
     }
   }
 
@@ -236,7 +238,8 @@ export class LiveTail {
     for (const st of this.files.values()) {
       const live = st.live;
       if (!live) continue;
-      const ent = (f: number) => (st.numbered ? st.src.fns?.[f]?.id : st.told.get(f)) ?? '';
+      /** The entity of a function ('': none of the graph's); undefined while the trace has not told of it. */
+      const ent = (f: number) => (st.numbered ? (st.src.fns?.[f]?.id ?? '') : st.told.get(f));
       const proc = names.get(st);
       const gone = st.ended === 'shown';
       if (st.ended === 'now') st.ended = 'shown';
@@ -251,32 +254,39 @@ export class LiveTail {
         const key = `${st.src.file}#${id}`;
         let g = this.ids.get(key);
         if (g === undefined) this.ids.set(key, (g = this.ids.size + 1));
-        const fns = stack.map(ent).filter(Boolean);
+        const fns = stack.map(ent).filter((e) => !!e) as string[];
         // threads the OS left unnamed are called after the function they run, as in the trace
         if (/^(thread-\d+|Dummy-\d+|Thread-\d+( \(.*\))?)$/.test(String(name)) && fns.length) this.names.set(key, this.locator.nameOf(fns[0]));
         threads.push({ id: g, name: this.names.get(key) ?? String(name), proc });
         stacks.push({ th: g, fns });
       }
-      for (const [f, n] of live.calls) {
-        calls += n;
-        const d = n - (st.prevCalls.get(f) ?? 0);
-        st.prevCalls.set(f, n);
-        if (pr) {
-          pr.calls += n;
-          if (d > 0) pr.recent += d;
+      if (st.fresh) {
+        st.fresh = false;
+        st.calls = 0;
+        for (const [f, n] of live.calls) {
+          st.calls += n;
+          const d = n - (st.prevCalls.get(f) ?? 0);
+          const e = d > 0 ? ent(f) : '';
+          if (e === undefined) continue; // told of later, and all its calls with it
+          st.prevCalls.set(f, n);
+          if (pr) pr.recent += d;
+          if (e) hot.set(e + tag, (hot.get(e + tag) ?? 0) + d);
         }
-        const e = d > 0 ? ent(f) : '';
-        if (e) hot.set(e + tag, (hot.get(e + tag) ?? 0) + d);
+        for (const [a, b, n] of live.edges) {
+          const k = pairOf(a, b);
+          const d = n - (st.prevEdges.get(k) ?? 0);
+          if (d <= 0) continue;
+          const ea = a >= 0 ? ent(a) : '';
+          const eb = ent(b);
+          if (ea === undefined || eb === undefined) continue;
+          st.prevEdges.set(k, n);
+          if (!eb) continue;
+          const key = `${ea}\u0001${eb}${tag}`;
+          edges.set(key, (edges.get(key) ?? 0) + d);
+        }
       }
-      for (const [a, b, n] of live.edges) {
-        const k = `${a},${b}`;
-        const d = n - (st.prevEdges.get(k) ?? 0);
-        st.prevEdges.set(k, n);
-        const eb = d > 0 ? ent(b) : '';
-        if (!eb) continue;
-        const key = `${a >= 0 ? ent(a) : ''}\u0001${eb}${tag}`;
-        edges.set(key, (edges.get(key) ?? 0) + d);
-      }
+      calls += st.calls;
+      if (pr) pr.calls += st.calls;
     }
     const top = <T>(m: Map<string, number>, n: number, f: (k: string, v: number) => T) =>
       [...m].sort((x, y) => y[1] - x[1]).slice(0, n).map(([k, v]) => f(k, v));

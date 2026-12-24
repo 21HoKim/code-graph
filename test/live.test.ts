@@ -3,13 +3,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
+import { crc32 } from 'node:zlib';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
-import { LiveTail, liveForProc, type LiveUpdate } from '../src/core/runtime/live';
+import { LiveTail, liveForProc, pictureFile, type LiveUpdate } from '../src/core/runtime/live';
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, type RunInput } from '../src/core/runtime/runner';
 import { detectToolchain } from '../src/core/verify/verify';
+import { ALL_LANGS, LANGS } from '../src/shared/langs';
+import { ADDS } from './programs';
+import { noToolchain, sourceName } from './toolchain';
+import { traced } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');
@@ -43,8 +48,14 @@ async function run(dir: string, extra: Partial<RunInput>): Promise<{ r: Awaited<
   return { r, g };
 }
 
+/** A process's picture as the runtimes leave it: the text, its checksum, and what is left of a longer one before it. */
+const pictured = (now: { th: [number, string, number[]][]; calls?: [number, number][]; edges?: [number, number, number][]; end?: true }, left = ''): string => {
+  const text = JSON.stringify({ calls: [], edges: [], ...now });
+  return `${text}\t${crc32(text).toString(16).padStart(8, '0')}\n${left}`;
+};
+
 describe('live view', () => {
-  it('turns the latest "what runs now" of every trace file into one update, with the calls since the last one', () => {
+  it('turns the latest picture of every process into one update, with the calls since the last one', () => {
     const dir = tmp('tail');
     const c = path.join(dir, 'node-a.jsonl');
     const py = path.join(dir, 'worker.jsonl');
@@ -71,8 +82,11 @@ describe('live view', () => {
     });
     tail.tick();
     assert.deepEqual(updates[0].threads, [], 'nothing live yet');
-    fs.appendFileSync(c, '{"k":"live","t":5,"th":[[2,"rx",[1]],[1,"main",[0,1]]],"calls":[[0,1],[1,4]],"edges":[[-1,0,1],[0,1,4]]}\n');
-    fs.appendFileSync(py, '{"k":"f","id":0,"file":"src/app.py","line":3,"name":"loop","q":"loop"}\n{"k":"live","t":5,"th":[[1,"MainThread",[0]]],"calls":[[0,3]],"edges":[[-1,0,3]]}');
+    fs.writeFileSync(pictureFile(c), pictured({ th: [[2, 'rx', [1]], [1, 'main', [0, 1]]], calls: [[0, 1], [1, 4]], edges: [[-1, 0, 1], [0, 1, 4]] }));
+    // the other's is being written: its beginning over the end of the one before it
+    const loop = pictured({ th: [[1, 'MainThread', [0]]], calls: [[0, 3]], edges: [[-1, 0, 3]] });
+    fs.writeFileSync(pictureFile(py), loop.slice(0, 30) + pictured({ th: [[1, 'MainThread', [0]]], calls: [[0, 2]], edges: [[-1, 0, 2]] }).slice(30));
+    fs.appendFileSync(py, '{"k":"f","id":0,"file":"src/app.py","line":3,"name":"loop","q":"loop"}\n');
     tail.tick();
     const u = updates[1];
     assert.deepEqual(
@@ -81,7 +95,7 @@ describe('live view', () => {
         [1, 'main', 'node-a'],
         [2, 'rx', 'node-a'],
       ],
-      'the threads in the order they began; the Python line is not finished yet',
+      'the threads in the order they began; the picture of the Python program is not a whole one',
     );
     assert.deepEqual(u.stacks, [
       { th: 1, fns: ['cc:main', 'cc:serve'] },
@@ -92,9 +106,9 @@ describe('live view', () => {
       ['', 'cc:main', 1, 'node-a'],
     ]);
     assert.equal(u.calls, 5);
-    assert.deepEqual(u.procs, [{ name: 'node-a', pid: 7, calls: 5, recent: 5, threads: 2 }], 'worker has no live record yet');
-    fs.appendFileSync(py, '\n');
-    fs.appendFileSync(c, '{"k":"live","t":9,"th":[[1,"main",[0]]],"calls":[[0,1],[1,6]],"edges":[[-1,0,1],[0,1,6]]}\n');
+    assert.deepEqual(u.procs, [{ name: 'node-a', pid: 7, calls: 5, recent: 5, threads: 2 }], 'nothing is known of worker yet');
+    fs.writeFileSync(pictureFile(py), loop);
+    fs.writeFileSync(pictureFile(c), pictured({ th: [[1, 'main', [0]]], calls: [[0, 1], [1, 6]], edges: [[-1, 0, 1], [0, 1, 6]] }, '[1,4]]}\t0badc0de\n'));
     tail.tick();
     const v = updates[2];
     assert.deepEqual(
@@ -127,6 +141,42 @@ describe('live view', () => {
     assert.deepEqual(a.edges, [['cc:main', 'cc:serve', 2]]);
     assert.deepEqual(a.hot, [['cc:serve', 2]]);
     assert.equal(a.calls, 7);
+    // no call since: the same threads and counts, nothing busy
+    tail.tick();
+    assert.deepEqual([updates[3].threads, updates[3].stacks, updates[3].calls], [v.threads, v.stacks, v.calls]);
+    assert.deepEqual([updates[3].hot, updates[3].edges, updates[3].procs?.map((p) => p.recent)], [[], [], [0, 0]]);
+    // a process that ends says so in its last picture: shown once more, its calls remain
+    fs.writeFileSync(pictureFile(c), pictured({ th: [[1, 'main', [0]]], calls: [[0, 1], [1, 9]], edges: [[-1, 0, 1], [0, 1, 9]], end: true }));
+    tail.tick();
+    tail.tick();
+    assert.deepEqual(
+      updates.slice(4).map((w) => [w.threads.length, w.hot, w.procs?.map((p) => [p.name, p.calls, p.threads, !!p.ended])]),
+      [
+        [2, [['cc:serve', 3, 'node-a']], [['node-a', 10, 1, true], ['worker', 3, 1, false]]],
+        [1, [], [['node-a', 10, 0, true], ['worker', 3, 1, false]]],
+      ],
+    );
+  });
+
+  it('counts the calls of a function from the moment the trace has told what it is', () => {
+    const file = path.join(tmp('late'), 'run.jsonl');
+    const g = { root: '', files: [], relations: [], entities: [{ id: 'py:app.py:work', kind: 'function', name: 'work', qname: 'app.work', def: { file: 'app.py', line: 1, endLine: 2 } }] } as unknown as CodeGraph;
+    const updates: LiveUpdate[] = [];
+    const tail = new LiveTail({ graph: g, sources: () => [{ file }], onUpdate: (u) => updates.push(u) });
+    const calls = (n: number) => fs.writeFileSync(pictureFile(file), pictured({ th: [[1, 'main', [4]]], calls: [[4, n]], edges: [[-1, 4, n]] }));
+    fs.writeFileSync(file, '{"k":"h","schema":"code-graph-trace/1","lang":"python","root":"/srv","pid":9}\n');
+    calls(2);
+    tail.tick();
+    fs.appendFileSync(file, '["c",5,1,4,[["text","s","{\\"k\\":\\"f\\"}"]]]\n{"k":"f","id":4,"file":"app.py","line":1,"name":"work","q":"work"}\n{"k":"f","id":5');
+    calls(5);
+    tail.tick();
+    assert.deepEqual(
+      updates.map((u) => [u.calls, u.hot, u.edges]),
+      [
+        [2, [], []],
+        [5, [['py:app.py:work', 5]], [['', 'py:app.py:work', 5]]],
+      ],
+    );
   });
 
   it('calls a thread without a name after the function it runs, whatever its id looks like', () => {
@@ -139,8 +189,8 @@ describe('live view', () => {
       relations: [],
       entities: ids.map((id, i) => ({ id, kind: 'function', name: names[i], qname: names[i], def: { file: 'x', line: i + 1, endLine: i + 1 } })),
     } as unknown as CodeGraph;
-    const th = ids.map((_, i) => [i + 2, `thread-${i + 2}`, [i]]);
-    fs.writeFileSync(file, `{"k":"h","schema":"code-graph-trace/1","lang":"cpp","pid":7}\n${JSON.stringify({ k: 'live', t: 5, th, calls: [], edges: [] })}\n`);
+    fs.writeFileSync(file, '{"k":"h","schema":"code-graph-trace/1","lang":"cpp","pid":7}\n');
+    fs.writeFileSync(pictureFile(file), pictured({ th: ids.map((_, i) => [i + 2, `thread-${i + 2}`, [i]]) }));
     const updates: LiveUpdate[] = [];
     new LiveTail({ graph: g, sources: () => [{ file, fns: ids.map((id, i) => ({ id, name: names[i] })) }], onUpdate: (u) => updates.push(u) }).tick();
     assert.deepEqual(updates[0].threads.map((x) => x.name), names);
@@ -217,4 +267,24 @@ describe('live view', () => {
     assert.ok(updates.some((u) => u.threads.some((t) => t.name === 'pump')), 'the thread by its name');
     assert.ok(updates.some((u) => u.hot.some(([e]) => fn(e, 'tick'))));
   });
+});
+
+describe('a program that is followed for longer', () => {
+  /** How long the trace is of a program that goes on until it has been looked at `looks` times, its first 10 events written. */
+  const traceAfter = async (looks: number, file: string, text: string): Promise<number> => {
+    const workDir = tmp('long');
+    const enough = new AbortController();
+    let seen = 0;
+    const live = (u: LiveUpdate) => {
+      if (u.calls && ++seen === looks) enough.abort();
+    };
+    await traced('long', file, text, { args: ['endless'], maxEvents: 10, timeoutMs: 0, finish: enough.signal, workDir, live });
+    return fs.statSync(path.join(workDir, 'trace.jsonl')).size;
+  };
+
+  for (const lang of ALL_LANGS)
+    it(`${LANGS[lang].name}: leaves no longer a trace`, { skip: noToolchain(lang) }, async () => {
+      const [short, long] = await Promise.all([2, 10].map((looks) => traceAfter(looks, sourceName('main', lang), ADDS[lang])));
+      assert.ok(long - short < 100, `${short} bytes after half a second, ${long} after two and a half`); // (the numbers in it are longer)
+    });
 });
