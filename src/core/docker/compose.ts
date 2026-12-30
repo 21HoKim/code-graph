@@ -38,6 +38,7 @@ import type { Parsers } from '../analysis/extract';
 import { tracedCopy } from '../runtime/mirror';
 import type { CodeGraph, Diagnostic } from '../analysis/model';
 import { MOUNT, ownStandIns, writeCodegraphDir } from '../runtime/shims';
+import type { FunctionTable } from '../runtime/functiontable';
 import type { RunInput } from '../runtime/runner';
 import { traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { mergeTraces, type ProcessPart } from '../runtime/merge';
@@ -356,21 +357,62 @@ export interface ComposeRunResult {
 
 const OUTPUT_MAX = 96 * 1024;
 
+/** A project ready to be started with tracing. */
+interface Ready {
+  project: ComposeProject;
+  plans: ServicePlan[];
+  needsConfig: boolean;
+  /** The traced copy of the workspace, its functions, and the CodeGraph folder. */
+  mirror: string;
+  functions: FunctionTable;
+  cgDir: string;
+  /** `docker compose …` for the project as it is, and with tracing. */
+  base: string[];
+  files: string[];
+  buildOutput: string;
+  /** Its services that were up before. */
+  running: string[];
+}
+
+/** How a project ran. */
+interface Went {
+  command: string;
+  started: string;
+  output: string;
+  timedOut: boolean;
+  stoppedByYou: boolean;
+  /** The traces that were whole when it was stopped: these processes had ended by themselves. */
+  endedBefore: ReadonlySet<string>;
+}
+
+/** Runs the project with tracing, leaves it as it was before, and reads what its programs recorded. */
 export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunResult> {
   const docker = o.docker || 'docker';
   const notes: string[] = [];
+  const ready = await prepare(o, docker, notes);
+  if (!('plans' in ready)) return { ok: false, buildDiagnostics: [], runtimeDiagnostics: [], notes, output: '', command: '', services: [], ...ready };
+  const went = await runProject(o, docker, ready, notes);
+
+  // how each container ended, and the logs of services that never ran a traced program: gone once it is put back
+  const cwd = path.dirname(o.composeFiles[0]);
+  const services = await serviceStates(docker, ready.files, cwd);
+  const logsOf = new Map<string, string>();
+  for (const { name } of ready.plans) {
+    if (tracesOf(ready.cgDir, name).length) continue;
+    const r = await run(docker, [...ready.files, 'logs', '--no-color', '--no-log-prefix', name], { cwd, timeoutMs: 30_000 });
+    logsOf.set(name, r.stdout + r.stderr);
+  }
+  await putBack(o, docker, ready, services, notes);
+  return readRuns(o, ready, went, services, logsOf, notes);
+}
+
+/** The trace files a service's programs have made by now. */
+const tracesOf = (cgDir: string, service: string): string[] => traceFiles(path.join(cgDir, 'trace', service));
+
+/** Everything before the project is started: which services, the traced copy, the images. Else why it is not to be started. */
+async function prepare(o: ComposeRunInput, docker: string, notes: string[]): Promise<Ready | Partial<Omit<ComposeRunResult, 'ok'>>> {
   let needsConfig = false;
-  const result = (extra: Partial<ComposeRunResult>): ComposeRunResult => ({
-    ok: false,
-    buildDiagnostics: [],
-    runtimeDiagnostics: [],
-    notes,
-    output: '',
-    command: '',
-    services: [],
-    needsConfig,
-    ...extra,
-  });
+  const result = (extra: Partial<Omit<ComposeRunResult, 'ok'>>) => ({ needsConfig, ...extra });
   const log = (l: string) => o.log?.(l);
   if (!o.composeFiles.length) {
     notes.push('no compose file');
@@ -522,16 +564,23 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     return result({ output: buildOutput });
   }
 
-  // 7. up; stop when every traced container has ended, or at the time limit counted from the first
-  //    traced program (image pulls and in-container builds do not count)
+  return { project, plans, needsConfig, mirror, functions, cgDir, base, files, buildOutput, running };
+}
+
+/**
+ * Starts the project and stops it when every traced container has ended, or at the time limit counted from the first
+ * traced program (image pulls and in-container builds do not count).
+ */
+async function runProject(o: ComposeRunInput, docker: string, { project, plans, functions, cgDir, files }: Ready, notes: string[]): Promise<Went> {
+  const log = (l: string) => o.log?.(l);
+  const cwd = path.dirname(o.composeFiles[0]);
   const command = `docker compose up · ${plans.map((p) => p.name).join(', ')}`;
   o.onStage?.('build', 'docker compose up');
-  log(`$ docker compose -p ${pname} ${o.composeFiles.map((f) => `-f ${path.relative(o.root, f) || f}`).join(' ')} -f <codegraph override> up`);
+  log(`$ docker compose -p ${project.name} ${o.composeFiles.map((f) => `-f ${path.relative(o.root, f) || f}`).join(' ')} -f <codegraph override> up`);
   const started = new Date().toISOString();
   let firstTrace = 0;
   let stopping: Promise<unknown> | undefined;
   let stopAsked: number | undefined;
-  /** The traces that were whole then: these processes had ended by themselves. */
   let endedBefore: ReadonlySet<string> = new Set();
   let timedOut = false;
   let stoppedByYou = false;
@@ -541,11 +590,9 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     if (stopping) return;
     log(`codegraph: ${why} — stopping the project`);
     stopAsked = Date.now();
-    endedBefore = new Set(plans.flatMap((p) => tracesOf(p.name)).filter(hasEnded));
+    endedBefore = new Set(plans.flatMap((p) => tracesOf(cgDir, p.name)).filter(hasEnded));
     stopping = run(docker, [...files, 'stop', '-t', '5'], { cwd, timeoutMs: 90_000 });
   };
-  /** The trace files a service's programs have made by now. */
-  const tracesOf = (service: string) => traceFiles(path.join(cgDir, 'trace', service));
   // hooks: the programs read the control file (each container sees it at /codegraph/control)
   if (o.pauses) {
     o.pauses.setFunctions(functions);
@@ -554,10 +601,10 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
         const p = plans.find((x) => x.name === hello.svc);
         return p && typeof hello.root === 'string' ? containerPaths(hello.root, p.roots) : undefined;
       },
-      several: (service) => service !== undefined && tracesOf(service).length > 1,
+      several: (service) => service !== undefined && tracesOf(cgDir, service).length > 1,
     });
   }
-  const tracesNow = () => plans.reduce((n, p) => n + tracesOf(p.name).length, 0);
+  const tracesNow = () => plans.reduce((n, p) => n + tracesOf(cgDir, p.name).length, 0);
   const t0 = Date.now();
   let checking = false;
   let seenUp = false;
@@ -599,7 +646,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
         graph: o.graph,
         sources: () =>
           plans.flatMap((p) =>
-            tracesOf(p.name).map((file) => ({
+            tracesOf(cgDir, p.name).map((file) => ({
               file,
               proc: p.name,
               functions,
@@ -623,15 +670,13 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   if (held) notes.push(held);
   if (up.error) notes.push(`docker compose up: ${up.error}`);
 
-  // 8. how each container ended, the logs of services that never ran a traced program; then down
-  const services = await serviceStates(docker, files, cwd);
-  const written = new Map(plans.map((p) => [p.name, tracesOf(p.name)]));
-  const logsOf = new Map<string, string>();
-  for (const p of plans) {
-    if (written.get(p.name)!.length) continue;
-    const r = await run(docker, [...files, 'logs', '--no-color', '--no-log-prefix', p.name], { cwd, timeoutMs: 30_000 });
-    logsOf.set(p.name, r.stdout + r.stderr);
-  }
+  return { command, started, output: up.output, timedOut, stoppedByYou, endedBefore };
+}
+
+/** Takes the project down, or starts again what of it was up before the trace. */
+async function putBack(o: ComposeRunInput, docker: string, { base, files, running }: Ready, services: readonly ServiceRun[], notes: string[]): Promise<void> {
+  const log = (l: string) => o.log?.(l);
+  const cwd = path.dirname(o.composeFiles[0]);
   if (running.length) {
     // it was up before: what the trace started, removed; what ran, started again from the compose files as they
     // are, so the traced containers are replaced by the originals and the rest keep their containers
@@ -650,14 +695,24 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     await run(docker, [...files, 'down', '--timeout', '5'], { cwd, timeoutMs: 120_000 });
     log('codegraph: project taken down');
   }
+}
 
-  // 9. traces → one timeline; processes named after their container
+/** The traces as one timeline, processes named after their container, and what became of services without one. */
+async function readRuns(
+  o: ComposeRunInput,
+  { project, plans, mirror, functions, cgDir, buildOutput, ...ready }: Ready,
+  { command, started, timedOut, stoppedByYou, endedBefore, ...went }: Went,
+  services: ServiceRun[],
+  logsOf: ReadonlyMap<string, string>,
+  notes: string[],
+): Promise<ComposeRunResult> {
+  let { needsConfig } = ready;
   o.onStage?.('trace');
   const parts: ProcessPart[] = [];
   for (const p of plans) {
     const mine = services.filter((s) => s.name === p.name);
     const byContainer = new Map<string, string[]>();
-    for (const file of written.get(p.name)!) {
+    for (const file of tracesOf(cgDir, p.name)) {
       const host = /^(.*)-\d+\.jsonl/.exec(path.basename(file))?.[1] ?? '';
       (byContainer.get(host) ?? byContainer.set(host, []).get(host)!).push(file);
     }
@@ -675,7 +730,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
       }));
       const list = (await inSlices(read)).filter((l) => l.trace.spans.t.length > 0); // others: e.g. a Python helper that never touched workspace code
       const c = mine.find((s) => (s.id && host && s.id.startsWith(host)) || s.container === host) ?? (mine.length === 1 ? mine[0] : undefined);
-      const label = mine.length > 1 && c?.container ? c.container.replace(new RegExp(`^${escapeRe(pname)}[-_]`), '') : p.name;
+      const label = mine.length > 1 && c?.container ? c.container.replace(new RegExp(`^${escapeRe(project.name)}[-_]`), '') : p.name;
       const names = processNames(label, list.map((l) => l.header));
       const first = list.findLast((l) => l.trace.pid === 1);
       list.forEach((l, i) => {
@@ -690,7 +745,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
     }
   }
   for (const s of services) s.traces = parts.filter((x) => x.name === s.name || x.name.startsWith(s.name + '/')).length;
-  const output = (buildOutput ? buildOutput + '\n' : '') + up.output;
+  const output = (buildOutput ? buildOutput + '\n' : '') + went.output;
 
   // services that never ran a traced program: their build errors in red, and what to do about it
   const buildDiagnostics: Diagnostic[] = [];
@@ -716,7 +771,7 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   }
   if (!parts.length) {
     notes.push('no traced program ran (see the CodeGraph Run output for the containers’ logs)');
-    return result({ output, command, services, buildDiagnostics });
+    return { ok: false, buildDiagnostics, runtimeDiagnostics: [], notes, output, command, services, needsConfig };
   }
   const trace = mergeTraces(parts, o.graph, { command, output: output.length > OUTPUT_MAX ? '…' + output.slice(-OUTPUT_MAX) : output, started });
   if (trace.truncated) notes.push(`recorded the first ${o.maxEvents.toLocaleString('en')} events per process in detail; counts cover the whole run`);
