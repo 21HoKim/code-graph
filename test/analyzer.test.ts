@@ -554,6 +554,48 @@ describe('several functions of one name (every language)', () => {
   });
 });
 
+describe('Python: modules in folders without `__init__.py`', () => {
+  const helpers = ['def greet(name):', '    return name', 'class Bell:', '    def ring(self): pass'];
+  const calls = (g: CodeGraph, from: string) => g.relations.filter((r) => r.kind === 'call' && r.from === from).map((r) => `${r.to} ${r.conf}`);
+
+  it('are found by every form of import, from the root and from beside them', async () => {
+    const g = await analyze(
+      project({
+        'pkg/helpers.py': helpers,
+        'pkg/deep/more.py': ['def more(): pass'],
+        'named.py': ['from pkg.helpers import greet', 'def f(): greet("x")'],
+        'module.py': ['from pkg import helpers', 'def f(): helpers.greet("x")'],
+        'dotted.py': ['import pkg.helpers', 'def f(): pkg.helpers.greet("x")'],
+        'other.py': ['import pkg.deep.more as m', 'def f(): m.more()'],
+        'typed.py': ['from pkg.helpers import Bell', 'def f(b: Bell): b.ring()'],
+        'pkg/deep/up.py': ['from ..helpers import greet', 'from . import more', 'def f():', '    greet("x")', '    more.more()'],
+      }),
+    );
+    for (const file of ['named', 'module', 'dotted', 'pkg/deep/up']) assert.ok(calls(g, `py:${file}.py:f`).includes('py:pkg/helpers.py:greet exact'), file);
+    for (const file of ['other', 'pkg/deep/up']) assert.ok(calls(g, `py:${file}.py:f`).includes('py:pkg/deep/more.py:more exact'), file);
+    assert.deepEqual(calls(g, 'py:typed.py:f'), ['py:pkg/helpers.py:Bell.ring likely']);
+    assert.ok(rel(g, 'import', 'f:named.py', 'f:pkg/helpers.py'));
+    assert.equal(g.diagnostics, undefined);
+  });
+
+  it('of several the one of the own project, with `__init__.py` or without; one that is not there is none', async () => {
+    const g = await analyze(
+      project({
+        'one/pkg/__init__.py': [],
+        'one/pkg/helpers.py': helpers,
+        'one/main.py': ['from pkg.helpers import greet', 'def f(): greet("x")'],
+        'two/pkg/helpers.py': helpers,
+        'two/main.py': ['from pkg.helpers import greet', 'def f(): greet("x")'],
+        'two/pkg/lost.py': ['from .gone import greet', 'from other.helpers import greet as g', 'def f(): g("x")'],
+      }),
+    );
+    assert.deepEqual(calls(g, 'py:one/main.py:f'), ['py:one/pkg/helpers.py:greet exact']);
+    assert.deepEqual(calls(g, 'py:two/main.py:f'), ['py:two/pkg/helpers.py:greet exact']);
+    assert.deepEqual(calls(g, 'py:two/pkg/lost.py:f'), []);
+    assert.deepEqual(g.diagnostics?.map((d) => d.message), ["cannot resolve relative import '.gone'"]);
+  });
+});
+
 describe('where a class\'s objects live', () => {
   it('finds members, parameters and returns by scope, even partly qualified, and keeps same names apart', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-usage-'));
