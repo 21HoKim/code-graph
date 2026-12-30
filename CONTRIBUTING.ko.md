@@ -334,7 +334,7 @@ gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/m
   - 비교 기준: 브랜치가 `main`이나 `dev`에서 갈라진 커밋
   - Docker Compose 테스트: Docker가 실행 중일 때. 린트 도구: `out/lint-tools`에 설치. 브라우저: Playwright의 브라우저 또는 `CHROMIUM=<경로>`
   - 내 컴퓨터에서 할 수 없는 검사: 실패가 아니라 CI에 맡긴 항목으로 표시. macOS와 Windows는 항상 CI
-  - 통과한 검사: 커밋 내용별로 기록, 다시 실행하면 남은 것만 검사
+  - 통과한 검사: 커밋 내용별로 기록, 다시 실행하면 남은 것만 검사, 고친 뒤에는 고친 내용에 해당하는 것만 다시 검사
   - 로그, 그림, 수치: `out/checks/`
 - `--only ui,visual`: 일부만 실행. `--ui-change`, `--perf-change`: 의도한 모양·속도 변경, CI의 라벨과 같은 역할
 - `./scripts/dev.mjs hooks`: 원하는 경우에만 클론마다 한 번, 검사를 통과하지 않은 커밋의 푸시를 git이 중단(`git push --no-verify`로 건너뛰기)

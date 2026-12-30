@@ -52,7 +52,8 @@ describe('the checks before a push', () => {
     assert.equal(await run({ a: 'passed', b: 'passed' }), true, 'what this machine cannot run is no failure');
   });
 
-  it('are asked for by the hook: a commit goes out once they passed, a branch deleted or known there always', (t) => {
+  /** A repository with the hook on, its branch `main` pushed. */
+  function repository(t: TestContext) {
     const dir = folder(t);
     const work = path.join(dir, 'work');
     const git = (...args: string[]) => {
@@ -60,10 +61,16 @@ describe('the checks before a push', () => {
       return { ok: r.status === 0, out: r.stdout + r.stderr };
     };
     const commit = (file: string) => {
+      fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
       fs.writeFileSync(path.join(work, file), file);
       assert.ok(git('add', '-A').ok);
       const r = git('commit', '-m', file);
       assert.ok(r.ok, r.out);
+    };
+    /** Notes for the last commit what passed, and nothing for any other. */
+    const note = (outcomes: Record<string, string>) => {
+      const tree = git('rev-parse', 'HEAD^{tree}').out.trim();
+      fs.writeFileSync(path.join(work, '.git', 'code-graph-checks.json'), JSON.stringify({ [tree]: outcomes }));
     };
     spawnSync('git', ['init', '-q', '--bare', path.join(dir, 'remote')]);
     spawnSync('git', ['init', '-q', '-b', 'main', work]);
@@ -76,7 +83,11 @@ describe('the checks before a push', () => {
     assert.ok(git('push', 'origin', 'main').ok, 'the hook is not on yet');
     const on = spawnSync(process.execPath, ['scripts/dev.mjs', 'hooks'], { cwd: work, encoding: 'utf8' });
     assert.equal(on.status, 0, on.stderr);
+    return { git, commit, note };
+  }
 
+  it('are asked for by the hook: a commit goes out once they passed, a branch deleted or known there always', (t) => {
+    const { git, commit, note } = repository(t);
     git('switch', '-c', 'fix/one');
     assert.ok(git('push', 'origin', 'fix/one').ok, 'nothing new in it');
     commit('second.md');
@@ -84,8 +95,6 @@ describe('the checks before a push', () => {
     assert.ok(!stopped.ok);
     assert.match(stopped.out, /second\.md\n {2}not checked on this machine: typecheck, lint, test\n/);
 
-    const tree = git('rev-parse', 'HEAD^{tree}').out.trim();
-    const note = (o: Record<string, string>) => fs.writeFileSync(path.join(work, '.git', 'code-graph-checks.json'), JSON.stringify({ [tree]: o }));
     note({ typecheck: 'passed', lint: 'passed' });
     assert.match(git('push', 'origin', 'fix/one').out, /not checked on this machine: test\n/);
     note({ typecheck: 'passed', lint: 'left to CI: no such tool', test: 'passed' });
@@ -94,5 +103,20 @@ describe('the checks before a push', () => {
     const out = git('push', 'origin', 'fix/one');
     assert.ok(out.ok, out.out);
     assert.ok(git('push', 'origin', '--delete', 'fix/one').ok);
+  });
+
+  it('are done again after a change as far as it calls for them', (t) => {
+    const { git, commit, note } = repository(t);
+    const left = () => /not checked on this machine: (.+)/.exec(git('push', 'origin', 'HEAD:fix/two').out)?.[1];
+    commit('src/webview/one.ts');
+    assert.equal(left(), 'typecheck, lint, test, package, ui, visual, perf of the view');
+    note(Object.fromEntries(CHECKS.map((c) => [c.name, 'passed'])));
+    assert.equal(left(), undefined);
+    commit('CHANGELOG.md');
+    assert.equal(left(), 'typecheck, lint, test');
+    commit('test/one.test.ts');
+    assert.equal(left(), 'typecheck, lint, test, package, ui, visual');
+    commit('src/webview/two.ts');
+    assert.equal(left(), 'typecheck, lint, test, package, ui, visual, perf of the view');
   });
 });

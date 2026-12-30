@@ -334,7 +334,7 @@ gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/m
   - Compared with: the commit where the branch left `main` or `dev`
   - Docker Compose tests: with Docker running; the lint's tools: installed into `out/lint-tools`; the browser: Playwright's, or `CHROMIUM=<path>`
   - What your machine cannot run: listed as left to CI, no failure; macOS and Windows always
-  - What passed: noted per content of the commit, so a second run does only what is left
+  - What passed: noted per content of the commit, so a second run does only what is left, and one after a change only what the change calls for
   - Logs, pictures and numbers: `out/checks/`
 - `--only ui,visual`: some of them; `--ui-change`, `--perf-change`: a look or speed meant to change, as the labels in CI
 - `./scripts/dev.mjs hooks`, once per clone and only if you want it: git stops the push of a commit whose checks did not pass (`git push --no-verify` passes over it)
