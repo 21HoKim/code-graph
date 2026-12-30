@@ -5,9 +5,10 @@
 import assert from 'node:assert/strict';
 import nodeProcesses from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { run, type Ran, type RunOptions } from '../src/core/exec';
+import { BEHIND, run, type Ran, type RunOptions } from '../src/core/exec';
 import { COPIES_ITSELF, runOften, Shells } from '../src/core/shells';
 import { lives, tmp } from './traced';
 import { until } from './vscode';
@@ -99,6 +100,17 @@ describe('tools that are run often', () => {
 
   it('one that ends with a code that shells use for tools that they cannot start', { skip: !posix }, async () => {
     for (const code of [126, 127, 128]) assert.deepEqual(await often(node, says(`process.exitCode = ${code}`)), { code, stdout: '', stderr: '', timedOut: false });
+  });
+
+  it('leave the processors to the editor, whichever way a system shares them out', async () => {
+    const priority = says('console.log(require("os").getPriority())');
+    assert.equal(Number((await run(node, priority, { cwd: process.cwd(), timeoutMs: 60_000 })).stdout), os.getPriority(), 'as this process: what somebody waits for');
+    assert.ok(Number((await often(node, priority))?.stdout) >= BEHIND);
+    const session = '/proc/self/autogroup';
+    if (!COPIES_ITSELF || !fs.existsSync(session)) return;
+    // (the system may not take the first word)
+    const behind = async () => (await often('/bin/cat', [session]))?.stdout.endsWith(` nice ${BEHIND}\n`);
+    for (const end = Date.now() + 30_000; !(await behind()); ) assert.ok(Date.now() < end, 'their sessions have the same share as that of the editor');
   });
 
   it('asked for by a signal that has come already', async () => {

@@ -41,7 +41,7 @@ export const pythonChecker: Checker<'py', null> = {
       while (left.length && !c.signal.aborted) {
         const began = Date.now();
         const timeoutMs = Math.max(c.timeoutMs, LEAST_MS);
-        const r = await run(c.toolchain.python!, ['-I', '-c', CHECK], { cwd: c.root, timeoutMs, signal: c.signal, input: left.map((f) => f.abs).join('\0') });
+        const r = await run(c.toolchain.python!, ['-I', '-c', CHECK], { cwd: c.root, timeoutMs, signal: c.signal, behind: true, input: left.map((f) => f.abs).join('\0') });
         const [begun, ...lines] = r.stdout.split('\n').slice(0, -1);
         if (begun === undefined) {
           if (!c.signal.aborted) c.note(why(r));

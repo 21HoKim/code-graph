@@ -93,7 +93,7 @@
 | `files.ts` | files one build, run or session leaves to the next: how a file is (time, size, inode), written so that nobody reads half of one, cleared away when they were not used for a month |
 | `digest.ts` | a few letters that stand for plain data: where they are the same, so is the data |
 | `exec.ts` | a tool (a compiler, an interpreter, a build command) run to its end: what it said, how it ended, no longer than it may take; asked to say it in English where it is read here (`inEnglish`) |
-| `shells.ts` | the same for a tool that is run for each file (`runOften`), started by small shells: on Linux, every process that VS Code's large one starts itself holds all its threads for milliseconds |
+| `shells.ts` | the same for a tool that is run for each file (`runOften`), started by small shells: on Linux, every process that VS Code's large one starts itself holds all its threads for milliseconds. What they run gets the processors that the editor leaves |
 | `giveway.ts` | long work of a thread of Node's, a few milliseconds at a time between everything else it has to do (the page's way: `webview/giveway.ts`) |
 | `several.ts` | several processes or questions under way at a time (compilers, a language server) |
 | `paths.ts` | a path as the workspace spells it (`spelledUnder`): tools print paths resolved through links (macOS's `/var` → `/private/var`, a workspace opened through a link) or with `/` on Windows, matched back to the workspace's files |
@@ -563,7 +563,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
     - Not noticed: a new file outside the workspace that is found before one that was read
     - **Verify** asks the tools anew which they are, and checks again what has problems
   - One at a time: asked for again meanwhile, it begins no more files, the newest goes on from there, and all who asked get what that one gives
-  - A family after the other, each using the whole machine: a compiler for each C/C++ unit, an interpreter for every 100 Python files, up to 8 at a time. A file that ends its interpreter has a problem of its own, and the others are checked without it
+  - A family after the other, each using the whole machine: a compiler for each C/C++ unit, an interpreter for every 100 Python files, up to 8 at a time, all of them behind the editor when processors are shared out (`behind` in `exec.ts`). A file that ends its interpreter has a problem of its own, and the others are checked without it
   - `compile_commands.json` entries reused (without `-o`, `-c`, `-M*`)
   - Never in an untrusted workspace (a compile database can name any command)
   - Held to it: `test/compilecheck.test.ts` (after any change it says what a check of everything anew says, and checks no more than it has to), the steps to see that nothing is due counted in `npm run lint` (`test/host-work.ts`), and in every language the time of a check at first and after one file has changed in `test/host-perf.mjs`

@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import type { Socket } from 'net';
 import * as path from 'path';
 import type { Readable } from 'stream';
-import { OUTPUT_MAX, run, sendTo, type Ran, type RunOptions } from './exec';
+import { BEHIND, OUTPUT_MAX, putBehind, run, sendTo, type Ran, type RunOptions } from './exec';
 
 /** Whether this process copies itself for each that it starts. */
 export const COPIES_ITSELF = process.platform === 'linux' && isOlder(process.versions.uv, [1, 53]);
@@ -22,11 +22,14 @@ function isOlder(version: string, [major, minor]: readonly [number, number]): bo
   return a < major || (a === major && b < minor);
 }
 
-/** As `run`, for a tool that is run many times over, as a compiler is for each file: to start it takes next to nothing. */
-export async function runOften(cmd: string, args: readonly string[], o: RunOptions): Promise<Ran> {
+/**
+ * As `run`, for a tool that is run many times over, as a compiler is for each file: to start it takes next to nothing, and
+ * together they leave the processors to others (`RunOptions.behind`).
+ */
+export async function runOften(cmd: string, args: readonly string[], o: Omit<RunOptions, 'behind'>): Promise<Ran> {
   const ran = COPIES_ITSELF && !o.signal?.aborted ? await shells.run(cmd, args, o) : undefined;
   // (that also says why it cannot be started)
-  return ran ?? run(cmd, args, o);
+  return ran ?? run(cmd, args, { ...o, behind: true });
 }
 
 export class Shells {
@@ -70,6 +73,8 @@ export class Shells {
 
 class Shell {
   isThere = true;
+  /** Whether its session is put behind others, or need not be. */
+  private isBehind = false;
   private readonly outputs: readonly Output[];
   /** Called when the command under way has ended, or the shell. */
   private over?: () => void;
@@ -89,8 +94,9 @@ class Shell {
     private readonly process: ChildProcessWithoutNullStreams,
     private readonly pid: number,
   ) {
+    putBehind(pid);
     const { stdin, stdout, stderr } = process;
-    // behind all that a command prints comes this, and its exit code in three digits
+    // after all that a command prints comes this, and its exit code in three digits
     const mark = randomUUID();
     this.outputs = [stdout, stderr].map((from) => new Output(from, mark, () => this.outputs.every((o) => o.isOver) && this.over?.()));
     process.on('exit', () => {
@@ -103,9 +109,24 @@ class Shell {
     stdin.write(`over() { printf '${mark}%03d' $1; printf '${mark}%03d' $1 >&2; }\n`);
   }
 
+  /**
+   * Linux made for desktops shares out the processors by session, and this one has its own: it has to be put behind others
+   * as well as the processes in it. The system takes one such word in a tenth of a second, so it may be the next command's turn.
+   */
+  private putSessionBehind(): void {
+    try {
+      fs.writeFileSync(`/proc/${this.pid}/autogroup`, String(BEHIND));
+      this.isBehind = true;
+    } catch (e) {
+      // (it does no such thing)
+      this.isBehind = (e as NodeJS.ErrnoException).code !== 'EAGAIN';
+    }
+  }
+
   /** What a command came to; undefined when the shell has gone meanwhile, though nobody has ended it. */
   async run(command: string, { timeoutMs, signal, most = OUTPUT_MAX }: Omit<RunOptions, 'cwd' | 'env'>): Promise<Ran | undefined> {
     this.hold(true);
+    if (!this.isBehind) this.putSessionBehind();
     for (const o of this.outputs) o.most = most;
     let timedOut = false;
     let isEnded = false;

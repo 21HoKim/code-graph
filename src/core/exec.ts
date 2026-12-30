@@ -2,6 +2,7 @@
 // oxlint-disable-next-line eslint/no-restricted-imports -- what the others call
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 export interface RunOptions {
@@ -11,6 +12,8 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   /** So much of what it prints is kept, of each output (4 MB); all of it: `Infinity`. */
   most?: number;
+  /** It keeps processors busy: the editor, and whatever else somebody is looking at, gets them first (`putBehind`). */
+  behind?: boolean;
 }
 
 /** What a tool came to. */
@@ -26,6 +29,18 @@ export interface Ran {
 
 /** What is kept of a tool's output where nothing else is said: a compiler may find mistakes without end. */
 export const OUTPUT_MAX = 4_000_000;
+
+/** How far behind others a tool is put that keeps processors busy, as `nice` counts it. */
+export const BEHIND = os.constants.priority.PRIORITY_BELOW_NORMAL;
+
+/** A process, with all that it starts from now on, gets the processors when others leave them. */
+export function putBehind(pid: number): void {
+  try {
+    os.setPriority(pid, BEHIND);
+  } catch {
+    // it has ended
+  }
+}
 
 export function run(cmd: string, args: readonly string[], opts: RunOptions & { input?: string }): Promise<Ran> {
   return new Promise((resolve) => {
@@ -44,6 +59,7 @@ export function run(cmd: string, args: readonly string[], opts: RunOptions & { i
       resolve({ code: null, stdout, stderr, timedOut, error: String(e) });
       return;
     }
+    if (opts.behind && child.pid) putBehind(child.pid);
     const abort = () => {
       child.kill('SIGKILL');
       // what it has started may go on, and hold these

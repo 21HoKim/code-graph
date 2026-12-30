@@ -125,6 +125,7 @@
   - A file is checked again when something has changed that it was checked with, whoever changed it: the file, a header (one of the system's too), its flags, the compiler
   - **Verify** looks for the compilers anew and checks files with problems once more; the problems panel says how many were checked this time
   - On the command line too: what `--verify` finds is kept in the user's cache folder, or in the one `CODE_GRAPH_CACHE` names
+- The editor goes first while compilers and interpreters check or build: during the first check of 101 files of C++ the thread of all extensions is late by less than half as much (1.2–1.5 → 0.5–0.7 s in all), and the check takes as long as before
 - Linux: compilers and git started by small shells, no longer by VS Code's large process of extensions itself, whose threads all stood still for 5–12 ms at each start
   - The first compile check of a workspace: 240 files of C 2.2 → 1.4 s, 443 files of C 5.3 → 4.5 s (445 compilers started in 0.03 s, before: 2.2 s)
   - The same for the first build of a C or C++ program, and for the files that change impact asks git for
