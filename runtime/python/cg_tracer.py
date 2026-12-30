@@ -1042,7 +1042,6 @@ class _Io:
         io = self
         o_open, o_os_open, o_rename, o_replace = builtins.open, os.open, os.rename, os.replace
         cls = _counted_file_classes(self)
-        self.file_classes = cls
 
         def wrap(f, file, mode, buffering, newline, opener, closefd, ep):
             """f made again with counted layers: the outermost is the one the program calls"""

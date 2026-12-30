@@ -541,6 +541,13 @@ export function renderNodeDetails(this: App, n: PNode, touching: PEdge[]): void 
   this.showInternal = false;
 }
 
+/** Where the whole statement of a call goes, once the host has answered. */
+function statementSlot(asks: CodeSlot[], { file, line }: { file: string; line: number }): string {
+  const slot = 's' + asks.length;
+  asks.push({ slot, ask: { file, line, what: 'stmt' } });
+  return `<div class="code-slot" data-slot="${slot}"></div>`;
+}
+
 /** ↻: the calls that start and end inside this block, so they draw no wire out of it. */
 export function internalSection(this: App, n: PNode, asks?: CodeSlot[]): string {
   const { kinds, minConf } = this.state;
@@ -548,12 +555,7 @@ export function internalSection(this: App, n: PNode, asks?: CodeSlot[]): string 
   if (!largest.length) return '';
   const items = largest.map((r, k) => {
     const site = r.sites?.[0];
-    let code = '';
-    if (asks && site && k < 15) {
-      const slot = 's' + asks.length;
-      asks.push({ slot, ask: { file: site.file, line: site.line, what: 'stmt' } });
-      code = `<div class="code-slot" data-slot="${slot}"></div>`;
-    }
+    const code = asks && site && k < 15 ? statementSlot(asks, site) : '';
     return (
       `<li class="conf-${r.conf}"><span class="dot" style="background:var(--cc-${r.kind})"></span>` +
       `<span><a data-entity="${esc(r.from)}">${esc(this.nameOf(r.from))}</a> ${esc(KIND_ICON[r.kind])} <a data-entity="${esc(r.to)}">${esc(this.nameOf(r.to))}</a></span>` +
@@ -722,12 +724,7 @@ export function relList(this: App, title: string, rels: readonly Relation[], end
       const other = r[end];
       const args = r.sites?.[0]?.args;
       const site = r.sites?.[0];
-      let code = '';
-      if (asks && site && k < 15) {
-        const slot = 's' + asks.length;
-        asks.push({ slot, ask: { file: site.file, line: site.line, what: 'stmt' } });
-        code = `<div class="code-slot" data-slot="${slot}"></div>`;
-      }
+      const code = asks && site && k < 15 ? statementSlot(asks, site) : '';
       return (
         `<li class="conf-${r.conf}"><span class="dot" style="background:var(--cc-${r.kind})" title="${esc(t(r.kind))}"></span>` +
         `<a data-entity="${esc(other)}">${esc(KIND_ICON[r.kind])} ${esc(this.nameOf(other))}</a><span class="cnt">${r.count > 1 ? '×' + r.count : ''} ${esc(t(r.conf))}</span>` +

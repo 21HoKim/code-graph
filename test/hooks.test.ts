@@ -50,6 +50,7 @@ describe('hook conditions', () => {
     assert.deepEqual(rpn('"ad" in name'), rpn('name has "ad"'));
     assert.deepEqual(rpn('"ad" in name'), ['a:name', 's:ad', 'has']);
     assert.deepEqual(rpn('(a or b) in (c)'), ['a:c', 'a:a', 'a:b', '||', 'has']);
+    assert.deepEqual(rpn('n > 1 and ((a in b) in len(c))'), rpn('n > 1 and (len(c) has (b has a))'));
     assert.deepEqual(rpn('name contains "a b"'), ['a:name', 's:a%20b', 'has']);
     const p = parseCondition('n > 1 && name has "x"');
     assert.ok('names' in p && p.names.sort().join() === 'n,name');

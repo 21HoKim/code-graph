@@ -170,13 +170,15 @@ export function parseCondition(src: string): ParsedCondition {
     compare();
   };
   const compare = (): void => {
+    const left = rpn.length;
     primary();
     const t = peek();
     if (t.k === 'op' && COMPARE.has(t.v)) {
       take();
+      const right = rpn.length;
       primary();
       // `x in s` is `s has x`
-      if (t.v === 'in') rpn.push('swap', 'has');
+      if (t.v === 'in') rpn.push(...rpn.splice(left, right - left), 'has');
       else rpn.push(t.v);
     }
   };
@@ -209,37 +211,7 @@ export function parseCondition(src: string): ParsedCondition {
     if (e instanceof Fail) return { error: e.error, at: e.at };
     throw e;
   }
-  return { rpn: resolveSwaps(rpn), names: [...names] };
-}
-
-/** `swap has` (from `x in s`): the two operands' token runs exchanged, so the runtimes need no swap. */
-function resolveSwaps(rpn: string[]): string[] {
-  // operands as token runs: rebuild the expression tree, then write it out again
-  type Node = { tok: string; kids: Node[] };
-  const arity = (t: string) => (t === '!' || t === 'len' ? 1 : t === 'swap' ? 0 : isOp(t) ? 2 : 0);
-  const st: Node[] = [];
-  for (const t of rpn) {
-    if (t === 'swap') {
-      const b = st.pop()!;
-      const a = st.pop()!;
-      st.push(b, a);
-      continue;
-    }
-    const n = arity(t);
-    const kids = st.splice(st.length - n, n);
-    st.push({ tok: t, kids });
-  }
-  const out: string[] = [];
-  const emit = (n: Node) => {
-    n.kids.forEach(emit);
-    out.push(n.tok);
-  };
-  st.forEach(emit);
-  return out;
-}
-
-function isOp(t: string): boolean {
-  return t === '&&' || t === '||' || t === 'has' || COMPARE.has(t);
+  return { rpn, names: [...names] };
 }
 
 /** Bytes outside letters, digits and `._~/-` as %XX (UTF-8): one word in the control file whatever it holds. */

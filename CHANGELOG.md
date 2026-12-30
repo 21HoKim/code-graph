@@ -209,6 +209,9 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Change impact in an untrusted workspace: off, as compile checks and runs are (git runs commands that a repository's own settings name)
+- Folders of the workspace whose names begin with two dots (`..data`): Compose services that mount them traced, include folders of `compile_commands.json` found
+- Run & Trace with Docker Compose: a run stopped while its images are built no longer starts the project; containers that are up left alone when Compose does not answer what is running
 - Run & Trace of a program that makes processes
   - C and C++: a child made by `fork` wrote into its parent's trace, a second copy of what the parent had not written yet included, so calls appeared twice and lines ran into each other; now each process has a trace of its own, as in Python
   - A process that ended by `_exit`, `_Exit` or `quick_exit`, or became another program (`exec`), left a trace without its end: no heat, no totals, calls missing. The same in Python for a child that ends in the middle of its parent's calls

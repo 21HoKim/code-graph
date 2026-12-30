@@ -24,7 +24,7 @@
   "cmd.runTrace": "실행 & 추적",
   "cmd.loadTrace": "추적 파일 불러오기…",
   "cmd.clearTrace": "추적 지우기",
-  "trust.description": "정적 분석은 어디서나 동작합니다. 컴파일 검사와 실행 & 추적은 컴파일러와 프로그램을 실제로 실행하므로 신뢰한 워크스페이스에서만 켜집니다.",
+  "trust.description": "정적 분석은 어디서나 동작합니다. 컴파일 검사, 실행 & 추적, 변경 영향은 컴파일러와 프로그램, 저장소의 git 설정에 적힌 명령을 실제로 실행하므로 신뢰한 워크스페이스에서만 켜집니다.",
   "cfg.verifyMode": "실제 툴체인(`gcc`/`clang -fsyntax-only`, Python `compile()`)으로 컴파일 검사하는 시점입니다. 깨진 블록은 빨간색으로 표시되고, 영향은 전선을 따라 퍼집니다.",
   "cfg.verifyMode.onOpenAndSave": "회로도를 열 때와 저장할 때마다, 마지막 검사 이후 관련된 것이 바뀐 파일만 검사합니다.",
   "cfg.verifyMode.onOpen": "회로도를 열 때 한 번만 검사합니다.",

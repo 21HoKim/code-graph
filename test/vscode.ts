@@ -156,6 +156,8 @@ class Memento {
 }
 
 export interface Session {
+  /** The person does not trust the workspace. */
+  untrusted?: boolean;
   /** Settings, by their whole names. */
   settings?: Record<string, unknown>;
   /** The session before: it left its state. */
@@ -317,7 +319,7 @@ export class VsCode {
         withProgress: async (_: object, work: (progress: object, token: object) => unknown) => work({ report: () => undefined }, { onCancellationRequested: never }),
       },
       workspace: {
-        isTrusted: true,
+        isTrusted: !this.session.untrusted,
         textDocuments: [],
         workspaceFolders: [{ uri: new Uri(this.disk.folder), name: path.basename(this.disk.folder), index: 0 }],
         getConfiguration: (section: string) => ({ get: (key: string, otherwise?: unknown) => settings[`${section}.${key}`] ?? otherwise }),

@@ -75,8 +75,8 @@ export class ParsePool {
   ) {}
 
   /** What each file holds. */
-  async parse(jobs: readonly ParseJob[], onProgress?: Progress): Promise<FileFacts[]> {
-    return (await this.read(jobs, { onProgress })).flatMap((b) => b.facts.value);
+  async parse(jobs: readonly ParseJob[]): Promise<FileFacts[]> {
+    return (await this.read(jobs)).flatMap((b) => b.facts.value);
   }
 
   /** The same, batch by batch. */

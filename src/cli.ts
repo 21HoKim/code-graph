@@ -244,7 +244,7 @@ async function traceMain(argv: string[]): Promise<void> {
   const workDir = path.join(os.tmpdir(), `code-graph-run-${process.pid}`);
   const cacheDir = cacheFolder();
   const buildDir = cacheDir && folderAmong(path.join(cacheDir, 'build'), root);
-  let r: Omit<RunResult, 'stage'>;
+  let r: RunResult;
   let label: string;
   // Ctrl+C stops what runs, as Stop does in the editor, and its trace is kept; a second one ends this too
   const finish = new AbortController();

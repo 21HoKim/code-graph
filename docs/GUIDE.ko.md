@@ -35,7 +35,7 @@
   - C·C++·Python별 기능 폴더(calls, threads, classes, returns, trace, failures, live, problems, heat, outside)와 폴더별 확인표
   - 실제 코드에 가까운 프로그램 몇 개, Docker Compose용 컨테이너 두 개짜리 예제
 - **요구 사항**
-  - 신뢰하지 않는 워크스페이스: 컴파일 검사·실행 & 추적 비활성(내 컴파일러와 프로그램을 실행하는 기능)
+  - 신뢰하지 않는 워크스페이스: 컴파일 검사·실행 & 추적·변경 영향 비활성(내 컴파일러와 프로그램, 저장소의 git 설정에 적힌 명령을 실행하는 기능)
   - 필요한 도구: `gcc` 또는 `clang`(Linux, macOS, Windows는 MinGW-w64 `gcc`), Python 3.8+, 컨테이너용 Docker(Compose v2)
   - 일부 시스템에서만 되는 기능: [플랫폼별 지원](#플랫폼별-지원)
 

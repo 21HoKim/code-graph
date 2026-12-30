@@ -35,7 +35,7 @@
   - Per-feature folders for C, C++ and Python (calls, threads, classes, returns, trace, failures, live, problems, heat, outside), each with a checklist
   - A few realistic programs, including two containers for Docker Compose
 - **Requirements**
-  - Untrusted workspaces: compile check and Run & Trace off (they run your compiler and your program)
+  - Untrusted workspaces: compile check, Run & Trace and Change impact off (they run your compiler, your program and the commands named in the repository's git settings)
   - Tools: `gcc` or `clang` (Linux, macOS; MinGW-w64 `gcc` on Windows), Python 3.8+, Docker with Compose v2 for containers
   - What works only on some systems: [Platforms](#platforms)
 

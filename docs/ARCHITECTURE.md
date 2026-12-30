@@ -241,7 +241,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 - The values of the calls are most of a trace, and a view shows those of a few calls: each call's are one text, read when it is looked at (`values.ts`). 100,000 calls of a Python program: 5 MB instead of 33, 30 ms to read instead of 480
 - Saves are answered while a program is made ready or a trace is read: every few milliseconds, between two files or after a few hundred lines, the work gives way (`core/giveway.ts`)
 - Should the thread end, the program ends with it: the extension's end knows its process (`HostCalls.running`), and stops it with all it started; the same when the editor closes
-- Whether the workspace is trusted is asked in the host, before anything is run (`host/run.ts`, `host/project.ts`)
+- Whether the workspace is trusted is asked in the host, before anything is run (`host/run.ts`, `host/project.ts`, `host/panel.ts`); git counts: a repository's settings name commands it runs (`core.fsmonitor`, filters)
 
 **A workspace opened again** (`workspace/kept.ts`)
 

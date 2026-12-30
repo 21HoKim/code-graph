@@ -44,6 +44,7 @@ import { mergeTraces, type ProcessPart } from '../runtime/merge';
 import { findProcesses, hasEnded, processNames, readProcesses, traceFiles, type TraceHeader } from '../runtime/processes';
 import { run } from '../exec';
 import { inSlices } from '../giveway';
+import { relativeTo } from '../paths';
 import { parseCompilerOutput, placeElsewhere } from '../verify/compiler';
 import { ALL_FAMILIES, FAMILIES, languageNames, ofFamily, type Family } from '../../shared/langs';
 import { lookup, table } from '../../shared/table';
@@ -57,7 +58,6 @@ export interface ComposeVolume {
   type: string;
   source?: string;
   target: string;
-  read_only?: boolean;
   bind?: Record<string, unknown>;
 }
 
@@ -113,11 +113,6 @@ export interface ServicePlan {
   stopSignal?: string;
 }
 
-/** The workspace's main compose file (for showing the Compose button), if any. */
-export function findComposeFile(root: string, setting?: string): string | undefined {
-  return findComposeFiles(root, setting ? [setting] : undefined)[0];
-}
-
 const fileArgs = (files: string[], profiles: string[] = []) => [...files.flatMap((f) => ['-f', f]), ...profiles.flatMap((p) => ['--profile', p])];
 
 /** `docker compose config`: the project as Compose resolves it (paths absolute, defaults filled in). */
@@ -134,11 +129,6 @@ export async function composeConfig(docker: string, files: string[], o: { profil
   return p;
 }
 
-const inside = (root: string, p: string): string | undefined => {
-  const rel = path.relative(path.resolve(root), path.resolve(p));
-  return rel.startsWith('..') || path.isAbsolute(rel) ? undefined : rel.split(path.sep).join('/');
-};
-
 /**
  * Which services can be traced, and how. With `sources` (the workspace's source files) a
  * service is only traced when its container sees some of them; the others (databases, proxies…)
@@ -152,6 +142,7 @@ export function planServices(
   const plans: ServicePlan[] = [];
   const skipped: { name: string; why: string }[] = [];
   const cfg = o.config ?? {};
+  const relOf = relativeTo(root);
   for (const [name, s] of Object.entries(project.services)) {
     if (o.only?.length && !o.only.includes(name)) continue;
     // per-service settings are tables keyed by service names: a service may be called `constructor`
@@ -162,14 +153,14 @@ export function planServices(
     const mounts: ServicePlan['mounts'] = [];
     for (const v of s.volumes ?? []) {
       if (v.type !== 'bind' || !v.source) continue;
-      const rel = inside(root, v.source);
+      const rel = relOf(v.source);
       if (rel !== undefined) mounts.push({ rel, target: v.target, ...(v.bind && Object.keys(v.bind).length ? { bind: v.bind } : {}) });
     }
     if (configured && !mounts.some((m) => m.target === configured)) mounts.push({ rel: '', target: configured });
     const mounted = (rel: string) => mounts.some((m) => m.rel === '' || rel === m.rel || rel.startsWith(m.rel + '/'));
 
     let image: ServicePlan['image'];
-    const ctxRel = s.build?.context ? inside(root, s.build.context) : undefined;
+    const ctxRel = s.build?.context ? relOf(s.build.context) : undefined;
     if (s.build && ctxRel !== undefined) {
       const ctxAbs = path.join(root, ...ctxRel.split('/').filter(Boolean));
       let text: string | undefined = s.build.dockerfile_inline;
@@ -514,10 +505,21 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   // 6. containers of this project already up get recreated with tracing, and afterwards started again as they
   //    were: ask first
   const ps0 = await run(docker, [...base, 'ps', '--format', '{{.Service}}'], { cwd, timeoutMs: 30_000, signal: o.signal });
-  const running = ps0.code === 0 ? [...new Set(ps0.stdout.split('\n').map((l) => l.trim()).filter(Boolean))] : [];
+  if (ps0.code !== 0) {
+    // not known: taken for none, containers that are up would be taken down in the end
+    notes.push(`docker compose ps: ${(ps0.stderr || ps0.error || '').trim().split('\n').pop()}`);
+    return result({ output: buildOutput });
+  }
+  const running = [...new Set(ps0.stdout.split('\n').map((l) => l.trim()).filter(Boolean))];
   if (running.length && o.confirmRecreate && !(await o.confirmRecreate(running))) {
     notes.push('cancelled: the project is running');
     return result({});
+  }
+
+  // stopped while it was made ready: an abort that has been is not heard of again
+  if (o.signal?.aborted || o.finish?.aborted) {
+    notes.push('stopped by you');
+    return result({ output: buildOutput });
   }
 
   // 7. up; stop when every traced container has ended, or at the time limit counted from the first
@@ -745,7 +747,7 @@ function errorsIn(text: string, p: ServicePlan, mirror: string, project: Compose
     return out;
   };
   const wd = svc.working_dir ? toMirror(svc.working_dir.replace(/\/$/, '') + '/').replace(/\/$/, '') : mirror;
-  const parsed = parseCompilerOutput(toMirror(text), wd, mirror, 'compiler', (abs) => inside(mirror, abs));
+  const parsed = parseCompilerOutput(toMirror(text), wd, mirror, 'compiler', relativeTo(mirror));
   // the image's own build command: a library header's error is an error, on the line that includes it
   return [...parsed.diags, ...placeElsewhere(parsed.elsewhere, { exact: true })];
 }
