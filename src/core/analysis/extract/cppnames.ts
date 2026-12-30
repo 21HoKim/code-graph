@@ -226,38 +226,43 @@ export class CppNames {
   /**
    * A normalized type name as the full name it stands for, for receiver inference: `Widget` after
    * `using ns::Widget;` → `ns::Widget`, `P` after `using P = net::Packet;` → `net::Packet`, `io::tcp` → `boost::asio::tcp`.
+   * `::Widget` stays so: the one of the global scope.
    */
   type(t: string): string {
     if (!t) return t;
+    const global = t.startsWith('::');
+    const [first] = split(t);
     const p = this.expand(split(t));
     if (p.length === 1) {
       for (let guard = 0; guard < 4; guard++) {
-        const alias = this.lookup((f) => f.types.get(p[0]));
+        const alias = this.lookup((f) => f.types.get(p[0]), global);
         if (!alias) break;
         const next = this.expand(split(alias));
         if (next.length !== 1) return next.join('::');
         p[0] = next[0];
       }
-      const named = this.lookup((f) => f.names.get(p[0]));
+      const named = this.lookup((f) => f.names.get(p[0]), global);
       if (named) return named;
     }
-    return p.join('::');
+    return (global && p[0] === first ? '::' : '') + p.join('::');
   }
 
   /**
    * Full names a function call's name may mean that the linker cannot know from the file's `using namespace`
-   * list: `using ns::f;` anywhere in reach, and `using namespace X;` inside a function or block.
+   * list: `using ns::f;` anywhere in reach, and `using namespace X;` inside a function or block. `global`: the name is
+   * written `::f`, which only a `using` outside every scope reaches.
    */
-  scoped(parts: string[]): string[] | undefined {
+  scoped(parts: string[], global = false): string[] | undefined {
     const p = this.expand(parts);
     if (!p.length) return undefined;
     const out: string[] = [];
     if (p.length === 1) {
-      const named = this.lookup((f) => f.names.get(p[0]));
+      const named = this.lookup((f) => f.names.get(p[0]), global);
       if (named) out.push(named);
     }
     // only the block frames: the file's and namespaces' `using namespace` reach the linker as the file's list
-    for (let i = this.frames.length - 1; i > this.frames.length - 1 - this.blockDepth && i > 0; i--) {
+    const blocks = global ? 0 : this.blockDepth;
+    for (let i = this.frames.length - 1; i > this.frames.length - 1 - blocks && i > 0; i--) {
       for (const ns of this.frames[i].namespaces) {
         const s = ns + '::' + p.join('::');
         if (!out.includes(s)) out.push(s);
@@ -266,8 +271,8 @@ export class CppNames {
     return out.length ? out : undefined;
   }
 
-  private lookup(get: (f: Frame) => string | undefined): string | undefined {
-    for (let i = this.frames.length - 1; i >= 0; i--) {
+  private lookup(get: (f: Frame) => string | undefined, global = false): string | undefined {
+    for (let i = global ? 0 : this.frames.length - 1; i >= 0; i--) {
       const v = get(this.frames[i]);
       if (v !== undefined) return v;
     }

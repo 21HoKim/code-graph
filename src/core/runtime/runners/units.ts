@@ -7,7 +7,7 @@ import * as path from 'path';
 import { LANGS, ofFamily, type LangOf } from '../../../shared/langs';
 import type { SourceFile } from '../../analysis/analyze';
 import type { Diagnostic } from '../../analysis/model';
-import { inside, relativeTo } from '../../paths';
+import { inside, namedByTools, relativeTo } from '../../paths';
 import { PROCESSES, several } from '../../several';
 import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles, type Searches } from '../../verify/buildflags';
 import type { CompileCommand } from '../../verify/compiledb';
@@ -48,6 +48,8 @@ export class Units {
   /** For units without a command of their own: the flags that the build files ask for (buildflags.ts), and the packages they name. */
   private derived?: { flags: string[]; packages: string[] };
   private readonly searches: Searches = new Map();
+  /** A file that a compiler names → its graph path: a copy stands for its file. */
+  private readonly relOf: (abs: string) => string | undefined;
 
   constructor(
     private readonly o: RunInput,
@@ -55,6 +57,8 @@ export class Units {
   ) {
     this.files = new Map(ofFamily(o.files, 'cc').map((f) => [f.rel, f]));
     for (const c of [...(o.compileCommands ?? []), ...(o.target?.units ?? [])]) if (c.args.length) this.commands.set(path.resolve(c.directory, c.file), c);
+    const [copy, original] = [relativeTo(sources.root), relativeTo(o.root)];
+    this.relOf = namedByTools([...o.files, ...o.files.map(({ rel }) => ({ abs: sources.copyOf(rel), rel }))], (abs) => copy(abs) ?? original(abs));
     this.cache = new BuildCache([sources.folder], { timeoutMs: TIMEOUT_MS, signal: o.signal, settled: sources.root });
   }
 
@@ -208,11 +212,9 @@ export class Units {
     return { flags, packages: files.flatMap((b) => packagesIn(b.text)) };
   }
 
-  /** What a compiler said, at the files of the workspace it says it of: the copies stand for theirs. */
+  /** What a compiler said, at the files of the workspace it says it of. */
   private problemsIn(r: CompilerRan, cwd: string): Diagnostic[] {
-    const { root } = this.o;
-    const [copy, original] = [relativeTo(this.sources.root), relativeTo(root)];
-    const { diags, elsewhere } = parseCompilerOutput(outputOf(r), cwd, root, 'compiler', (abs) => copy(abs) ?? original(abs));
+    const { diags, elsewhere } = parseCompilerOutput(outputOf(r), cwd, this.o.root, 'compiler', this.relOf);
     // a library header's error on the line that includes it; a build that stops is an error either way
     return [...diags, ...placeElsewhere(elsewhere, { exact: true })];
   }

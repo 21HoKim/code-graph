@@ -355,7 +355,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
     return undefined;
   };
 
-  /** Where a call's result goes: `s = …`, `self.sock = …`, `conn, addr = srv.accept()`, `with … as s`. */
+  /** Where a call's result goes: `s = …`, `self.sock = …`, `conn, addr = srv.accept()`, `with … as s`, `return …`. */
   const resultRef = (n: Node, s: Scope): SockRef | undefined => {
     let p = n.parent;
     while (p && (p.type === 'await' || p.type === 'parenthesized_expression')) p = p.parent;
@@ -365,7 +365,7 @@ export function scanPyBoundaries(root: Node, entities: RawEntity[]): { boundarie
       return left ? sockRef(left, s) : undefined;
     }
     if (p?.type === 'as_pattern') return asTarget(p, s);
-    return undefined;
+    return p?.type === 'return_statement' ? { returned: true } : undefined;
   };
 
   /** The name `with … as s` or `except … as e` gives. */

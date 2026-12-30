@@ -32,6 +32,8 @@ export interface FamilyRules {
 
   /** The entity that a file's code outside functions belongs to: its module. None: such code calls nothing. */
   topLevel?(f: FileFacts): Entity | undefined;
+  /** Whether no file but its own sees this entity (C's `static`): a call elsewhere never means it. */
+  hidden?(e: Entity): boolean;
   /** Whether the program can start at this entity: `main`, a script. */
   isEntry?(e: Entity): boolean;
   /**

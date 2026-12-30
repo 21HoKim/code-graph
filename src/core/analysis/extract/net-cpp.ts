@@ -14,6 +14,7 @@
  */
 import type { SyntaxNode as Node } from '../../source/syntaxtree';
 import type { AddrExpr, BoundaryRole, NetProto, RawBoundary, RawConstant, RawEntity, RawObjectCall, RawPass, RawReturn, SockRef } from '../model';
+import type { HandleType } from '../outside';
 import { clip, formatPieces, informative, lineOf, lookup, named } from './common';
 import { SOCKET_API, ADDR_API, CONVERT, ASIO_ADDRESS, FILE_OPEN, HANDLE_IO, ASIO_FN, ASIO_SCOPE, ASIO_ONLY, HANDLE_METHOD, type LibCall, LIB_FN, SSH_OPTION, FILE_COPY, libBoundary, libClass, libMethod, mayBeLibMethod, ASIO_SOCKET, ASIO_RESOLVER, ASIO_QUERY, ASIO_ENDPOINT, FILE_STREAM, ASIO_FILE, cppHandleType, fopenMode, flagsMode, CONFIG_GETTER, wellKnown, STD_STREAMS } from './net-cpp-apis';
 
@@ -147,6 +148,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
         });
       return;
     }
+    if (construction(n, s)) return;
     const name = calleeName(n);
     if (!name) return;
     const open = lookup(FILE_OPEN, name);
@@ -178,7 +180,6 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       boundaries.push({ caller: s.key, line, api: 'curl_easy_setopt(CURLOPT_URL)', role: 'request', url: resolve(args[2], s, line, 0) });
       return;
     }
-    if (construction(n, s)) return;
     // the socket API is C's: `std::bind(f, this, _1)` binds a function, not a socket
     const api = f?.text.startsWith('std::') ? undefined : lookup(SOCKET_API, name);
     if (!api || !api.arity.includes(args.length)) return;
@@ -208,15 +209,40 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
   };
 
   /**
-   * An object made in an expression (`soci::session(backend, dsn)`, `new T(…)`, `std::make_unique<T>(…)`): what making
-   * one of that library class does, on what the object is stored in. Whether it is one.
+   * An object made in an expression (`soci::session(backend, dsn)`, `std::ofstream(path)`, `new T(…)`,
+   * `std::make_unique<T>(…)`): what making one of that class does, on what the object is stored in. Whether it is one.
    */
   const construction = (n: Node, s: FnScope): boolean => {
     const m = madeObject(n);
-    const ctor = m && libClass(m.type)?.ctor?.(m.args.length);
-    if (!ctor) return false;
-    libCall(n, { ...ctor, into: true }, clip(m.type, 30), m.args, s, lineOf(n));
-    return true;
+    if (!m) return false;
+    const ctor = libClass(m.type)?.ctor?.(m.args.length);
+    if (ctor) {
+      libCall(n, { ...ctor, into: true }, clip(m.type, 30), m.args, s, lineOf(n));
+      return true;
+    }
+    // (a list of streams is none, nor is what a stream's class has: `tcp::socket::max_size()`)
+    const args = m.type.indexOf('<');
+    const name = args < 0 ? m.type : m.type.slice(0, args) + m.type.slice(m.type.lastIndexOf('>') + 1);
+    const h = cppHandleType(name) && !cppHandleType(name.slice(0, Math.max(0, name.lastIndexOf('::')))) ? cppHandleType(m.type) : undefined;
+    if (h) handleMade(m.type, h, m.args, resultRef(n, s), s, lineOf(n));
+    return !!h;
+  };
+
+  /**
+   * A stream, a socket or an acceptor made with these arguments: a file stream opened on a path (one made without,
+   * `std::ofstream out;`, waits for `out.open(path)`), a socket, one bound to an address.
+   */
+  const handleMade = (type: string, h: HandleType, args: Node[], into: SockRef | undefined, s: FnScope, line: number) => {
+    const made = { caller: s.key, line, api: clip(type, 30), into };
+    if (h.kind === 'file') {
+      const af = ASIO_FILE.test(type) ? asioFileArgs(args) : undefined;
+      if (af) boundaries.push({ ...made, role: 'open', path: resolve(af.path, s, line, 0), mode: flagsMode(af.flags.text) });
+      else if (FILE_STREAM.test(type) && args[0]) boundaries.push({ ...made, role: 'open', path: resolve(args[0], s, line, 0), mode: (args[1] && flagsMode(args[1].text)) ?? h.mode });
+      return;
+    }
+    if (into) boundaries.push({ ...made, role: 'socket', proto: h.proto });
+    const ep = boundEndpoint(args, s);
+    if (ep) boundaries.push({ ...made, role: 'listen', proto: h.proto, ...ep });
   };
 
   /** Arguments whose origin the function tells: an address or a path handed on may end in a connect or an open
@@ -323,19 +349,9 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
         if (args.length >= 2) (s.endpoints ??= new Map()).set(name, addressParts(args, s, line));
         continue;
       }
-      if (h!.kind === 'file') {
-        // a stream opened on a path; one declared without (`std::ofstream out;`) waits for `out.open(path)`
-        const af = ASIO_FILE.test(type) ? asioFileArgs(args) : undefined;
-        if (af) boundaries.push({ caller: s.key, line, api: clip(type, 30), role: 'open', path: resolve(af.path, s, line, 0), mode: flagsMode(af.flags.text), into: { local: name } });
-        else if (FILE_STREAM.test(type) && args[0])
-          boundaries.push({ caller: s.key, line, api: clip(type, 30), role: 'open', path: resolve(args[0], s, line, 0), mode: (args[1] && flagsMode(args[1].text)) ?? h!.mode, into: { local: name } });
-        continue;
-      }
-      boundaries.push({ caller: s.key, line, api: clip(type, 30), role: 'socket', proto: h!.proto, into: { local: name } });
+      handleMade(type, h!, args, { local: name }, s, line);
       // a stream over a socket (`ssl::stream<tcp::socket> stream(std::move(socket), ctx)`)
-      if (args[0]) handOver(args[0], { local: name }, d, s, true);
-      const ep = boundEndpoint(args, s);
-      if (ep) boundaries.push({ caller: s.key, line, api: clip(type, 30), role: 'listen', proto: h!.proto, ...ep, into: { local: name } });
+      if (h!.kind === 'socket' && args[0]) handOver(args[0], { local: name }, d, s, true);
     }
   };
 
@@ -531,7 +547,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
     if (s.node && (defsOf(s), s.declared!.has(name))) return { local: name };
     return s.member ? { self: [name] } : { local: name };
   };
-  /** Where a call's result goes: `int c = accept(…)`, `fd_ = socket(…)`, `this->fd_ = socket(…)`. */
+  /** Where a call's result goes: `int c = accept(…)`, `fd_ = socket(…)`, `this->fd_ = socket(…)`, `return socket(…)`. */
   const resultRef = (n: Node, s: FnScope): SockRef | undefined => {
     let p = n.parent;
     while (p && (p.type === 'parenthesized_expression' || p.type === 'cast_expression')) p = p.parent;
@@ -543,7 +559,7 @@ export function scanCppBoundaries(root: Node, entities: RawEntity[]): { boundari
       const left = p.childForFieldName('left');
       return left ? sockRef(left, s) : undefined;
     }
-    return undefined;
+    return p?.type === 'return_statement' ? { returned: true } : undefined;
   };
 
   const defsOf = (s: FnScope) => {

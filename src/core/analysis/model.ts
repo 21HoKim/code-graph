@@ -342,7 +342,7 @@ export interface RawCall {
   caller: string;
   form: CallForm;
   name: string;
-  /** qualified: ['net','helper'] ; member: receiver path (['self'], ['this'], ['q_'], ['os','path']) */
+  /** qualified: ['net','helper'], [''] and ['','net'] from the global scope (`::f`, `::net::f`) ; member: receiver path (['self'], ['this'], ['q_'], ['os','path']) */
   qualifier?: string[];
   /** Type of the receiver, if the extractor could infer it locally. */
   receiverType?: string;
@@ -407,7 +407,7 @@ export interface SockRef {
   global?: string;
   /** what a function of the program returns (`stream.emplace(login(std::move(s)))`): its name as called */
   call?: string;
-  /** what the function itself returns (`return stream;`): where an `adopt` hands it */
+  /** what the function itself returns: where it hands a handle (`return stream;`) or makes one (`return socket(…);`) */
   returned?: true;
 }
 

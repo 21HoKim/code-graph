@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
+import { namedByTools, relativeTo } from '../src/core/paths';
 import { collectTargets, guessLibraries, libraryFlags, parseMakeDryRun, readMakeTargets, shellCommands, targetsFor } from '../src/core/verify/buildinfo';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -145,7 +146,8 @@ describe('build info: a workspace opened through a link', { skip: (!make || proc
     fs.mkdirSync(path.join(real, 'src'));
     fs.writeFileSync(path.join(real, 'src', 'main.c'), 'int main(void) { return 0; }\n');
     fs.writeFileSync(path.join(real, 'makefile'), 'all:\n\t$(MAKE) -C src\n');
-    fs.writeFileSync(path.join(real, 'src', 'makefile'), 'app: main.o\n\tcc -o app main.o\nmain.o: main.c\n\tcc -c main.c -o main.o\n');
+    // (`CURDIR` is the folder as the system resolves it)
+    fs.writeFileSync(path.join(real, 'src', 'makefile'), 'app: main.o\n\tcc -o app main.o\nmain.o: main.c\n\tcc -I$(CURDIR)/../inc -c $(CURDIR)/main.c -o main.o\n');
     const link = `${real}-link`;
     fs.symlinkSync(real, link, 'dir');
     const { targets } = await readMakeTargets(link);
@@ -154,6 +156,27 @@ describe('build info: a workspace opened through a link', { skip: (!make || proc
     assert.equal(app.dir, path.join(link, 'src'));
     assert.equal(app.output, path.join(link, 'src', 'app'));
     assert.deepEqual(app.units.map((u) => u.file), [path.join(link, 'src', 'main.c')]);
+    assert.ok(app.units[0].args.includes(path.join(link, 'inc')), app.units[0].args.join(' '));
+  });
+});
+
+describe('a file as a tool names it', () => {
+  it('is the one of the workspace, in other letters too', (t) => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-letters-')));
+    t.after(() => fs.rmSync(root, { recursive: true }));
+    const files = ['Inc/Far.h', 'Other/Far.h', 'Inc/Near.h'].map((rel) => ({ abs: path.join(root, rel), rel }));
+    for (const { abs } of files) {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, '');
+    }
+    // where letters tell files apart, a link stands in for a disk on which they do not
+    if (!fs.existsSync(path.join(root, 'inc'))) {
+      fs.mkdirSync(path.join(root, 'inc'));
+      fs.symlinkSync(files[0].abs, path.join(root, 'inc', 'far.h'));
+    }
+    const relOf = namedByTools(files, relativeTo(root));
+    const named = (rel: string) => relOf(path.join(root, rel));
+    assert.deepEqual(['inc/far.h', 'Inc/Far.h', 'inc/gone.h', '../far.h'].map(named), ['Inc/Far.h', 'Inc/Far.h', 'inc/gone.h', undefined]);
   });
 });
 

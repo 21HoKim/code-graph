@@ -10,7 +10,7 @@ import { push } from '../../../shared/table';
 import { entitiesOf, relationsFrom } from '../../analysis/lookup';
 import type { CodeGraph, Diagnostic, Entity, Relation } from '../../analysis/model';
 import { run } from '../../exec';
-import { relativeTo } from '../../paths';
+import { namedByTools, relativeTo } from '../../paths';
 import { runOften } from '../../shells';
 import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type BuildTarget, type LibraryGuess } from '../../verify/buildinfo';
 import { parseCompilerOutput, parseLinkerErrors, placeElsewhere } from '../../verify/compiler';
@@ -89,7 +89,7 @@ async function buildCustom(o: RunInput, b: { command: string; program: string })
   const out = (r.stdout + '\n' + r.stderr).trim();
   let log = `$ ${b.command}\n${clip(out, 80)}\n`;
   if (r.code !== 0) {
-    const { diags, elsewhere } = parseCompilerOutput(out, mirror, mirror);
+    const { diags, elsewhere } = parseCompilerOutput(out, mirror, mirror, 'compiler', namedByTools(o.files.map(({ rel }) => ({ abs: path.join(mirror, rel), rel })), relativeTo(mirror)));
     notes.push(`the build command failed (exit ${r.code ?? r.error})`);
     return { diagnostics: [...diags, ...placeElsewhere(elsewhere, { exact: true })], notes, log };
   }

@@ -18,6 +18,8 @@ const PY_INTO: IntoRules = {
   target: (p, c) => {
     if ((p.type === 'assignment' || p.type === 'augmented_assignment') && sameNode(p.childForFieldName('right'), c)) return p.childForFieldName('left');
     if (p.type === 'named_expression' && sameNode(p.childForFieldName('value'), c)) return p.childForFieldName('name');
+    // `with dial(host) as sock:`
+    if (p.type === 'as_pattern' && sameNode(named(p)[0], c)) return p.childForFieldName('alias');
     return undefined;
   },
 };

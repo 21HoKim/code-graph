@@ -1,6 +1,7 @@
 /**
  * Linking Python: every file is a module, packages are folders with an `__init__.py`, and names come from what a module
- * defines and imports.
+ * defines and imports. An import finds a module by the path of its file, as Python does: a folder on the way needs no
+ * `__init__.py` (PEP 420).
  */
 import { ofFamily, type LangOf } from '../../../shared/langs';
 import { push, table } from '../../../shared/table';
@@ -8,7 +9,7 @@ import { COMMON_METHOD_NAMES } from '../extract/common';
 import { memberId, moduleId, packageId } from '../ids';
 import type { Diagnostic, Entity, FileFacts, RawCall } from '../model';
 import type { Draft } from './draft';
-import { dirOf, Nearest, stemOf } from './paths';
+import { dirOf, joinNorm, Nearest, stemOf } from './paths';
 import type { FamilyRules, Target } from './rules';
 
 /** The language of a package, which is a folder and no file. */
@@ -54,13 +55,14 @@ interface Binding {
 export class PythonRules implements FamilyRules {
   private files: readonly FileFacts[];
   private moduleOfFile = new Map<string, Entity>();
-  private moduleByQname = new Map<string, Entity[]>();
-  /** The same modules by the name of the package they are in (`a.b` for `a.b.c`), then by their own. */
-  private submodules = new Map<string, Map<string, Entity[]>>();
-  /** Modules by each dotted ending of their name (`b.c` and `c` for `a.b.c`), built when first needed. */
-  private moduleBySuffix?: Map<string, Entity[]>;
-  /** The same for the names that are imported. */
-  private nearest = new Map<string, Nearest<Entity>>();
+  /** Folders with an `__init__.py`. */
+  private packages = new Set<string>();
+  /** Modules by where they are: `app/net` for `app/net.py` and for `app/net/__init__.py`, the package first. */
+  private moduleAt = new Map<string, Entity>();
+  /** Where modules are, by each ending of that (`app/net`, `net`), built when first needed. */
+  private places?: Map<string, string[]>;
+  /** The modules that an imported name can mean; undefined: none. */
+  private named = new Map<string, Nearest<Entity> | undefined>();
   private imports = new Map<string, Map<string, Binding>>();
   private wildcards = new Map<string, string[]>();
   /** Functions outside classes and classes, and methods, that nothing else has the name of: what a name alone tells. */
@@ -191,10 +193,9 @@ export class PythonRules implements FamilyRules {
   // -------------------------------------------------------------------------
 
   private entities(): void {
-    const pkgDirs = new Set<string>();
-    for (const f of this.files) if (f.path.endsWith('/__init__.py') || f.path === '__init__.py') pkgDirs.add(dirOf(f.path));
+    for (const f of this.files) if (f.path.endsWith('/__init__.py')) this.packages.add(dirOf(f.path));
     const pkgEntity = (dir: string): Entity | undefined => {
-      if (!pkgDirs.has(dir) || dir === '') return undefined;
+      if (!this.packages.has(dir)) return undefined;
       const id = packageId('py', dir);
       const ex = this.d.entities.get(id);
       if (ex) return ex;
@@ -227,13 +228,8 @@ export class PythonRules implements FamilyRules {
         def: { file: f.path, line: 1, endLine: f.lines },
       });
       this.moduleOfFile.set(f.path, mod);
-      push(this.moduleByQname, qname, mod);
-      const dot = qname.lastIndexOf('.');
-      if (dot > 0) {
-        const parent = qname.slice(0, dot);
-        push(this.submodules.get(parent) ?? this.submodules.set(parent, new Map()).get(parent)!, qname.slice(dot + 1), mod);
-      }
-      this.moduleBySuffix = undefined;
+      const at = placeOf(f.path);
+      if (!this.moduleAt.has(at) || stem === '__init__') this.moduleAt.set(at, mod);
       for (const r of f.entities) {
         const parent = r.parentKey ? this.d.entityOf(f, r.parentKey) : mod;
         const e: Entity = {
@@ -341,38 +337,32 @@ export class PythonRules implements FamilyRules {
   // -------------------------------------------------------------------------
 
   private resolveModule(from: string, module: string, level: number): Entity | undefined {
-    const cur = this.moduleOfFile.get(from);
-    let parts: string[];
-    if (level > 0) {
-      const curParts = cur ? cur.qname.split('.') : [];
-      const pkg = from.endsWith('__init__.py') ? curParts : curParts.slice(0, -1);
-      const base = pkg.slice(0, Math.max(0, pkg.length - (level - 1)));
-      parts = [...base, ...(module ? module.split('.') : [])];
-    } else parts = module.split('.');
-    const q = parts.join('.');
-    if (!q) return undefined;
-    // or a module named by the end of its name (a package root the workspace does not start at)
-    const named = this.moduleByQname.get(q) ?? this.modulesEndingWith(q);
-    if (!named) return undefined;
+    const path = module.replaceAll('.', '/');
+    // `from .x import y`: from the file's own folder, or `level - 1` above it
+    if (level > 0) return this.moduleAt.get(joinNorm(dirOf(from), '../'.repeat(level - 1) + path));
+    if (!this.named.has(path)) {
+      const places = this.placesNamed(path);
+      this.named.set(path, places.length ? new Nearest(places.map((at) => this.moduleAt.get(at)!), (m) => m.def?.file ?? '') : undefined);
+    }
     // several: the one next to the file importing it
-    let modules = this.nearest.get(q);
-    if (!modules) this.nearest.set(q, (modules = new Nearest(named, (m) => m.def?.file ?? '')));
-    return modules.to(from);
+    return this.named.get(path)?.to(from);
   }
 
-  /** Modules whose dotted name ends with `.q`, in the order they were found: one lookup instead of a scan per import. */
-  private modulesEndingWith(q: string): Entity[] | undefined {
-    if (!this.moduleBySuffix) {
-      this.moduleBySuffix = new Map();
-      for (const [mq, ms] of this.moduleByQname) {
-        for (let i = mq.indexOf('.'); i >= 0; i = mq.indexOf('.', i + 1)) {
-          const list = this.moduleBySuffix.get(mq.slice(i + 1));
-          if (list) list.push(...ms);
-          else this.moduleBySuffix.set(mq.slice(i + 1), [...ms]);
-        }
+  /**
+   * Where the modules are whose path ends with an imported one, wherever the search path of their program starts. Not
+   * inside a package, unless there are no others: its modules are imported by the package's name.
+   */
+  private placesNamed(path: string): string[] {
+    if (!this.places) {
+      this.places = new Map();
+      for (const at of this.moduleAt.keys()) {
+        push(this.places, at, at);
+        for (let i = at.indexOf('/'); i >= 0; i = at.indexOf('/', i + 1)) push(this.places, at.slice(i + 1), at);
       }
     }
-    return this.moduleBySuffix.get(q);
+    const all = this.places.get(path) ?? [];
+    const outside = all.filter((at) => !this.packages.has(at.slice(0, -path.length - 1)));
+    return outside.length ? outside : all;
   }
 
   // -------------------------------------------------------------------------
@@ -383,10 +373,10 @@ export class PythonRules implements FamilyRules {
     const hit = this.d.members.get(owner.id)?.get(name);
     if (hit?.length) return hit[hit.length - 1];
     if (owner.sub === 'module' || owner.sub === 'package') {
-      const sub = this.submodules.get(owner.qname)?.get(name);
-      if (sub?.length) return sub[0];
-      // re-export: `from .runner import Runner` inside pipeline/__init__.py
       const file = owner.def?.file;
+      const sub = file?.endsWith('/__init__.py') && this.moduleAt.get(`${dirOf(file)}/${name}`);
+      if (sub) return sub;
+      // re-export: `from .runner import Runner` inside pipeline/__init__.py
       const b = file && depth < 6 ? this.imports.get(file)?.get(name) : undefined;
       if (b?.module) {
         const m = this.d.entities.get(b.module);
@@ -443,6 +433,9 @@ export class PythonRules implements FamilyRules {
     return ms?.length ? ms[ms.length - 1] : undefined;
   }
 }
+
+/** Where a module is, as imports name it: `app/net` for `app/net.py` and `app/net/__init__.py`. */
+const placeOf = (file: string): string => (file.endsWith('/__init__.py') ? dirOf(file) : file.slice(0, file.lastIndexOf('.')));
 
 /** Entities by name: the one that has it, none where several do. */
 class Singles {

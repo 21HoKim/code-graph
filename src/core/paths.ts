@@ -5,6 +5,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { push } from '../shared/table';
 
 /** A path with its links resolved, or the path itself when it cannot be read. */
 export function realPath(p: string): string {
@@ -42,5 +43,49 @@ export function spelledUnder(base: string): (p: string) => string {
       if (rel !== undefined) return rel ? path.join(bases[0], rel) : bases[0];
     }
     return abs;
+  };
+}
+
+/** An absolute path in an argument, after the option it is given to: `/ws/src`, `-I/ws/inc`, `--sysroot=/ws/sys`. */
+const PATH_ARGUMENT = /^(-[\w-]*?=?)?((?:[A-Za-z]:)?[\\/].*)$/s;
+
+/** The same for the arguments of a command that a build system wrote: paths under `base` as `base` spells them. */
+export function argumentsUnder(base: string): (args: readonly string[]) => string[] {
+  const [own, real] = [path.resolve(base), realPath(base)];
+  if (own === real) return (args) => [...args];
+  return (args) =>
+    args.map((arg) => {
+      const [, option = '', file] = PATH_ARGUMENT.exec(arg) ?? [];
+      const rel = file === undefined ? undefined : inside(real, file);
+      return rel === undefined ? arg : option + path.join(own, rel);
+    });
+}
+
+/**
+ * The graph path of a file that a tool names. Most name it as the workspace does, by `relOf`. Others write where its
+ * links lead, or other letters than its own (gcc before 13 on Windows writes headers small): then it is the one of `files`
+ * that is the same file on disk.
+ */
+export function namedByTools(files: readonly { abs: string; rel: string }[], relOf: (abs: string) => string | undefined): (abs: string) => string | undefined {
+  let known: { rels: Set<string>; named: Map<string, { abs: string; rel: string }[]> } | undefined;
+  const look = () => {
+    const [rels, named] = [new Set<string>(), new Map<string, { abs: string; rel: string }[]>()];
+    for (const f of files) {
+      rels.add(f.rel);
+      push(named, alike(path.basename(f.abs)), f);
+    }
+    return { rels, named };
+  };
+  const found = new Map<string, string | undefined>();
+  return (abs) => {
+    if (found.has(abs)) return found.get(abs);
+    known ??= look();
+    let rel = relOf(abs);
+    if (rel === undefined || !known.rels.has(rel)) {
+      const real = realPath(abs);
+      rel = known.named.get(alike(path.basename(abs)))?.find((f) => realPath(f.abs) === real)?.rel ?? rel;
+    }
+    found.set(abs, rel);
+    return rel;
   };
 }

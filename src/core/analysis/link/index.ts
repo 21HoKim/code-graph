@@ -165,7 +165,7 @@ class Linker {
         const told = this.toldTarget(f, c);
         const t = told ?? rules.call(caller, c, f);
         // several definitions of what it found (two programs of one workspace each define `send`): one was picked
-        const twin = !told && !!t && this.hasTwin(t.to);
+        const twin = !told && !!t && this.hasTwin(t.to, f);
         if (twin && t.conf === 'exact') t.conf = 'likely';
         if (told || (t ? t.conf === 'guess' || twin : this.has(c.name))) d.ask({ ask: 'target', lang: f.lang, file: f.path, line: c.line, name: callName(c, f.lang) });
         if (!t) {
@@ -224,14 +224,14 @@ class Linker {
     return this.rules.cc.has(name) || this.rules.py.has(name);
   }
 
-  /** Functions and classes with a twin, once asked for. */
-  private twins?: Set<Entity>;
+  /** Functions and classes with a twin, and those with one in their own file, once asked for. */
+  private twins?: { anywhere: Set<Entity>; inFile: Set<Entity> };
 
-  /** Another function or class of the workspace has the same language, qualified name and parameters (not an
-   *  overload: a second definition of the same thing). */
-  private hasTwin(e: Entity): boolean {
+  /** Another function or class that file `f` may mean has the same language, qualified name and parameters (not an
+   *  overload: a second definition of the same thing). The one in `f` itself is meant before those of other files. */
+  private hasTwin(e: Entity, f: FileFacts): boolean {
     if (!this.twins) {
-      this.twins = new Set();
+      const { anywhere, inFile } = (this.twins = { anywhere: new Set(), inFile: new Set() });
       // nearly every qualified name is of one: only those of several are compared
       const first = new Map<string, Entity>();
       const several = new Map<string, Entity[]>();
@@ -245,10 +245,21 @@ class Linker {
       for (const same of several.values()) {
         const bySig = new Map<string, Entity[]>();
         for (const x of same) push(bySig, `${x.lang}:${x.kind}(${(x.params ?? []).map((p) => p.type ?? '').join(',')})`, x);
-        for (const list of bySig.values()) if (list.length > 1) for (const x of list) this.twins.add(x);
+        for (const list of bySig.values()) {
+          if (list.length < 2) continue;
+          const rules = this.rulesOf(list[0].lang);
+          const open = rules.hidden ? list.filter((x) => !rules.hidden!(x)) : list;
+          if (open.length > 1) for (const x of open) anywhere.add(x);
+          const inTheirs = new Map<string | undefined, Entity>();
+          for (const x of list) {
+            const other = inTheirs.get(x.def?.file);
+            if (other) inFile.add(other).add(x);
+            else inTheirs.set(x.def?.file, x);
+          }
+        }
       }
     }
-    return this.twins.has(e);
+    return (e.def?.file === f.path ? this.twins.inFile : this.twins.anywhere).has(e);
   }
 
   // -------------------------------------------------------------------------

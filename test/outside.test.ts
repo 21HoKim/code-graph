@@ -1300,6 +1300,84 @@ describe('outside: a handle followed wherever the code hands it', () => {
   });
 });
 
+describe('outside: a handle made in the return statement (every language)', () => {
+  it('goes to the caller, and on through a function that returns the call', async () => {
+    const g = await analyze({
+      'net.py': [
+        'import socket',
+        'class Client:',
+        '    def __init__(self):',
+        '        self.sock = again(7003)',
+        '    def talk(self):',
+        '        self.sock.sendall(b"x")',
+        'def dial(p):',
+        '    return socket.create_connection(("192.0.2.1", 7001))',
+        'def again(p):',
+        '    return dial(p)',
+        'def ask():',
+        '    s = dial(80)',
+        '    s.sendall(b"x")',
+        'def log_file():',
+        '    return open("app.log", "w")',
+        'def note():',
+        '    f = log_file()',
+        '    f.write("x")',
+        'def noted():',
+        '    with log_file() as f:',
+        '        f.write("x")',
+        'def plain():',
+        '    return (socket.socket())',
+        'def by_hand():',
+        '    s = plain()',
+        '    s.connect(("192.0.2.2", 7002))',
+        '    s.sendall(b"x")',
+        'def listen_on():',
+        '    return socket.create_server(("0.0.0.0", 9002))',
+        'def serve():',
+        '    srv = listen_on()',
+        '    conn, _ = srv.accept()',
+        '    conn.sendall(b"x")',
+      ].join('\n'),
+      'file.c': [
+        '#include <stdio.h>',
+        'FILE *open_log(const char *name) { return fopen(name, "w"); }',
+        'void c_note(void) { FILE *f = open_log("c.log"); fputs("x", f); }',
+        'int make(void) { return socket(AF_INET, SOCK_STREAM, 0); }',
+        'void c_ask(void) {',
+        '  int fd = make();',
+        '  struct sockaddr_in a;',
+        '  inet_pton(AF_INET, "192.0.2.3", &a.sin_addr);',
+        '  a.sin_port = htons(7003);',
+        '  connect(fd, (struct sockaddr *)&a, sizeof a);',
+        '  send(fd, "x", 1, 0);',
+        '}',
+      ].join('\n'),
+      'file.cpp': [
+        '#include <fstream>',
+        '#include <memory>',
+        'std::ofstream openLog(const std::string &name) { return std::ofstream(name); }',
+        'void cppNote() { auto f = openLog("cpp.log"); f << "x"; }',
+        'std::unique_ptr<std::ifstream> openIn() { return std::make_unique<std::ifstream>("in.txt"); }',
+        'void cppRead() { auto in = openIn(); std::string s; in->read(s.data(), 1); }',
+        'tcp::acceptor listenOn(io_context &io) { return tcp::acceptor(io, tcp::endpoint(tcp::v4(), 9001)); }',
+        'void cppServe(io_context &io) { auto a = listenOn(io); auto s = a.accept(); s.write_some(buf); }',
+      ].join('\n'),
+    });
+    assert.deepEqual(endsOf(g, 'net.ask'), ['client tcp 192.0.2.1:7001']);
+    assert.deepEqual(endsOf(g, 'net.Client.talk'), ['client tcp 192.0.2.1:7001']);
+    assert.deepEqual(endsOf(g, 'net.note'), ['file - app.log']);
+    assert.deepEqual(endsOf(g, 'net.noted'), ['file - app.log']);
+    assert.deepEqual(endsOf(g, 'net.by_hand'), ['client tcp 192.0.2.2:7002']);
+    assert.deepEqual(endsOf(g, 'net.serve'), ['server tcp *:9002']);
+    assert.deepEqual(endsOf(g, 'c_note'), ['file - c.log']);
+    assert.deepEqual(endsOf(g, 'c_ask'), ['client - 192.0.2.3:7003']);
+    assert.deepEqual(endsOf(g, 'cppNote'), ['file - cpp.log']);
+    assert.deepEqual(endsOf(g, 'cppRead'), ['file - in.txt']);
+    assert.deepEqual(endsOf(g, 'cppServe'), ['server tcp *:9001']);
+    assert.equal(g.outside!.length, 9, summary(g).ends.join('\n'));
+  });
+});
+
 describe('outside: a program of many modules that hand their connections and files on', () => {
   const MODULES = 10;
   for (const lang of ALL_LANGS)

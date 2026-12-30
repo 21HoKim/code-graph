@@ -56,6 +56,11 @@ export class Results {
   /** The function opens, connects or accepts what this place holds. */
   made(key: string): void {
     this.own.add(key);
+    // `return fopen(…);`
+    const { kind, owner } = readPlace(key);
+    if (kind !== 'result') return;
+    this.returning.add(owner);
+    push(this.holders, key, owner);
   }
 
   /** Functions returning what another returns (`return dial(host);`), as deep as they go. */
@@ -99,7 +104,7 @@ export class Results {
           else out.push(keys);
         }
       }
-      if (kind !== 'result' && (this.own.has(k) || (!from.length && !calls.length))) out.push([k]);
+      if (this.own.has(k) || (kind !== 'result' && !from.length && !calls.length)) out.push([k]);
     }
     return out;
   }

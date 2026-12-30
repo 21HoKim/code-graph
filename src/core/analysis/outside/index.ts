@@ -250,6 +250,7 @@ class OutsideFinder {
     }
     // an acceptor the code never ties to an address: an endpoint of its own, decided at run time, which the
     // connections it accepts share
+    this.flowEndpoints(); // (one bound in another function is tied)
     for (const s of this.sites) {
       const k = s.b.role === 'accept' && s.b.on ? this.key(s.b.on, s) : undefined;
       if (k && this.sockets.has(k) && !this.sockEnds.get(k)?.size) this.ends(k, 'server', this.sockProto.get(k));
