@@ -356,8 +356,9 @@ export class Timeline {
 
   private bind(): void {
     // Press and drag: on the playhead or the time axis it scrubs; anywhere else in the lanes it pans the view
-    // (once the pointer has moved a few pixels). A press without a move seeks there and picks the call under it.
-    type Drag = { mode: 'scrub' | 'pan' | 'press'; x0: number; v0: number; id: number };
+    // (once the pointer has moved a few pixels). A press without a move, wherever it is, seeks there and picks the
+    // call under it.
+    type Drag = { scrubs: boolean; moved: boolean; x0: number; v0: number; id: number };
     let drag: Drag | null = null;
     const at = (e: PointerEvent | MouseEvent) => {
       const r = this.canvas.getBoundingClientRect();
@@ -376,22 +377,21 @@ export class Timeline {
       if (p.x < NAME_W) return;
       this.canvas.setPointerCapture(e.pointerId);
       this.tip.hidden = true;
-      if (onPlayhead(p.x, p.y)) {
-        drag = { mode: 'scrub', x0: p.x, v0: this.v0, id: e.pointerId };
-        seekTo(p.x);
-      } else drag = { mode: 'press', x0: p.x, v0: this.v0, id: e.pointerId };
-      this.canvas.classList.toggle('scrub', drag.mode === 'scrub');
+      drag = { scrubs: onPlayhead(p.x, p.y), moved: false, x0: p.x, v0: this.v0, id: e.pointerId };
+      if (drag.scrubs) seekTo(p.x);
+      this.canvas.classList.toggle('scrub', drag.scrubs);
     });
     this.canvas.addEventListener('pointermove', (e) => {
       const p = at(e);
       if (drag) {
-        if (drag.mode === 'press' && Math.abs(p.x - drag.x0) > 4) {
-          drag.mode = 'pan';
+        drag.moved ||= Math.abs(p.x - drag.x0) > (drag.scrubs ? 0 : 4);
+        if (!drag.moved) return;
+        if (drag.scrubs) seekTo(p.x);
+        else {
           this.canvas.classList.add('panning');
+          // the time under the pointer stays under the pointer
+          this.setView(drag.v0 - (p.x - drag.x0) * perPx());
         }
-        if (drag.mode === 'scrub') seekTo(p.x);
-        // the time under the pointer stays under the pointer
-        else if (drag.mode === 'pan') this.setView(drag.v0 - (p.x - drag.x0) * perPx());
         return;
       }
       this.canvas.classList.toggle('scrub', onPlayhead(p.x, p.y) && p.x >= NAME_W);
@@ -410,10 +410,10 @@ export class Timeline {
     });
     const end = (e: PointerEvent) => {
       if (!drag || drag.id !== e.pointerId) return;
-      const was = drag.mode;
+      const { moved } = drag;
       drag = null;
       this.canvas.classList.remove('panning');
-      if (was !== 'press' || e.type === 'pointercancel') return;
+      if (moved || e.type === 'pointercancel') return;
       const p = at(e);
       seekTo(p.x);
       const span = this.spanAt(p.x, p.y);

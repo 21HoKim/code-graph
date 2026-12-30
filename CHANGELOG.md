@@ -241,6 +241,7 @@
 - A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too
 - Data trail: an object a Python method runs on counted twice per call; the one a C++ method runs on was called `self`, now `this`
 - Replay: C and C++ text that starts with a quote was shown without the quotes around it
+- Replay: a click on a call where the playhead stands did not select its block, as a click on any other call does
 - Run & Trace of C++: a function of the program's own, declared `extern "C"` under the name of a file or socket function (`getline`, `dup2`), could be called by the libraries the program loads, only when traced; now left to the program, as in C. A function's details say `extern "C"`
 - Problems panel: what was checked names only the languages that have files, instead of "0 Python files" in a C++ project
 - Compile check: what was shown of a file could be out of date, or missing

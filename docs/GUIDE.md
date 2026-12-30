@@ -258,7 +258,7 @@
   - Scrollbar under the lanes when zoomed in
   - Shift + wheel (down: later, up: earlier), sideways trackpad scroll: move sideways
   - Wheel: scroll the lanes / Ctrl (⌘) + wheel, pinch: zoom around the pointer
-  - Click: jump there / double-click: whole run
+  - Click: jump there, on a call: its block selected / double-click: whole run
   - Circuit: Shift + wheel moves sideways the same way
   - Legend (bottom left): each thread's colour (eight; *+N more* for all, scrolled with the wheel); click its title to fold it
 - **Data tracking**: objects used by several threads listed (the same `Router`, `PacketQueue`, `ringbuf_t*` in every thread); click one to light up every function it passed through, in order
