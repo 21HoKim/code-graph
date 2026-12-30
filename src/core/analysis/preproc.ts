@@ -5,7 +5,7 @@
  *   compile check  a file that stops with `#error` unless the build defines a configuration
  *                  (`#if defined(A) … #elif defined(B) … #else #error … #endif`, `#if NODE == 2`, `#ifndef X`) is
  *                  checked again with the fewest defines that get past it, when the build's own defines are
- *                  unknown (`configurationGuard`, used by verify.ts)
+ *                  unknown (`configurationGuard`, used by verify/checkers/cc.ts)
  *   parser         tree-sitter reads every branch at once, so branches that each open the same brace
  *                  (`#ifdef X  if (a) {  #else  if (b) {  #endif`) look like a syntax error; the file is read again
  *                  with one branch of such a chain (`splitChains`, `branchesToRead`; used by extract/newer-syntax.ts)
@@ -368,7 +368,7 @@ export function configurationGuard(text: string, line: number, given: Given = ne
 export type Given = Map<string, number | undefined>;
 
 /** The macros a compile command defines or undefines (`-DX`, `-D X=1`, `-UX`, MSVC `/DX`), the last one counting. */
-export function commandDefines(args: string[]): Given {
+export function commandDefines(args: readonly string[]): Given {
   const out: Given = new Map();
   for (let i = 0; i < args.length; i++) {
     const a = args[i];

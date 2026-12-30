@@ -14,7 +14,7 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { loadParsers } from '../src/core/analysis/extract';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace } from '../src/core/runtime/runner';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');

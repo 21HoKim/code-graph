@@ -23,10 +23,12 @@ import { selectUnits } from '../src/core/runtime/runners/cc';
 import { numbersFunctions, parseTrace, readTrace, type IoConn, type IoFlow, type RunIo, type RunTrace } from '../src/core/runtime/trace';
 import { TracedSources } from '../src/core/runtime/tracedsources';
 import { shownRun, type ShownRun } from '../src/core/runtime/values';
+import { CompileChecks, type CheckInput, type ChecksFound } from '../src/core/verify/checks';
 import { healthOf } from '../src/core/verify/health';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { Workspace } from '../src/core/workspace/workspace';
 import { graphFrom, receiveGraph, sendGraph, type GraphSent } from '../src/shared/graphpatch';
-import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
+import { ALL_LANGS, familyTraits, LANGS, roleOf, type Lang } from '../src/shared/langs';
 import { pack, unpacked } from '../src/shared/pack';
 import { LaneRows, placesIn, putCalls, putSamples, rowsOf, type Row } from '../src/webview/lanerows';
 import { ROWS, TimeScale } from '../src/webview/lanes';
@@ -93,6 +95,7 @@ export async function* tasks(wasmDir: string): AsyncGenerator<Task> {
         },
       };
       yield* openedAgain(of, files, wasmDir);
+      yield* checkedAgain(of, lang, files, graph);
       const page = new Page();
       const first = { seq: 1, graph };
       // (all it holds is a line further down)
@@ -200,6 +203,54 @@ async function* openedAgain(of: string, files: readonly SourceFile[], wasmDir: s
   write({ rel: last.rel, text: `${last.text}\n` });
   yield { of, what: 'thousand steps to open them again, one changed', run: open };
   await workspace.close();
+  fs.rmSync(folder, { recursive: true });
+}
+
+/**
+ * A compiler that finds nothing wrong and lists what it read, the program's own files alone: which ones of the system real
+ * ones read is another matter on every machine.
+ */
+const COMPILER = `
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const args = process.argv.slice(2);
+  if (args.includes('--version')) console.log('Free Software Foundation');
+  else {
+    const read = new Set(args.filter((a) => /[.](c|cpp)$/.test(a)));
+    for (const file of read) for (const [, other] of fs.readFileSync(file, 'utf8').matchAll(/^#include "(.+)"/gm)) read.add(path.join(path.dirname(file), other));
+    fs.writeFileSync(args[args.indexOf('-MF') + 1], 'made: ' + [...read].join(' '));
+  }
+`;
+
+/** A workspace that was compile-checked before, when nothing of it has changed since: in the same session, and in the next. */
+async function* checkedAgain(of: string, lang: Lang, files: readonly SourceFile[], graph: CodeGraph): AsyncGenerator<Task> {
+  const compiler = 'compiler.js';
+  const { folder, root } = onDisk([...files, { rel: compiler, text: COMPILER }]);
+  const at = (rel: string) => path.join(root, rel);
+  const sources = sourceFiles(files.map(({ rel }) => ({ rel, abs: at(rel) })), graph);
+  // (what was only just written is checked again)
+  const written = new Date(2020, 0);
+  for (const file of [at(compiler), ...sources.map((f) => f.abs)]) fs.utimesSync(file, written, written);
+  const units = familyTraits(lang).checks === 'units' ? sources.filter((f) => roleOf(f.abs) === 'source') : [];
+  const commands = units.map(({ abs }) => ({ file: abs, directory: root, args: [process.execPath, at(compiler), '-c', abs] }));
+  const input: CheckInput = { root, files: sources, includePaths: [], toolchain: detectToolchain(), compileCommands: async () => commands };
+  const found: ChecksFound[] = [];
+  const check = async (checks: CompileChecks, due: number) => {
+    const { info, diagnostics } = await checks.check(input);
+    if (info.now !== due || diagnostics.length) throw new Error(`${of}: ${info.now} compile-checked instead of ${due}, ${diagnostics.length} problems`);
+  };
+  const checks = new CompileChecks();
+  checks.onChecked = (what) => {
+    if (what) found.push(what);
+  };
+  await check(checks, units.length || sources.length);
+  yield { of, what: 'thousand steps to see that a compile check has nothing to do', run: () => check(checks, 0) };
+  const next = async () => {
+    const restored = new CompileChecks();
+    restored.restore(found);
+    await check(restored, 0);
+  };
+  yield { of, what: 'thousand steps of the next session to see it', run: next };
   fs.rmSync(folder, { recursive: true });
 }
 

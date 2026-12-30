@@ -11,7 +11,7 @@ import { LiveTail, liveForProc, pictureFile, type LiveUpdate } from '../src/core
 import type { CodeGraph } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, type RunInput } from '../src/core/runtime/runner';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { ALL_LANGS, LANGS } from '../src/shared/langs';
 import { ADDS } from './programs';
 import { noToolchain, sourceName } from './toolchain';

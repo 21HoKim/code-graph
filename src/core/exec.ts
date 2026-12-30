@@ -1,6 +1,8 @@
 /** Runs a tool (a compiler, an interpreter, a build command) to its end and collects what it prints. Node-only. */
 // oxlint-disable-next-line eslint/no-restricted-imports -- what the others call
 import { spawn, type ChildProcess } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
 
 export interface RunOptions {
   cwd: string;
@@ -79,5 +81,38 @@ export function sendTo(pid: number, signal: NodeJS.Signals): void {
     process.kill(pid, signal);
   } catch {
     // it has ended, or is another user's
+  }
+}
+
+/**
+ * The environment for a tool whose words are read here: it says them in English, whatever language the system speaks.
+ * The letters it can print stay those of the system: told `LC_ALL=C`, gcc writes a name in Hangul as `\U0000ac00`.
+ */
+export function inEnglish({ LC_ALL, ...env }: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, ...(LC_ALL && { LANG: LC_ALL, LC_CTYPE: LC_ALL }), LC_MESSAGES: 'C' };
+}
+
+/** What tools say of themselves (`gcc --version`): each is asked once, and that is its answer from then on. */
+export class ToolAnswers {
+  private readonly known = new Map<string, Promise<Ran>>();
+  private readonly failed = new Set<string>();
+
+  ask(cmd: string, args: readonly string[], { cwd, signal, env }: { cwd: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv }): Promise<Ran> {
+    // (a name is looked up in PATH, wherever it is called from)
+    const tool = /[\\/]/.test(cmd) ? path.resolve(cwd, cmd) : cmd;
+    const key = JSON.stringify([tool, ...args]);
+    let answer = this.known.get(key);
+    if (!answer) {
+      const there = fs.existsSync(cwd) ? cwd : path.parse(path.resolve(cwd)).root;
+      this.known.set(key, (answer = run(tool, args, { cwd: there, signal, env, timeoutMs: 10_000 })));
+      void answer.then((r) => r.code === 0 || this.failed.add(key));
+    }
+    return answer;
+  }
+
+  /** Those that could not answer are asked again from now on. */
+  retry(): void {
+    for (const key of this.failed) this.known.delete(key);
+    this.failed.clear();
   }
 }

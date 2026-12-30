@@ -64,7 +64,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('codeGraph.verify', async () => {
       const p = CircuitPanel.show(ctx, svc);
-      await p.verify();
+      await p.verify(true);
     }),
     vscode.commands.registerCommand('codeGraph.changeImpact', async () => {
       const p = CircuitPanel.show(ctx, svc);
@@ -114,7 +114,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const listed = (uri: vscode.Uri) => {
     const rel = svc.isSupported(uri) ? svc.rel(uri) : undefined;
     if (rel === undefined) return;
-    svc.listed(rel);
+    svc.filesChanged();
     // it can add or remove a folder of the sidebar's list
     home.foldersChanged();
     refreshIn(SETTLED_MS);
@@ -136,7 +136,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       }
       if (!e.affectsConfiguration('codeGraph') || !CircuitPanel.current) return;
       if (e.affectsConfiguration('codeGraph.exclude') || e.affectsConfiguration('codeGraph.maxFiles') || e.affectsConfiguration('codeGraph.cpp')) {
-        void CircuitPanel.current.refresh(true);
+        void CircuitPanel.current.refresh();
       } else if (e.affectsConfiguration('codeGraph.verify.editorDiagnostics')) {
         CircuitPanel.current.postEditorDiagnostics();
       } else if (e.affectsConfiguration('codeGraph.verify')) {

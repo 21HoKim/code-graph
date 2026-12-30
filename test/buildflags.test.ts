@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
+  askFlags,
   buildFileFlags,
   configToolsIn,
   expandFlagQueries,
@@ -14,12 +15,11 @@ import {
   packagesIn,
 } from '../src/core/verify/buildflags';
 import { includeDirsFromCompileCommands } from '../src/core/analysis/analyze';
-import { cmakeBuildDirs, parseMakeDryRun, readBuildTargets, shellCommands } from '../src/core/verify/buildinfo';
+import { cmakeBuildDirs, readBuildTargets, readMakeDryRun, shellCommands } from '../src/core/verify/buildinfo';
 import { loadCompileCommands, type CompileCommand } from '../src/core/verify/compiledb';
 import { COMPILED_AS, parseCompilerOutput } from '../src/core/verify/compiler';
-import { verifyWorkspace } from '../src/core/verify/verify';
 import { langsOf, roleOf, type LangOf } from '../src/shared/langs';
-import { sourceName, tc } from './toolchain';
+import { checkFiles, sourceName, tc } from './toolchain';
 
 const has = (cmd: string) => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status === 0;
 const PKG = has('pkg-config');
@@ -87,7 +87,7 @@ async function check(dir: string, lang: LangOf<'cc'>, sys: string, more: { compi
     .filter((f) => roleOf(f) === 'source')
     .map((f) => ({ abs: path.join(dir, f), rel: f, lang }));
   // <sys>/include stands for /usr/include: a folder the compiler searches by itself
-  return verifyWorkspace({ root: dir, files, includePaths: [], toolchain: tc, extraFlags: ['-isystem', path.join(sys, 'include')], ...more });
+  return checkFiles({ root: dir, files, includePaths: [], toolchain: tc, extraFlags: ['-isystem', path.join(sys, 'include')], ...more });
 }
 
 describe('build flags: flag queries', () => {
@@ -102,17 +102,18 @@ describe('build flags: flag queries', () => {
     assert.ok(!isFlagQuery(['git', 'rev-parse', 'HEAD']));
   });
 
-  it('expands substitutions the shell would expand, and drops the rest', { skip: process.platform === 'win32' && 'the stand-in tool is a shell script' }, () => {
+  it('expands substitutions the shell would expand, and drops the rest', { skip: process.platform === 'win32' && 'the stand-in tool is a shell script' }, async () => {
     const env = { ...process.env, PATH: process.env.PATH };
     const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-tool-'));
     fs.writeFileSync(path.join(fake, 'dbclient_config'), '#!/bin/sh\necho "-I/opt/dbclient/include -DDB_FROM_TOOL"\n', { mode: 0o755 });
     env.PATH = `${fake}${path.delimiter}${env.PATH}`;
-    const split = shellCommands;
-    assert.equal(expandFlagQueries('g++ -c a.cpp `dbclient_config --cflags`', '/', split, env), 'g++ -c a.cpp -I/opt/dbclient/include -DDB_FROM_TOOL');
-    assert.equal(expandFlagQueries('g++ -c a.cpp $(dbclient_config --cflags) -o a.o', '/', split, env), 'g++ -c a.cpp -I/opt/dbclient/include -DDB_FROM_TOOL -o a.o');
-    assert.equal(expandFlagQueries("g++ -DV=$(git rev-parse HEAD) '-DQ=$(x)' a.cpp", '/', split, env), "g++ -DV= '-DQ=$(x)' a.cpp", 'not a flag query: not run; single quotes: not a substitution');
+    const said = await askFlags([['dbclient_config', '--cflags'], ['git', 'rev-parse', 'HEAD'], ['none_config', '--cflags']].map((words) => ({ words, cwd: '/' })), env);
+    const expand = (line: string) => expandFlagQueries(line, shellCommands, (words) => said(words, '/'));
+    assert.equal(expand('g++ -c a.cpp `dbclient_config --cflags`'), 'g++ -c a.cpp -I/opt/dbclient/include -DDB_FROM_TOOL');
+    assert.equal(expand('g++ -c a.cpp $(dbclient_config --cflags) -o a.o'), 'g++ -c a.cpp -I/opt/dbclient/include -DDB_FROM_TOOL -o a.o');
+    assert.equal(expand("g++ -DV=$(git --version) '-DQ=$(x)' a.cpp $(none_config --cflags)"), "g++ -DV= '-DQ=$(x)' a.cpp ", 'not a flag query, a query that fails: nothing; single quotes: not a substitution');
     // a make dry run with the query left to the shell
-    const invs = parseMakeDryRun('g++ -c -O2 src/a.cpp `dbclient_config --cflags` -o a.o', os.tmpdir(), (l, cwd) => expandFlagQueries(l, cwd, split, env));
+    const invs = await readMakeDryRun('g++ -c -O2 src/a.cpp `dbclient_config --cflags` -o a.o', os.tmpdir(), env);
     assert.deepEqual(invs[0].argv, ['g++', '-c', '-O2', 'src/a.cpp', '-I/opt/dbclient/include', '-DDB_FROM_TOOL', '-o', 'a.o']);
   });
 });
@@ -129,12 +130,12 @@ describe('build flags: what build files ask for', () => {
     assert.deepEqual(includeDirsIn({ abs: path.join(dir, 'sub', 'CMakeLists.txt'), text: 'include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../inc ${SOME_VAR}/x)\n' }, dir), [path.join(dir, 'inc')]);
   });
 
-  it('runs them on this machine', { skip: !PKG && 'no pkg-config' }, () => {
+  it('runs them on this machine', { skip: !PKG && 'no pkg-config' }, async () => {
     const sys = system();
     const restore = onlyPackagesOf(sys);
     try {
       const dir = workspace({ 'CMakeLists.txt': 'pkg_check_modules(DB REQUIRED dbclient)\n' });
-      const d = buildFileFlags(dir);
+      const d = await buildFileFlags(dir);
       assert.deepEqual(d.flags, [`-I${path.join(sys, 'include', 'dbclient')}`]);
       assert.deepEqual(d.from, ['pkg-config dbclient (CMakeLists.txt)']);
     } finally {

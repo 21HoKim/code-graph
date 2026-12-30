@@ -9,10 +9,11 @@ import type { SourceFile } from '../../analysis/analyze';
 import type { Diagnostic } from '../../analysis/model';
 import { inside, relativeTo } from '../../paths';
 import { PROCESSES, several } from '../../several';
-import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles } from '../../verify/buildflags';
+import { buildFileFlags, compileFindingHeaders, packagesIn, readBuildFiles, type Searches } from '../../verify/buildflags';
 import type { CompileCommand } from '../../verify/compiledb';
 import { COMPILED_AS, diagFlags, parseCompilerOutput, placeElsewhere, withoutOutputs } from '../../verify/compiler';
-import { BuildCache, type Compiler, type Made, type Ran } from '../buildcache';
+import type { CompilerRan } from '../../verify/compilercalls';
+import { BuildCache, type Compiler, type Made } from '../buildcache';
 import type { RunInput } from '../runner';
 import type { TracedSources } from '../tracedsources';
 
@@ -44,7 +45,9 @@ export class Units {
   /** The commands of the project's own build, by their sources. */
   private readonly commands = new Map<string, CompileCommand>();
   private readonly cache: BuildCache;
+  /** For units without a command of their own: the flags that the build files ask for (buildflags.ts), and the packages they name. */
   private derived?: { flags: string[]; packages: string[] };
+  private readonly searches: Searches = new Map();
 
   constructor(
     private readonly o: RunInput,
@@ -85,6 +88,7 @@ export class Units {
     const due = [...this.all].flatMap(([u, made]) => (made ? [] : [u]));
     // the copies are made from now on, one unit's after the other's, while compilers read those that are there
     const copies = new Map(due.map((u) => [u, typeof u === 'string' ? this.sources.add([u]) : undefined]));
+    if (due.some((u) => typeof u === 'string' && !this.commands.has(path.resolve(this.files.get(u)!.abs)))) this.derived ??= await this.fromBuildFiles();
     let done = 0;
     let ok = true;
     const compile = async (u: Unit) => {
@@ -140,7 +144,7 @@ export class Units {
   }
 
   /** Compiles a unit; a header that CodeGraph's own command does not find may be in a folder that the real build adds, so it is looked for. */
-  private async attempt(call: Compiler, by: Unlike, traced: boolean): Promise<{ r: Ran; found: string[] }> {
+  private async attempt(call: Compiler, by: Unlike, traced: boolean): Promise<{ r: CompilerRan; found: string[] }> {
     const { file, own, cmd, cwd } = by;
     const args = this.args(by, traced);
     let r = await call(args);
@@ -151,7 +155,7 @@ export class Units {
           const result = await call([...args, ...extra]);
           return result.error ? undefined : { result, output: outputOf(result) };
         },
-        { compiler: cmd, lang: COMPILED_AS[file.lang].x, args, cwd, prefer: this.fromBuildFiles().packages },
+        { compiler: cmd, lang: COMPILED_AS[file.lang].x, args, cwd, prefer: this.derived?.packages, searches: this.searches },
         { result: r, output: outputOf(r) },
       );
       if (again?.flags.length) ({ result: r, found } = again);
@@ -189,27 +193,23 @@ export class Units {
           '-O0',
           ...diagFlags(toolchain[`${compiler}Kind`]),
           ...includePaths.flatMap((d) => [...(traced ? ['-I' + path.join(this.sources.root, d)] : []), '-I' + path.join(root, d)]),
-          ...this.fromBuildFiles().flags,
+          ...(this.derived?.flags ?? []),
           '-iquote',
           path.dirname(file.abs),
         ];
     return [...args, ...(traced ? ['-include', path.join(runtimeDir, 'c', 'cg_trace.h')] : []), ...buildFlags];
   }
 
-  /** For units without a command of their own: the flags that the build files ask for (buildflags.ts), and the packages they name. */
-  private fromBuildFiles(): { flags: string[]; packages: string[] } {
-    if (!this.derived) {
-      const { root, log } = this.o;
-      const files = readBuildFiles(root);
-      const { flags, from } = files.length ? buildFileFlags(root, { files }) : { flags: [], from: [] };
-      if (from.length) log?.(`build: flags from the build files: ${from.join(', ')}`);
-      this.derived = { flags, packages: files.flatMap((b) => packagesIn(b.text)) };
-    }
-    return this.derived;
+  private async fromBuildFiles(): Promise<{ flags: string[]; packages: string[] }> {
+    const { root, log } = this.o;
+    const files = readBuildFiles(root);
+    const { flags, from } = await buildFileFlags(root, { files });
+    if (from.length) log?.(`build: flags from the build files: ${from.join(', ')}`);
+    return { flags, packages: files.flatMap((b) => packagesIn(b.text)) };
   }
 
   /** What a compiler said, at the files of the workspace it says it of: the copies stand for theirs. */
-  private problemsIn(r: Ran, cwd: string): Diagnostic[] {
+  private problemsIn(r: CompilerRan, cwd: string): Diagnostic[] {
     const { root } = this.o;
     const [copy, original] = [relativeTo(this.sources.root), relativeTo(root)];
     const { diags, elsewhere } = parseCompilerOutput(outputOf(r), cwd, root, 'compiler', (abs) => copy(abs) ?? original(abs));
@@ -227,8 +227,8 @@ interface Unlike {
   cwd: string;
 }
 
-const outputOf = (r: Ran): string => `${r.stderr}\n${r.stdout}`;
-const firstLine = (r: Ran): string => r.stderr.trim().split('\n')[0] ?? '';
+const outputOf = (r: CompilerRan): string => `${r.stderr}\n${r.stdout}`;
+const firstLine = (r: CompilerRan): string => r.stderr.trim().split('\n')[0] ?? '';
 
 /** A command of the project's build for the copy of its source, or for the source itself: with the same flags, but for what it makes. */
 function fromCompileCommand(entry: CompileCommand, src: string, root: string, copies?: string): string[] {

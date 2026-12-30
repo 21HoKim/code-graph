@@ -132,7 +132,9 @@
       - 빌드 파일에 나오는 define 우선(makefile·Dockerfile의 `-DX`, CMakeLists.txt의 `target_compile_definitions`): CodeGraph가 빌드를 읽지 못하는 프로젝트(아직 구성하지 않은 CMake, 이미지 안에서 하는 빌드)
       - 컴파일 명령(compile_commands.json, makefile)의 define은 그대로 사용: `#error`가 속한 조건의 매크로를 정하면 그 `#error`는 오류; 무조건 걸리는 것, 어떤 define으로도 피할 수 없는 것(`#if 1`, `__has_include`)도 항상 오류
   - Python: 파일별 `compile()`, pyflakes가 있으면 정의 안 된 이름까지
-  - 시점: 회로도를 열 때 전체, 저장 시 영향받는 단위만
+  - 시점(`verify.mode`): 회로도를 열 때, 저장한 뒤, 실행하기 전
+    - 언제나 마지막 검사 이후(이전 세션 포함) 관련된 것이 바뀐 파일만 검사: 파일 자신, 헤더(시스템 헤더 포함), 플래그, 컴파일러
+    - **검증**: 컴파일러를 다시 찾고, 문제가 있는 파일도 다시 검사
 - **컴파일러 없이 찾는 문제**: 파싱 오류, 선언만 있고 정의 없는 함수, 호출되는 `NotImplementedError` 스텁, 정의 안 된 Python 이름, 없는 상대 import·로컬 `#include`
 - **영향 범위**
   - 깨진 블록: **빨강**
@@ -441,7 +443,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - `trace`: 확장과 같은 `<프로젝트>/.codegraph.json` 사용, 명령줄 옵션 우선, 요약 뒤에 가장 뜨거운 함수, 전체 프로파일은 JSON의 `prof`
   - 이어서 실행이 쓴 파일과 소켓을 많이 쓴 순으로(`talked to:`), 함수별 호출과 바이트는 JSON의 `io`, `--no-io`는 기록 안 함
   - Ctrl+C: ■ 멈추기처럼 프로그램을 멈추고 그때까지의 기록 유지, 한 번 더 누르면 바로 종료
-  - 빌드한 결과(추적기, 추적 코드를 넣은 프로그램의 소스): 다음 실행을 위해 사용자 캐시 폴더에 보관(`~/.cache/code-graph`, macOS `~/Library/Caches/code-graph`, Windows `%LOCALAPPDATA%\code-graph\Cache`), 환경 변수 `CODE_GRAPH_CACHE`로 다른 폴더 지정, 빈 값으로 두면 보관 안 함
+  - 빌드한 결과(추적기, 추적 코드를 넣은 프로그램의 소스)와 `--verify`가 파일마다 찾은 결과: 다음 실행을 위해 사용자 캐시 폴더에 보관(`~/.cache/code-graph`, macOS `~/Library/Caches/code-graph`, Windows `%LOCALAPPDATA%\code-graph\Cache`), 환경 변수 `CODE_GRAPH_CACHE`로 다른 폴더 지정, 빈 값으로 두면 보관 안 함
 - `impact`: git 작업 트리에서 `--base`(기본 HEAD) 대비 변경과 영향 범위 요약, `--merge-base`는 그 브랜치에서 분기된 지점과 비교, `-o`는 JSON
 - `--only 경로`(여러 번 가능): 그 폴더·파일과 그것이 include·import 하는 헤더·모듈만 분석, 나머지 파일은 경로만(JSON의 `partial`), `--only` 없이 `--max-files`(기본 5,000개)를 넘으면 경로만 쓰고 안내 출력
 

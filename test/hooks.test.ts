@@ -19,7 +19,7 @@ import { PauseSession, runningTimer, type Pause, type PauseState } from '../src/
 import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/core/runtime/runner';
 import { runEndpoints } from '../src/core/runtime/runio';
 import type { ArgVal } from '../src/core/runtime/trace';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');

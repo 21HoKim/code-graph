@@ -13,7 +13,7 @@
 | --- | --- |
 | `extension.ts` | commands, file watcher, cursor follow, status bar |
 | `host/home.ts` | the activity bar sidebar (page: `webview/home.ts`): the main actions, the folders holding source code for the folder box, what the page may run |
-| `host/service.ts` | the workspace as the extension has it: its source files found, what the views need asked of its thread, the latest results, the files that changed since the last compile check; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
+| `host/service.ts` | the workspace as the extension has it: its source files found, what the views need asked of its thread, the latest results; over `codeGraph.maxFiles`, the folders analyzed (kept in the workspace state) |
 | `host/panel.ts` | webview panel: content security policy, messages, the analysis started with the panel, what the view is opened for (a file, a folder) brought into it once it has a graph, verify on open and on save |
 | `host/run.ts` | Run & Trace: what to run is asked, checked, and given to the workspace's thread; the views follow the run, and are shown what came of it |
 | `host/hooks.ts` | hooks kept in the workspace state, the run in progress following them (`followHooks`), resume / one step / a debugger attached to a stopped C/C++ process |
@@ -31,7 +31,7 @@
 | `workspace/runs.ts` | the workspace's programs: which there are, one of them built and run at a time, its hooks, and the trace of the last run as the view takes it |
 | `workspace/thread.ts`, `workspace/remote.ts` | the thread it runs on, and the extension's end of the line to it |
 | `workspace/folders.ts` | the folders of a workspace, and the paths of their files in the graph |
-| `workspace/kept.ts` | what a session leaves to the next one: what was read of each file, what language servers said, the last graph (see "A workspace opened again") |
+| `workspace/kept.ts` | what a session leaves to the next one: what was read of each file, what language servers said, the last graph, what compile checks found (see "A workspace opened again") |
 | `workspace/store.ts` | the files it is written to, in a folder the editor has for the workspace: rows of pieces, each with a digest, so that one cut off or damaged is not taken for whole |
 | **analysis/** | *reading the code: per-file facts, the linked graph, change impact* |
 | `analysis/pool.ts`, `analysis/parseWorker.ts` | file parsing on worker threads, a batch of files at a time; what is kept for the next session comes from them as bytes, read back when it is needed |
@@ -51,8 +51,9 @@
 | `analysis/model.ts` | shared types |
 | `analysis/graphfile.ts` | a graph as it is written to a file: format 1 (`docs/VERSIONING.md`), whatever the graph is held as |
 | **verify/** | *the compile check and what it breaks* |
-| `verify/verify.ts`, `verify/checkers/` | the compile check: the compilers and interpreters found, each family's files checked, the results together; in `checkers/` what a check is for a family (`cc.ts`: `gcc`/`clang -fsyntax-only`, `python.ts`: `compile()`; `checker.ts`: what a family has to answer) |
-| `verify/checks.ts` | the problems found, kept file by file, so that a save has only the files it touches checked again (`CompileChecks`); which files those are (`unitsAffectedBy`) |
+| `verify/checks.ts`, `verify/checkers/` | the compile check (`CompileChecks`): what is due checked, what is known of the other files kept, all of it together; in `checkers/` what a check is for a family (`cc.ts`: `gcc`/`clang -fsyntax-only`, `python.ts`: `compile()`; `checker.ts`: what a family has to answer) |
+| `verify/toolchain.ts` | the compilers and the interpreter that there are, for the check and for Run & Trace |
+| `verify/compilercalls.ts` | calls of C and C++ compilers whose outcome is kept, a check's and a build's: which files were read for it, and what else decides what comes of it (`Compilers`) |
 | `verify/compiler.ts` | C/C++ compilers: what each language's files are compiled as, what a compiler prints read into problems |
 | `verify/health.ts` | diagnostics → broken / affected / unpowered blocks, cut wires |
 | `verify/buildinfo.ts` | the project's programs from `make -nBwk` / CMake (its link scripts, Ninja's `-t compdb`, or a dry run of its makefiles, which keep the links in their rules on Windows); response files (`@file`), `.exe` names, Windows paths; libraries behind undefined symbols |
@@ -90,7 +91,8 @@
 | **(root)** | |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
 | `files.ts` | files one build, run or session leaves to the next: how a file is (time, size, inode), written so that nobody reads half of one, cleared away when they were not used for a month |
-| `exec.ts` | a tool (a compiler, an interpreter, a build command) run to its end: what it said, how it ended, no longer than it may take |
+| `digest.ts` | a few letters that stand for plain data: where they are the same, so is the data |
+| `exec.ts` | a tool (a compiler, an interpreter, a build command) run to its end: what it said, how it ended, no longer than it may take; asked to say it in English where it is read here (`inEnglish`) |
 | `shells.ts` | the same for a tool that is run for each file (`runOften`), started by small shells: on Linux, every process that VS Code's large one starts itself holds all its threads for milliseconds |
 | `giveway.ts` | long work of a thread of Node's, a few milliseconds at a time between everything else it has to do (the page's way: `webview/giveway.ts`) |
 | `several.ts` | several processes or questions under way at a time (compilers, a language server) |
@@ -214,7 +216,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
    - The view rebuilds the graph from its own (`receiveGraph`), equal to the one sent; told by a graph it does not hold (reloaded in between) → `needGraph`, the whole graph again
    - What only the workspace uses (the questions for language servers) is not sent
    - The view takes in one after the other what the host sends (`inTurn`), a graph in slices: all that a picture of it needs is worked out while the one before is still shown and used, then the graph changes at once (§ 3, Cost)
-3. Compile check (`verify.ts`) in the background → diagnostics posted; impact computed in the webview (`health.ts`), repaint
+3. Compile check (`verify/checks.ts`) in the background, of what has changed since the last one → diagnostics posted; impact computed in the webview (`health.ts`), repaint
 4. Run & Trace (`host/run.ts` → `workspace/runs.ts` → `runner.ts`) → `RunTrace` posted as bytes, replayed by the webview on the same graph
 
 **The workspace's thread** (`src/core/workspace/`)
@@ -244,10 +246,11 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 **A workspace opened again** (`workspace/kept.ts`)
 
 - Why: reading and linking a workspace takes seconds, and most of its files are as they were when it was closed
-- Kept on the user's machine, in the folder the editor has for the workspace (`storageUri`), nothing among its files. Without one (the CLI, a window with no folder): nothing is kept
+- Kept on the user's machine, in the folder the editor has for the workspace (`storageUri`), nothing among its files. Without one (a window with no folder): nothing is kept
   - `files`: what was read of each file, with the file's time and size. The bytes a parse worker hands over are written as they are, batch by batch (`BATCH`), at the end of what is there; of a file read more than once the last counts, and once most of it is of how files were before, it is written anew (`tidy`)
   - `language-servers`: what they said (§ 2), with an id that changes when something else is said
   - `graph`: the last graph, written when the session ends (`close`, called from `deactivate`, which the editor waits for)
+  - `compile-checks`: what compile checks found, with all it came of (§ 5), added after each. The CLI keeps this one too (`--verify`), in the user's cache folder
 - Opened again: a file whose time and size are the same is not read
   - The kept graph has a digest of all it was linked from: the folders, include folders and Compose's environment, the files with time and size, the part read of a workspace over the limit, the answers of language servers. The digest is the same now → it is the graph: nothing is read, linked or asked before it is shown
   - What the first save needs is got ready afterwards, a little at a time: the graph and what was read as objects, a parse worker
@@ -552,11 +555,18 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 | `runtime` | uncaught exceptions, crashes (from a trace) |
 | `editor` | optional: errors from VS Code language servers |
 
-- `verify.ts`, `checkers/`
-  - A family after the other, each using the whole machine; C/C++ units in parallel (≤ 8), Python files all in one interpreter
+- `checks.ts`, `checkers/`
+  - What is due and no more: what was found in a file holds as long as nothing it came of has changed, whoever changed it, and in the next session too. So a check after a save, before a run and in a workspace opened again are the same thing
+    - What it is checked with (`Checking.as`): the command, the version of the compiler or the interpreter, what compilers read of the environment
+    - Every file that was read for it (`Found.read`), the system's headers too: gcc and clang list them (`-MD`; `compilercalls.ts`). With a compiler that does not, every C and C++ file of the workspace counts
+    - Where a header was looked for that is missing (`Found.missed`): once it is there, the file is checked again. A new header with the name of another counts for those that read that one, as it may be found first
+    - Not noticed: a new file outside the workspace that is found before one that was read
+    - **Verify** asks the tools anew which they are, and checks again what has problems
+  - One at a time: asked for again meanwhile, it begins no more files, the newest goes on from there, and all who asked get what that one gives
+  - A family after the other, each using the whole machine: a compiler for each C/C++ unit, an interpreter for every 100 Python files, up to 8 at a time. A file that ends its interpreter has a problem of its own, and the others are checked without it
   - `compile_commands.json` entries reused (without `-o`, `-c`, `-M*`)
-  - Results kept per unit → on save, only the units including the saved file (reverse `#include` closure)
   - Never in an untrusted workspace (a compile database can name any command)
+  - Held to it: `test/compilecheck.test.ts` (after any change it says what a check of everything anew says, and checks no more than it has to), the steps to see that nothing is due counted in `npm run lint` (`test/host-work.ts`), and in every language the time of a check at first and after one file has changed in `test/host-perf.mjs`
 - `health.ts`
   - Each diagnostic attached to the innermost entity whose definition contains its line (whole-file errors such as a `SyntaxError`: the file)
   - **broken**: entities with errors (plus everything in a file that does not parse)
@@ -707,11 +717,11 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
 - Per program: per-source compile flags (`-D`, `-I`, `-std` …), link flags (`-L`, `-l`, `-Wl,…`, `-pthread`), link directory (where `make run` would start it)
 - Compile check: the same flags when there is no `compile_commands.json`
 - A CMake build folder configured without `compile_commands.json`: commands from its generator (Ninja `-t compdb`, or a dry run of the generated makefiles plus `link.txt`)
-- Flag queries in recipes (`` `pkg-config --cflags x` ``, `$(mysql_config --cflags)`), left by make to the shell: run (`expandFlagQueries`); only commands that print flags (`isFlagQuery`), anything else dropped
+- Flag queries in recipes (`` `pkg-config --cflags x` ``, `$(mysql_config --cflags)`), left by make to the shell: run (`askFlags`) and put in their place (`expandFlagQueries`); only commands that print flags (`isFlagQuery`), anything else dropped
 
 **Flags for files without a build command** (`buildflags.ts`, compile check and Run & Trace alike, C and C++)
-- From the build files (`buildFileFlags`): pkg-config packages (`pkg-config`, CMake `pkg_check_modules` / `pkg_search_module`, Meson `dependency()`) and `*-config` tools run here; include folders written out (`-I…`, `include_directories`) kept where they exist
-- A header still not found (`compileFindingHeaders`): looked up on this machine, a pkg-config package whose include folders hold it (its whole `--cflags`) first, then a folder one level below a folder the compiler searches; checked again, at most 8 rounds
+- From the build files (`buildFileFlags`): pkg-config packages (`pkg-config`, CMake `pkg_check_modules` / `pkg_search_module`, Meson `dependency()`) and `*-config` tools run here, up to 8 at a time; include folders written out (`-I…`, `include_directories`) kept where they exist
+- A header still not found (`compileFindingHeaders`): looked up on this machine, a pkg-config package whose include folders hold it (its whole `--cflags`) first, then a folder one level below a folder the compiler searches; checked again, at most 8 rounds. Units that look for the same header in the same folders look once (`Searches`)
 - Still missing, in a library's header: a warning on the workspace `#include` that leads there (`placeElsewhere`) — the build gives that folder some way not read here, so it says nothing about the workspace's code. With the build's own command (`compile_commands.json`, make, CMake) nothing is looked up, and it stays an error: that build fails the same way
 - The include chain the compiler prints (`parseCompilerOutput`: gcc innermost first, clang outermost first) places any error in an outside file on the workspace line that includes it
 - Python has no counterpart: its check compiles each file without importing anything, so a module path the build adds cannot make a file look broken
@@ -728,7 +738,7 @@ do { int cgt_r_ = (n * 2); cgt_ret_i((cgt_ll)(cgt_r_)); return cgt_r_; } while (
   - Workspace units defining the missing symbols
   - Then the libraries that usually provide them (`guessLibraries`: OpenSSL, Boost, libm, … with `-L` for e.g. `/opt/boost-1.87/lib` when found)
   - Still missing: one line on `main`
-- Compile check before any build
+- Compile check before any build, of what has changed since the last one
 - The runtime's own parts (`runtimeparts.ts`: `cg_trace.c`, `cg_trace_cxx.cpp`; for Python `libcg_io.so`): the same for every program, so built once and kept, beside the program's units where they have to be built
   - Which of them a program needs decided at each link: a unit in C++ may be one that only a missing symbol leads to
 - A program run again is built again only as far as something has changed for it (`RunInput.buildDir`: a folder for each workspace, where the extension keeps what belongs to one, on the command line in the user's cache folder)
@@ -1029,7 +1039,7 @@ end
 | `GRAMMARS` | `src/core/source/highlight.ts` | each language | the grammar that colours it in the source previews |
 | `rules` | `src/core/analysis/link/index.ts` | each family | what its names mean: scopes, includes or imports, the target of a call (`FamilyRules` in `rules.ts`) |
 | `DECLARED_TYPES` | `src/core/analysis/outside/index.ts` | each family | which declared types are sockets, files or a library's classes |
-| `CHECKERS` | `src/core/verify/verify.ts` | each family | how its files are checked (`Checker` in `checkers/checker.ts`) |
+| `CHECKERS` | `src/core/verify/checks.ts` | each family | how its files are checked (`Checker` in `checkers/checker.ts`) |
 | `LAUNCHERS` | `src/core/runtime/runner.ts` | each family | which programs a workspace has, and one of them made ready to run under its tracer (`Launcher` in `runners/launcher.ts`) |
 | `PARTS` | `src/core/runtime/shims.ts` | each family | what a container needs to trace it: the runtime's files, the commands to stand in for |
 | `ENTRY` | `src/host/run.ts` | each family | what Run & Trace can start, in words |

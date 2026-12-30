@@ -19,8 +19,8 @@ import { findEntries, runAndTrace, type EntryPoint, type RunInput, type RunResul
 import { callsByThread, readTrace, recordedCalls, savedRun, traceDiagnostics, type RunTrace } from '../runtime/trace';
 import { recordedRun, shownRun, type ShownRun } from '../runtime/values';
 import { targetsFor, type BuildInfo } from '../verify/buildinfo';
-import { loadCompileCommands } from '../verify/compiledb';
-import type { Toolchain } from '../verify/verify';
+import type { CompileCommand } from '../verify/compiledb';
+import type { Toolchain } from '../verify/toolchain';
 import type { ComposeAsk, EditorCalls, Program, Recorded, RunAsk, RunCalls, RunEnd, RunNews, ToolSettings } from './api';
 
 /** What programs are made of. */
@@ -38,6 +38,8 @@ export interface CodeCalls {
   toolchain(settings: ToolSettings): Promise<Toolchain>;
   /** The programs the project's own build makes, and how. */
   build(): Promise<BuildInfo>;
+  /** The commands it wrote down (compile_commands.json). */
+  compileCommands(): CompileCommand[] | undefined;
 }
 
 export interface RunParts {
@@ -117,7 +119,7 @@ export class Runs implements RunCalls {
         ...code,
         ...shared,
         toolchain: await this.workspace.toolchain(tools),
-        compileCommands: asBuilt ? loadCompileCommands(root) : undefined,
+        compileCommands: asBuilt ? this.workspace.compileCommands() : undefined,
         target: program && targets.find((t) => t.name === program.name && folderOf(root, t.dir) === program.folder),
         workDir: path.join(this.parts.scratch, 'run'),
         cacheDir: this.parts.cache,

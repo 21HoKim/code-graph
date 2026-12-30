@@ -94,7 +94,7 @@ export function includeDirsFromCompileCommands(root: string): string[] {
   const dirs = new Set<string>();
   // thousands of commands name the same few folders: each is worked out once
   const named = new Map<string, Set<string>>();
-  for (const { args, directory } of compileDatabases(root).flat()) {
+  for (const { args, directory } of [...compileDatabases(root)].flat()) {
     const from = directory || root;
     let known = named.get(from);
     if (!known) named.set(from, (known = new Set()));

@@ -14,7 +14,7 @@ import { findEntries, runAndTrace, type RunInput, type RunResult } from '../src/
 import { selectUnits } from '../src/core/runtime/runners/cc';
 import { parseTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { ALL_LANGS, LANGS, type Lang } from '../src/shared/langs';
 import { noToolchain, sourceName } from './toolchain';
 import { CACHE, withProbes } from './traced';

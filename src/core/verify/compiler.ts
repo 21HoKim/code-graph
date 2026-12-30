@@ -7,7 +7,7 @@ import type { LangOf } from '../../shared/langs';
 import type { Diagnostic } from '../analysis/model';
 import { relativeTo } from '../paths';
 import { isMissingHeaderMessage } from './buildflags';
-import type { Toolchain } from './verify';
+import type { Toolchain } from './toolchain';
 
 /** What differs between the languages where CodeGraph calls a compiler with a command of its own. */
 export interface CompiledAs {

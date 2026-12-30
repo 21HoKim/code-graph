@@ -1,6 +1,6 @@
 // How quick the work outside the view is, in every language, compared with the base branch: reading and linking a
-// workspace, making a program ready to be traced, and running one that is. Both sides do the same with the same files,
-// taking turns on one machine (compare.mjs).
+// workspace, compile-checking it, making a program ready to be traced, and running one that is. Both sides do the same
+// with the same files, taking turns on one machine (compare.mjs).
 //
 //   node test/host-perf.mjs <base repository> <repository> <report-dir> [--allow] [--runs N]
 //
@@ -25,6 +25,9 @@ const MOST = { built: { written: 2_500, counted: 600 }, interpreted: { written: 
 const MOST_START = 2_000;
 const PARTS = 40;
 const MOST_AGAIN = 5_000;
+/** The same for a compile check of that one, with nothing known and after a change. */
+const MOST_CHECK = 15_000;
+const MOST_CHECK_AGAIN = 4_000;
 /** The threads that make them at once. */
 const THREADS = 4;
 /** The messages it times at once, and what sending and receiving one may cost at most (ns), the system's part included. */
@@ -42,12 +45,12 @@ if (!base || !here || !out) {
 }
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-host-perf-'));
-// (what the first run of a side builds is there for its next ones)
-const env = { ...process.env, CODE_GRAPH_CACHE: path.join(work, 'cache') };
+/** What the first run of a side builds is there for its next ones. */
+const KEPT = path.join(work, 'cache');
 const results = [];
 
-function cli(repo, ...argv) {
-  const r = spawnSync(process.execPath, [path.join(repo, 'dist', 'cli.js'), ...argv], { encoding: 'utf8', env });
+function cli(repo, argv, kept = KEPT) {
+  const r = spawnSync(process.execPath, [path.join(repo, 'dist', 'cli.js'), ...argv], { encoding: 'utf8', env: { ...process.env, CODE_GRAPH_CACHE: kept } });
   if (r.status !== 0) throw new Error(`cli.js ${argv.join(' ')}: ${r.stderr || r.stdout}`);
 }
 
@@ -86,12 +89,13 @@ try {
   for (const lang of ALL_LANGS) {
     const files = programIn(lang, MODULES);
     const dir = folderOf(`program-${lang}`, files);
-    const timed = (...argv) => (repo) => {
+    const graph = path.join(work, 'graph.json');
+    const timed = (...argv) => (repo, kept) => {
       const t0 = performance.now();
-      cli(repo, ...argv);
+      cli(repo, argv, kept);
       return performance.now() - t0;
     };
-    compare(`${lang}: ${files.length} files read and linked`, timed(dir, '-o', path.join(work, 'graph.json'), '--quiet'), { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
+    compare(`${lang}: ${files.length} files read and linked`, timed(dir, '-o', graph, '--quiet'), { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
 
     const small = folderOf(`small-${lang}`, [loopIn(lang, 1)]);
     compare(`${lang}: a small program run, from the command to its trace`, timed('trace', small, '-o', path.join(work, 'run.json')), { times: 2, unit: ' ms', ratio: 1.1, slack: 40, most: MOST_START });
@@ -100,19 +104,22 @@ try {
     const large = folderOf(`large-${lang}`, parts);
     const changed = parts[parts.length - 2];
     let changes = 0;
-    const again = timed('trace', large, '-o', path.join(work, 'run.json'));
-    const afterOne = (repo) => {
+    const afterOne = (again) => (repo) => {
       fs.writeFileSync(path.join(large, changed.rel), changed.text + '\n'.repeat(++changes));
       return again(repo);
     };
-    compare(`${lang}: a program of ${PARTS} modules run again after one has changed`, afterOne, { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_AGAIN });
+    const program = `${lang}: a program of ${PARTS} modules`;
+    compare(`${program} run again after one has changed`, afterOne(timed('trace', large, '-o', path.join(work, 'run.json'))), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_AGAIN });
+    const check = timed(large, '-o', graph, '--quiet', '--verify');
+    compare(`${program} compile-checked`, (repo) => check(repo, fs.mkdtempSync(path.join(work, 'nothing-'))), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_CHECK });
+    compare(`${program} compile-checked again after one has changed`, afterOne(check), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_CHECK_AGAIN });
 
     /** What each of `n` costs a program that says how long all of them took. */
     const traced = (name, program, n) => {
       const folder = folderOf(`${name}-${lang}`, [program]);
       return (maxEvents) => (repo) => {
         const run = path.join(work, 'run.json');
-        cli(repo, 'trace', folder, '-o', run, '--max-events', String(maxEvents));
+        cli(repo, ['trace', folder, '-o', run, '--max-events', String(maxEvents)]);
         const took = /took (\d+)/.exec(JSON.parse(fs.readFileSync(run, 'utf8')).output ?? '');
         if (!took) throw new Error(`the program of ${lang} did not say how long it took`);
         return Number(took[1]) / n;
@@ -131,5 +138,5 @@ try {
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
-const how = `Starting the command-line tool, reading ${MODULES} modules and linking them; a program built, run and its trace written; what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each (of a small program run, ${2 * runs}), taking turns. Slower: past the base × 1.15 + 150 ms, × 1.1 + 40 ms a small program, + 25 ns a call, + 300 ns a message.`;
+const how = `Starting the command-line tool, reading ${MODULES} modules and linking them; a program compile-checked; a program built, run and its trace written; what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each (of a small program run, ${2 * runs}), taking turns. Slower: past the base × 1.15 + 150 ms, × 1.1 + 40 ms a small program, + 25 ns a call, + 300 ns a message.`;
 process.exit(write(out, 'host', { title: 'Speed of the analysis and of the tracers', how, results, allow }));

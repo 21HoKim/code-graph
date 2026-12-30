@@ -132,7 +132,9 @@
       - Defines the build files mention first (`-DX` in a makefile or Dockerfile, `target_compile_definitions` in CMakeLists.txt), for a project whose build CodeGraph cannot read (CMake not configured yet, a build inside an image)
       - A compile command's own defines (compile_commands.json, the makefile) used as they are: when they set a macro of the `#error`'s own condition, the `#error` counts; an unconditional one, or one no define avoids (`#if 1`, `__has_include`), always does
   - Python: `compile()` per file, plus pyflakes undefined names when installed
-  - When: on opening the view; on save, only the affected units
+  - When (`verify.mode`): on opening the view, after a save and before a run
+    - Always only the files that something has changed for since they were last checked, in an earlier session too: the file itself, a header (the system's too), its flags, the compiler
+    - **Verify**: the compilers looked for anew, and files with problems checked again
 - **Without a compiler**: parse errors, functions declared but never defined, called `NotImplementedError` stubs, undefined Python names, missing relative imports and local `#include`s
 - **Impact**
   - Broken block: **red**
@@ -441,7 +443,7 @@ node dist/cli.js path/to/linux --only drivers/net/ethernet/intel -o intel.json  
 - `trace`: `<project>/.codegraph.json` read as in the extension; command-line options take precedence; the hottest functions after the summary, the full profile in the JSON (`prof`)
   - Then the files and sockets the run used, busiest first (`talked to:`); their calls and bytes per function in the JSON (`io`); `--no-io`: not recorded
   - Ctrl+C stops the program as ■ Stop does, and what it recorded is kept; once more ends everything at once
-  - What was built, the parts of the tracer and the program's own sources with probes: kept for the next run in the user's cache folder (`~/.cache/code-graph`, macOS `~/Library/Caches/code-graph`, Windows `%LOCALAPPDATA%\code-graph\Cache`), or in the one the environment variable `CODE_GRAPH_CACHE` names; set but empty: not kept
+  - What was built, the parts of the tracer and the program's own sources with probes, and what `--verify` found in each file: kept for the next time in the user's cache folder (`~/.cache/code-graph`, macOS `~/Library/Caches/code-graph`, Windows `%LOCALAPPDATA%\code-graph\Cache`), or in the one the environment variable `CODE_GRAPH_CACHE` names; set but empty: not kept
 - `impact`: in a git work tree, the changes against `--base` (default HEAD) and what they reach; `--merge-base` compares with where the branch left it; `-o` writes JSON
 - `--only PATH` (repeatable): those folders or files analyzed with the headers and modules they include or import, every other file by its path (`partial` in the JSON); over `--max-files` (5,000 by default) without `--only`: the paths only, and a hint
 

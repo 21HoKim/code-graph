@@ -20,7 +20,7 @@ import { findProcesses, hasEnded, headerOf, processNames, readProcesses, traceFi
 import { findEntries, runAndTrace, type RunInput } from '../src/core/runtime/runner';
 import { PROCESS_FUNCTIONS } from '../src/core/runtime/shims';
 import { recordedCalls, type RunTrace } from '../src/core/runtime/trace';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { atOnce } from '../src/shared/slices';
 import { CACHE, lives } from './traced';
 
