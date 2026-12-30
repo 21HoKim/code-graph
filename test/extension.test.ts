@@ -33,6 +33,18 @@ const kinds = (page: Page): string[] => page.told.map((m) => m.type).filter((typ
 /** What went wrong, by the extension's log (what a compile check found is not that). */
 const failures = ({ log }: VsCode): string[] => log.filter((line) => !line.startsWith('verify: ') && /fail|error|could not|ended/i.test(line));
 
+describe('the extension: a workspace that is not trusted', () => {
+  it('git is not asked what changed: the settings of a repository name commands that it runs', async (t) => {
+    const offered: string[][] = [];
+    const vscode = session(t, everything(1), { untrusted: true, picks: (labels) => void offered.push(labels) });
+    const page = vscode.open().starts();
+    await page.graphs(1);
+    await vscode.command('changeImpact');
+    assert.match(page.heardOf('changes')[0].error!, /untrusted/);
+    assert.deepEqual(offered, []);
+  });
+});
+
 describe('the extension: a view that opens', () => {
   it('its code is read while its page starts, which is told the graph first, and once', async (t) => {
     const disk = everything(3);

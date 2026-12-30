@@ -24,7 +24,7 @@
   "cmd.runTrace": "Run & Trace",
   "cmd.loadTrace": "Load Trace File…",
   "cmd.clearTrace": "Clear Trace",
-  "trust.description": "Static analysis works everywhere. Compile checks and Run & Trace execute your compiler and program, so they need a trusted workspace.",
+  "trust.description": "Static analysis works everywhere. Compile checks, Run & Trace and Change impact execute your compiler, your program and the commands the repository's git settings name, so they need a trusted workspace.",
   "cfg.verifyMode": "When to compile-check the workspace with the real toolchain (`gcc`/`clang -fsyntax-only`, Python `compile()`). Broken blocks turn red and the impact spreads along the wires.",
   "cfg.verifyMode.onOpenAndSave": "Check on open and after every save: the files that something has changed for since they were last checked.",
   "cfg.verifyMode.onOpen": "Check once when the circuit opens.",

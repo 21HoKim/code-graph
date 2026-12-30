@@ -3,6 +3,7 @@
  * in the circuit view. Its page is src/webview/home.ts; this side lists the folders holding source code and runs
  * what the page asks for.
  */
+import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import { sourceFolders } from '../core/analysis/folders';
 import type { HomeAction, HomeHostMessage, HomeMessage, HomeState } from '../shared/protocol';
@@ -24,13 +25,6 @@ const ACTIONS: Record<HomeAction, () => Thenable<unknown>> = {
 function guideUrl(): string {
   const ko = vscode.env.language.toLowerCase().startsWith('ko');
   return `https://github.com/21HoKim/code-graph/blob/main/docs/GUIDE${ko ? '.ko' : ''}.md`;
-}
-
-function nonce(): string {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let s = '';
-  for (let i = 0; i < 32; i++) s += chars[Math.floor(Math.random() * chars.length)];
-  return s;
 }
 
 export class HomeView implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -133,7 +127,7 @@ export class HomeView implements vscode.WebviewViewProvider, vscode.Disposable {
   private html(w: vscode.Webview, dist: vscode.Uri): string {
     const js = w.asWebviewUri(vscode.Uri.joinPath(dist, 'home.js'));
     const css = w.asWebviewUri(vscode.Uri.joinPath(dist, 'home.css'));
-    const n = nonce();
+    const n = randomUUID();
     const csp = [`default-src 'none'`, `style-src ${w.cspSource}`, `script-src 'nonce-${n}'`].join('; ');
     return `<!DOCTYPE html>
 <html lang="${vscode.env.language}">

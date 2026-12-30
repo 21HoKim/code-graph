@@ -1,4 +1,5 @@
 /** The "circuit" webview panel. */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { peekLines, type Peek } from '../core/source/peek';
@@ -17,13 +18,6 @@ import { debugPause, hooksNow, onHooksChanged, removeHooks, resumeRun, setHook, 
 export const VIEW_TYPE = 'codeGraph.circuit';
 /** Views of one process (container) of a trace: not restored after a reload (no serializer). */
 const SCOPED_VIEW_TYPE = 'codeGraph.circuitOfProcess';
-
-function nonce(): string {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let s = '';
-  for (let i = 0; i < 32; i++) s += chars[Math.floor(Math.random() * chars.length)];
-  return s;
-}
 
 /** What the editor has for a file (unsaved edits included), else what is on disk; nothing for huge files. */
 async function sourceText(abs: string): Promise<string | undefined> {
@@ -168,16 +162,14 @@ export class CircuitPanel implements vscode.Disposable {
   /** A line in the CodeGraph output channel. */
   private readonly note = (line: string): void => this.service.log.appendLine(line);
 
-  static show(ctx: vscode.ExtensionContext, service: AnalysisService, focusFile?: string): CircuitPanel {
+  static show(ctx: vscode.ExtensionContext, service: AnalysisService): CircuitPanel {
     if (CircuitPanel.current) {
       CircuitPanel.current.panel.reveal(undefined, true);
     } else {
       const panel = vscode.window.createWebviewPanel(VIEW_TYPE, 'CodeGraph', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, CircuitPanel.options(ctx));
       CircuitPanel.current = new CircuitPanel(panel, ctx, service);
     }
-    const p = CircuitPanel.current;
-    if (focusFile) p.focusFile(focusFile);
-    return p;
+    return CircuitPanel.current;
   }
 
   /** The circuit view, and those of one process each. */
@@ -373,6 +365,11 @@ export class CircuitPanel implements vscode.Disposable {
 
   /** Change impact: compare with a git version (asked for when `pick`, or the one chosen before). */
   async showChanges(pick: boolean): Promise<void> {
+    // (git runs the commands that a repository's own settings name)
+    if (!vscode.workspace.isTrusted) {
+      this.post({ type: 'changes', changes: null, error: vscode.l10n.t('Change impact is disabled in untrusted workspaces.') });
+      return;
+    }
     if (pick || !this.changeBase) {
       const choice = await this.pickBase();
       if (!choice) return;
@@ -650,7 +647,7 @@ export class CircuitPanel implements vscode.Disposable {
     const base = vscode.Uri.joinPath(this.ctx.extensionUri, 'dist', 'webview');
     const js = w.asWebviewUri(vscode.Uri.joinPath(base, 'main.js'));
     const css = w.asWebviewUri(vscode.Uri.joinPath(base, 'main.css'));
-    const n = nonce();
+    const n = randomUUID();
     const csp = [
       `default-src 'none'`,
       `img-src ${w.cspSource} data:`,
