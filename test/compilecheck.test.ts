@@ -272,6 +272,8 @@ describe('the compile check does what is due, and no more', () => {
         assert.deepEqual(await s.due(), [1, ['src/one.h']]);
         s.disk.remove('src/one.h');
         assert.deepEqual(await s.due(), [1, []]);
+        s.disk.save('src/ONE.h', 'int one(void);\n');
+        assert.deepEqual(await s.due(), [1, []], 'one that some file systems take for it');
       });
 
       for (const [where, place] of [

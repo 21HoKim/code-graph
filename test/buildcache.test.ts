@@ -148,6 +148,27 @@ describe('what compilers made is kept', { skip: !compiler && 'no C compiler' }, 
     assert.equal((await at.make())?.kept, true);
   });
 
+  // (gcc on Windows writes the path of a header in its own way)
+  it('looked at by one name, and read by another', async () => {
+    const at = new Place();
+    const link = path.join(tmp('build-cache-link'), 'to');
+    fs.symlinkSync(at.dir, link, 'junction');
+    for (const changed of [false, true]) {
+      at.write('a.h', `#define N ${changed ? 3 : 2}\n`, Date.now());
+      const cache = at.cache();
+      cache.look([at.path('a.h')]);
+      await at.make({ cwd: link }, { cache, meanwhile: () => changed && at.write('a.h', '#define N 4\n', Date.now() + 1) });
+      assert.equal((await at.make({ cwd: link }))?.kept, !changed, `changed while it was read: ${changed}`);
+    }
+  });
+
+  it('files of a folder in which none changes any more, in whichever letters its name is told', async () => {
+    const at = new Place();
+    at.write('a.h', '#define N 2\n', Date.now());
+    await at.make({}, { cache: new BuildCache([at.kept], { timeoutMs: 60_000, settled: at.dir.toUpperCase() }) });
+    assert.equal((await at.make())?.kept, true);
+  });
+
   it('nothing is left of what could not be made', async () => {
     const at = new Place();
     at.write('a.h', '#error no\n');

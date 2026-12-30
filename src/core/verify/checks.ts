@@ -17,7 +17,7 @@ import { digestOf } from '../digest';
 import { ToolAnswers } from '../exec';
 import { FileStates } from '../files';
 import { inSlices } from '../giveway';
-import { relativeTo } from '../paths';
+import { alike, relativeTo } from '../paths';
 import { askMachineAnew } from './buildflags';
 import { ccChecker } from './checkers/cc';
 import type { Checker, Checking, FileOf, Found } from './checkers/checker';
@@ -357,7 +357,7 @@ class FilesNow {
   private readonly words = new Map<string, string>();
 
   constructor(files: readonly SourceFile[]) {
-    for (const { abs } of files) if (roleOf(abs) === 'header') push(this.headers, path.basename(abs), abs);
+    for (const { abs } of files) if (roleOf(abs) === 'header') push(this.headers, alike(path.basename(abs)), abs);
   }
 
   look(files: Iterable<string>): void {
@@ -371,7 +371,7 @@ class FilesNow {
   stateOf(file: string, began?: number): string {
     const state = this.states.of(file, began);
     if (state === undefined) return began === undefined ? NONE : UNSURE;
-    const name = path.basename(file);
+    const name = alike(path.basename(file));
     const all = this.headers.get(name);
     if (!all || (all.length === 1 && all[0] === file)) return state;
     let word = this.words.get(name);

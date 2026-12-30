@@ -16,6 +16,7 @@ import * as path from 'path';
 import { push } from '../../shared/table';
 import { digestOf } from '../digest';
 import { FileStates, leave, readLeft, remove, touch, UNUSED_MS } from '../files';
+import { alike } from '../paths';
 import { Compilers, filesNamed, type Command, type CompilerRan } from '../verify/compilercalls';
 
 /** A file to be made by a compiler: the command, but for that file. */
@@ -147,7 +148,8 @@ export class BuildCache {
   /** How a file is. In the `settled` folder one is as it was when a compiler `began` to read it. */
   private stateOf(file: string, began?: number): string | undefined {
     const { settled } = this.o;
-    return this.states.of(file, settled !== undefined && file.startsWith(settled + path.sep) ? undefined : began);
+    const sure = began === undefined || (settled !== undefined && alike(file).startsWith(alike(settled + path.sep)));
+    return this.states.of(file, sure ? undefined : began);
   }
 
   /** Clears away what is of no more use, once, before something is added. */
