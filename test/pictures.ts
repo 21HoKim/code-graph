@@ -98,6 +98,20 @@ function holderOf(parent: readonly number[], a: number, b: number): number {
   return c;
 }
 
+/**
+ * Blocks close together, few in line with the next, and many wires in every direction between them: room made for some
+ * takes it from others, so it is made in rounds.
+ */
+export function crowded(seed: number) {
+  const any = made(seed);
+  const [columns, rows] = [6, 8];
+  const name = () => `${any(0, columns - 1)}.${any(0, rows - 1)}`;
+  const blocks: Blocks = {};
+  for (let c = 0; c < columns; c++) for (let r = 0; r < rows; r++) blocks[`${c}.${r}`] = box(100 * c + 7 * any(0, 3), 40 * r + 5 * any(0, 3), 60 + 5 * any(0, 4), 24);
+  const wires = Array.from({ length: 240 }, () => wire(name(), name())).filter(({ from, to }) => from !== to);
+  return sheetOfPicture(blocks, wires);
+}
+
 /** Draws the wires of a picture. */
 export function wired(blocks: Blocks, wires: readonly Wire[], style: LayoutStyle = 'circuit', dir: FlowDir = 'RIGHT'): Wired {
   const { sheet, names, boxes } = sheetOfPicture(blocks, wires, style, dir);

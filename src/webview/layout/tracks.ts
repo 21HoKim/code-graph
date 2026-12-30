@@ -20,7 +20,7 @@
  */
 import type { Cables } from './cables';
 import { lanesOf, narrow, settle, shortages, type Lanes, type Scene } from './lanes';
-import { moveOn } from './moves';
+import { moveOn, STILL } from './moves';
 import type { Stretches } from './stretches';
 import { ACROSS, DOWN, type Axis } from './ways';
 
@@ -28,8 +28,6 @@ export { WIRE_GAP, type Scene } from './lanes';
 
 /** Times `makeRoom` goes over the picture at most: room made one way stretches cables of the other. */
 const ROOM_ROUNDS = 8;
-/** Moves smaller than this are none. */
-const STILL = 0.05;
 
 /** The cables of one direction to their tracks. Returns whether any moved. */
 function place(lanes: Lanes, c: Cables): boolean {
@@ -53,8 +51,8 @@ function farEnd({ boxes }: Scene): [number, number] {
 /**
  * Room for every wire that places the blocks: where a channel is short of it, what is past it moves on (`moveOn`). The
  * cables are put on their tracks as it goes, since moving those of one direction lengthens those of the other: until
- * every channel has room and nothing moves, with a chance to give way between the steps. Returns how much wider and
- * taller the picture got.
+ * every channel has room and nothing moves by more than `STILL`, with a chance to give way between the steps. Returns
+ * how much wider and taller the picture got.
  */
 export function* makeRoom(scene: Scene, st: Stretches, c: Cables): Generator<void, { w: number; h: number }> {
   const [w, h] = farEnd(scene);

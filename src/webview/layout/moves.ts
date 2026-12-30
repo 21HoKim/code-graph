@@ -22,6 +22,8 @@ const BLOCK_GAP = 18;
 
 /** Places nearer than this are in line. */
 const SAME = 0.05;
+/** A move no longer than this is none: what rounding the places of the cables leaves to be made up for. */
+export const STILL = 0.05;
 
 /**
  * What keeps what in place across a direction: item `v[k]` at least `by[k]` past item `u[k]`. The items are those of
@@ -227,7 +229,8 @@ function push(ties: Ties, lanes: Lanes): Float64Array {
 
 /**
  * Moves the blocks on where the channels between them are short of room, and the cables with them. Returns whether any
- * had to: the lanes are where everything is now, with room for every cable to be settled in this direction.
+ * had to by more than `STILL`: the lanes are where everything is now, with room for every cable to be settled in this
+ * direction.
  */
 export function moveOn(axis: Axis, lanes: Lanes, scene: Scene, st: Stretches, c: Cables): boolean {
   if (hasRoom(lanes)) return false;
@@ -239,14 +242,14 @@ export function moveOn(axis: Axis, lanes: Lanes, scene: Scene, st: Stretches, c:
   const start = axis === ACROSS ? 1 : 0;
   /** How far each item moved. */
   const by = new Float64Array(count);
-  let moved = false;
+  let furthest = 0;
   for (let i = cables; i < count; i++) {
     by[i] = at[i] - pos[i];
-    if (by[i] > HELD) moved = true;
+    furthest = Math.max(furthest, by[i]);
     pos[i] = at[i];
   }
   // where no room can be made the cables share it, and nothing moves
-  if (!moved) return false;
+  if (furthest <= HELD) return false;
   const [starts, ends] = side.edges;
   for (let b = 0; b < container.length; b++) {
     if (starts[b] < 0) continue;
@@ -271,5 +274,5 @@ export function moveOn(axis: Axis, lanes: Lanes, scene: Scene, st: Stretches, c:
     by[k] = far;
     pos[k] += far;
   }
-  return true;
+  return furthest > STILL;
 }

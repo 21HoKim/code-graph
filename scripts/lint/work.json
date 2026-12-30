@@ -246,6 +246,9 @@
     "thousand steps of the page to show it": 95.8,
     "thousand steps of the page to show it again": 79.6
   },
+  "a crowded picture of 48 blocks, 234 wires": {
+    "thousand steps to draw its wires": 826.3
+  },
   "a thread with 10000 calls": {
     "thousand steps to sort them by depth": 20,
     "thousand steps to find those of the selected block": 20,

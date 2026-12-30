@@ -37,6 +37,7 @@ import { Layouts } from '../src/webview/layout/layouts';
 import { Placing } from '../src/webview/layout/place';
 import type { Places } from '../src/webview/layout/places';
 import { RUN_ONLY, sheetOf } from '../src/webview/layout/sheet';
+import { Wiring } from '../src/webview/layout/wires';
 import { usesReady } from '../src/webview/members';
 import { Paintings } from '../src/webview/painting';
 import { ALL_KINDS, overLimit, project, type Projection } from '../src/webview/projection';
@@ -45,6 +46,7 @@ import { atOnce } from '../src/shared/slices';
 import { graphWithRun, modelOf } from '../src/webview/traceview';
 import { Trees, Views } from '../src/webview/views';
 import { madeUp, measure, shown as sheetFor } from './made-up';
+import { crowded } from './pictures';
 import { programIn, programsAlikeIn, type SourceFile } from './programs';
 
 /** Something to count: `what` is done with `of`. */
@@ -303,6 +305,13 @@ function* pictures(): Generator<Task> {
     yield { of, what: 'thousand steps of the page to show it', run: show };
     yield { of, what: 'thousand steps of the page to show it again', run: show };
   }
+  // where the blocks push each other on, room is made in rounds: they end once nothing moves that could be seen
+  const { sheet, boxes } = crowded(11);
+  yield {
+    of: `a crowded picture of ${sheet.parent.length} blocks, ${sheet.src.length} wires`,
+    what: 'thousand steps to draw its wires',
+    run: () => atOnce(new Wiring(sheet, boxes.slice(), { width: 0, height: 0 }).draw()),
+  };
 }
 
 /** What the page works out of a graph or a run it is sent (src/webview/main.ts `take`, `toShow`), and ahead of being asked for it (ahead.ts). */
