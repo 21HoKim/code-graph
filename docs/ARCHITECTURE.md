@@ -96,7 +96,7 @@
 | `shells.ts` | the same for a tool that is run for each file (`runOften`), started by small shells: on Linux, every process that VS Code's large one starts itself holds all its threads for milliseconds. What they run gets the processors that the editor leaves |
 | `giveway.ts` | long work of a thread of Node's, a few milliseconds at a time between everything else it has to do (the page's way: `webview/giveway.ts`) |
 | `several.ts` | several processes or questions under way at a time (compilers, a language server) |
-| `paths.ts` | a path as the workspace spells it (`spelledUnder`): tools print paths resolved through links (macOS's `/var` → `/private/var`, a workspace opened through a link) or with `/` on Windows, matched back to the workspace's files |
+| `paths.ts` | a path as the workspace spells it (`spelledUnder`): tools print paths resolved through links (macOS's `/var` → `/private/var`, a workspace opened through a link) or with `/` on Windows, matched back to the workspace's files; a file named by where a link leads, or in other letters (`namedByTools`) |
 
 **Runtime tracers** (`runtime/` at the repository root, shipped as source; not `src/core/runtime/`)
 - `python/cg_tracer.py`: standard library only
@@ -340,19 +340,22 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
 | entity | id |
 | --- | --- |
 | C/C++ namespace | `cc:ns:<qname>` (anonymous namespaces file-local: `…@<file>`) |
-| C/C++ class | `cc:<qname>` (split per file when several files define the same name) |
-| C/C++ function | `cc:<qname>`; overloads `cc:<qname>(<param types>)`; `static`/anonymous → `…@<file>` |
+| C/C++ class | `cc:<qname>`; `…@<file>` when several files define the same name |
+| C/C++ function | `cc:<qname>`; overloads `cc:<qname>(<param types>)`; `static`/anonymous, or several definitions → `…@<file>` |
 | Python module / package | `py:mod:<path>` / `py:pkg:<dir>` |
 | Python class / function | `py:<path>:<local qname>` |
 
 - C and C++ share the `cc:` space → `extern "C"` declarations in a header and definitions in a `.c` file merged into one entity
 - Header declarations and out-of-line definitions merged by qualified name and parameter types (fallback: arity)
+- Several definitions of one function: a declaration belongs to the one in its file, else in a file that includes it, else the nearest by path
+- A `static` function, and what is in an anonymous namespace: seen by its own source file only (by all when it is in a header or in a source that another file includes)
+- A Python module: found by the path of its file, with or without an `__init__.py` in the folders on the way (PEP 420); relative imports from the folder of the file
 - Resolution order for a call (C++; Python analogous with LEGB scopes, imports, re-exports through `__init__.py`, `self`/`cls`, `super()`)
   1. Methods of the enclosing class and its bases (`plain` calls)
   2. Enclosing namespace chain, inner to outer (+ anonymous namespaces of the same file)
   3. `using namespace` directives of the file and of the headers it includes (directly or not)
   4. Receiver type → class → methods of the class and its bases (`member` calls; field types, container element types, `this->x`)
-  5. Qualified names relative to the namespace chain, or `Class::method`
+  5. Qualified names relative to the namespace chain, or `Class::method`; from `::` on, the global scope alone
   6. Unique name in the workspace → **likely**; several candidates → nearest by file (same file, header/source pair, included, same directory) → **guess**
 - No guesses for calls into `std::`/`boost::` or methods of known non-workspace types
 - Common container/stdlib method names (`push_back`, `append`, `get`, …): never matched by name alone
@@ -365,7 +368,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - A data member of the caller's class or a base, a function, a variable, enumerator or macro of a header → a value: an object built
   - A class, `typedef` or `using` name of the workspace for each → a declaration, no call
   - A name the workspace does not declare (a library's): taken for a value, the call at most **likely**, and a question for a language server
-- Several definitions of the same function (two programs of one workspace each defining `send`): the nearest picked, at most **likely**
+- Several definitions of the same function (two programs of one workspace each defining `send`): the nearest picked, at most **likely**; the one in the calling file is the one meant, **exact**
 - Same-line definitions (`int a() { … } int b() { … }`): `Loc.col` (the definition's column) tells them apart, for the probes of `instrument.ts` too
 
 **What it costs** (every file is linked again at each save, and when a language server says something new)

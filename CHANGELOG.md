@@ -209,6 +209,16 @@
 - Stop on Windows: asked through a file the program checks every 50 ms, so its trace is written to the end and the run shows as stopped, as a stop signal does elsewhere (a process ended from outside writes nothing there); ended 2.5 s later if still running
 
 ### Fixed
+- Calls between functions, and what they talk to
+  - Python: modules in folders without an `__init__.py` not found by imports, so calls into them were missing
+  - C++: `::send(…)` in a method `send` led to the method itself; a name written from the global scope now means only what is there
+  - C and C++: a `static` function, or one in an anonymous namespace, was found from other source files too; now it is only its own file's, unless another file includes that source
+  - A call of a function or class of the file's own, with others of its name in other files, was only likely (every language); now it is exact
+  - C and C++: with several definitions of a function (each program of a workspace has its own `run`), every declaration went to the first one; now each goes to the nearest
+  - C and C++: several functions or classes of one name were numbered over the whole workspace, so one that came or went renamed the others, and what was kept for them was lost. They are now known by their file. The names of these change once with this version: what was pinned or hidden of them has to be set again
+  - A socket or a file made in the `return` statement itself (`return socket.create_connection(…)`, `return fopen(…)`, `return std::ofstream(path)`) not followed to the caller (every language)
+  - A listening socket that another function returned or handed over: the connections accepted on it also shown at an unknown address (every language)
+- Problems in a header shown at the file that includes it, or at no file: in a workspace opened through a link whose build names the header by its real path, and with gcc before 13 on Windows, which writes the names of headers in small letters
 - Change impact in an untrusted workspace: off, as compile checks and runs are (git runs commands that a repository's own settings name)
 - Folders of the workspace whose names begin with two dots (`..data`): Compose services that mount them traced, include folders of `compile_commands.json` found
 - Run & Trace with Docker Compose: a run stopped while its images are built no longer starts the project; containers that are up left alone when Compose does not answer what is running
