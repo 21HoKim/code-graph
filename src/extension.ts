@@ -31,6 +31,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return u && svc.isSupported(u) ? svc.rel(u) : undefined;
   };
 
+  /** The folder a command is about: the one the explorer gives; from the command palette, that of the file being edited. */
+  const folderRel = (uri?: vscode.Uri) => {
+    const editing = vscode.window.activeTextEditor?.document.uri;
+    const target = uri ?? (editing?.scheme === 'file' ? vscode.Uri.joinPath(editing, '..') : undefined);
+    return target?.scheme === 'file' ? svc.rel(target) : undefined;
+  };
+
   const home = new HomeView(ctx, svc, (rel) => CircuitPanel.show(ctx, svc).showFolder(rel));
   ctx.subscriptions.push(
     vscode.commands.registerCommand('codeGraph.open', () => CircuitPanel.show(ctx, svc)),
@@ -41,20 +48,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }),
     // a workspace with more source files than codeGraph.maxFiles is analyzed a folder at a time (core/analysis/partial.ts)
     vscode.commands.registerCommand('codeGraph.analyzeFolder', async (uri?: vscode.Uri) => {
-      // the explorer gives the folder; from the command palette, the folder of the file being edited
-      const editing = vscode.window.activeTextEditor?.document.uri;
-      const target = uri ?? (editing && editing.scheme === 'file' ? vscode.Uri.joinPath(editing, '..') : undefined);
-      const rel = target?.scheme === 'file' ? svc.rel(target) : undefined;
+      const rel = folderRel(uri);
       if (rel === undefined) return;
       const p = CircuitPanel.show(ctx, svc);
       await p.analyzePath(rel, true);
     }),
     // one folder drawn alone, as if it were the workspace (webview/folderscope.ts)
     vscode.commands.registerCommand('codeGraph.showFolder', (uri?: vscode.Uri) => {
-      // the explorer gives the folder; from the command palette, the folder of the file being edited
-      const editing = vscode.window.activeTextEditor?.document.uri;
-      const target = uri ?? (editing && editing.scheme === 'file' ? vscode.Uri.joinPath(editing, '..') : undefined);
-      const rel = target?.scheme === 'file' ? svc.rel(target) : undefined;
+      const rel = folderRel(uri);
       if (rel === undefined) return;
       CircuitPanel.show(ctx, svc).showFolder(rel);
     }),

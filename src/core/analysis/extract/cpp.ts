@@ -580,7 +580,7 @@ class CppExtractor {
         this.usingDecl(n);
         return;
       case 'function_definition':
-        this.fn(n, scope, flags, true);
+        this.fn(n, scope, flags);
         return;
       case 'declaration':
       case 'field_declaration':
@@ -796,7 +796,7 @@ class CppExtractor {
     for (const m of nodes) {
       switch (m.type) {
         case 'function_definition':
-          this.fn(m, scope, undefined, true);
+          this.fn(m, scope, undefined);
           break;
         case 'field_declaration':
         case 'declaration':
@@ -804,7 +804,7 @@ class CppExtractor {
           break;
         case 'template_declaration':
           for (const c of named(m)) {
-            if (c.type === 'function_definition') this.fn(c, scope, ['template'], true);
+            if (c.type === 'function_definition') this.fn(c, scope, ['template']);
             else if (c.type === 'declaration' || c.type === 'field_declaration') this.declaration(c, scope, ['template']);
             else if (CLASS_NODES.has(c.type)) this.klass(c, scope, undefined, ['template']);
           }
@@ -830,7 +830,7 @@ class CppExtractor {
           // `friend bool operator==(const A &a, const A &b) { … }`: a function of the namespace around the class
           const def = named(m).find((c) => c.type === 'function_definition');
           const depth = scope.kinds.findLastIndex((k) => k !== 'class') + 1;
-          if (def) this.fn(def, { names: scope.names.slice(0, depth), kinds: scope.kinds.slice(0, depth) }, ['friend'], true);
+          if (def) this.fn(def, { names: scope.names.slice(0, depth), kinds: scope.kinds.slice(0, depth) }, ['friend']);
           break;
         }
         default:
@@ -880,7 +880,7 @@ class CppExtractor {
     return 'method';
   }
 
-  private fn(n: Node, scope: Scope, flags: string[] | undefined, _withBody: boolean): void {
+  private fn(n: Node, scope: Scope, flags: string[] | undefined): void {
     const declarator = n.childForFieldName('declarator');
     const fn = fnDeclarator(declarator);
     const name = fn?.parts.at(-1);

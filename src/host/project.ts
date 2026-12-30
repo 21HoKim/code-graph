@@ -11,8 +11,6 @@ import type { AnalysisService } from './service';
 
 export interface Options {
   config: ProjectConfig;
-  configFile?: string;
-  configError?: string;
   entry: string;
   target: string;
   args: string[];
@@ -56,8 +54,6 @@ export function options(root: string): Options {
   const setting = s.get<string>('run.compose.file', '');
   return {
     config,
-    configFile: file,
-    configError: error,
     entry: (r.entry ?? s.get<string>('run.entry', '')).trim(),
     target: (r.target ?? s.get<string>('run.target', '')).trim(),
     args: r.args ?? s.get<string[]>('run.args', []),

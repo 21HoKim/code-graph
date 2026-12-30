@@ -104,10 +104,6 @@ export class Viewport<Hit extends { id: string }> {
     this.anim = requestAnimationFrame(step);
   }
 
-  toWorld(px: number, py: number): { x: number; y: number } {
-    return { x: (px - this.x) / this.k, y: (py - this.y) / this.k };
-  }
-
   private local(e: { clientX: number; clientY: number }): { x: number; y: number } {
     const r = this.el.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };

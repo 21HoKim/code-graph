@@ -144,7 +144,7 @@ export class Runs implements RunCalls {
   private alone(
     hooks: Hook[],
     { news = () => undefined }: With<RunNews>,
-    start: (code: Code, shared: Shared) => Promise<Omit<RunResult, 'stage'> & { needsConfig?: boolean }>,
+    start: (code: Code, shared: Shared) => Promise<RunResult & { needsConfig?: boolean }>,
   ): Promise<RunEnd | undefined> {
     const before = this.now;
     before?.cancel.abort();

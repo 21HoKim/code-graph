@@ -101,7 +101,6 @@ export interface RunInput {
 export interface RunResult {
   /** A trace was produced (the program may still have failed — see trace.exit). */
   ok: boolean;
-  stage: 'build' | 'run' | 'done';
   trace?: RunTrace;
   buildDiagnostics: Diagnostic[];
   runtimeDiagnostics: Diagnostic[];
@@ -127,7 +126,7 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   const notes: string[] = [];
   const env: NodeJS.ProcessEnv = { ...process.env, ...o.env, CODE_GRAPH_IO: o.io === false ? '0' : '1' };
   const made = await LAUNCHERS[o.entry.family].prepare(o, { traceFile, env, note: (text) => notes.push(text) });
-  if ('problems' in made) return { ok: false, stage: 'build', buildDiagnostics: made.problems, runtimeDiagnostics: [], notes, output: made.output, command: '' };
+  if ('problems' in made) return { ok: false, buildDiagnostics: made.problems, runtimeDiagnostics: [], notes, output: made.output, command: '' };
   const { cmd, args, functions, copy } = made;
   Object.assign(env, made.env);
   if (o.pauses) {
@@ -210,10 +209,10 @@ export async function runAndTrace(o: RunInput): Promise<RunResult> {
   if (files.length >= MAX_TRACES) notes.push(`recorded the first ${MAX_TRACES.toLocaleString('en')} processes; the program started more`);
   const runtimeDiagnostics = traceDiagnostics(trace, o.graph);
   if (trace.truncated) notes.push(`recorded the first ${o.maxEvents.toLocaleString('en')} events in detail; counts cover the whole run`);
-  return { ok: true, stage: 'done', trace, buildDiagnostics: [], runtimeDiagnostics, notes, output, command };
+  return { ok: true, trace, buildDiagnostics: [], runtimeDiagnostics, notes, output, command };
 
   function fail(msg: string): RunResult {
     notes.push(msg);
-    return { ok: false, stage: 'run', buildDiagnostics: [], runtimeDiagnostics: [], notes, output, command: '' };
+    return { ok: false, buildDiagnostics: [], runtimeDiagnostics: [], notes, output, command: '' };
   }
 }

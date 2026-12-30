@@ -255,7 +255,7 @@ class PyExtractor {
         this.klass(n, scope, f, depth, decorators);
         return;
       case 'function_definition':
-        this.fn(n, scope, f, depth, decorators);
+        this.fn(n, scope, depth, decorators);
         return;
       case 'call':
         this.call(n, scope, f, depth);
@@ -361,7 +361,7 @@ class PyExtractor {
     }
   }
 
-  private fn(n: Node, scope: Scope, _outer: FnCtx, depth: number, decorators?: string[]): void {
+  private fn(n: Node, scope: Scope, depth: number, decorators?: string[]): void {
     const name = n.childForFieldName('name')?.text;
     if (!name) return;
     const inClass = scope.kinds[scope.kinds.length - 1] === 'class';
