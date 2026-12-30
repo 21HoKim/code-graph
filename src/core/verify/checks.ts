@@ -17,7 +17,7 @@ import { digestOf } from '../digest';
 import { ToolAnswers } from '../exec';
 import { FileStates } from '../files';
 import { inSlices } from '../giveway';
-import { alike, relativeTo } from '../paths';
+import { alike, namedByTools, relativeTo } from '../paths';
 import { askMachineAnew } from './buildflags';
 import { ccChecker } from './checkers/cc';
 import type { Checker, Checking, FileOf, Found } from './checkers/checker';
@@ -173,6 +173,7 @@ export class CompileChecks {
     const wanted = () => !this.next && !signal.aborted;
 
     const now = new FilesNow(o.files);
+    const relOf = namedByTools(o.files, o.relOf ?? relativeTo(o.root));
     const same = await inSlices(this.compare(o.files, now));
     const notes = new Set<string>();
     const found: string[] = [];
@@ -184,7 +185,7 @@ export class CompileChecks {
       const checking = await checker.begin(units, {
         ...o,
         signal,
-        relOf: o.relOf ?? relativeTo(o.root),
+        relOf,
         timeoutMs: o.timeoutMs ?? 60_000,
         answers: this.answers,
         wanted,

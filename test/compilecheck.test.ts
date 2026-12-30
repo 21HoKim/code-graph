@@ -264,6 +264,25 @@ describe('the compile check does what is due, and no more', () => {
         assert.deepEqual(await s.due(), [1, ['src/far.h']], 'one outside the workspace: said where it is included');
       });
 
+      it('a problem in a file that the compiler names by where a link leads: at the file of the workspace', async (t) => {
+        const s = new Sessions(t, { 'inc/far.h': 'int far(void) { return missing; }\n', [a]: '#include "far.h"\nint a;\n', [b]: 'int b;\nint wrong(void) { return missing; }\n' });
+        // (a junction: Windows makes one without a privilege, and other systems make a link of it)
+        const link = `${s.disk.folder}-link`;
+        fs.symlinkSync(s.disk.folder, link, 'junction');
+        t.after(() => fs.unlinkSync(link));
+        const files = ['inc/far.h', a, b].map((rel) => ({ abs: path.join(link, rel), rel, lang }));
+        const real = fs.realpathSync.native(s.disk.folder);
+        const db = [a, b].map((file) => ({ directory: real, file: path.join(real, file), arguments: [TOOL[lang], `-I${path.join(real, 'inc')}`, '-c', path.join(real, file)] }));
+        s.disk.save('compile_commands.json', JSON.stringify(db));
+        const wrong = async (o: Pick<Parameters<typeof checkFiles>[0], 'compileCommands' | 'extraFlags'>) => {
+          const { diagnostics } = await checkFiles({ root: link, files, includePaths: [], toolchain: tc, ...o });
+          return [...new Set(diagnostics.map((d) => `${d.file}:${d.line}`))].sort();
+        };
+        const each = ['inc/far.h:1', `${b}:2`];
+        assert.deepEqual(await wrong({ compileCommands: loadCompileCommands(link) }), each, 'by the commands of a build');
+        assert.deepEqual(await wrong({ extraFlags: [`-I${path.join(real, 'inc')}`] }), each, 'by flags that somebody wrote');
+      });
+
       it('a header of the same name that is found before the other', async (t) => {
         const s = new Sessions(t, { 'inc/one.h': 'int one(void);\n', [a]: '#include "one.h"\n', [b]: 'int b;\n' });
         s.settings.extraFlags = [`-I${path.join(s.disk.folder, 'inc')}`];

@@ -17,7 +17,7 @@ export type FileOf<F extends Family> = SourceFile & { lang: LangOf<F> };
 export interface Check<F extends Family, Own> extends Omit<CheckInput, 'again' | 'onProgress'> {
   signal: AbortSignal;
   timeoutMs: number;
-  /** Absolute path → graph path. */
+  /** Absolute path, as a tool writes it → graph path. */
   relOf: (abs: string) => string | undefined;
   /** What tools said of themselves before. */
   answers: ToolAnswers;

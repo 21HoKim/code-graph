@@ -4,7 +4,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { spelledUnder } from '../paths';
+import { argumentsUnder, spelledUnder } from '../paths';
 
 export interface CompileCommand {
   file: string;
@@ -71,15 +71,15 @@ export function databaseFiles(root: string): string[] {
 
 /** What the workspace's compile_commands.json files say, those that read: the one place that splits their commands into arguments. */
 export function* compileDatabases(root: string): Generator<CompileCommand[]> {
-  // the folders as the workspace spells them (CMake may write them resolved, see core/paths.ts)
-  const spell = spelledUnder(root);
+  // the folders and files as the workspace spells them (CMake may write them resolved, see core/paths.ts)
+  const [spell, spellArgs] = [spelledUnder(root), argumentsUnder(root)];
   for (const p of databaseFiles(root)) {
     try {
       const db = JSON.parse(fs.readFileSync(p, 'utf8')) as { directory: string; file: string; command?: string; arguments?: string[] }[];
       yield db.map((e) => ({
         directory: spell(e.directory),
         file: spell(path.resolve(e.directory, e.file)),
-        args: e.arguments ?? splitCommand(e.command ?? ''),
+        args: spellArgs(e.arguments ?? splitCommand(e.command ?? '')),
       }));
     } catch {
       /* malformed */

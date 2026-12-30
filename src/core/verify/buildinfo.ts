@@ -21,7 +21,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { roleOf } from '../../shared/langs';
-import { spelledUnder } from '../paths';
+import { argumentsUnder, spelledUnder } from '../paths';
 import { askFlags, expandFlagQueries, type FlagQuery, type FlagsSaid } from './buildflags';
 import { run } from '../exec';
 import type { CompileCommand } from './compiledb';
@@ -131,11 +131,11 @@ export function shellCommands(line: string): string[][] {
 
 /**
  * Compiler / archiver commands in `make -nw` output, each with the directory it runs in
- * ("Entering directory" lines and `cd dir &&` prefixes), spelled as `startDir` is (see core/paths.ts).
+ * ("Entering directory" lines and `cd dir &&` prefixes), folders and files spelled as `startDir` is (see core/paths.ts).
  */
 export function parseMakeDryRun(text: string, startDir: string, expand?: (line: string, cwd: string) => string): Invocation[] {
   const out: Invocation[] = [];
-  const spell = spelledUnder(startDir);
+  const [spell, spellArgs] = [spelledUnder(startDir), argumentsUnder(startDir)];
   const dirs: string[] = [startDir];
   const logical = text.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
   for (const raw of logical) {
@@ -163,7 +163,7 @@ export function parseMakeDryRun(text: string, startDir: string, expand?: (line: 
       let argv = words;
       while (argv.length > 1 && (/^[A-Za-z_]\w*=/.test(argv[0]) || WRAPPERS.has(toolOf(argv[0])))) argv = argv.slice(1); // VAR=x ccache g++ …
       const tool = toolOf(argv[0]);
-      if (COMPILER.test(tool) || isArchiver(tool)) out.push({ cwd, argv });
+      if (COMPILER.test(tool) || isArchiver(tool)) out.push({ cwd, argv: spellArgs(argv) });
     }
   }
   return out;
@@ -432,14 +432,15 @@ async function cmakeGeneratorSteps(buildDir: string, o: { make?: string; signal?
   if (fs.existsSync(path.join(buildDir, 'build.ninja'))) {
     const r = await run('ninja', ['-C', buildDir, '-t', 'compdb'], { cwd: buildDir, timeoutMs: 20_000, signal: o.signal });
     if (r.error || r.code !== 0) return [];
-    const spell = spelledUnder(o.root ?? buildDir);
+    const base = o.root ?? buildDir;
+    const [spell, spellArgs] = [spelledUnder(base), argumentsUnder(base)];
     try {
       const db = JSON.parse(r.stdout) as { directory: string; command?: string; arguments?: string[] }[];
       // a rule's command may chain several (`: && c++ … && :`, `cmd.exe /C "cd . && ar qc … && cd ."`)
       return db.flatMap((e) =>
         (e.arguments ? [e.arguments] : shellCommands(e.command ?? ''))
           .filter((w) => w.length && (COMPILER.test(toolOf(w[0])) || isArchiver(toolOf(w[0]))))
-          .map((argv) => ({ cwd: spell(e.directory), argv })),
+          .map((argv) => ({ cwd: spell(e.directory), argv: spellArgs(argv) })),
       );
     } catch {
       return [];
