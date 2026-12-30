@@ -465,6 +465,57 @@ describe('Compose: what runs inside the container', { skip: !shims && NO_SHIMS }
 });
 
 // Real containers: slow (builds the sample images), so only where asked for (CI sets it).
+describe('Compose: a run that does not come to start anything', { skip: !shims && 'docker is stood in for by a shell script' }, () => {
+  /** A run with a docker that knows one service, and what that was asked. */
+  async function asked(ps: number, more: Partial<ComposeRunInput> = {}) {
+    const dir = tmp('stand-in');
+    fs.writeFileSync(path.join(dir, 'app.py'), 'print(1)\n');
+    const file = path.join(dir, 'compose.yaml');
+    const service = { image: 'python', entrypoint: ['python'], command: ['app.py'], volumes: [{ type: 'bind', source: dir, target: '/srv' }] };
+    fs.writeFileSync(file, JSON.stringify({ name: 'one', services: { app: service } }));
+    const docker = path.join(dir, 'docker');
+    fs.writeFileSync(
+      docker,
+      `#!/bin/sh\ncd "$(dirname "$0")" || exit 9\necho "$*" >> asked\ncase "$*" in\n  *" config "*) cat compose.yaml ;;\n  version*) echo 1 ;;\n  compose*" ps "*) echo "no answer" >&2; exit ${ps} ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    const { g, files } = await analyze(dir);
+    const r = await runComposeTrace({
+      root: dir,
+      graph: g,
+      files,
+      composeFiles: [file],
+      docker,
+      runtimeDir: path.join(ROOT, 'runtime'),
+      workDir: tmp('stand-in-work'),
+      parsers: () => loadParsers(WASM),
+      timeoutMs: 2000,
+      startTimeoutMs: 2000,
+      maxEvents: 1000,
+      values: true,
+      ...more,
+    });
+    const words = new Set(fs.readFileSync(path.join(dir, 'asked'), 'utf8').split(/\s+/));
+    return { r, touched: ['up', 'stop', 'rm', 'down'].filter((w) => words.has(w)) };
+  }
+
+  it('leaves the project alone when Compose does not say what of it is up', async () => {
+    const { r, touched } = await asked(1);
+    assert.deepEqual(touched, []);
+    assert.ok(r.notes.includes('docker compose ps: no answer'), r.notes.join('\n'));
+  });
+
+  it('starts nothing once it was stopped, however early that was', async () => {
+    const { r, touched } = await asked(0, { finish: AbortSignal.abort() });
+    assert.deepEqual(touched, []);
+    assert.ok(r.notes.includes('stopped by you'), r.notes.join('\n'));
+  });
+
+  it('else starts it, and takes it down again', async () => {
+    assert.deepEqual((await asked(0)).touched, ['up', 'down']);
+  });
+});
+
 describe('Compose: Run & Trace with Docker', { skip: !(dockerUp && process.env.CODE_GRAPH_DOCKER_TEST === '1') }, () => {
   // as in the editor: what is built for a workspace stays for its next run
   const built = tmp('docker-built');

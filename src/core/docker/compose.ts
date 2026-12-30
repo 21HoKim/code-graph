@@ -505,10 +505,21 @@ export async function runComposeTrace(o: ComposeRunInput): Promise<ComposeRunRes
   // 6. containers of this project already up get recreated with tracing, and afterwards started again as they
   //    were: ask first
   const ps0 = await run(docker, [...base, 'ps', '--format', '{{.Service}}'], { cwd, timeoutMs: 30_000, signal: o.signal });
-  const running = ps0.code === 0 ? [...new Set(ps0.stdout.split('\n').map((l) => l.trim()).filter(Boolean))] : [];
+  if (ps0.code !== 0) {
+    // not known: taken for none, containers that are up would be taken down in the end
+    notes.push(`docker compose ps: ${(ps0.stderr || ps0.error || '').trim().split('\n').pop()}`);
+    return result({ output: buildOutput });
+  }
+  const running = [...new Set(ps0.stdout.split('\n').map((l) => l.trim()).filter(Boolean))];
   if (running.length && o.confirmRecreate && !(await o.confirmRecreate(running))) {
     notes.push('cancelled: the project is running');
     return result({});
+  }
+
+  // stopped while it was made ready: an abort that has been is not heard of again
+  if (o.signal?.aborted || o.finish?.aborted) {
+    notes.push('stopped by you');
+    return result({ output: buildOutput });
   }
 
   // 7. up; stop when every traced container has ended, or at the time limit counted from the first
