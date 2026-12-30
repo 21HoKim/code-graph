@@ -34,7 +34,7 @@ function withPretend(family?: Family): string {
   // (the tests of the lint rules and of the build use the scripts)
   for (const sub of ['src', 'scripts']) fs.cpSync(path.join(ROOT, sub), path.join(dir, sub), { recursive: true });
   fs.mkdirSync(path.join(dir, 'test'));
-  for (const f of fs.readdirSync(path.join(ROOT, 'test'))) if (f.endsWith('.ts')) fs.copyFileSync(path.join(ROOT, 'test', f), path.join(dir, 'test', f));
+  for (const f of fs.readdirSync(path.join(ROOT, 'test'))) if (/\.m?ts$/.test(f)) fs.copyFileSync(path.join(ROOT, 'test', f), path.join(dir, 'test', f));
   fs.copyFileSync(path.join(ROOT, 'tsconfig.json'), path.join(dir, 'tsconfig.json'));
   // (a junction: Windows makes one without a privilege, and other systems make a link of it)
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'junction');

@@ -11,6 +11,9 @@ const sorted = (xs) => [...xs].sort((a, b) => a - b);
 const MIDDLE = (xs) => sorted(xs)[Math.floor(xs.length / 2)];
 export const LEAST = (xs) => sorted(xs)[0];
 
+/** How many rounds of runs both sides take at most before something is said to be slower than its base. */
+export const ROUNDS = 4;
+
 const MARKS = { ok: '✓', new: 'new', slower: '✗ slower', broken: '✗ failed', over: '✗ over its limit' };
 const shown = (v, unit) => (v === undefined ? '–' : `${Math.round(v)}${unit}`);
 
@@ -24,8 +27,21 @@ export function judge({ name, unit, before, after, ratio, slack, most, says = MI
   const a = says(after);
   const limit = b === undefined ? undefined : b * ratio + slack;
   const status = a === undefined ? 'broken' : a > (most ?? Infinity) ? 'over' : b === undefined ? 'new' : a > limit ? 'slower' : 'ok';
-  console.log(`${status.padEnd(7)} ${name}: ${shown(b, unit)} → ${shown(a, unit)}`);
   return { name, unit, before: b, after: a, limit, most, status, errors };
+}
+
+/**
+ * What `judged` says once `measure` has taken a round of runs on both sides. The same work can take a third longer from
+ * one run to the next, so what looks slower is measured again: it is slower only if it still is with all the rounds.
+ */
+export async function settled(measure, judged) {
+  for (let round = 1; ; round++) {
+    await measure();
+    const results = judged();
+    if (round < ROUNDS && results.some((r) => r.status === 'slower')) continue;
+    for (const { status, name, unit, before, after } of results) console.log(`${status.padEnd(7)} ${name}: ${shown(before, unit)} → ${shown(after, unit)}`);
+    return results;
+  }
 }
 
 /** Writes `<name>.md` and `<name>.json` to the report's folder; the exit code: 1 when something got slower and is not allowed to, or is over its limit. */

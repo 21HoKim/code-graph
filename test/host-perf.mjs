@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
-import { judge, LEAST, report as write } from './compare.mjs';
+import { judge, LEAST, ROUNDS, settled, report as write } from './compare.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODULES = 400;
@@ -55,21 +55,23 @@ function cli(repo, argv, kept = KEPT) {
 }
 
 /** Measures one thing on both sides, `runs` times in turns (or as often as `times` says), and judges it. */
-function compare(name, measure, { times = 1, ...judged }) {
+async function compare(name, measure, { times = 1, ...judged }) {
   const got = { before: [], after: [] };
   const errors = [];
-  for (let r = 0; r < runs * times; r++)
-    for (const [side, repo] of [
-      ['before', base],
-      ['after', here],
-    ]) {
-      try {
-        got[side].push(measure(repo));
-      } catch (err) {
-        errors.push(String(err).split('\n').slice(0, 3).join(' '));
+  const round = () => {
+    for (let r = 0; r < runs * times; r++)
+      for (const [side, repo] of [
+        ['before', base],
+        ['after', here],
+      ]) {
+        try {
+          got[side].push(measure(repo));
+        } catch (err) {
+          errors.push(String(err).split('\n').slice(0, 3).join(' '));
+        }
       }
-    }
-  results.push(judge({ name, ...got, says: LEAST, errors, ...judged }));
+  };
+  results.push(...(await settled(round, () => [judge({ name, ...got, says: LEAST, errors, ...judged })])));
 }
 
 try {
@@ -95,10 +97,10 @@ try {
       cli(repo, argv, kept);
       return performance.now() - t0;
     };
-    compare(`${lang}: ${files.length} files read and linked`, timed(dir, '-o', graph, '--quiet'), { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
+    await compare(`${lang}: ${files.length} files read and linked`, timed(dir, '-o', graph, '--quiet'), { unit: ' ms', ratio: 1.15, slack: 150, most: 15_000 });
 
     const small = folderOf(`small-${lang}`, [loopIn(lang, 1)]);
-    compare(`${lang}: a small program run, from the command to its trace`, timed('trace', small, '-o', path.join(work, 'run.json')), { times: 2, unit: ' ms', ratio: 1.1, slack: 40, most: MOST_START });
+    await compare(`${lang}: a small program run, from the command to its trace`, timed('trace', small, '-o', path.join(work, 'run.json')), { times: 2, unit: ' ms', ratio: 1.1, slack: 40, most: MOST_START });
 
     const parts = startedIn(lang, PARTS);
     const large = folderOf(`large-${lang}`, parts);
@@ -109,10 +111,10 @@ try {
       return again(repo);
     };
     const program = `${lang}: a program of ${PARTS} modules`;
-    compare(`${program} run again after one has changed`, afterOne(timed('trace', large, '-o', path.join(work, 'run.json'))), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_AGAIN });
+    await compare(`${program} run again after one has changed`, afterOne(timed('trace', large, '-o', path.join(work, 'run.json'))), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_AGAIN });
     const check = timed(large, '-o', graph, '--quiet', '--verify');
-    compare(`${program} compile-checked`, (repo) => check(repo, fs.mkdtempSync(path.join(work, 'nothing-'))), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_CHECK });
-    compare(`${program} compile-checked again after one has changed`, afterOne(check), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_CHECK_AGAIN });
+    await compare(`${program} compile-checked`, (repo) => check(repo, fs.mkdtempSync(path.join(work, 'nothing-'))), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_CHECK });
+    await compare(`${program} compile-checked again after one has changed`, afterOne(check), { unit: ' ms', ratio: 1.15, slack: 150, most: MOST_CHECK_AGAIN });
 
     /** What each of `n` costs a program that says how long all of them took. */
     const traced = (name, program, n) => {
@@ -128,15 +130,15 @@ try {
     const calls = traced('loop', loopIn(lang, CALLS), CALLS);
     const most = isBuilt(lang) ? MOST.built : MOST.interpreted;
     const perCall = { unit: ' ns', ratio: 1.1, slack: 25 };
-    compare(`${lang}: a call traced`, calls(CALLS * 100), { ...perCall, most: most.written });
-    compare(`${lang}: a call counted, past the events kept`, calls(1000), { ...perCall, most: most.counted });
+    await compare(`${lang}: a call traced`, calls(CALLS * 100), { ...perCall, most: most.written });
+    await compare(`${lang}: a call counted, past the events kept`, calls(1000), { ...perCall, most: most.counted });
     // (an interpreter that runs one thread at a time: as long as all of them one after another)
     const together = traced('crowd', crowdIn(lang, CALLS, THREADS), CALLS);
-    compare(`${lang}: a call counted, ${THREADS} threads at once`, together(1000), { ...perCall, most: isBuilt(lang) ? most.counted : THREADS * most.counted });
-    compare(`${lang}: a message sent and received, traced`, traced('messages', messagesIn(lang, MESSAGES), MESSAGES)(1000), { unit: ' ns', ratio: 1.1, slack: 300, most: MOST_MESSAGE });
+    await compare(`${lang}: a call counted, ${THREADS} threads at once`, together(1000), { ...perCall, most: isBuilt(lang) ? most.counted : THREADS * most.counted });
+    await compare(`${lang}: a message sent and received, traced`, traced('messages', messagesIn(lang, MESSAGES), MESSAGES)(1000), { unit: ' ns', ratio: 1.1, slack: 300, most: MOST_MESSAGE });
   }
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
-const how = `Starting the command-line tool, reading ${MODULES} modules and linking them; a program compile-checked; a program built, run and its trace written; what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each (of a small program run, ${2 * runs}), taking turns. Slower: past the base × 1.15 + 150 ms, × 1.1 + 40 ms a small program, + 25 ns a call, + 300 ns a message.`;
+const how = `Starting the command-line tool, reading ${MODULES} modules and linking them; a program compile-checked; a program built, run and its trace written; what a call, or a message sent and received, costs a program that is traced; the best of ${runs} runs each (of a small program run, ${2 * runs}), taking turns, and of up to ${ROUNDS} times as many where it looks slower. Slower: past the base × 1.15 + 150 ms, × 1.1 + 40 ms a small program, + 25 ns a call, + 300 ns a message.`;
 process.exit(write(out, 'host', { title: 'Speed of the analysis and of the tracers', how, results, allow }));
