@@ -398,9 +398,10 @@ describe('several functions of one name (every language)', () => {
       };
       for (const x of ['a', 'b']) {
         assert.equal(called(`run_${x}`, 'usage').file, `${x}/main.${ending}`);
-        // of the two `send` the one next to it, which nothing but the build says for certain
-        assert.deepEqual(called(`run_${x}`, 'send'), { file: `${x}/main.${ending}`, conf: 'likely' });
+        // a file that defines `send` calls its own: with the other one it would not link
+        assert.deepEqual(called(`run_${x}`, 'send'), { file: `${x}/main.${ending}`, conf: 'exact' });
       }
+      // of the two the nearest, which nothing but the build says for certain
       assert.equal(called('other', 'send').conf, 'likely');
     }
   });
@@ -416,6 +417,128 @@ describe('several functions of one name (every language)', () => {
     for (const e of shown) assert.equal(e.def!.line, e.decl!.line - n + 1, e.id);
     // a tenth of a second; each compared with every other, it took ten
     assert.ok(g.stats.linkMs < 2000, `linked in ${g.stats.linkMs} ms`);
+  });
+
+  /** What a function calls, as `where it is defined: how sure`. */
+  const callsOf = (g: CodeGraph, from: string) =>
+    g.relations
+      .filter((r) => /^(?:call|spawn|instantiate)$/.test(r.kind) && r.from === from)
+      .map((r) => ({ to: g.entities.find((e) => e.id === r.to)!, conf: r.conf }))
+      .map(({ to, conf }) => `${to.qname} ${(to.def ?? to.decl)!.file}: ${conf}`)
+      .sort();
+
+  it('a call of the file’s own function is sure, whatever other files call theirs (every language)', async () => {
+    const c = (name: string) => ['static int step(int n) { return n; }', `int run_${name}(void) { return step(1); }`];
+    const py = ['def step(n):', '    return n', 'def run():', '    return step(1)'];
+    const g = await analyze(project({ 'a.c': c('a'), 'b.c': c('b'), 'c/a.cpp': c('c'), 'c/b.cpp': c('d'), 'one/work.py': py, 'two/work.py': py }));
+    assert.deepEqual(callsOf(g, 'cc:run_a'), ['step a.c: exact']);
+    assert.deepEqual(callsOf(g, 'cc:run_b'), ['step b.c: exact']);
+    assert.deepEqual(callsOf(g, 'cc:run_c'), ['step c/a.cpp: exact']);
+    assert.deepEqual(callsOf(g, 'cc:run_d'), ['step c/b.cpp: exact']);
+    assert.deepEqual(callsOf(g, 'py:one/work.py:run'), ['work.step one/work.py: exact']);
+    assert.deepEqual(callsOf(g, 'py:two/work.py:run'), ['work.step two/work.py: exact']);
+  });
+
+  it('C and C++: what is a source’s own is not called from another file, unless a file includes that source', async () => {
+    const g = await analyze(
+      project({
+        'own.c': ['static int send(int n) { return n; }', 'int own(void) { return send(1); }'],
+        'other.c': ['#include <sys/socket.h>', 'int other(void) { return send(1); }'],
+        // the parts of one unit see each other's
+        'all.c': ['#include "part1.c"', '#include "part2.c"'],
+        'part1.c': ['static int helper(int n) { return n; }'],
+        'part2.c': ['int part(void) { return helper(1); }'],
+        'inline.h': ['static inline int twice(int n) { return 2 * n; }'],
+        'user.c': ['#include "inline.h"', 'int user(void) { return twice(1); }'],
+        'x.cpp': ['namespace {', 'struct Item { void go() {} };', 'void prepare() {}', '}', 'void inX() { prepare(); Item().go(); }'],
+        'y.cpp': ['namespace {', 'struct Item { void go() {} };', 'void prepare() {}', '}', 'void inY() { prepare(); Item().go(); }'],
+        'z.cpp': ['void inZ() { prepare(); }'],
+      }),
+    );
+    assert.deepEqual(callsOf(g, 'cc:own'), ['send own.c: exact']);
+    assert.deepEqual(callsOf(g, 'cc:other'), [], 'the system’s');
+    assert.deepEqual(callsOf(g, 'cc:part'), ['helper part1.c: exact']);
+    assert.deepEqual(callsOf(g, 'cc:user'), ['twice inline.h: exact']);
+    assert.deepEqual(callsOf(g, 'cc:inX').slice(0, 1), ['(anonymous)::Item x.cpp: likely']);
+    assert.ok(callsOf(g, 'cc:inX').includes('(anonymous)::prepare x.cpp: exact'));
+    assert.ok(callsOf(g, 'cc:inY').includes('(anonymous)::prepare y.cpp: exact'));
+    assert.deepEqual(callsOf(g, 'cc:inZ'), []);
+  });
+
+  it('C and C++: of several definitions a declaration goes with the nearest', async () => {
+    for (const ending of ['c', 'cpp']) {
+      const g = await analyze(
+        project({
+          'a/net.h': ['int run(int n);'],
+          [`a/net.${ending}`]: ['#include "net.h"', 'int run(int n) { return n; }'],
+          'b/net.h': ['int run(int n);'],
+          [`b/net.${ending}`]: ['#include "net.h"', 'int run(int n) { return n; }'],
+          // which file defines what it declares, only the include tells
+          'include/last.h': ['int run(int n);'],
+          [`z/last.${ending}`]: ['#include "../include/last.h"', 'int run(int n) { return n; }'],
+          [`b/main.${ending}`]: ['#include "net.h"', 'int use(void) { return run(1); }'],
+        }),
+      );
+      assert.deepEqual(places(g, 'run'), [`(int) a/net.${ending}:2, a/net.h:1`, `(int) b/net.${ending}:2, b/net.h:1`, `(int) z/last.${ending}:2, include/last.h:1`]);
+      assert.deepEqual(callsOf(g, 'cc:use'), [`run b/net.${ending}: likely`]);
+    }
+  });
+
+  it('C and C++: one of several is known by its file, whatever comes or goes beside it', async () => {
+    const main = ['struct Part { int n; };', 'int main(void) { return 0; }'];
+    const files: Record<string, string[]> = { 'b/main.cpp': main, 'c/main.cpp': main, 'd/main.cpp': [...main, '#ifdef TWO', 'int main(void) { return 2; }', '#endif'] };
+    const ids = async (more: Record<string, string[]>) => new Set((await analyze(project({ ...more, ...files }))).entities.map((e) => e.id));
+    const before = await ids({});
+    assert.deepEqual([...before].filter((id) => id.includes('main@')), ['cc:main@b/main.cpp', 'cc:main@c/main.cpp', 'cc:main@d/main.cpp', 'cc:main@d/main.cpp#1']);
+    const after = await ids({ 'a/main.cpp': main });
+    assert.deepEqual([...before].filter((id) => !after.has(id)), []);
+  });
+
+  it('C++: `::f` is the one of the global scope, whatever the scopes around have by that name', async () => {
+    const g = await analyze(
+      project({
+        'near.h': [
+          'struct Part { void go() {} };',
+          'struct Base { void go() {} };',
+          'void put(int n) {}',
+          'namespace net { void put(int n) {} void only(int n) {} }',
+          'namespace app { namespace net { void put(int n) {} } struct Part { void go() {} }; struct Base { void go() {} }; }',
+        ],
+        'main.cpp': [
+          '#include <sys/socket.h>',
+          '#include <thread>',
+          '#include "near.h"',
+          'namespace app {',
+          'struct Link : ::Base {',
+          '  void send(int n) { ::send(fd_, &n, 1, 0); }',
+          '  void put(int n) { ::put(n); }',
+          '  void scoped(int n) { ::net::put(n); net::put(n); }',
+          '  void none(int n) { ::only(n); }',
+          '  void started(int n) { std::thread t(::put, n); t.join(); }',
+          '  void made() { new ::Part(); }',
+          '  void local() { ::Part p; p.go(); }',
+          '  void member() { part_.go(); }',
+          '  void base() { go(); }',
+          '  ::Part part_;',
+          '  int fd_;',
+          '};',
+          '}',
+          'using net::only;',
+          'void used() { ::only(1); }',
+        ],
+      }),
+    );
+    const of = (name: string) => callsOf(g, `cc:app::Link::${name}`);
+    assert.deepEqual(of('send'), [], 'the system’s, not itself');
+    assert.deepEqual(of('put'), ['put near.h: exact']);
+    assert.deepEqual(of('scoped'), ['app::net::put near.h: exact', 'net::put near.h: exact']);
+    assert.deepEqual(of('started'), ['put near.h: exact']);
+    assert.deepEqual(of('made'), ['Part near.h: exact']);
+    assert.deepEqual(of('local'), ['Part::go near.h: likely']);
+    assert.deepEqual(of('member'), ['Part::go near.h: likely']);
+    assert.deepEqual(of('base'), ['Base::go near.h: exact']);
+    assert.deepEqual(callsOf(g, 'cc:used'), ['net::only near.h: exact']);
+    assert.ok(rel(g, 'inherit', 'cc:app::Link', 'cc:Base'));
   });
 
   it('Python: a name says what is called only where a single function or class has it', async () => {

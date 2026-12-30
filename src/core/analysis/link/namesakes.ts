@@ -28,13 +28,36 @@ export class Namesakes {
   private byEnding?: Map<string, Namesakes>;
   /** A file → the one nearest to it. */
   private near = new Map<string, Entity>();
+  /** Those that only their file sees, by it; and what the other files see. */
+  private own?: Map<string, Entity[]>;
+  private open?: Namesakes;
+  private fromFile = new Map<string, Namesakes>();
 
-  constructor(readonly all: Entity[] = []) {}
+  /** `only`: the file that sees them, when no other does. */
+  constructor(readonly all: Entity[], only?: string) {
+    if (only !== undefined) this.own = new Map([[only, [...all]]]);
+  }
 
-  add(e: Entity): void {
+  add(e: Entity, only?: string): void {
     this.all.push(e);
-    this.index = this.byArity = this.byEnding = undefined;
+    if (only !== undefined) push((this.own ??= new Map<string, Entity[]>()), only, e);
+    this.index = this.byArity = this.byEnding = this.open = undefined;
     this.near.clear();
+    this.fromFile.clear();
+  }
+
+  /** Those a file sees, if any: not what only another one does (a `static` function of its source). */
+  seenFrom(file: string): Namesakes | undefined {
+    if (!this.own) return this;
+    const own = this.own.get(file);
+    if (!this.open) {
+      const hidden = new Set([...this.own.values()].flat());
+      this.open = new Namesakes(this.all.filter((e) => !hidden.has(e)));
+    }
+    if (!own) return this.open.all.length ? this.open : undefined;
+    let seen = this.fromFile.get(file);
+    if (!seen) this.fromFile.set(file, (seen = new Namesakes([...own, ...this.open.all])));
+    return seen;
   }
 
   /** Those with as many parameters, or all of them when none has. */
@@ -116,11 +139,11 @@ export class Namesakes {
   }
 }
 
-/** Adds an entity to those of its name. */
-export function join(names: Map<string, Namesakes>, name: string, e: Entity): void {
+/** Adds an entity to those of its name (see `Namesakes.add`). */
+export function join(names: Map<string, Namesakes>, name: string, e: Entity, only?: string): void {
   const same = names.get(name);
-  if (same) same.add(e);
-  else names.set(name, new Namesakes([e]));
+  if (same) same.add(e, only);
+  else names.set(name, new Namesakes([e], only));
 }
 
 /** Where an entity is, and where it is declared. */

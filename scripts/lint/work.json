@@ -65,7 +65,7 @@
     "thousand steps to link them": 10.6
   },
   "50 programs of C, their files and functions of the same names": {
-    "thousand steps to link them": 25
+    "thousand steps to link them": 26.5
   },
   "240 files of C": {
     "thousand steps to read them": 7186.7,
@@ -96,11 +96,11 @@
     "thousand steps to link them": 132.2
   },
   "600 programs of C, their files and functions of the same names": {
-    "thousand steps to link them": 305.8
+    "thousand steps to link them": 322.6
   },
   "20 files of C++": {
     "thousand steps to read them": 482.6,
-    "thousand steps to link them": 7.586,
+    "thousand steps to link them": 8.016,
     "thousand steps to give the view their graph": 34.7,
     "thousand steps when one is saved": 53.7,
     "thousand steps to open them again": 0.76,
@@ -131,7 +131,7 @@
   },
   "240 files of C++": {
     "thousand steps to read them": 5893.4,
-    "thousand steps to link them": 94,
+    "thousand steps to link them": 99.2,
     "thousand steps to give the view their graph": 429.3,
     "thousand steps when one is saved": 224.5,
     "thousand steps to open them again": 7.268,

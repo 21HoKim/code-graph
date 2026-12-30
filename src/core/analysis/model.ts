@@ -342,7 +342,7 @@ export interface RawCall {
   caller: string;
   form: CallForm;
   name: string;
-  /** qualified: ['net','helper'] ; member: receiver path (['self'], ['this'], ['q_'], ['os','path']) */
+  /** qualified: ['net','helper'], [''] and ['','net'] from the global scope (`::f`, `::net::f`) ; member: receiver path (['self'], ['this'], ['q_'], ['os','path']) */
   qualifier?: string[];
   /** Type of the receiver, if the extractor could infer it locally. */
   receiverType?: string;

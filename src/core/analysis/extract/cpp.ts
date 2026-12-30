@@ -278,6 +278,12 @@ export function qualifiedParts(n: Node): string[] {
   }
 }
 
+/** Written from the global scope: `::send`, `::net::Router`. */
+const fromGlobal = (n: Node): boolean => n.type === 'qualified_identifier' && !n.childForFieldName('scope');
+
+/** A type's name as written, without its template arguments: `net::Router`, `::Router`. */
+const typeName = (n: Node): string => (fromGlobal(n) ? '::' : '') + qualifiedParts(n).join('::');
+
 export function innerDeclarator(n: Node): Node | null {
   return (
     n.childForFieldName('declarator') ??
@@ -753,7 +759,7 @@ class CppExtractor {
       if (c.type !== 'base_class_clause') continue;
       for (const b of named(c)) {
         if (b.type === 'type_identifier' || b.type === 'qualified_identifier' || b.type === 'template_type') {
-          bases.push(qualifiedParts(b).join('::'));
+          bases.push(typeName(b));
         }
       }
     }
@@ -946,7 +952,7 @@ class CppExtractor {
       case 'new_expression': {
         const t = n.childForFieldName('type');
         if (t) {
-          const parts = this.names.type(qualifiedParts(t).join('::')).split('::');
+          const parts = this.names.type(typeName(t)).split('::');
           this.calls.push({
             caller: f.key,
             form: 'new',
@@ -1202,24 +1208,30 @@ class CppExtractor {
     if (decl?.type !== 'abstract_function_declarator' || !type || depth > 4) return;
     const inner = named(decl.childForFieldName('parameters')).filter((x) => x.type !== 'comment');
     for (const a of inner) this.itemCall(a, f, line, maybeTypes, depth + 1);
-    const parts = this.names.expand(qualifiedParts(type));
-    if (this.valueFn(parts)) return;
-    const name = parts[parts.length - 1];
-    const args = inner.map((a) => clip(a.text, 32));
-    const usingNames = parts.length === 1 ? this.names.scoped(parts) : undefined;
-    const call: RawCall =
-      parts.length === 1
-        ? { caller: f.key, form: 'plain', name, line, args }
-        : { caller: f.key, form: 'qualified', name, qualifier: parts.slice(0, -1), line, args };
-    if (usingNames) call.usingNames = usingNames;
+    if (this.valueFn(qualifiedParts(type))) return;
+    const call: RawCall = { caller: f.key, ...this.callee(type), line, args: inner.map((a) => clip(a.text, 32)) };
     if (maybeTypes) call.maybeTypes = maybeTypes;
     this.calls.push(call);
+  }
+
+  /** The function a written name calls: a bare name, or one with its scopes, of which the first is '' for `::f`. */
+  private callee(fn: Node): Pick<RawCall, 'form' | 'name' | 'qualifier' | 'usingNames'> {
+    const parts = this.names.expand(qualifiedParts(fn));
+    const global = fromGlobal(fn);
+    const usingNames = this.names.scoped(parts, global);
+    const qualifier = [...(global ? [''] : []), ...parts.slice(0, -1)];
+    return {
+      form: qualifier.length ? 'qualified' : 'plain',
+      name: parts[parts.length - 1],
+      ...(qualifier.length ? { qualifier } : {}),
+      ...(usingNames ? { usingNames } : {}),
+    };
   }
 
   private inferExprType(v: Node): string | undefined {
     if (v.type === 'new_expression') {
       const t = v.childForFieldName('type');
-      return t ? this.names.type(qualifiedParts(t).join('::')) : undefined;
+      return t ? this.names.type(typeName(t)) : undefined;
     }
     if (v.type === 'call_expression') {
       const fn = v.childForFieldName('function');
@@ -1236,7 +1248,7 @@ class CppExtractor {
       }
       if (fn.type === 'identifier' || fn.type === 'qualified_identifier') {
         // `auto x = Router(…)` or `auto x = net::Router(…)`: functional cast if it names a class (verified by linker)
-        return this.names.type(qualifiedParts(fn).join('::'));
+        return this.names.type(typeName(fn));
       }
     }
     return undefined;
@@ -1281,15 +1293,7 @@ class CppExtractor {
               });
             }
           } else {
-            const p = this.names.expand(parts);
-            const name = p[p.length - 1];
-            const call: RawCall =
-              p.length === 1
-                ? { caller: f.key, form: 'plain', name, line, args: argT, ...into(n) }
-                : { caller: f.key, form: 'qualified', name, qualifier: p.slice(0, -1), line, args: argT, ...into(n) };
-            const usingNames = this.names.scoped(p);
-            if (usingNames) call.usingNames = usingNames;
-            this.calls.push(call);
+            this.calls.push({ caller: f.key, ...this.callee(fn), line, args: argT, ...into(n) });
           }
           break;
         }
@@ -1378,30 +1382,11 @@ class CppExtractor {
     };
     switch (n.type) {
       case 'identifier':
-      case 'type_identifier': {
-        // `worker`, or `ns::worker` written through `using ns::worker;`
-        const usingNames = this.names.scoped([n.text]);
-        const c = mark({ caller: f.key, form: 'plain', name: n.text, line, args, spawn: how.via });
-        if (usingNames) c.usingNames = usingNames;
-        this.calls.push(c);
-        return;
-      }
+      case 'type_identifier':
       case 'qualified_identifier':
-      case 'template_function': {
-        const parts = this.names.expand(qualifiedParts(n));
-        this.calls.push(
-          mark({
-            caller: f.key,
-            form: parts.length > 1 ? 'qualified' : 'plain',
-            name: parts[parts.length - 1],
-            qualifier: parts.length > 1 ? parts.slice(0, -1) : undefined,
-            line,
-            args,
-            spawn: how.via,
-          }),
-        );
+      case 'template_function':
+        this.calls.push(mark({ caller: f.key, ...this.callee(n), line, args, spawn: how.via }));
         return;
-      }
       case 'lambda_expression': {
         const before = this.calls.length;
         const b = n.childForFieldName('body');

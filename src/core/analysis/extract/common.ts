@@ -193,6 +193,7 @@ const SMART_WRAPPERS = libraryPattern(['wrapper'], '\\s*<\\s*(.+)>$');
  *   'const net::Packet &'           -> 'net::Packet'
  *   'std::unique_ptr<Router>'       -> 'Router'
  *   'std::vector<Packet>'           -> 'std::vector'
+ *   '::Packet'                      -> '::Packet' (the one of the global scope)
  */
 export function normCppType(t: string): string {
   let s = t
@@ -207,7 +208,9 @@ export function normCppType(t: string): string {
   }
   const lt = s.indexOf('<');
   if (lt >= 0) s = s.slice(0, lt);
-  return s.replace(/\s+/g, '').replace(/^::/, '');
+  s = s.replace(/\s+/g, '');
+  const name = s.replace(/^::/, '');
+  return name.startsWith('std::') || CPP_PRIMITIVES.has(name) ? name : s;
 }
 
 export function stripTemplateArgs(s: string): string {
