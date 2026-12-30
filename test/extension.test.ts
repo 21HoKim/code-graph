@@ -225,7 +225,8 @@ describe('the extension: the compile check', () => {
         const later = vscode.open().starts();
         await until('the mistake', () => problems(later).at(-1)?.includes(file));
         assert.deepEqual(problems(later), [[], [file]], 'what was known, until it was checked');
-        assert.deepEqual(checks(vscode), [units, 1]);
+        // (the save asks for a check too, which has nothing left to do where the view was quicker)
+        assert.deepEqual(checks(vscode).filter((n) => n), [units, 1]);
       });
 
       it('a view hears of one when there is something to check, or when it asks for it, in the next session too', async (t) => {
