@@ -115,6 +115,13 @@ describe('Compose: plan', () => {
     assert.match(skipped.find((s) => s.name === 'db')!.why, /sourcePath/);
   });
 
+  it('tells a folder of the workspace whose name begins with two dots from one outside it', () => {
+    const mounting = (source: string) => ({ services: { a: { command: ['./a'], volumes: [{ type: 'bind', source, target: '/app' }] } } }) as unknown as ComposeProject;
+    const mounts = (source: string) => planServices(mounting(source), PAIR, { only: ['a'] }).plans.flatMap((p) => p.mounts.map((m) => m.rel));
+    assert.deepEqual(mounts(path.join(PAIR, '..data')), ['..data']);
+    assert.deepEqual(mounts(path.join(PAIR, '..', 'data')), []);
+  });
+
   it('keeps services named like built-in object properties, in the plan and in the override', () => {
     // as `docker compose config` and `.codegraph.json` hand them over: parsed JSON
     const names = ['__proto__', 'constructor', 'toString'];

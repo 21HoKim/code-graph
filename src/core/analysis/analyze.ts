@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { readComposeEnv } from '../docker/composeenv';
 import { composeFilesOf, loadProjectConfig } from '../config';
+import { relativeTo } from '../paths';
 import { includeFlagsOf } from '../verify/buildflags';
 import { compileDatabases } from '../verify/compiledb';
 import { fileKind, languageOf, roleOf, type Lang } from '../../shared/langs';
@@ -48,7 +49,7 @@ export function sourceFiles(refs: readonly FileRef[], g: CodeGraph | undefined):
   });
 }
 
-export function toPosix(p: string): string {
+function toPosix(p: string): string {
   return p.split(path.sep).join('/');
 }
 
@@ -91,6 +92,7 @@ export function walk(root: string, opts: { excludeDirs?: string[]; maxFiles?: nu
 
 /** Include directories (workspace-relative) from every compile_commands.json, as the compile check reads them, and conventional layouts. */
 export function includeDirsFromCompileCommands(root: string): string[] {
+  const relOf = relativeTo(root);
   const dirs = new Set<string>();
   // thousands of commands name the same few folders: each is worked out once
   const named = new Map<string, Set<string>>();
@@ -101,8 +103,8 @@ export function includeDirsFromCompileCommands(root: string): string[] {
     for (const dir of includeFlagsOf(args)) {
       if (known.has(dir)) continue;
       known.add(dir);
-      const rel = path.relative(root, path.resolve(from, dir));
-      if (!rel.startsWith('..') && !path.isAbsolute(rel)) dirs.add(toPosix(rel));
+      const rel = relOf(path.resolve(from, dir));
+      if (rel !== undefined) dirs.add(rel);
     }
   }
   // conventional layouts
@@ -189,11 +191,6 @@ export class AnalysisSession {
     return this.link();
   }
 
-  /** What was analyzed when only part of the workspace is (undefined: all of it). */
-  get partialInfo(): PartialInfo | undefined {
-    return this.partial?.info;
-  }
-
   link(): CodeGraph {
     return this.linkWith(new Map());
   }
@@ -255,9 +252,8 @@ export class AnalysisSession {
     return link(facts.sort((a, b) => (a.path < b.path ? -1 : 1)), this.linkOptions());
   }
 
-  invalidate(rel?: string): void {
-    if (rel) this.known.delete(rel);
-    else this.known.clear();
+  invalidate(): void {
+    this.known.clear();
   }
 
   get size(): number {

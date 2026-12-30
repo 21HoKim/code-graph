@@ -285,11 +285,11 @@ describe('build info: a CMake build folder without compile_commands.json', { ski
 
 describe('build info: one reader for compile_commands.json', () => {
   it('gives the analyzer the include folders the compile check sees, from every database', () => {
-    const dir = workspace({ 'lib a/x.h': '', 'gen/y.h': '', 'third/z.h': '', 'deep/w.h': '' });
+    const dir = workspace({ 'lib a/x.h': '', 'gen/y.h': '', 'third/z.h': '', 'deep/w.h': '', '..odd/v.h': '' });
     const db = (entries: object[]) => JSON.stringify(entries);
-    fs.writeFileSync(path.join(dir, 'compile_commands.json'), db([{ directory: dir, file: 'a.cpp', command: `c++ "-Ilib a" -isystem third -c a.cpp` }]));
+    fs.writeFileSync(path.join(dir, 'compile_commands.json'), db([{ directory: dir, file: 'a.cpp', command: `c++ "-Ilib a" -I..odd -I../beside -isystem third -c a.cpp` }]));
     fs.mkdirSync(path.join(dir, 'build'));
     fs.writeFileSync(path.join(dir, 'build', 'compile_commands.json'), db([{ directory: path.join(dir, 'build'), file: '../b.cpp', arguments: ['c++', '-I../gen', '-idirafter', '../deep', '-I/usr/include/x', '-c', '../b.cpp'] }]));
-    assert.deepEqual(includeDirsFromCompileCommands(dir).sort(), ['deep', 'gen', 'lib a', 'third']);
+    assert.deepEqual(includeDirsFromCompileCommands(dir).sort(), ['..odd', 'deep', 'gen', 'lib a', 'third']);
   });
 });
