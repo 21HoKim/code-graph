@@ -143,7 +143,7 @@
   - Pan and zoom: what is drawn moves with the hand in the next frame, and is drawn again at its new scale when a zoom pauses (large view, a wheel notch at a time without a GPU: 154 → 41 ms behind the hand)
   - Dashed wires (`#include`, `import`) as light to draw as solid ones (a view of 1,500 wires, half of them dashed, at each new scale without a GPU: 253 → 56 ms)
   - Replay: only the blocks a call touches drawn again (the page's main thread busy 45% → 25% on a small program), a picture in every frame however large the view is
-  - A block clicked: marked at once, the rest dimmed after it, the page free meanwhile
+  - A block clicked: marked at once, the rest dimmed after it, the page free meanwhile; nothing drawn anew for the details that open beside the view
   - Opening and closing blocks, another level: the same slide, drawn from the two pictures instead of from every block
   - Where no worker can draw: the page draws the same picture, a few milliseconds at a time
 - Circuit view laid out in a web worker, the wires as well as the blocks, and nothing laid out twice: the page is never held for it (before: up to 0.7 s at each change of a view of 700 blocks, 1.4 s at 2,900)

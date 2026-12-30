@@ -512,6 +512,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
     - The canvas has 128 px of room around the screen; before that runs out, or when a zoom pauses, a new sheet is drawn on the other *front* and shown in the frame that puts it in its place
     - The *map*, the whole picture in 1.5 megapixels, lies under the front, for where a quick pan or zoom goes past it
   - A sheet is drawn once for a scale, in slices of a few milliseconds with frames in between: the screen first, the room around it once nothing moves; what it shares with the sheet before is copied
+    - The screen gets smaller, as when the details open beside the view: the sheet stays as it is, up to twice the size it needs; larger: only what comes into view is drawn
   - A run: the places of the blocks that changed drawn again from the sheet, a few of them in a frame, however many blocks there are
   - Wires pass under blocks: they go to a canvas of their own first, what lies under a block or a title bar is cut out of it, so a see-through block shows no wire behind it
   - A new picture (a block opened or closed, another level, focus): the clicked block kept in place on screen, then a slide (`motion.ts`)
