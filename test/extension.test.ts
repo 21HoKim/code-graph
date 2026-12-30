@@ -204,7 +204,7 @@ describe('the extension: files change', () => {
 describe('the extension: the compile check', () => {
   const checking = (t: TestContext, disk: Disk, mode: string, more: Session = {}) => session(t, disk, { ...more, settings: { 'codeGraph.verify.mode': mode } });
   /** The files with problems, each time a view was told of any. */
-  const problems = (page: Page) => page.heardOf('diagnostics').flatMap((m) => (m.set === 'compile' ? [m.diagnostics.map((d) => d.file)] : []));
+  const problems = (page: Page) => page.heardOf('diagnostics').flatMap((m) => (m.set === 'compile' ? [[...new Set(m.diagnostics.map((d) => d.file))]] : []));
   const told = (page: Page) => page.heardOf('task').flatMap((m) => (m.task === 'verify' ? [m.state] : []));
   /** How many files each check so far compiled. */
   const checks = ({ log }: VsCode) => log.flatMap((line) => /^verify: .*\((\d+) checked this time\)$/.exec(line)?.slice(1).map(Number) ?? []);

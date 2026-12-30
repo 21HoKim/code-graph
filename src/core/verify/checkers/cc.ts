@@ -149,7 +149,8 @@ class UnitsChecking implements Checking<'cc', Own> {
     try {
       await several(due, PROCESSES, (f) => this.one(f), () => this.c.wanted());
     } finally {
-      if (this.lists) fs.rmSync(this.lists, { recursive: true, force: true });
+      // (a compiler's driver that was ended leaves behind what it had started, which may still write its list)
+      if (this.lists) await fs.promises.rm(this.lists, { recursive: true, force: true, maxRetries: 5 }).catch(() => undefined);
     }
   }
 

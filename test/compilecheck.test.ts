@@ -4,7 +4,7 @@
  * that knows nothing yet; and nothing is checked that did not have to be.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -352,6 +352,21 @@ describe('the compile check does what is due, and no more', () => {
           assert.deepEqual(await s.due(), [1, []]);
         });
 
+        it('is ended, and what it had started writes on: the check ends as it should, and nothing is left of it', async (t) => {
+          const { s, tool } = by(t, 'case "$*" in *-MF*) while [ "$1" != -MF ]; do shift; done; echo "$2" >list; exec sleep 60;; esac', { [a]: 'int a;\n' });
+          const stop = new AbortController();
+          const ended = s.check({ signal: stop.signal }).then(() => 'to the end', String);
+          const list = await until('the list', () => tool.has('list') && tool.read('list'));
+          // (as the compiler does whose driver is ended: more files, until the check has begun to clear them away)
+          const left = spawn('/bin/sh', ['-c', 'while :; do : >"$1.$((i=i+1))"; done', 'sh', list]);
+          await until('more files', () => fs.existsSync(`${list}.9`));
+          stop.abort(new Error('the view is closed'));
+          await until('them to go', () => !fs.existsSync(`${list}.9`));
+          left.kill();
+          assert.match(await ended, /the view is closed/);
+          assert.ok(!fs.existsSync(path.dirname(list)));
+        });
+
         it('fails by itself: it is tried again the next time', async (t) => {
           const { s, tool } = by(t, 'case "$*" in *--version*) ;; *) [ -e ill ] && echo "cc: internal compiler error: Killed (program cc1)" >&2 && exit 4;; esac', { [a]: 'int a;\n' });
           tool.write('ill');
@@ -458,6 +473,7 @@ function standIn(lang: Lang, does: string) {
   return {
     toolchain: { cc: tool, cxx: tool, python: tool },
     write: (name: string, text = '') => fs.writeFileSync(file(name), text),
+    read: (name: string) => fs.readFileSync(file(name), 'utf8').trim(),
     remove: (name: string) => fs.rmSync(file(name)),
     has: (name: string) => fs.existsSync(file(name)),
   };
