@@ -11,6 +11,7 @@ import { entitiesOf, relationsFrom } from '../../analysis/lookup';
 import type { CodeGraph, Diagnostic, Entity, Relation } from '../../analysis/model';
 import { run } from '../../exec';
 import { relativeTo } from '../../paths';
+import { runOften } from '../../shells';
 import { guessLibraries, libraryDirFlags, libraryDirs, libraryFlags, type BuildTarget, type LibraryGuess } from '../../verify/buildinfo';
 import { parseCompilerOutput, parseLinkerErrors, placeElsewhere } from '../../verify/compiler';
 import type { FunctionTable } from '../functiontable';
@@ -205,7 +206,7 @@ async function link(o: RunInput, main: Entity, units: Units): Promise<Omit<Nativ
     const objects = units.objects();
     const rest = [...tracer.objects, '-o', exe, ...baseFlags, ...guessed, ...linked().flatMap((l) => l.libs)];
     const inFile = [linker, ...objects, ...rest].join(' ').length > LONGEST_COMMAND;
-    const r = await run(linker, [...(inFile ? [`@${listOf(objects, o.workDir)}`] : objects), ...rest], { cwd: o.workDir, timeoutMs: 180_000, signal: o.signal });
+    const r = await runOften(linker, [...(inFile ? [`@${listOf(objects, o.workDir)}`] : objects), ...rest], { cwd: o.workDir, timeoutMs: 180_000, signal: o.signal });
     if (r.code === 0) {
       if (guessed.length) {
         const msg = `linked with ${guessed.join(' ')} (${guesses.map((g) => g.label).join(', ')}, guessed from the undefined symbols) — add them to codeGraph.run.linkFlags to skip the guess`;

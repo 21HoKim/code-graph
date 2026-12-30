@@ -90,6 +90,8 @@
 | **(root)** | |
 | `config.ts` | `.codegraph.json`: JSON with comments, merged over the VS Code settings |
 | `files.ts` | files one build, run or session leaves to the next: how a file is (time, size, inode), written so that nobody reads half of one, cleared away when they were not used for a month |
+| `exec.ts` | a tool (a compiler, an interpreter, a build command) run to its end: what it said, how it ended, no longer than it may take |
+| `shells.ts` | the same for a tool that is run for each file (`runOften`), started by small shells: on Linux, every process that VS Code's large one starts itself holds all its threads for milliseconds |
 | `giveway.ts` | long work of a thread of Node's, a few milliseconds at a time between everything else it has to do (the page's way: `webview/giveway.ts`) |
 | `several.ts` | several processes or questions under way at a time (compilers, a language server) |
 | `paths.ts` | a path as the workspace spells it (`spelledUnder`): tools print paths resolved through links (macOS's `/var` → `/private/var`, a workspace opened through a link) or with `/` on Windows, matched back to the workspace's files |

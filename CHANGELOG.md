@@ -119,6 +119,9 @@
   - The first run: the tracer built beside the program (C++ 3.7–4.2 → 2.5 s)
   - Built again when something it was made of has changed: a source, a header of the workspace or the system, the command, the compiler, the extension
   - Kept in the folder VS Code has on this machine for the workspace, on the command line in the user's cache folder or in the one `CODE_GRAPH_CACHE` names, until it was not used for 30 days
+- Linux: compilers and git started by small shells, no longer by VS Code's large process of extensions itself, whose threads all stood still for 5–12 ms at each start
+  - The first compile check of a workspace: 240 files of C 2.2 → 1.4 s, 443 files of C 5.3 → 4.5 s (445 compilers started in 0.03 s, before: 2.2 s)
+  - The same for the first build of a C or C++ program, and for the files that change impact asks git for
 - A workspace opened again is not read again: what was read of its files, what language servers said and the last graph stay from one session to the next, in the folder VS Code has on this machine for the workspace
   - Nothing changed since: the circuit there 0.9 s after it was asked for in a workspace of 2,761 files of Python (before: 6.5 s, every time), 0.6 s in one of 761 files of C (5.2 s)
   - Files changed since: only those read, and the circuit shown once, up to date (with one of them 2.1 s and 1.4 s)
@@ -258,6 +261,9 @@
 - Circuit view just opened: the red dots of hooks and the errors the editor shows came only when the compile check of the whole workspace was over
 - A folder of a large workspace picked while it was still analyzed for the first time: taken in only at the next analysis
 - **Verify** with no circuit view open: the compile check ran twice
+- Compilers, interpreters and build tools, wherever CodeGraph runs one
+  - Text beyond ASCII in long output (a path in Korean, a quoted line) came out damaged here and there, and a problem in such a file could go missing
+  - One stopped, or at its time limit, was still waited for while something it had started went on
 - `codeGraph.cpp.includePaths`: a change of the setting had no effect until VS Code was started again
 - Circuit view: zooming a large view with the mouse wheel stood still for seconds at every notch. The picture is drawn again at each new scale, and see-through wires with arrowheads and long dashed wires were by far the slowest part of it. Drawn in forms that cost little now, looking the same: 1,500 wires without a GPU, 1.4–5 s → about 0.1 s
 - Circuit view: text blurred after a pan on a display scaled to 125% or 150%, or with a touchpad, until the next zoom; a pan now ends on whole pixels of the screen

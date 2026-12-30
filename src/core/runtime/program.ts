@@ -3,9 +3,10 @@
  * which reaches all of them. Not over before the program has ended, nothing it started holds its output any more and none
  * of its traced processes runs: one that goes on in the background (a daemon) is part of the run.
  */
+// oxlint-disable-next-line eslint/no-restricted-imports -- the program of a run, in a group of its own
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
-import { run } from '../exec';
+import { run, sendTo } from '../exec';
 import { runningTimer } from './pauses';
 import { hasEnded, headerOf } from './processes';
 
@@ -176,14 +177,6 @@ function ask(file: string | undefined): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-function sendTo(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(pid, signal);
-  } catch {
-    // it has ended, or is another user's
   }
 }
 

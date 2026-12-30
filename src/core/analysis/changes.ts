@@ -6,9 +6,9 @@
  *
  * The result is a `ChangeSet` (`impact.ts`); how far it reaches is worked out from it by `computeImpact`.
  */
-import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { runOften } from '../shells';
 import type { AnalysisSession } from './analyze';
 import { movedId } from './ids';
 import type { ChangeSet, ChangedEntity, ChangedFile } from './impact';
@@ -36,7 +36,7 @@ export interface ChangesInput {
 
 /** Changes of the workspace against `base`, entity by entity. Throws when the folder is not in a git work tree. */
 export async function readChanges(o: ChangesInput): Promise<ChangeSet> {
-  const git = (args: string[]) => run(o.git ?? 'git', args, o.root);
+  const git = (args: string[]) => said(o.git ?? 'git', args, o.root);
   if ((await git(['rev-parse', '--is-inside-work-tree'])).trim() !== 'true') throw new Error('not inside a git work tree');
   const asked = o.base?.trim() || 'HEAD';
   let sha: string;
@@ -228,11 +228,9 @@ function outside(lines: string[] | undefined, spans: { line: number; endLine: nu
   return normalize(lines.filter((_, i) => !skip[i + 1]).join('\n'), lang, 'module');
 }
 
-function run(cmd: string, args: string[], cwd: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { cwd, maxBuffer: 64 << 20, encoding: 'utf8', windowsHide: true }, (err, stdout, stderr) => {
-      if (err) reject(new Error(String(stderr || err.message).trim()));
-      else resolve(stdout);
-    });
-  });
+/** All that a tool has to say; throws when it fails. */
+async function said(cmd: string, args: string[], cwd: string): Promise<string> {
+  const { code, stdout, stderr, error } = await runOften(cmd, args, { cwd, timeoutMs: 600_000, most: Infinity });
+  if (code !== 0) throw new Error((stderr || error || `${cmd} ended with ${code ?? 'a signal'}`).trim());
+  return stdout;
 }

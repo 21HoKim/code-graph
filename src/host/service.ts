@@ -9,6 +9,7 @@ import type { ChangeSet } from '../core/analysis/impact';
 import type { Diagnostic } from '../core/analysis/model';
 import { addPath, isUnder } from '../core/analysis/partial';
 import { defaultWorkerCount } from '../core/analysis/pool';
+import { run } from '../core/exec';
 import type { Checked } from '../core/verify/checks';
 import type { Analysis, CheckSettings, Progress, Recorded, RunCalls, ToolSettings, WorkspaceCalls } from '../core/workspace/api';
 import { Folders } from '../core/workspace/folders';
@@ -344,19 +345,21 @@ export class AnalysisService implements vscode.Disposable {
 
   /** The checked-out branch ('' when detached or not in git). */
   async currentBranch(): Promise<string> {
-    const { execFile } = await import('child_process');
-    return new Promise<string>((resolve) => execFile('git', ['branch', '--show-current'], { cwd: this.root }, (err, out) => resolve(err ? '' : out.trim())));
+    return (await this.git('branch', '--show-current')).trim();
   }
 
   /** Branches and tags to compare with, the likely main line first. */
   async refs(): Promise<string[]> {
-    const { execFile } = await import('child_process');
-    const list = await new Promise<string>((resolve) =>
-      execFile('git', ['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes', 'refs/tags'], { cwd: this.root }, (err, out) => resolve(err ? '' : out)),
-    );
+    const list = await this.git('for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes', 'refs/tags');
     const refs = list.split('\n').map((r) => r.trim()).filter((r) => r && !r.endsWith('/HEAD'));
     const rank = (r: string) => (/^(origin\/)?(main|master)$/.test(r) ? 0 : /^(origin\/)?(dev|develop|development)$/.test(r) ? 1 : r.includes('/') ? 3 : 2);
     return refs.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  }
+
+  /** What git says of the workspace: nothing when it cannot. */
+  private async git(...args: string[]): Promise<string> {
+    const { code, stdout } = await run('git', args, { cwd: this.root, timeoutMs: 60_000 });
+    return code === 0 ? stdout : '';
   }
 }
 

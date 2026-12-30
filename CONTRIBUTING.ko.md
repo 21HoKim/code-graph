@@ -219,6 +219,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 
 - `npm run lint`: CI의 `lint` 작업과 같은 모든 린트 검사(`scripts/lint/run.mjs`) — 결함만 대상, 코드 스타일은 제외
   - Oxlint(`.oxlintrc.json`): 타입을 읽는 규칙(oxlint-tsgolint를 통한 TypeScript 타입)과 `scripts/lint/rules/`의 저장소 자체 규칙. 규칙마다 한 파일이며, 머리말에 막으려는 결함과 고치는 방법 기재
+  - 폴더별로 import할 수 있는 것(`.oxlintrc.json`의 `no-restricted-imports`, 각각 이유 기재): 분석기는 VS Code와 화면 코드 금지, 화면은 호스트 코드 금지, 프로세스 시작은 `src/core/exec.ts`와 `src/core/shells.ts`에서만
   - 보이는 것을 만드는 데 든 작업량과 확장의 크기: 시간이 아닌 개수이므로 어느 컴퓨터에서나 같은 값(아래 참고)
   - 브라우저 테스트의 타입(`test/ui/tsconfig.json`, `test/ui`에서 `npm ci` 실행 후), 나머지는 `npm run typecheck`가 검사
   - Python 3.8 이상에서 실행되는 Python 추적기와 예제에 Ruff(`ruff.toml`)와 vermin, 셸 스크립트에 ShellCheck(실행 & 추적이 만드는 스크립트 `src/core/runtime/shims.ts`는 `npm test`의 `test/compose.test.ts`에서)
