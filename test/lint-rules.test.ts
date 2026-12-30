@@ -195,7 +195,7 @@ describe('counts of work', () => {
     assert.deepEqual(loweredWork(json, now), { $comment: 'note', small: { pan: 0, sheet: 100, zoom: 3 } });
   });
 
-  it('steps: the calls of functions, and the turns of a loop after the first', () => {
+  it('steps: the calls of functions, and the turns of a loop after the first, on whichever machine', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-steps-'));
     try {
       const bundle = path.join(dir, 'tasks.cjs');
@@ -206,14 +206,22 @@ const sum = (n) => { let s = 0; for (let i = 0; i < n; i++) { if (i % 2) s++; fo
 exports.tasks = async function* (name) {
   yield { of: name, what: 'calls', run: () => { for (const x of Array(5000).fill(1)) add(x, x); } };
   yield { of: name, what: 'loops in loops', run: () => sum(10000) };
-  yield { of: name, what: 'nothing', run: () => {} };
+  yield { of: name, what: 'one call', run: () => {} };
+  yield { of: name, what: 'its variables', run: () => { for (const v of Object.keys(process.env)) add(v, v); } };
 };
 `,
       );
-      const r = spawnSync(process.execPath, ['--no-opt', path.join(ROOT, 'scripts', 'lint', 'steps.mjs'), bundle, 'made up'], { encoding: 'utf8' });
-      assert.equal(r.status, 0, r.stderr);
+      const steps = (env: NodeJS.ProcessEnv) => {
+        const r = spawnSync(process.execPath, ['--no-opt', path.join(ROOT, 'scripts', 'lint', 'steps.mjs'), bundle, 'made up'], { encoding: 'utf8', env });
+        assert.equal(r.status, 0, r.stderr);
+        return JSON.parse(r.stdout) as Record<string, Record<string, number>>;
+      };
+      const counted = steps(process.env);
       // 5,000 calls and as many turns; 10,000 turns, in each of them two more of the inner loop and three calls
-      assert.deepEqual(JSON.parse(r.stdout), { 'made up': { calls: 10, 'loops in loops': 60, nothing: 0 } });
+      const { calls, 'loops in loops': loops, 'one call': one } = counted['made up'];
+      assert.deepEqual([calls, loops, one], [10, 60, 0.001]);
+      const others = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`npm_made_up_${i}`, 'x']));
+      assert.deepEqual(steps({ ...process.env, ...others }), counted);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
