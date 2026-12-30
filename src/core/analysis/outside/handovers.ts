@@ -141,12 +141,12 @@ export class HandOvers {
       if (s.b.role !== 'adopt') {
         // a handle a function makes itself is what it returns, whatever else the name held before
         const ref = s.b.into ?? (s.b.host || s.b.port || s.b.url || s.b.path ? s.b.on : undefined);
-        const key = ref && s.b.role !== 'socket' ? placeOf(program, ref, s) : undefined;
+        const key = ref && (ref.returned || s.b.role !== 'socket') ? placeOf(program, ref, s) : undefined;
         if (key) results.made(key);
         return;
       }
       if (!s.b.on || !s.b.into) return;
-      const to = s.b.into.returned ? place('result', s.fn.id) : placeOf(program, s.b.into, s);
+      const to = placeOf(program, s.b.into, s);
       if (!to) return;
       if (s.b.on.call) {
         push(this.takersIn, s.fn.id, { site: s, name: s.b.on.call, to, turn });

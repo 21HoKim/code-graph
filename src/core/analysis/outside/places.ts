@@ -31,6 +31,7 @@ export function readPlace(key: string): Place {
 export function placeOf(program: Program, r: SockRef, at: Pick<Site, 'f' | 'fn'>): string | undefined {
   if (r.param !== undefined) return place('param', at.fn.id, r.param);
   if (r.local !== undefined) return place('local', at.fn.id, r.local);
+  if (r.returned) return place('result', at.fn.id);
   if (r.global !== undefined) return place('global', at.f.path, r.global);
   if (r.self?.length) {
     const cls = program.classOf(at.fn);

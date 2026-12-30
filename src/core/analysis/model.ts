@@ -407,7 +407,7 @@ export interface SockRef {
   global?: string;
   /** what a function of the program returns (`stream.emplace(login(std::move(s)))`): its name as called */
   call?: string;
-  /** what the function itself returns (`return stream;`): where an `adopt` hands it */
+  /** what the function itself returns: where it hands a handle (`return stream;`) or makes one (`return socket(…);`) */
   returned?: true;
 }
 
