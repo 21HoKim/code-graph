@@ -6,7 +6,8 @@ import { codeLines, type CodeLines } from '../core/source/lexical';
 import { returnStatements, statementAt } from '../core/source/snippets';
 import { liveForProc, type LiveUpdate } from '../core/runtime/live';
 import { isUnder, normalizePath } from '../core/analysis/partial';
-import type { Analysis } from '../core/workspace/api';
+import type { Checked } from '../core/verify/checks';
+import type { Analysis, Progress } from '../core/workspace/api';
 import { languageNames, languageOf, type Lang } from '../shared/langs';
 import type { CodeAsk, CodeSnip, HostMessage, LevelSetting, ViewSettings, WebviewMessage } from '../shared/protocol';
 import type { AnalysisService } from './service';
@@ -121,7 +122,11 @@ export class CircuitPanel implements vscode.Disposable {
   private changeBase?: { base: string; mergeBase: boolean };
   /** The comparison turned off last, for Back in the view to bring back. */
   private lastChangeBase?: { base: string; mergeBase: boolean };
-  private verifyAbort?: AbortController;
+  /** The view is closed: nothing is worked out for it any more. */
+  private readonly closed = new AbortController();
+  /** The outcome of the compile check that the view shows (`Checked.id`), and whether it shows that one is under way. */
+  private shownCheck?: string;
+  private checking = false;
   /** Snippets for the details panel, from files of the analyzed graph only. */
   private async code(asks: CodeAsk[]): Promise<(CodeSnip[] | null)[]> {
     const sources = new Map<string, CodeLines | undefined>();
@@ -269,7 +274,7 @@ export class CircuitPanel implements vscode.Disposable {
   dispose(): void {
     // (nothing can be said to it any more)
     this.ready = false;
-    this.verifyAbort?.abort();
+    this.closed.abort();
     if (CircuitPanel.current === this) CircuitPanel.current = undefined;
     if (this.scope && CircuitPanel.scoped.get(this.scope) === this) CircuitPanel.scoped.delete(this.scope);
     for (const d of this.disposables) d.dispose();
@@ -321,34 +326,38 @@ export class CircuitPanel implements vscode.Disposable {
     if (!(await delivered) && this.held === graph.seq) this.held = undefined;
   }
 
-  /** Compile-check everything (or `units`) and push the result to the webview. */
-  async verify(units?: string[]): Promise<void> {
+  /**
+   * Compile-checks what is due, and shows what is found. `asked` for by the user, it says that it does, and checks what
+   * has problems once more; else the view hears of it only when there is something to check, or something else to show.
+   */
+  async verify(asked = false): Promise<void> {
+    const { signal } = this.closed;
     if (!vscode.workspace.isTrusted) {
-      this.post({ type: 'task', task: 'verify', state: 'error', message: vscode.l10n.t('Compile checks are disabled in untrusted workspaces.') });
+      if (asked) this.postCheck('error', { message: vscode.l10n.t('Compile checks are disabled in untrusted workspaces.') });
       return;
     }
-    this.verifyAbort?.abort();
-    const ctl = (this.verifyAbort = new AbortController());
     try {
       await this.service.analyzed();
-      this.post({ type: 'task', task: 'verify', state: 'start' });
-      const r = await this.service.verify({
-        units,
-        signal: ctl.signal,
-        onProgress: ({ done, total }) => this.post({ type: 'task', task: 'verify', state: 'progress', done, total }),
-      });
-      if (ctl.signal.aborted) return;
-      this.post({ type: 'diagnostics', set: 'compile', diagnostics: r.diagnostics, info: r.info });
-      const errors = r.diagnostics.filter((d) => d.severity === 'error').length;
-      this.post({ type: 'task', task: 'verify', state: 'done', message: String(errors) });
+      if (asked) this.postCheck('start');
+      const r = await this.service.verify({ again: asked, signal, onProgress: (p) => this.postCheck('progress', p) });
+      if (asked || r.id !== this.shownCheck) this.postChecked(r);
+      if (this.checking) this.postCheck('done');
     } catch (e) {
-      if (ctl.signal.aborted) return;
+      if (signal.aborted) return;
       const msg = String((e as Error)?.message ?? e);
       this.service.log.appendLine('verify failed: ' + ((e as Error)?.stack ?? msg));
-      this.post({ type: 'task', task: 'verify', state: 'error', message: msg });
-    } finally {
-      if (this.verifyAbort === ctl) this.verifyAbort = undefined;
+      this.postCheck('error', { message: msg });
     }
+  }
+
+  private postCheck(state: 'start' | 'progress' | 'done' | 'error', more: Partial<Progress> & { message?: string } = {}): void {
+    this.checking = state === 'start' || state === 'progress';
+    this.post({ type: 'task', task: 'verify', state, ...more });
+  }
+
+  private postChecked({ id, diagnostics, info }: Checked): void {
+    this.shownCheck = id;
+    this.post({ type: 'diagnostics', set: 'compile', diagnostics, info });
   }
 
   postEditorDiagnostics(): void {
@@ -356,18 +365,10 @@ export class CircuitPanel implements vscode.Disposable {
     this.post({ type: 'diagnostics', set: 'editor', diagnostics: on ? this.service.editorDiagnostics() : [] });
   }
 
-  /** Compile-checks what has not been: everything at first, then the files saved and those that include them. */
+  /** Compile-checks what has changed: when a view opens, and with each save, as far as the user wants that. */
   private async checkSaved(): Promise<void> {
-    const changed = this.service.takeUnchecked();
     const mode = verifyMode();
-    if (mode === 'manual' || !vscode.workspace.isTrusted) return;
-    if (!this.service.verified) {
-      // (unless that is under way, and nothing changed since)
-      if (changed.length || !this.verifyAbort) await this.verify();
-    } else if (mode === 'onOpenAndSave' && changed.length) {
-      const units = await this.service.affectedBy(changed);
-      if (units.length) await this.verify(units);
-    }
+    if (mode === 'onOpenAndSave' || (mode === 'onOpen' && !this.service.verified)) await this.verify();
   }
 
   /** Change impact: compare with a git version (asked for when `pick`, or the one chosen before). */
@@ -497,7 +498,7 @@ export class CircuitPanel implements vscode.Disposable {
     // grammars and theme ready before the first hover
     void warmPreview(this.note);
     const { verified, lastTrace } = this.service;
-    if (verified) this.post({ type: 'diagnostics', set: 'compile', diagnostics: verified.diagnostics, info: verified.info });
+    if (verified) this.postChecked(verified);
     if (lastTrace && !this.scope) this.post({ type: 'diagnostics', set: 'runtime', diagnostics: lastTrace.problems });
     if (lastTrace || this.scope) void this.postTrace();
     if (this.changeBase) void this.postChanges();
@@ -540,6 +541,7 @@ export class CircuitPanel implements vscode.Disposable {
         // a view (re)loaded holds no graph
         this.open = false;
         this.held = undefined;
+        this.shownCheck = undefined;
         const q = this.queue;
         this.queue = [];
         for (const msg of q) this.post(msg);
@@ -562,7 +564,7 @@ export class CircuitPanel implements vscode.Disposable {
         } else await this.showChanges(m.pick || !this.changeBase);
         break;
       case 'verify':
-        await this.verify();
+        await this.verify(true);
         break;
       case 'runTrace':
         await vscode.commands.executeCommand(m.again && this.service.lastTrace?.recorded.inContainers ? 'codeGraph.runCompose' : 'codeGraph.runTrace');

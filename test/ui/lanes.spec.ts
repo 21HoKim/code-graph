@@ -83,6 +83,30 @@ test.describe('the replay timeline’s lanes', () => {
     await expect(page.locator('.tl-time'), 'the replay is there').not.toHaveText(time);
     await expect(page.locator('.details'), 'and the call picked').toContainText(call.name);
   });
+
+  test('pick a call where the playhead stands, but not at the end of a scrub', async ({ page }) => {
+    // the outermost call of the last thread, where the playhead is put into the middle of it
+    const call = await page.evaluate(() => {
+      const view = (window as unknown as { codeGraph: { seek(t: number): void; trace: { duration: number; tr: { fns: { name: string }[]; threads: { id: number }[]; spans: { t: number[]; end: number[]; th: number[]; fn: number[]; depth: number[] } } } } }).codeGraph;
+      const { spans: s, threads, fns } = view.trace.tr;
+      const lane = threads.length - 1;
+      const i = s.t.findIndex((_, k) => s.th[k] === threads[lane].id && s.depth[k] === 0);
+      const at = (s.t[i] + s.end[i]) / 2;
+      view.seek(at);
+      return { lane, at: at / view.trace.duration, name: fns[s.fn[i]].name.split(/\.|::/).pop()! };
+    });
+    await scrollTo(page, TIMELINE, 10_000);
+    const view = await lanes(page, TIMELINE);
+    const x = view.x + NAME_W + call.at * (view.width - NAME_W - 8);
+    const y = view.y + AXIS_H + call.lane * LANE + 6 + 1.5 - view.scrolled;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 30, y);
+    await page.mouse.up();
+    await expect(page.locator('.details'), 'the playhead was moved').toBeHidden();
+    await page.mouse.click(x + 30, y);
+    await expect(page.locator('.details')).toContainText(call.name);
+  });
 });
 
 test.describe('a live run’s lanes', () => {

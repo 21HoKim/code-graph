@@ -70,28 +70,33 @@ export function databaseFiles(root: string): string[] {
 }
 
 /** What the workspace's compile_commands.json files say, those that read: the one place that splits their commands into arguments. */
-export function compileDatabases(root: string): CompileCommand[][] {
-  const out: CompileCommand[][] = [];
+export function* compileDatabases(root: string): Generator<CompileCommand[]> {
   // the folders as the workspace spells them (CMake may write them resolved, see core/paths.ts)
   const spell = spelledUnder(root);
   for (const p of databaseFiles(root)) {
     try {
       const db = JSON.parse(fs.readFileSync(p, 'utf8')) as { directory: string; file: string; command?: string; arguments?: string[] }[];
-      out.push(
-        db.map((e) => ({
-          directory: spell(e.directory),
-          file: spell(path.resolve(e.directory, e.file)),
-          args: e.arguments ?? splitCommand(e.command ?? ''),
-        })),
-      );
+      yield db.map((e) => ({
+        directory: spell(e.directory),
+        file: spell(path.resolve(e.directory, e.file)),
+        args: e.arguments ?? splitCommand(e.command ?? ''),
+      }));
     } catch {
       /* malformed */
     }
   }
-  return out;
 }
 
-/** The workspace's compile commands: its first compile_commands.json that reads. */
+/** The workspace's compile commands, to be kept while they hold: its first compile_commands.json that reads. */
 export function loadCompileCommands(root: string): CompileCommand[] | undefined {
-  return compileDatabases(root)[0];
+  const first = compileDatabases(root).next();
+  if (first.done) return undefined;
+  // each word once: the commands have most of theirs in common, and none may hold on to the text it is a part of
+  const words = new Map<string, string>();
+  const once = (word: string): string => {
+    let own = words.get(word);
+    if (own === undefined) words.set((own = Buffer.from(word).toString()), own);
+    return own;
+  };
+  return first.value.map((c) => ({ file: c.file, directory: once(c.directory), args: c.args.map(once) }));
 }

@@ -22,7 +22,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { roleOf } from '../../shared/langs';
 import { spelledUnder } from '../paths';
-import { expandFlagQueries } from './buildflags';
+import { askFlags, expandFlagQueries, type FlagQuery, type FlagsSaid } from './buildflags';
 import { run } from '../exec';
 import type { CompileCommand } from './compiledb';
 
@@ -378,14 +378,20 @@ export async function readMakeTargets(dir: string, o: { make?: string; timeoutMs
   return { targets: collectTargets(r.invocations, 'make'), error: r.failed };
 }
 
-/** The compiler and archiver commands `make -nBwk` prints in `dir`, flag queries in them run (see expandFlagQueries). */
+/** The compiler and archiver commands `make -nBwk` prints in `dir`. */
 async function makeDryRun(dir: string, o: { make?: string; timeoutMs?: number; signal?: AbortSignal }): Promise<{ invocations: Invocation[]; error?: string; failed?: string }> {
   const r = await run(o.make ?? 'make', ['-nBwk'], { cwd: dir, timeoutMs: o.timeoutMs ?? 20_000, signal: o.signal, env: { ...process.env, LC_ALL: 'C', MAKEFLAGS: '' } });
   if (r.error) return { invocations: [], error: r.error };
-  return {
-    invocations: parseMakeDryRun(r.stdout, dir, (line, cwd) => expandFlagQueries(line, cwd, shellCommands)),
-    failed: r.code === 0 ? undefined : r.stderr.trim().split('\n').pop(),
-  };
+  return { invocations: await readMakeDryRun(r.stdout, dir), failed: r.code === 0 ? undefined : r.stderr.trim().split('\n').pop() };
+}
+
+/** The commands that such a dry run printed, with what the flag queries in them say, as they would reach the compiler (see expandFlagQueries). */
+export async function readMakeDryRun(text: string, dir: string, env?: NodeJS.ProcessEnv): Promise<Invocation[]> {
+  const commands = (said: FlagsSaid) => parseMakeDryRun(text, dir, (line, cwd) => expandFlagQueries(line, shellCommands, (words) => said(words, cwd)));
+  // read once for the queries that there are, and once more with what they say
+  const queries: FlagQuery[] = [];
+  const before = commands((words, cwd) => void queries.push({ words, cwd }));
+  return queries.length ? commands(await askFlags(queries, env)) : before;
 }
 
 /** Link steps CMake's makefiles keep in link scripts (CMakeFiles/<target>.dir/link.txt), run in the target's binary directory. */

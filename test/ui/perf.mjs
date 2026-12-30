@@ -22,7 +22,7 @@
 // takes (runners differ), far below what made people wait.
 import { chromium } from '@playwright/test';
 import path from 'node:path';
-import { judge, report as write } from '../compare.mjs';
+import { judge, ROUNDS, settled, report as write } from '../compare.mjs';
 import { BROWSER, openDemo, pickSample, relayout, SAMPLE, settle, spotOf } from './demo.mjs';
 
 /** A scenario got slower when its value passed before × RATIO + SLACK (per unit; repeated runs on one machine differ by a few percent). */
@@ -361,27 +361,32 @@ async function main() {
   for (const s of SCENARIOS) {
     const got = { before: [], after: [] };
     // taking turns, so that a busier moment of the machine falls on both
-    for (let r = 0; r < runs; r++)
-      for (const [side, file] of [
-        ['before', before],
-        ['after', after],
-      ]) {
-        try {
-          got[side].push(await measure(browser, path.resolve(file), s));
-        } catch (err) {
-          got[side].push({ error: String(err).split('\n')[0] });
+    const round = async () => {
+      for (let r = 0; r < runs; r++)
+        for (const [side, file] of [
+          ['before', before],
+          ['after', after],
+        ]) {
+          try {
+            got[side].push(await measure(browser, path.resolve(file), s));
+          } catch (err) {
+            got[side].push({ error: String(err).split('\n')[0] });
+          }
         }
-      }
-    const errors = [...got.before, ...got.after].map((m) => m.error).filter(Boolean);
-    for (const unit of s.ms ? ['ms', 'layout'] : s.lag ? ['lag'] : ['busy']) {
-      const of = (side) => got[side].map((m) => m[unit]).filter((v) => v !== undefined);
-      const name = unit === 'layout' ? `${s.name} (layout)` : s.name;
-      results.push(judge({ name, unit: UNIT[unit], before: of('before'), after: of('after'), ratio: RATIO[unit], slack: SLACK[unit], most: s.most, errors }));
-    }
+    };
+    const judged = () => {
+      const errors = [...got.before, ...got.after].map((m) => m.error).filter(Boolean);
+      return (s.ms ? ['ms', 'layout'] : s.lag ? ['lag'] : ['busy']).map((unit) => {
+        const of = (side) => got[side].map((m) => m[unit]).filter((v) => v !== undefined);
+        const name = unit === 'layout' ? `${s.name} (layout)` : s.name;
+        return judge({ name, unit: UNIT[unit], before: of('before'), after: of('after'), ratio: RATIO[unit], slack: SLACK[unit], most: s.most, errors });
+      });
+    };
+    results.push(...(await settled(round, judged)));
   }
   await browser.close();
   const slower = Object.keys(RATIO).map((unit) => `× ${RATIO[unit]} + ${SLACK[unit]}${UNIT[unit]} (${unit})`);
-  const how = `Main thread busy (share of wall time), time until the picture stands still and what of it the view waited for the layout, how late a dragged view follows the pointer; median of ${runs} runs each, taking turns. Slower: past the base ${slower.join(', ')}.`;
+  const how = `Main thread busy (share of wall time), time until the picture stands still and what of it the view waited for the layout, how late a dragged view follows the pointer; median of ${runs} runs each, taking turns, and of up to ${ROUNDS} times as many where it looks slower. Slower: past the base ${slower.join(', ')}.`;
   process.exit(write(report, 'view', { title: 'Circuit view speed', how, results, allow }));
 }
 

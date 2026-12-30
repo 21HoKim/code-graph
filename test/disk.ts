@@ -20,10 +20,9 @@ const WASM = path.join(DIST, 'wasm');
 /** Folders with files in them, which are saved, added and removed. */
 export class Disk {
   readonly folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-workspace-'));
-  /** Every save is later than the one before, however quickly they follow each other. */
-  private time = Date.now() / 1000;
 
-  constructor(files: Record<string, string> = {}) {
+  /** Every save is later than the one before, however quickly they follow each other: 10 s, from `time` on (in seconds). */
+  constructor(files: Record<string, string> = {}, private time = Date.now() / 1000) {
     for (const [rel, text] of Object.entries(files)) this.save(rel, text);
   }
 
@@ -37,6 +36,18 @@ export class Disk {
     fs.writeFileSync(file, text);
     this.time += 10;
     fs.utimesSync(file, this.time, this.time);
+    this.foldersOf(file);
+  }
+
+  /** Removes it where there is one. */
+  removed(rel: string): void {
+    if (fs.existsSync(path.join(this.folder, rel))) this.remove(rel);
+  }
+
+  /** The folders above a file that have just changed, because something came or went, did so when it did. */
+  private foldersOf(file: string): void {
+    for (let at = path.dirname(file); at.length >= this.folder.length; at = path.dirname(at))
+      if (Math.abs(Date.now() - fs.statSync(at).mtimeMs) < 5000) fs.utimesSync(at, this.time, this.time);
   }
 
   text(rel: string): string {
@@ -48,22 +59,36 @@ export class Disk {
   }
 
   remove(rel: string): void {
-    fs.rmSync(path.join(this.folder, rel));
+    const file = path.join(this.folder, rel);
+    fs.rmSync(file);
+    this.time += 10;
+    this.foldersOf(file);
   }
 
   get files(): string[] {
     return walk(this.folder).files.map((f) => f.rel);
   }
 
-  /** A folder beside its files for what is kept from one session to the next. */
+  /** A folder of its own, beside the one with its files (in it, what is there would be taken for files of the workspace). */
+  private beside(kind: string): string {
+    return `${this.folder}-${kind}`;
+  }
+
+  /** For what is kept from one session to the next. */
   get storage(): string {
-    return path.join(this.folder, '.kept', 'here');
+    return path.join(this.beside('kept'), 'here');
   }
 
   /** What a workspace of these files works with: without threads of its own to read them with, and without keeping anything. */
   get parts(): WorkspaceParts {
-    const beside = (kind: string) => `${this.folder}-${kind}`;
-    return { wasmDir: WASM, parseWorker: path.join(DIST, 'parseWorker.js'), workers: 0, runtimeDir: path.join(DIST, 'runtime'), scratch: beside('scratch'), cache: beside('cache') };
+    return {
+      wasmDir: WASM,
+      parseWorker: path.join(DIST, 'parseWorker.js'),
+      workers: 0,
+      runtimeDir: path.join(DIST, 'runtime'),
+      scratch: this.beside('scratch'),
+      cache: this.beside('cache'),
+    };
   }
 
   /** One of the files in it (store.ts). */

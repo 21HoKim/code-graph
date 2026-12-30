@@ -14,13 +14,15 @@
  *                    with it instead of reporting the file broken
  *
  * The same for C and C++; the compile check (checkers/cc.ts) and the builds of Run & Trace (runtime/runners/cc.ts) use it.
- * Node-only (child_process).
+ * Node-only.
  */
-// oxlint-disable-next-line eslint/no-restricted-imports -- a few questions, asked while a command line is read
-import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { inEnglish, ToolAnswers } from '../exec';
+import { stateOf } from '../files';
+import { PROCESSES, several } from '../several';
+import { runOften } from '../shells';
 
 /** Build files CodeGraph reads for flags and defines. */
 const BUILD_FILE =
@@ -76,7 +78,7 @@ const PLAIN = /^[\w.+@:=<>-]+$/;
  * Whether these words are a command that only prints flags: pkg-config / pkgconf, a `*-config` / `*_config` tool, or
  * any command (`python3 -m pybind11 --includes`) whose options are all flag queries. Nothing else is run.
  */
-export function isFlagQuery(words: string[]): boolean {
+export function isFlagQuery(words: readonly string[]): boolean {
   if (!words.length || !PLAIN.test(path.basename(words[0]))) return false;
   const opts = words.slice(1).filter((w) => w.startsWith('--'));
   if (!opts.some((o) => COMPILE_QUERY.test(o) || LINK_QUERY.test(o))) return false;
@@ -84,30 +86,56 @@ export function isFlagQuery(words: string[]): boolean {
   return words.slice(1).every((w) => PLAIN.test(w) || w === '-m') && opts.every((o) => COMPILE_QUERY.test(o) || LINK_QUERY.test(o) || /^--(print-errors|silence-errors|short-errors|define-variable=[\w=./-]+|keep-system-cflags)$/.test(o));
 }
 
-/** How long what was asked of this machine (flag queries, the pkg-config index) is kept: a package installed meanwhile shows on the next check. */
+/** Where pkg-config is run when no folder of the project asks. */
+const ROOT = path.parse(process.execPath).root;
+
+/** How long what flag queries said is kept: a package installed meanwhile shows on the next check. */
 const KEEP_MS = 60_000;
-const queries = new Map<string, { at: number; out: string | undefined }>();
+const answers = new Map<string, { at: number; said: Promise<string | undefined> }>();
+let compilers = new ToolAnswers();
+
+/** Whatever was asked of this machine is asked again. */
+export function askMachineAnew(): void {
+  answers.clear();
+  derived.clear();
+  compilers = new ToolAnswers();
+  packages = undefined;
+}
 
 /** What a flag query's output depends on besides its words: where pkg-config looks. */
 function envKey(env: NodeJS.ProcessEnv): string {
   return `${env.PKG_CONFIG ?? ''}\0${env.PKG_CONFIG_PATH ?? ''}\0${env.PKG_CONFIG_LIBDIR ?? ''}\0${env.PKG_CONFIG_SYSROOT_DIR ?? ''}`;
 }
 
-/** Runs a flag query (see isFlagQuery) in `cwd` and returns its output on one line; undefined when it fails. Cached. */
-function runFlagQuery(words: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  if (!isFlagQuery(words)) return undefined;
-  const key = `${cwd}\0${envKey(env)}\0${words.join('\0')}`;
-  const hit = queries.get(key);
-  if (hit && Date.now() - hit.at < KEEP_MS) return hit.out;
-  let out: string | undefined;
-  try {
-    const r = spawnSync(words[0], words.slice(1), { cwd, env, encoding: 'utf8', timeout: 10_000, windowsHide: true });
-    out = r.status === 0 ? (r.stdout ?? '').replace(/\s+/g, ' ').trim() : undefined;
-  } catch {
-    out = undefined;
+/** What a command says when it is run in `cwd`; undefined when it fails. The same one is run again after `KEEP_MS`. */
+function ask(words: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const key = [cwd, envKey(env), ...words].join('\0');
+  let answer = answers.get(key);
+  if (!answer || Date.now() - answer.at >= KEEP_MS) {
+    const said = runOften(words[0], words.slice(1), { cwd, env, timeoutMs: 10_000 }).then((r) => (r.code === 0 ? r.stdout : undefined));
+    answers.set(key, (answer = { at: Date.now(), said }));
   }
-  queries.set(key, { at: Date.now(), out });
-  return out;
+  return answer.said;
+}
+
+/** A flag query (see isFlagQuery) and the folder it is run in. */
+export interface FlagQuery {
+  words: readonly string[];
+  cwd: string;
+}
+
+/** What flag queries say, each on one line; undefined for one that fails, and for what is no flag query, which is not run. */
+export type FlagsSaid = (words: readonly string[], cwd: string) => string | undefined;
+
+/** Runs flag queries, as many at a time as there are processors. */
+export async function askFlags(queries: Iterable<FlagQuery>, env: NodeJS.ProcessEnv = process.env): Promise<FlagsSaid> {
+  const said = new Map<string, string | undefined>();
+  const keyOf = (words: readonly string[], cwd: string) => [cwd, ...words].join('\0');
+  const distinct = new Map(Array.from(queries, (q) => [keyOf(q.words, q.cwd), q]));
+  await several(distinct, PROCESSES, async ([key, { words, cwd }]) => {
+    if (isFlagQuery(words)) said.set(key, (await ask(words, cwd, env))?.replace(/\s+/g, ' ').trim());
+  });
+  return (words, cwd) => said.get(keyOf(words, cwd));
 }
 
 /** The pkg-config program: $PKG_CONFIG as autoconf and CMake take it, else pkg-config. */
@@ -116,11 +144,11 @@ function pkgConfig(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /**
- * A shell line with its command substitutions (`` `…` ``, `$(…)`) that are flag queries replaced by their output, as
- * the shell would replace them when the build runs. A substitution that is not a flag query, or fails, becomes empty:
- * its output is unknown here, and leaving its words in would hand the compiler words it never sees.
+ * A shell line with its command substitutions (`` `…` ``, `$(…)`) replaced by what they say (`askFlags`), as the shell
+ * would replace them when the build runs. A substitution that is not a flag query, or fails, becomes empty: its output
+ * is unknown here, and leaving its words in would hand the compiler words it never sees.
  */
-export function expandFlagQueries(line: string, cwd: string, split: (s: string) => string[][], env: NodeJS.ProcessEnv = process.env): string {
+export function expandFlagQueries(line: string, split: (s: string) => string[][], said: (words: string[]) => string | undefined): string {
   let out = '';
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
@@ -164,7 +192,7 @@ export function expandFlagQueries(line: string, cwd: string, split: (s: string) 
       continue;
     }
     const cmds = split(inner);
-    out += cmds.length === 1 ? (runFlagQuery(cmds[0], cwd, env) ?? '') : '';
+    out += cmds.length === 1 ? (said(cmds[0]) ?? '') : '';
   }
   return out;
 }
@@ -238,8 +266,9 @@ export function includeDirsIn(file: BuildFile, root: string): string[] {
   return out;
 }
 
-/** Keeps the compile flags of a query's output that say where headers are and which macros are set. */
-function compileFlagsOf(words: string[]): string[] {
+/** The flags in what a query said that tell where headers are and which macros are set. */
+function compileFlagsOf(said = ''): string[] {
+  const words = said.split(/\s+/);
   const out: string[] = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
@@ -255,7 +284,7 @@ const derived = new Map<string, { stamp: string; at: number; value: DerivedFlags
  * Compile flags the project's build files ask for, as they come out on this machine: pkg-config packages and
  * `*-config` tools run, include folders written out kept where they exist. For files without an exact command.
  */
-export function buildFileFlags(root: string, o: { files?: BuildFile[]; env?: NodeJS.ProcessEnv } = {}): DerivedFlags {
+export async function buildFileFlags(root: string, o: { files?: BuildFile[]; env?: NodeJS.ProcessEnv } = {}): Promise<DerivedFlags> {
   const env = o.env ?? process.env;
   const files = o.files ?? readBuildFiles(root);
   const hash = createHash('sha1');
@@ -275,21 +304,18 @@ export function buildFileFlags(root: string, o: { files?: BuildFile[]; env?: Nod
     }
   };
   const pkg = pkgConfig(env);
-  for (const file of files) {
+  const asking = files.map((file) => ({
+    file,
+    cwd: path.dirname(file.abs),
+    queries: [...packagesIn(file.text).map((p) => ({ name: `pkg-config ${p}`, words: [pkg, '--cflags', p] })), ...configToolsIn(file.text).map((q) => ({ name: q.join(' '), words: q }))],
+  }));
+  const said = await askFlags(asking.flatMap(({ cwd, queries }) => queries.map(({ words }) => ({ words, cwd }))), env);
+  for (const { file, cwd, queries } of asking) {
     const name = path.relative(root, file.abs).split(path.sep).join('/');
-    for (const p of packagesIn(file.text)) {
-      const r = runFlagQuery([pkg, '--cflags', p], path.dirname(file.abs), env);
-      if (r === undefined) continue;
-      const f = compileFlagsOf(r.split(/\s+/).filter(Boolean));
+    for (const q of queries) {
+      const f = compileFlagsOf(said(q.words, cwd));
       push(f);
-      if (f.length) from.push(`pkg-config ${p} (${name})`);
-    }
-    for (const q of configToolsIn(file.text)) {
-      const r = runFlagQuery(q, path.dirname(file.abs), env);
-      if (r === undefined) continue;
-      const f = compileFlagsOf(r.split(/\s+/).filter(Boolean));
-      push(f);
-      if (f.length) from.push(`${q.join(' ')} (${name})`);
+      if (f.length) from.push(`${q.name} (${name})`);
     }
     const dirs = includeDirsIn(file, root);
     push(dirs.flatMap((d) => ['-I', d]));
@@ -331,29 +357,17 @@ export function isMissingHeaderMessage(message: string): boolean {
   return message.endsWith(': No such file or directory') || /^'.+' file not found$/.test(message);
 }
 
-const searchDirs = new Map<string, string[]>();
+/** The language of a compile, as `-x` calls it. */
+type X = 'c' | 'c++';
 
-/** The folders `compiler` searches for `#include <…>` by itself (`-E -v`), for one language. Cached. */
-function compilerSearchDirs(compiler: string, lang: 'c' | 'c++'): string[] {
-  const key = `${compiler}\0${lang}`;
-  const hit = searchDirs.get(key);
-  if (hit) return hit;
-  const dirs: string[] = [];
-  try {
-    const r = spawnSync(compiler, ['-E', '-v', '-x', lang, '-'], { input: '', encoding: 'utf8', timeout: 10_000, windowsHide: true });
-    const text = `${r.stderr ?? ''}`;
-    const start = text.indexOf('#include <...> search starts here:');
-    const end = text.indexOf('End of search list.');
-    if (start >= 0 && end > start)
-      for (const l of text.slice(start, end).split(/\r?\n/).slice(1)) {
-        const d = l.trim().replace(/(?<!\s)\s+\(framework directory\)$/, '');
-        if (d) dirs.push(path.normalize(d));
-      }
-  } catch {
-    /* no such compiler */
-  }
-  searchDirs.set(key, dirs);
-  return dirs;
+/** The folders that a compiler searches for `#include <…>` by itself (`-E -v`), for one language. */
+async function compilerSearchDirs({ compiler, lang, cwd }: Looking): Promise<string[]> {
+  const { stderr } = await compilers.ask(compiler, ['-E', '-v', '-x', lang, '-'], { cwd, env: inEnglish(process.env) });
+  const start = stderr.indexOf('#include <...> search starts here:');
+  const end = stderr.indexOf('End of search list.');
+  if (start < 0 || end < start) return [];
+  const lines = stderr.slice(start, end).split(/\r?\n/).slice(1);
+  return lines.map((l) => l.trim().replace(/(?<!\s)\s+\(framework directory\)$/, '')).filter(Boolean).map((d) => path.normalize(d));
 }
 
 /** Include folders in compile arguments (-I, -isystem, -iquote, -idirafter), as they are written there. */
@@ -368,27 +382,56 @@ export function includeFlagsOf(args: readonly string[]): string[] {
   return out;
 }
 
-let pkgIndex: { key: string; at: number; list: { name: string; dirs: string[] }[] } | undefined;
+/** What a command looks for headers with. */
+interface Looking {
+  compiler: string;
+  lang: X;
+  args: readonly string[];
+  cwd: string;
+}
 
-/** Every pkg-config package with its include folders. Built once per PKG_CONFIG_PATH, only when a header is missing. */
-function pkgIncludeIndex(env: NodeJS.ProcessEnv): { name: string; dirs: string[] }[] {
-  const key = envKey(env);
-  if (pkgIndex?.key === key && Date.now() - pkgIndex.at < KEEP_MS) return pkgIndex.list;
-  const list: { name: string; dirs: string[] }[] = [];
-  try {
-    const r = spawnSync(pkgConfig(env), ['--list-all'], { env, encoding: 'utf8', timeout: 10_000, windowsHide: true });
-    const names = r.status === 0 ? (r.stdout ?? '').split(/\r?\n/).map((l) => l.split(/\s/)[0]).filter((n) => n && PKG_NAME.test(n)) : [];
-    for (const name of names) {
-      const out = runFlagQuery([pkgConfig(env), '--cflags-only-I', name], process.cwd(), env);
-      if (!out) continue;
-      const dirs = compileFlagsOf(out.split(/\s+/)).filter((f) => f !== '-I').map((f) => f.replace(/^-I/, ''));
-      if (dirs.length) list.push({ name, dirs });
-    }
-  } catch {
-    /* no pkg-config */
+/** The folders a command looks for headers in, but the one of the file that includes them. */
+const foldersOf = async (o: Looking): Promise<string[]> => [...includeFlagsOf(o.args).map((dir) => path.resolve(o.cwd, dir)), ...(await compilerSearchDirs(o))];
+
+/** Where a command looked for headers that it did not find. */
+export async function placesOf(missing: readonly MissingHeader[], o: Looking): Promise<string[]> {
+  if (!missing.length) return [];
+  const folders = await foldersOf(o);
+  return missing.flatMap(({ header, file }) => (path.isAbsolute(header) ? header : [path.dirname(file), ...folders].map((dir) => path.join(dir, header))));
+}
+
+interface Package {
+  name: string;
+  dirs: string[];
+}
+
+/** The packages of pkg-config, and how the folders it looks in were then: each package has a file in one of them. */
+let packages: { key: string; all: Promise<Package[]> } | undefined;
+
+/** Where pkg-config looks. */
+async function packageFolders(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const own = env.PKG_CONFIG_LIBDIR ?? (await ask([pkgConfig(env), '--variable=pc_path', 'pkg-config'], ROOT, env))?.trim() ?? '';
+  return [env.PKG_CONFIG_PATH ?? '', own].flatMap((folders) => folders.split(path.delimiter)).filter(Boolean);
+}
+
+/** Every pkg-config package with its include folders: asked when a header is missing, and again once a package came or went. */
+function packagesHere(folders: readonly string[], env: NodeJS.ProcessEnv): Promise<Package[]> {
+  const key = [envKey(env), ...folders.map((folder) => stateOf(folder))].join('\0');
+  if (packages?.key !== key) {
+    // (what was said of them until now)
+    if (packages) answers.clear();
+    packages = { key, all: listPackages(env) };
   }
-  pkgIndex = { key, at: Date.now(), list };
-  return list;
+  return packages.all;
+}
+
+async function listPackages(env: NodeJS.ProcessEnv): Promise<Package[]> {
+  const lines = (await ask([pkgConfig(env), '--list-all'], ROOT, env)) ?? '';
+  const names = lines.split(/\r?\n/).map((line) => line.split(/\s/)[0]).filter((name) => PKG_NAME.test(name));
+  const query = (name: string) => [pkgConfig(env), '--cflags-only-I', name];
+  const said = await askFlags(names.map((name) => ({ words: query(name), cwd: ROOT })), env);
+  const all = names.map((name) => ({ name, dirs: compileFlagsOf(said(query(name), ROOT)).filter((f) => f !== '-I').map((f) => f.replace(/^-I/, '')) }));
+  return all.filter((p) => p.dirs.length > 0);
 }
 
 interface FoundHeader {
@@ -398,33 +441,62 @@ interface FoundHeader {
   via: string;
 }
 
+/** What came of looking for a header. */
+interface Search {
+  /** Where it is; undefined when it is nowhere: then the header is missing here, not a folder of the build. */
+  found?: FoundHeader;
+  /** The folders in which something has to change before it can be found, or found in another place. */
+  searched: string[];
+}
+
+/** What the units of a check or of a build look for alike is looked for once, by the first of them for all. */
+export type Searches = Map<string, Promise<Search>>;
+
+/** Besides what the command says, where a header is looked for that it did not find. */
+interface Beyond {
+  /** The packages that the build files name, looked through first. */
+  prefer?: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  searches?: Searches;
+}
+
+/** Where on this machine a header is that the compile could not find, as the flags that make it found. */
+async function locateHeader(header: string, o: Looking & Beyond): Promise<Search> {
+  if (path.isAbsolute(header) || header.split('/').includes('..')) return { searched: [] };
+  const roots = [...new Set((await foldersOf(o)).map((d) => path.normalize(d)))];
+  const key = [header, o.cwd, ...roots].join('\0');
+  let search = o.searches?.get(key);
+  if (!search) {
+    search = searchBeyond(header, roots, o);
+    o.searches?.set(key, search);
+  }
+  return search;
+}
+
 /**
- * Where on this machine a header the compile could not find is, as the flags that make it found: first a pkg-config
- * package whose include folders hold it (its whole --cflags, the way a build adds it; packages the build files name
- * first), then a folder one level below a folder the compiler searches (`/usr/include/<lib>/<header>`).
- * Undefined when it is nowhere: then the header is missing here, not a folder of the build.
+ * First a pkg-config package whose include folders hold it (its whole --cflags, the way a build adds it), then a folder
+ * one level below a folder the compiler searches (`/usr/include/<lib>/<header>`).
  */
-function locateHeader(
-  header: string,
-  o: { compiler: string; lang: 'c' | 'c++'; args: string[]; cwd: string; prefer?: string[]; env?: NodeJS.ProcessEnv },
-): FoundHeader | undefined {
-  if (path.isAbsolute(header) || header.split('/').includes('..')) return undefined;
-  const env = o.env ?? process.env;
-  const roots = [...new Set([...includeFlagsOf(o.args).map((dir) => path.resolve(o.cwd, dir)), ...compilerSearchDirs(o.compiler, o.lang)])];
-  const searched = new Set(roots.map((d) => path.normalize(d)));
+async function searchBeyond(header: string, roots: readonly string[], { cwd, prefer, env = process.env }: Looking & Beyond): Promise<Search> {
+  const folders = await packageFolders(env);
+  const packages = await packagesHere(folders, env);
+  const searched = new Set([...folders, ...roots]);
+  const known = new Set(roots);
   const has = (dir: string) => {
     try {
-      return fs.statSync(path.join(dir, header)).isFile();
+      if (fs.statSync(path.join(dir, header)).isFile()) return true;
     } catch {
-      return false;
+      /* not there */
     }
+    searched.add(deepest(dir, header));
+    return false;
   };
-  const pkgs = pkgIncludeIndex(env).filter((p) => p.dirs.some((d) => !searched.has(path.normalize(d)) && has(d)));
-  const prefer = new Set(o.prefer ?? []);
-  pkgs.sort((a, b) => +prefer.has(b.name) - +prefer.has(a.name));
-  for (const p of pkgs) {
-    const out = runFlagQuery([pkgConfig(env), '--cflags', p.name], o.cwd, env);
-    if (out) return { flags: compileFlagsOf(out.split(/\s+/).filter(Boolean)), via: `pkg-config ${p.name}` };
+  const named = new Set(prefer);
+  const holding = packages.filter((p) => p.dirs.some((d) => !known.has(path.normalize(d)) && has(d))).sort((a, b) => +named.has(b.name) - +named.has(a.name));
+  for (const { name } of holding) {
+    const words = [pkgConfig(env), '--cflags', name];
+    const flags = compileFlagsOf((await askFlags([{ words, cwd }], env))(words, cwd));
+    if (flags.length) return { found: { flags, via: `pkg-config ${name}` }, searched: [...searched] };
   }
   for (const root of roots) {
     let subs: fs.Dirent[];
@@ -434,12 +506,20 @@ function locateHeader(
       continue;
     }
     for (const s of subs) {
-      if (!s.isDirectory() && !s.isSymbolicLink()) continue;
+      // (hidden ones hold no headers for others: `.git`)
+      if ((!s.isDirectory() && !s.isSymbolicLink()) || s.name.startsWith('.')) continue;
       const dir = path.join(root, s.name);
-      if (!searched.has(dir) && has(dir)) return { flags: ['-isystem', dir], via: `folder ${dir}` };
+      if (!known.has(dir) && has(dir)) return { found: { flags: ['-isystem', dir], via: `folder ${dir}` }, searched: [...searched] };
     }
   }
-  return undefined;
+  return { searched: [...searched] };
+}
+
+/** The folder to which something has to come before there can be a file under `dir`: the last there is on the way to it. */
+function deepest(dir: string, file: string): string {
+  let at = path.dirname(path.join(dir, file));
+  while (at.length > dir.length && !fs.existsSync(at)) at = path.dirname(at);
+  return at;
 }
 
 export interface Recovered<R> {
@@ -448,8 +528,10 @@ export interface Recovered<R> {
   flags: string[];
   /** `mysql.h → pkg-config dbclient` for every header found. */
   found: string[];
-  /** Headers still missing after the last attempt. */
+  /** Every header that was missing at some time, those found then too. */
   missing: MissingHeader[];
+  /** The folders searched for them: once one of them has changed, they may be found, or found in another place. */
+  searched: string[];
 }
 
 /**
@@ -459,24 +541,26 @@ export interface Recovered<R> {
  */
 export async function compileFindingHeaders<R>(
   attempt: (extra: string[]) => Promise<{ result: R; output: string } | undefined>,
-  o: { compiler: string; lang: 'c' | 'c++'; args: string[]; cwd: string; prefer?: string[]; env?: NodeJS.ProcessEnv; rounds?: number },
+  o: Looking & Beyond & { rounds?: number },
   first?: { result: R; output: string },
 ): Promise<Recovered<R> | undefined> {
   let cur = first ?? (await attempt([]));
   if (!cur) return undefined;
   const flags: string[] = [];
   const found: string[] = [];
-  const tried = new Set<string>();
+  const tried = new Map<string, MissingHeader>();
+  const searched = new Set<string>();
   for (let round = 0; round < (o.rounds ?? 8); round++) {
     const missing = missingHeaders(cur.output, o.cwd).filter((m) => !tried.has(m.header));
     if (!missing.length) break;
     let added = false;
     for (const m of missing) {
-      tried.add(m.header);
-      const hit = locateHeader(m.header, { ...o, args: [...o.args, ...flags] });
-      if (!hit) continue;
-      flags.push(...hit.flags);
-      found.push(`${m.header} → ${hit.via}`);
+      tried.set(m.header, m);
+      const search = await locateHeader(m.header, { ...o, args: [...o.args, ...flags] });
+      for (const folder of search.searched) searched.add(folder);
+      if (!search.found) continue;
+      flags.push(...search.found.flags);
+      found.push(`${m.header} → ${search.found.via}`);
       added = true;
     }
     if (!added) break;
@@ -484,5 +568,5 @@ export async function compileFindingHeaders<R>(
     if (!next) break;
     cur = next;
   }
-  return { result: cur.result, flags, found, missing: missingHeaders(cur.output, o.cwd) };
+  return { result: cur.result, flags, found, missing: [...tried.values(), ...missingHeaders(cur.output, o.cwd)], searched: [...searched] };
 }

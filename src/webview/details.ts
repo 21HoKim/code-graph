@@ -394,13 +394,17 @@ export function idsUnder(this: App, nodeId: string): Set<string> {
   return out;
 }
 
-/** What each family's compiler or interpreter checked. */
-function checkedText({ checked, ms }: VerifyInfo): string {
+/** What each family's compiler or interpreter checked, and how much of it this time. */
+function checkedText({ checked, now, ms }: VerifyInfo): string {
+  let all = 0;
   const parts = ALL_FAMILIES.flatMap((f) => {
     const n = checked[f];
-    return n === undefined ? [] : [t(FAMILIES[f].checks === 'units' ? 'unitsOf' : 'filesOf', { n, family: FAMILIES[f].name })];
+    if (n === undefined) return [];
+    all += n;
+    return [t(FAMILIES[f].checks === 'units' ? 'unitsOf' : 'filesOf', { n, family: FAMILIES[f].name })];
   });
-  return parts.length ? t('checkedWith', { what: parts.join(', '), ms }) : t('checkedNone');
+  if (!parts.length) return t('checkedNone');
+  return t(now === undefined || now === all ? 'checkedWith' : now ? 'checkedAgain' : 'checkedSame', { what: parts.join(', '), n: now ?? all, ms });
 }
 
 export function showProblems(this: App): void {

@@ -119,6 +119,13 @@
   - The first run: the tracer built beside the program (C++ 3.7–4.2 → 2.5 s)
   - Built again when something it was made of has changed: a source, a header of the workspace or the system, the command, the compiler, the extension
   - Kept in the folder VS Code has on this machine for the workspace, on the command line in the user's cache folder or in the one `CODE_GRAPH_CACHE` names, until it was not used for 30 days
+- The compile check does only what is due, and what it found stays for the next session (before: every file compiled each time a workspace was opened, a setting of the check changed or a program was run)
+  - With nothing changed it is over in 0.01 s before a run, in 0.04 s in a workspace opened again: 240 files of C took 1.1–1.4 s each time, 101 files of C++ 8–9 s
+  - So the C++ program that has not changed is run, from the command to its trace, in 0.4 s (before: 8.4 s), the one of C in 0.6 s (1.7 s)
+  - A file is checked again when something has changed that it was checked with, whoever changed it: the file, a header (one of the system's too), its flags, the compiler
+  - **Verify** looks for the compilers anew and checks files with problems once more; the problems panel says how many were checked this time
+  - On the command line too: what `--verify` finds is kept in the user's cache folder, or in the one `CODE_GRAPH_CACHE` names
+- The editor goes first while compilers and interpreters check or build: during the first check of 101 files of C++ the thread of all extensions is late by less than half as much (1.2–1.5 → 0.5–0.7 s in all), and the check takes as long as before
 - Linux: compilers and git started by small shells, no longer by VS Code's large process of extensions itself, whose threads all stood still for 5–12 ms at each start
   - The first compile check of a workspace: 240 files of C 2.2 → 1.4 s, 443 files of C 5.3 → 4.5 s (445 compilers started in 0.03 s, before: 2.2 s)
   - The same for the first build of a C or C++ program, and for the files that change impact asks git for
@@ -136,7 +143,7 @@
   - Pan and zoom: what is drawn moves with the hand in the next frame, and is drawn again at its new scale when a zoom pauses (large view, a wheel notch at a time without a GPU: 154 → 41 ms behind the hand)
   - Dashed wires (`#include`, `import`) as light to draw as solid ones (a view of 1,500 wires, half of them dashed, at each new scale without a GPU: 253 → 56 ms)
   - Replay: only the blocks a call touches drawn again (the page's main thread busy 45% → 25% on a small program), a picture in every frame however large the view is
-  - A block clicked: marked at once, the rest dimmed after it, the page free meanwhile
+  - A block clicked: marked at once, the rest dimmed after it, the page free meanwhile; nothing drawn anew for the details that open beside the view
   - Opening and closing blocks, another level: the same slide, drawn from the two pictures instead of from every block
   - Where no worker can draw: the page draws the same picture, a few milliseconds at a time
 - Circuit view laid out in a web worker, the wires as well as the blocks, and nothing laid out twice: the page is never held for it (before: up to 0.7 s at each change of a view of 700 blocks, 1.4 s at 2,900)
@@ -234,8 +241,15 @@
 - A run of programs in several languages (Docker Compose): all of them were shown by the rules of one. Beside a C++ program, an exception a Python program catches counted as a failure; beside a Python one, a C program's crash was missing from the failures and its text had no quotes. Now each program is shown by its own language, in runs saved earlier too
 - Data trail: an object a Python method runs on counted twice per call; the one a C++ method runs on was called `self`, now `this`
 - Replay: C and C++ text that starts with a quote was shown without the quotes around it
+- Replay: a click on a call where the playhead stands did not select its block, as a click on any other call does
 - Run & Trace of C++: a function of the program's own, declared `extern "C"` under the name of a file or socket function (`getline`, `dup2`), could be called by the libraries the program loads, only when traced; now left to the program, as in C. A function's details say `extern "C"`
 - Problems panel: what was checked names only the languages that have files, instead of "0 Python files" in a C++ project
+- Compile check: what was shown of a file could be out of date, or missing
+  - Of two files saved one shortly after the other, the first kept the problems it had had, as its check was given up for that of the second
+  - A file changed by another program (git, a generator) kept its problems until a run, **Verify** or the next session. Now it is checked with the next save, whichever file that is of
+  - On a system that speaks another language than English, a header in a folder that only the build adds was not looked for, as gcc says in that language that it is missing, and the file showed as broken. The same for the builds of Run & Trace
+  - A Python file nested too deeply for Python itself (a sum of thousands of terms, as generators write them) left all Python files unchecked. Now it shows that problem, and the others are checked
+  - Python on Windows: files whose path has letters beyond ASCII were not checked
 - Compile check: a Python interpreter that ends before it has read which files to check (a broken install, a stand-in that only prints a hint) raised an error of its own (`write EPIPE`) in a workspace with many Python files; now the check's notes say what the interpreter said, and C and C++ are checked as usual
 - Files ending in `.c++`, `.h++`, `.ipp` and `.inl` were analyzed but not watched: a change made outside the editor showed only after the next analysis. **Show in Circuit View** was missing for them and for `.pyi` in the explorer's menu
 - Details panel and Change impact, C++ and C: a digit separator (`1'000`) was taken for the start of a character, and a quote inside a raw string (`R"(…)"`) for its end. The code shown for a call then ran on into the statements below it, a changed comment counted as a change, and a change behind a raw string could go unseen

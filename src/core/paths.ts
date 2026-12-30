@@ -21,6 +21,9 @@ export function inside(base: string, p: string): string | undefined {
   return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel) ? undefined : rel;
 }
 
+/** As file systems know a path that do not tell `Shape.h` from `shape.h`. */
+export const alike = (file: string): string => file.toLowerCase();
+
 /** Files under `root` by their paths in the graph, written with `/` on every system; undefined for a file elsewhere. */
 export function relativeTo(root: string): (abs: string) => string | undefined {
   return (abs) => inside(root, abs)?.split(path.sep).join('/');

@@ -14,32 +14,23 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { push } from '../../shared/table';
-import type { Ran as ToolRan } from '../exec';
-import { leave, readLeft, readText, remove, stateOf, stateSince, touch, UNUSED_MS } from '../files';
-import { runOften } from '../shells';
+import { digestOf } from '../digest';
+import { FileStates, leave, readLeft, remove, touch, UNUSED_MS } from '../files';
+import { alike } from '../paths';
+import { Compilers, filesNamed, type Command, type CompilerRan } from '../verify/compilercalls';
 
-/** A file to be made by a compiler. */
-export interface Compile {
+/** A file to be made by a compiler: the command, but for that file. */
+export interface Compile extends Command {
   /** What it is made of, in words of our own: the path of a source, say. Its name begins like that. */
   what: string;
-  cmd: string;
-  /** All but the file that is made. */
-  args: readonly string[];
-  cwd: string;
   /** How the file's name ends: an object's unless this says otherwise. */
   ending?: string;
   /** What else decides what comes of it, now that these files were read: once it is something else, the file is made again. */
   also?: (read: readonly string[]) => string;
 }
 
-/** What one call of a compiler came to. */
-export type Ran = ToolRan & {
-  /** The files it read, by their full paths: none when it does not list them, or did not come to its end. */
-  read: string[];
-};
-
 /** Calls the compiler with the arguments of the command, or with these instead; what it makes is the cache's to name. */
-export type Compiler = (args?: readonly string[]) => Promise<Ran>;
+export type Compiler = (args?: readonly string[]) => Promise<CompilerRan>;
 
 export interface Made<T> {
   file: string;
@@ -63,12 +54,6 @@ interface Known<T> extends Pick<Made<T>, 'said'> {
 /** Another one when what is known of a file is written down in another way, or means something else. */
 const FORMAT = 2;
 
-/** The compilers that list what they read, by what they say of themselves (`--version`). */
-const LISTS_WHAT_IT_READ = /\bclang\b|Free Software Foundation/;
-
-/** What gcc, clang and their usual wrappers read of the environment that changes what they make. */
-const READ_BY_COMPILERS = /^(CPATH|\w+_INCLUDE_PATH|COMPILER_PATH|GCC_EXEC_PREFIX|CCC_\w+|SDKROOT|DEVELOPER_DIR|\w+_DEPLOYMENT_TARGET|SOURCE_DATE_EPOCH|NIX_(CC|CFLAGS|LDFLAGS)\w*)$/;
-
 /** Of each `what`, this many commands are remembered: programs may build a source each in their own way. */
 const COMMANDS = 4;
 /** A file nobody knows of was left by a process that ended, unless one is just making it. */
@@ -79,12 +64,8 @@ const NAMED = /^((.+-[\da-f]{8})-[\da-f]{16})(.*)$/;
 
 export class BuildCache {
   private readonly folder: string;
-  /** What compilers are given of the environment, and what they read of it. */
-  private readonly env = { ...process.env };
-  private readonly told = Object.keys(this.env).filter((name) => READ_BY_COMPILERS.test(name)).sort().map((name) => [name, this.env[name]]);
-  /** How files are, by their paths: looked at once, so that all that is made is said to be made of them as they were then. */
-  private readonly states = new Map<string, string>();
-  private readonly versions = new Map<string, Promise<string>>();
+  private readonly compilers: Compilers;
+  private readonly states = new FileStates();
   private tidied = false;
 
   /**
@@ -94,14 +75,12 @@ export class BuildCache {
   constructor(folders: readonly (string | undefined)[], private readonly o: { timeoutMs: number; signal?: AbortSignal; settled?: string }) {
     const given = folders.flatMap((f) => f ?? []);
     this.folder = path.join(given.find(canHold) ?? given[given.length - 1], 'compiled');
+    this.compilers = new Compilers(o);
   }
 
   /** The files are now as compilers will find them: what is made of files that were only just written is kept too. */
   look(files: Iterable<string>): void {
-    for (const file of files) {
-      const state = stateOf(file);
-      if (state !== undefined) this.states.set(file, state);
-    }
+    this.states.look(files);
   }
 
   /** What one call of a compiler makes, or why it makes nothing. */
@@ -123,8 +102,7 @@ export class BuildCache {
    * that is for this time alone); undefined when nothing was made.
    */
   async make<T>(c: Compile, make: (compiler: Compiler) => Promise<{ said: T; keep?: boolean } | undefined>): Promise<Made<T> | undefined> {
-    const version = await this.version(c);
-    const command = `${stem(c.what)}-${digest(c.what, 8)}-${digest([FORMAT, c.cmd, c.args, c.cwd, version, this.told], 16)}`;
+    const command = `${stem(c.what)}-${digestOf(c.what, 8)}-${digestOf([FORMAT, c.cmd, c.args, c.cwd, await this.compilers.others(c)])}`;
     const note = this.at(`${command}.json`);
     const last = readLeft<Known<T>>(note);
     const same = last && this.asItWas(last, c);
@@ -136,18 +114,14 @@ export class BuildCache {
     fs.mkdirSync(this.folder, { recursive: true });
     this.tidy();
     const file = `${command}-${crypto.randomBytes(4).toString('hex')}${c.ending ?? '.o'}`;
-    const list = `${this.at(file)}.d`;
-    const listing = LISTS_WHAT_IT_READ.test(version) ? ['-MD', '-MT', 'made', '-MF', list] : [];
     const began = Date.now();
     const read = new Map<string, readonly string[]>();
     let listed = false;
     const came = await make(async (args = c.args) => {
-      const r = await runOften(c.cmd, [...args, '-o', this.at(file), ...listing], { cwd: c.cwd, timeoutMs: this.o.timeoutMs, signal: this.o.signal, env: this.env });
-      const files = filesRead(readText(list) ?? '').map((f) => path.resolve(c.cwd, f));
-      remove(list);
-      listed = files.length > 0;
-      read.set(args.join('\0'), [...files, ...filesNamed(args, c.cwd)]);
-      return { ...r, read: files };
+      const r = await this.compilers.call({ ...c, args: [...args, '-o', this.at(file)] }, `${this.at(file)}.d`);
+      listed = r.read.length > 0;
+      read.set(args.join('\0'), [...r.read, ...filesNamed({ ...c, args })]);
+      return r;
     });
     if (!came) {
       remove(this.at(file));
@@ -171,30 +145,11 @@ export class BuildCache {
     return also === c.also?.(files) ? files : undefined;
   }
 
-  /** How a file is: looked at once in a build. One that was first looked at after a compiler `began` may have changed since. */
+  /** How a file is. In the `settled` folder one is as it was when a compiler `began` to read it. */
   private stateOf(file: string, began?: number): string | undefined {
-    let state = this.states.get(file);
-    if (state === undefined) {
-      const { settled } = this.o;
-      const asItIs = began === undefined || (settled !== undefined && file.startsWith(settled + path.sep));
-      state = asItIs ? stateOf(file) : stateSince(file, began);
-      if (state !== undefined) this.states.set(file, state);
-    }
-    return state;
-  }
-
-  /** What a compiler says it is: another one under the same name makes another command. */
-  private version({ cmd, args, cwd }: Compile): Promise<string> {
-    // `ccache g++ -c …`: the compiler is the one that it calls
-    const options = args.findIndex((a) => /^[-@]/.test(a));
-    const called = options > 0 ? args.slice(0, options) : [];
-    const key = [/[\\/]/.test(cmd) ? path.resolve(cwd, cmd) : cmd, ...called].join(' ');
-    let version = this.versions.get(key);
-    if (!version) {
-      version = runOften(cmd, [...called, '--version'], { cwd, timeoutMs: 10_000, signal: this.o.signal, env: this.env }).then((r) => (r.code === 0 ? r.stdout + r.stderr : ''));
-      this.versions.set(key, version);
-    }
-    return version;
+    const { settled } = this.o;
+    const sure = began === undefined || (settled !== undefined && alike(file).startsWith(alike(settled + path.sep)));
+    return this.states.of(file, sure ? undefined : began);
   }
 
   /** Clears away what is of no more use, once, before something is added. */
@@ -230,26 +185,6 @@ export class BuildCache {
 
 /** What a file's name begins with, for whoever looks into the folder: `shape` for `src/shape.cpp`. */
 const stem = (what: string): string => path.parse(what).name.replace(/[^\w.+]/g, '_').slice(0, 40);
-
-const digest = (of: unknown, letters: number): string => crypto.createHash('sha256').update(JSON.stringify(of)).digest('hex').slice(0, letters);
-
-/** The files in a list that gcc or clang wrote for make: `made: a.c a.h \⏎ b\ c.h`. */
-export function filesRead(list: string): string[] {
-  const files = list.slice(list.indexOf(':') + 1).replace(/\\\r?\n/g, ' ');
-  return [...files.matchAll(/(?:\\[ #:]|\S)+/g)].map(([word]) => word.replace(/\\([ #:])/g, '$1').replace(/\$\$/g, '$'));
-}
-
-/** The files that arguments name: compilers do not list all of them (`@flags`, `-specs=…`, `-fprofile-use=…`). */
-function filesNamed(args: readonly string[], cwd: string): string[] {
-  const words = new Set(args.flatMap((a) => [a, a.replace(/^@/, ''), a.slice(a.indexOf('=') + 1)]));
-  return Array.from(words, (word) => path.resolve(cwd, word)).filter((file) => {
-    try {
-      return fs.statSync(file).isFile();
-    } catch {
-      return false;
-    }
-  });
-}
 
 /** Whether files can be written to a folder; it is made where there is none. */
 function canHold(folder: string): boolean {

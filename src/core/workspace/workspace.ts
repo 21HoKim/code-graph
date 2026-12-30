@@ -7,7 +7,6 @@
  * (shared/graphpatch.ts). A workspace opened again as it was left is not read at all (kept.ts).
  */
 import * as fs from 'fs';
-import * as path from 'path';
 import type { With } from '../../shared/calls';
 import { sendGraph, type GraphSent } from '../../shared/graphpatch';
 import { ALL_FAMILIES, familyOf } from '../../shared/langs';
@@ -21,13 +20,14 @@ import type { CodeGraph } from '../analysis/model';
 import { pathsWith } from '../analysis/partial';
 import { ParsePool } from '../analysis/pool';
 import { giveWay, inSlices } from '../giveway';
+import { stateOf } from '../files';
 import { compileCommandsOf, readBuildTargets, type BuildInfo } from '../verify/buildinfo';
-import { CompileChecks, unitsAffectedBy, type Checked } from '../verify/checks';
-import { databaseFiles, loadCompileCommands } from '../verify/compiledb';
-import { checkedText, detectToolchain, type Toolchain } from '../verify/verify';
+import { checkedText, CompileChecks, type Checked } from '../verify/checks';
+import { databaseFiles, loadCompileCommands, type CompileCommand } from '../verify/compiledb';
+import { detectToolchain, type Toolchain } from '../verify/toolchain';
 import type { Analysis, CheckSettings, EditorCalls, Progress, Reading, ToolSettings, WorkspaceCalls } from './api';
 import { Folders } from './folders';
-import { Kept, type Linked } from './kept';
+import { Kept, versionOf, type Linked } from './kept';
 import { Runs, type Code, type CodeCalls, type RunParts } from './runs';
 
 export interface WorkspaceParts extends RunParts {
@@ -74,8 +74,14 @@ export class Workspace implements WorkspaceCalls, CodeCalls {
   private asking?: AbortController;
 
   private readonly checks = new CompileChecks();
+  /** What the last session found is there. */
+  private checksRestored?: Promise<void>;
+  /** What the last check gave, to all who had asked. */
+  private checked?: Checked;
   private tools?: { for: string; found: Toolchain };
   private targets?: Promise<BuildInfo>;
+  /** The commands that the build wrote down, and in which files, as they were then. */
+  private written?: { in: string; commands: CompileCommand[] | undefined };
 
   /** `running`: told which program a run has just started, and when it has ended (`HostCalls.running`). */
   constructor(
@@ -97,7 +103,7 @@ export class Workspace implements WorkspaceCalls, CodeCalls {
     this.closed = true;
     this.asking?.abort();
     if (this.read) this.kept.keepGraph(this.read.session, this.read);
-    await Promise.all([this.runs.close(), this.kept.written()]);
+    await Promise.all([this.runs.close(), this.checks.close().then(() => this.kept.written())]);
   }
 
   // ---------------------------------------------------------------- reading
@@ -131,7 +137,11 @@ export class Workspace implements WorkspaceCalls, CodeCalls {
     const session = await this.sessionOf(this.folders.root);
     if (!ask.servers) session.answers.clear();
     session.includePaths = [...new Set([...this.built, ...ask.includePaths])];
-    if (ask.anew) session.invalidate();
+    if (ask.anew) {
+      session.invalidate();
+      this.checks.forget();
+      this.tools = undefined;
+    }
 
     const limit = ask.maxFiles;
     const part: Part | undefined = all.length > limit ? { all, limit, paths: ask.also === undefined ? ask.paths : pathsWith(ask.paths, ask.also, all, limit) } : undefined;
@@ -293,41 +303,43 @@ export class Workspace implements WorkspaceCalls, CodeCalls {
 
   // ---------------------------------------------------------------- compiling
 
-  async check({ units, settings }: { units?: string[]; settings: CheckSettings }, w: With<Progress> = {}): Promise<Checked> {
+  async check({ settings, again }: { settings: CheckSettings; again?: boolean }, w: With<Progress> = {}): Promise<Checked> {
     const { root, includePaths, files } = this.code();
-    const checked = await this.checks.check(
-      {
-        root,
-        includePaths,
-        files,
-        toolchain: await this.toolchain(settings.tools),
-        compileCommands: settings.asBuilt ? await this.commands(root) : undefined,
-        extraFlags: settings.extraFlags,
-        timeoutMs: settings.timeoutMs,
-        onProgress: (done, total) => w.news?.({ done, total }),
-        signal: w.signal,
-        relOf: (abs) => this.folders.rel(abs),
-      },
-      units && new Set(units),
-    );
-    const errors = checked.diagnostics.filter((d) => d.severity === 'error').length;
-    this.log(
-      `verify${units ? ` (${units.length} units)` : ''}: ${checkedText(checked.now.checked)}: ${errors} errors, ${checked.diagnostics.length - errors} warnings in ${checked.now.ms} ms`,
-    );
-    for (const n of checked.now.notes) this.log('  note: ' + n);
+    await (this.checksRestored ??= this.kept.restoreChecks(this.checks));
+    if (again) this.tools = undefined;
+    const checked = await this.checks.check({
+      root,
+      includePaths,
+      files,
+      toolchain: await this.toolchain(settings.tools),
+      compileCommands: settings.asBuilt ? () => this.commands() : undefined,
+      extraFlags: settings.extraFlags,
+      timeoutMs: settings.timeoutMs,
+      again,
+      onProgress: (done, total) => w.news?.({ done, total }),
+      signal: w.signal,
+      relOf: (abs) => this.folders.rel(abs),
+    });
+    if (this.checked !== checked) this.tellChecked((this.checked = checked));
     return checked;
   }
 
-  /** How the project's own build compiles its files: as it wrote it down, else as its makefile says (`-DNODE_A`, `-I…`). */
-  private async commands(root: string) {
-    const written = loadCompileCommands(root);
-    if (written) return written;
-    const { targets } = await this.build();
-    return targets.length ? compileCommandsOf(targets) : undefined;
+  private tellChecked({ diagnostics, info }: Checked): void {
+    const errors = diagnostics.filter((d) => d.severity === 'error').length;
+    this.log(`verify: ${checkedText(info.checked)}: ${errors} errors, ${diagnostics.length - errors} warnings in ${info.ms} ms (${info.now} checked this time)`);
+    for (const n of info.notes) this.log('  note: ' + n);
   }
 
-  async affectedBy(saved: string[]): Promise<string[]> {
-    return unitsAffectedBy(saved, this.last.graph.value);
+  /** How the project's own build compiles its files: as it wrote it down, else as its makefile says (`-DNODE_A`, `-I…`). */
+  private async commands(): Promise<CompileCommand[]> {
+    return this.compileCommands() ?? compileCommandsOf((await this.build()).targets);
+  }
+
+  compileCommands(): CompileCommand[] | undefined {
+    const { root } = this.last.session;
+    const files = databaseFiles(root).map((file) => `${file} ${stateOf(file)}`).join('\n');
+    if (this.written?.in !== files) this.written = { in: files, commands: loadCompileCommands(root) };
+    return this.written.commands;
   }
 
   async toolchain(settings: ToolSettings): Promise<Toolchain> {
@@ -342,7 +354,7 @@ export class Workspace implements WorkspaceCalls, CodeCalls {
 
   build(): Promise<BuildInfo> {
     const { root } = this.last.session;
-    this.targets ??= readBuildTargets(root, { compileCommands: loadCompileCommands(root) }).then(
+    this.targets ??= readBuildTargets(root, { compileCommands: this.compileCommands() }).then(
       (r) => {
         if (r.targets.length) this.log(`build: ${r.from}: ${r.targets.map((t) => t.name).join(', ')}`);
         if (r.error) this.log(`build: make -n: ${r.error}`);
@@ -383,15 +395,4 @@ function linkedOf(session: AnalysisSession, { questions = [], ...graph }: CodeGr
     madeOf: session.madeOf(),
     edition: session.answers.edition,
   };
-}
-
-/** The scripts and parsers that read and link: as they were built, or installed. */
-function versionOf({ wasmDir, parseWorker }: WorkspaceParts): string {
-  const parsers = fs.readdirSync(wasmDir).map((name) => path.join(wasmDir, name));
-  return JSON.stringify(
-    [__filename, parseWorker, ...parsers].map((file) => {
-      const { mtimeMs, size } = fs.statSync(file);
-      return [file, mtimeMs, size];
-    }),
-  );
 }

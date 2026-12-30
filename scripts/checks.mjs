@@ -7,7 +7,7 @@
  * - `CHECKS` says what is run, in order, and for which changes. A new job of the workflows gets its line there
  *   (test/checks.test.ts compares them)
  * - What passed is noted in the repository's `.git`, for the content of the commit: a second run does only what is
- *   left, and a reworded commit needs none
+ *   left, a reworded commit needs none, and after a change only what the change calls for is checked again
  * - What this machine cannot run is said and left to CI
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -129,12 +129,22 @@ function notes(root) {
   }
   return {
     of: (tree) => all[tree] ?? {},
+    trees: () => Object.keys(all),
     add(tree, check, outcome) {
       const { [tree]: old, ...rest } = all;
       all = Object.fromEntries([...Object.entries(rest).slice(1 - KEPT), [tree, { ...old, [check]: outcome }]]);
       fs.writeFileSync(file, JSON.stringify(all, null, 2) + '\n');
     },
   };
+}
+
+/** What passed for a commit's content, or for an earlier one, when nothing differs between the two that the check is for. */
+function passedFor(root, results, tree) {
+  const held = results.trees().flatMap((earlier) => {
+    const files = changedSince(root, earlier, tree);
+    return CHECKS.filter((c) => c.of && files && !files.some(c.of) && results.of(earlier)[c.name] === 'passed');
+  });
+  return { ...results.of(tree), ...Object.fromEntries(held.map((c) => [c.name, 'passed'])) };
 }
 
 /** A commit checked out in a folder of its own, and what the checks run there, each command's output in the check's log. */
@@ -240,7 +250,7 @@ export async function runChecks(checks, machine, { logs, passed, note }) {
   const rows = [];
   for (const c of checks) {
     if (passed[c.name] === 'passed') {
-      rows.push(`✓ ${c.name}  (passed before, nothing changed)`);
+      rows.push(`✓ ${c.name}  (passed before, nothing it is for changed)`);
       continue;
     }
     const file = path.join(logs, `${c.name.replace(/ /g, '-')}.log`);
@@ -292,7 +302,7 @@ export async function checkCommit(root, { only = [], meant = [] } = {}) {
     return false;
   }
   const results = notes(root);
-  const passed = results.of(tree);
+  const passed = passedFor(root, results, tree);
   const logs = path.join(root, 'out', 'checks');
   for (const [, kept] of REPORTS) fs.rmSync(path.join(logs, kept), { recursive: true, force: true });
   if (checks.every((c) => passed[c.name] === 'passed')) {
@@ -340,7 +350,7 @@ export function pushed(root, lines) {
     const [, commit, ref] = line.split(' ');
     if (!commit || /^0+$/.test(commit) || !ref?.startsWith('refs/heads/')) continue; // a branch deleted, a tag
     if (git(root, 'branch', '-r', '--contains', commit)) continue;
-    const done = results.of(git(root, 'rev-parse', `${commit}^{tree}`));
+    const done = passedFor(root, results, git(root, 'rev-parse', `${commit}^{tree}`));
     const from = left(root, commit);
     const checks = calledFor(changedSince(root, from, commit)).filter((c) => !done[c.name]).map((c) => c.name);
     if (checks.length) missing.push(`${git(root, 'log', '-1', '--format=%h %s', commit)}\n  not checked on this machine: ${checks.join(', ')}`);

@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { after, describe, it } from 'node:test';
 import type { CodeGraph } from '../src/core/analysis/model';
 import type { RunTrace } from '../src/core/runtime/trace';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { CACHE } from './traced';
 
 const CLI = path.join(path.resolve(__dirname, '..'), 'dist', 'cli.js');
@@ -56,6 +56,14 @@ describe('command line: the compile check', { skip: !all && 'needs C and C++ com
     assert.match(r.said, /verify: 2 C\/C\+\+ units · 1 Python files · 0 errors · 0 warnings/);
     assert.equal(r.code, 0);
     assert.deepEqual(r.wrote?.compile?.info.checked, { cc: 2, py: 1 });
+  });
+
+  it('the next time only what has changed, unless nothing is kept', () => {
+    const dir = project(good);
+    const checked = (cache = CACHE) => Number(/^verify: .* \((\d+) checked this time\)$/m.exec(cli([dir, '--verify'], { CODE_GRAPH_CACHE: cache }).said)?.[1]);
+    assert.deepEqual([checked(), checked()], [3, 0]);
+    fs.appendFileSync(path.join(dir, 'c/a.h'), 'int more(void);\n');
+    assert.deepEqual([checked(), checked('')], [1, 3]);
   });
 
   it('an error in any language ends it with code 2', () => {

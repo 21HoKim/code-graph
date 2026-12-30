@@ -5,7 +5,9 @@
  *   node dist/cli.js <dir> [-o graph.json] [--verify] [--workers N] [--max-files N] [--only PATH]… [-I include/dir] [--quiet]
  *
  *   --verify   also compile-check with the real toolchain (gcc/clang -fsyntax-only, python compile) and
- *              store the result in graph.compile; exits with code 2 when errors were found (handy in CI)
+ *              store the result in graph.compile; exits with code 2 when errors were found (handy in CI).
+ *              What it found is kept in the user's cache folder: the next time only the files are checked in
+ *              which something may have changed (CODE_GRAPH_CACHE names another folder, empty: nothing is kept)
  *   --only     analyze only this folder or file (repeatable; the last ones win when they exceed --max-files),
  *              with the files it includes or imports; the other files are written by their path. A workspace with
  *              more source files than --max-files (default 5000) is analyzed this way, nothing but paths without
@@ -20,8 +22,7 @@
  *              --target picks the program when the makefile / CMake builds the entry into several;
  *              --compose runs the directory's Compose project with every service whose code it reaches
  *              traced. <dir>/.codegraph.json is read as in VS Code; options given here win.
- *              The parts of the tracer that a compiler builds are kept for the next run in the user's cache folder
- *              (CODE_GRAPH_CACHE names another one, empty: they are not kept).
+ *              The parts of the tracer that a compiler builds are kept for the next run in the user's cache folder, too.
  *
  *   node dist/cli.js impact <dir> [--base REF] [--merge-base] [-o impact.json] [--quiet]
  *
@@ -50,7 +51,9 @@ import { HEAT_LEVELS, buildHeat, ranking, waitOf } from './core/runtime/heat';
 import { computeImpact, impactChain, impactCounts } from './core/analysis/impact';
 import { findEntries, runAndTrace, type RunResult } from './core/runtime/runner';
 import { loadCompileCommands } from './core/verify/compiledb';
-import { checkedText, detectToolchain, verifyWorkspace } from './core/verify/verify';
+import { checkedText, CompileChecks } from './core/verify/checks';
+import { detectToolchain } from './core/verify/toolchain';
+import { Kept, versionOf } from './core/workspace/kept';
 import { FAMILIES } from './shared/langs';
 
 async function main(): Promise<void> {
@@ -82,7 +85,8 @@ async function main(): Promise<void> {
   if (!dir) throw new Error('missing <dir>');
   const root = path.resolve(dir);
   const wasmDir = path.join(__dirname, 'wasm');
-  const pool = new ParsePool(wasmDir, path.join(__dirname, 'parseWorker.js'), workers ?? defaultWorkerCount());
+  const parseWorker = path.join(__dirname, 'parseWorker.js');
+  const pool = new ParsePool(wasmDir, parseWorker, workers ?? defaultWorkerCount());
   const t0 = Date.now();
   const { files: listed, truncated } = walk(root, { maxFiles: LIST_LIMIT });
   const session = new AnalysisSession(root, pool, includes.length ? includes : undefined);
@@ -118,26 +122,25 @@ async function main(): Promise<void> {
   }
   let exitCode = 0;
   if (verify) {
-    // the project's flags, as the extension takes them: compile_commands.json, else what its makefile passes
-    let compileCommands = loadCompileCommands(root);
-    if (!compileCommands) {
-      const bt = await readBuildTargets(root, {});
-      if (bt.targets.length) compileCommands = compileCommandsOf(bt.targets);
-    }
-    const r = await verifyWorkspace({
+    const cacheDir = cacheFolder();
+    const kept = new Kept(cacheDir && folderAmong(path.join(cacheDir, 'checks'), root), versionOf({ wasmDir, parseWorker }));
+    const checks = new CompileChecks();
+    await kept.restoreChecks(checks);
+    const { diagnostics, info } = await checks.check({
       root,
       files: sourceFiles(files, graph),
       includePaths: session.includePaths,
       toolchain: detectToolchain({ cc: process.env.CC, cxx: process.env.CXX }),
-      compileCommands,
+      // as the extension takes them: compile_commands.json, else what its makefile passes
+      compileCommands: async () => loadCompileCommands(root) ?? compileCommandsOf((await readBuildTargets(root, {})).targets),
     });
-    const { units: _units, diagnostics, ...info } = r;
+    await kept.written();
     graph.compile = { diagnostics, info };
     const errors = diagnostics.filter((d) => d.severity === 'error');
     if (!quiet) {
-      console.error(`verify: ${checkedText(r.checked, ' · ')} · ${errors.length} errors · ${diagnostics.length - errors.length} warnings · ${r.ms}ms`);
+      console.error(`verify: ${checkedText(info.checked, ' · ')} · ${errors.length} errors · ${diagnostics.length - errors.length} warnings · ${info.ms}ms (${info.now} checked this time)`);
       for (const d of diagnostics.slice(0, 50)) console.error(`  ${d.file}:${d.line}${d.col ? ':' + d.col : ''}: ${d.severity}: ${d.message}`);
-      for (const n of r.notes) console.error('  note:', n);
+      for (const n of info.notes) console.error('  note:', n);
     }
     if (errors.length) exitCode = 2;
   }
@@ -176,8 +179,8 @@ function listForRun(root: string): FileEntry[] {
 }
 
 /**
- * Where what is built stays for the next run: CODE_GRAPH_CACHE, or the folder this system has for what programs can make
- * again. With an empty CODE_GRAPH_CACHE it does not stay.
+ * Where what is built or checked stays for the next time: CODE_GRAPH_CACHE, or the folder this system has for what
+ * programs can make again. With an empty CODE_GRAPH_CACHE it does not stay.
  */
 function cacheFolder(): string | undefined {
   const { CODE_GRAPH_CACHE: given, LOCALAPPDATA: local, XDG_CACHE_HOME: xdg } = process.env;

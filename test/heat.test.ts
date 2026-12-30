@@ -11,7 +11,7 @@ import { ParsePool } from '../src/core/analysis/pool';
 import { findEntries, runAndTrace, type RunInput } from '../src/core/runtime/runner';
 import { parseTrace, type RunTrace } from '../src/core/runtime/trace';
 import { mergeTraces, processTrace } from '../src/core/runtime/merge';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 import { CACHE } from './traced';
 
 const ROOT = path.resolve(__dirname, '..');

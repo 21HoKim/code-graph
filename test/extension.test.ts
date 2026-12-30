@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
-import { ALL_LANGS, FAMILIES, familyOf, LANGS, type Family } from '../src/shared/langs';
+import { ALL_LANGS, FAMILIES, familyOf, familyTraits, LANGS, roleOf, type Family } from '../src/shared/langs';
 import { atOnce, called, Disk, linesOf, ONE_MORE, saysThe } from './disk';
 import { ADDS, GUESSED, programIn } from './programs';
 import { noToolchain, sourceName } from './toolchain';
@@ -199,20 +199,86 @@ describe('the extension: files change', () => {
     assert.deepEqual(failures(vscode), []);
   });
 
+});
+
+describe('the extension: the compile check', () => {
+  const checking = (t: TestContext, disk: Disk, mode: string, more: Session = {}) => session(t, disk, { ...more, settings: { 'codeGraph.verify.mode': mode } });
+  /** The files with problems, each time a view was told of any. */
+  const problems = (page: Page) => page.heardOf('diagnostics').flatMap((m) => (m.set === 'compile' ? [[...new Set(m.diagnostics.map((d) => d.file))]] : []));
+  const told = (page: Page) => page.heardOf('task').flatMap((m) => (m.task === 'verify' ? [m.state] : []));
+  /** How many files each check so far compiled. */
+  const checks = ({ log }: VsCode) => log.flatMap((line) => /^verify: .*\((\d+) checked this time\)$/.exec(line)?.slice(1).map(Number) ?? []);
+
   for (const lang of ALL_LANGS)
-    it(`${LANGS[lang].name}: a mistake saved while no view was open is found when one opens`, { skip: noToolchain(lang) }, async (t) => {
-      const disk = Disk.of(programIn(lang, 2));
-      const vscode = session(t, disk, { settings: { 'codeGraph.verify.mode': 'onOpenAndSave' } });
-      const problems = (page: Page) => page.heardOf('diagnostics').flatMap((m) => (m.set === 'compile' ? [m.diagnostics.map((d) => d.file)] : []));
-      const page = vscode.open().starts();
-      assert.deepEqual(await until('the check', () => problems(page).at(-1)), []);
-      page.close();
+    describe(LANGS[lang].name, { skip: noToolchain(lang) }, () => {
       const file = sourceName('src/part0/unit1', lang);
-      vscode.save(file, disk.text(file) + ONE_MORE[lang].wrong);
-      const later = vscode.open().starts();
-      await until('the mistake', () => problems(later).at(-1)?.includes(file));
-      assert.deepEqual(problems(later)[0], [], 'what was known, until it was checked');
+      const place = () => Disk.of(programIn(lang, 2));
+      const units = place().files.filter((f) => familyTraits(lang).checks !== 'units' || roleOf(f) === 'source').length;
+
+      it('a mistake saved while no view was open is found when one opens', async (t) => {
+        const disk = place();
+        const vscode = checking(t, disk, 'onOpenAndSave');
+        const page = vscode.open().starts();
+        assert.deepEqual(await until('the check', () => problems(page).at(-1)), []);
+        page.close();
+        vscode.save(file, disk.text(file) + ONE_MORE[lang].wrong);
+        const later = vscode.open().starts();
+        await until('the mistake', () => problems(later).at(-1)?.includes(file));
+        assert.deepEqual(problems(later), [[], [file]], 'what was known, until it was checked');
+        // (the save asks for a check too, which has nothing left to do where the view was quicker)
+        assert.deepEqual(checks(vscode).filter((n) => n), [units, 1]);
+      });
+
+      it('a view hears of one when there is something to check, or when it asks for it, in the next session too', async (t) => {
+        const disk = place();
+        disk.add(file, ONE_MORE[lang].wrong);
+        const first = checking(t, disk, 'onOpenAndSave');
+        const page = first.open().starts();
+        await until('the check', () => told(page).includes('done'));
+        assert.deepEqual([told(page)[0], problems(page)], ['progress', [[file]]]);
+        await first.close();
+
+        const vscode = checking(t, disk, 'onOpenAndSave', { after: first });
+        const later = vscode.open().starts();
+        await until('the check', () => checks(vscode).length === 1 && problems(later)[0]);
+        assert.deepEqual([checks(vscode), told(later), problems(later)], [[0], [], [[file]]]);
+        later.says({ type: 'verify' });
+        await until('the check', () => told(later).includes('done'));
+        assert.deepEqual([checks(vscode), told(later).filter((s) => s !== 'progress'), problems(later)], [[0, 1], ['start', 'done'], [[file], [file]]]);
+      });
+
+      it('before a program runs: what has not been checked yet, whether or not that is done with each save', async (t) => {
+        const main = sourceName('main', lang);
+        const disk = new Disk({ [main]: ADDS[lang] });
+        for (const [mode, expected] of [['onOpenAndSave', [1, 0]], ['onOpen', [1, 0]], ['manual', [1]]] as const) {
+          disk.add(main, '\n');
+          const vscode = checking(t, disk, mode);
+          const page = vscode.open().starts();
+          if (mode === 'manual') await page.graphs(1);
+          else await until('the check', () => problems(page)[0]);
+          await vscode.command('runTrace');
+          assert.deepEqual(checks(vscode), expected, mode);
+          assert.equal(page.heardOf('trace').length, 1);
+          await vscode.close();
+        }
+      });
     });
+
+  const some = ALL_LANGS.find((lang) => !noToolchain(lang));
+  it('checked when a view opens, or when it asks, but not with each save, where the user wants it so', { skip: !some }, async (t) => {
+    const file = sourceName('one', some!);
+    for (const [mode, atOpening] of [['onOpen', [1]], ['manual', []]] as const) {
+      const vscode = checking(t, new Disk({ [file]: ONE_MORE[some!].right }), mode);
+      const page = vscode.open().starts();
+      await page.graphs(1);
+      if (atOpening.length) await until('the check', () => problems(page)[0]);
+      vscode.save(file, ONE_MORE[some!].wrong);
+      await page.graphs(2);
+      page.says({ type: 'verify' });
+      await until('the mistake', () => problems(page).at(-1)?.includes(file));
+      assert.deepEqual(checks(vscode), [...atOpening, 1], mode);
+    }
+  });
 });
 
 describe('the extension: language servers', () => {

@@ -15,7 +15,7 @@ import { inSlices } from '../giveway';
 import { inside, realPath } from '../paths';
 import type { BuildTarget } from '../verify/buildinfo';
 import type { CompileCommand } from '../verify/compiledb';
-import type { Toolchain } from '../verify/verify';
+import type { Toolchain } from '../verify/toolchain';
 import { LiveTail, type LiveUpdate } from './live';
 import { mergeTraces } from './merge';
 import { heldNote, type PauseSession } from './pauses';

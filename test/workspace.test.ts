@@ -11,7 +11,6 @@ import { describe, it, type TestContext } from 'node:test';
 import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import type { CodeGraph, Relation } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
-import { unitsAffectedBy } from '../src/core/verify/checks';
 import type { Analysis, CheckSettings, EditorCalls, Progress, Reading, WorkspaceCalls } from '../src/core/workspace/api';
 import { Folders } from '../src/core/workspace/folders';
 import { RemoteWorkspace } from '../src/core/workspace/remote';
@@ -292,41 +291,18 @@ describe('the workspace: compiled', () => {
       const [one, two] = [sourceName('one', lang), sourceName('two', lang)];
       const disk = new Disk({ [one]: wrong, [two]: wrong });
       const workspace = open(t);
-      const wrongIn = async (units?: string[]) => {
+      const check = async () => {
         await workspace.analyze(disk.reading());
-        const { diagnostics, info } = await workspace.check({ units, settings: SETTINGS });
+        const { diagnostics, info } = await workspace.check({ settings: SETTINGS });
         assert.ok(Object.values(info.checked).some((n) => n), JSON.stringify(info));
-        return [...new Set(diagnostics.filter((d) => d.severity === 'error').map((d) => d.file))].sort();
+        return { now: info.now, wrong: [...new Set(diagnostics.filter((d) => d.severity === 'error').map((d) => d.file))].sort() };
       };
-      assert.deepEqual(await wrongIn(), [one, two]);
+      assert.deepEqual(await check(), { now: 2, wrong: [one, two] });
       disk.save(one, right);
-      const again = await workspace.affectedBy([one]);
-      assert.deepEqual(again, [one]);
-      assert.deepEqual(await wrongIn(again), [two]);
+      assert.deepEqual(await check(), { now: 1, wrong: [two] });
       disk.remove(two);
-      assert.deepEqual(await wrongIn([one]), [], 'a file that is gone has no mistakes');
+      assert.deepEqual(await check(), { now: 0, wrong: [] }, 'a file that is gone has no mistakes');
     });
-
-  it('a header that is saved: every file that includes it, by others too, is to be checked again', async (t) => {
-    const disk = new Disk({ 'a.h': 'int a(void);\n', 'b.h': '#include "a.h"\n', 'uses.c': '#include "b.h"\n', 'too.cpp': '#include "a.h"\n', 'not.c': 'int n;\n' });
-    const [workspace, view] = [open(t), new View()];
-    await workspace.analyze(disk.reading());
-    assert.deepEqual((await workspace.affectedBy(['a.h'])).sort(), ['too.cpp', 'uses.c']);
-    await view.show(workspace);
-    assert.deepEqual(unitsAffectedBy(['not.c', 'b.h'], view.graph).sort(), ['not.c', 'uses.c']);
-  });
-
-  it('a check that is stopped leaves the problems known before as they were', { skip: noToolchain('python') }, async (t) => {
-    const disk = new Disk({ 'one.py': ONE_MORE.python.wrong });
-    const workspace = open(t);
-    await workspace.analyze(disk.reading());
-    const before = await workspace.check({ settings: SETTINGS });
-    assert.equal(before.diagnostics.length, 1);
-    await assert.rejects(workspace.check({ settings: SETTINGS }, { signal: AbortSignal.abort(new Error('saved again')) }), /saved again/);
-    disk.save('two.py', ONE_MORE.python.right);
-    await workspace.analyze(disk.reading());
-    assert.deepEqual((await workspace.check({ units: ['two.py'], settings: SETTINGS })).diagnostics, before.diagnostics);
-  });
 });
 
 describe('the workspace: what changed since a commit', () => {

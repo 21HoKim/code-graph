@@ -256,10 +256,12 @@ export interface EndpointRun {
   peers?: string[];
 }
 
-/** What the compile check covered (verify/verify.ts). */
+/** What the compile check covered (verify/checks.ts). */
 export interface VerifyInfo {
   /** How many units each family's own tool checked; none of a family with no files, no tool, or a tool that failed. */
   checked: Partial<Record<Family, number>>;
+  /** How many of them this time, as something had changed; nothing had since the others were (left out: all of them). */
+  now?: number;
   notes: string[];
   ms: number;
 }

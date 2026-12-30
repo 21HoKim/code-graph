@@ -40,8 +40,6 @@ export class AnalysisService implements vscode.Disposable {
   private stale = true;
   /** Files changed since the last analysis began. */
   behind = false;
-  /** The files that changed since they were asked for last, to be compile-checked. */
-  private readonly unchecked = new Set<string>();
   /** The files the workspace was given last. */
   private given?: ReadonlySet<string>;
   /** Folders and files analyzed in a workspace over the limit, the one added last at the end (core/analysis/partial.ts). */
@@ -53,7 +51,7 @@ export class AnalysisService implements vscode.Disposable {
   private closing?: Promise<void>;
   /** What the last analysis found; none yet, or the workspace's thread has ended since. */
   analysis?: Analysis;
-  /** Latest compile-check result (of all files, those checked again and the others). */
+  /** What the last compile check found in this session. */
   verified?: Checked;
   /** The trace there is; it survives closing the panel. */
   lastTrace?: LastTrace;
@@ -149,21 +147,7 @@ export class AnalysisService implements vscode.Disposable {
   /** A file was saved: one that is not known yet is new. */
   saved(rel: string): void {
     this.behind = true;
-    this.unchecked.add(rel);
     if (!this.files.has(rel)) this.filesChanged();
-  }
-
-  /** A file came or went. */
-  listed(rel: string): void {
-    this.unchecked.add(rel);
-    this.filesChanged();
-  }
-
-  /** The files that changed since this was asked last: they are to be compile-checked. */
-  takeUnchecked(): string[] {
-    const changed = [...this.unchecked];
-    this.unchecked.clear();
-    return changed;
   }
 
   /** The path of every source file on disk, `codeGraph.exclude` left out, analyzed or not. */
@@ -301,15 +285,10 @@ export class AnalysisService implements vscode.Disposable {
     if (this.analysis) void this.workspace.buildChanged();
   }
 
-  /** Compile-check the workspace (or only `units`) with the real toolchain. */
-  async verify({ units, signal, onProgress }: { units?: string[]; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<Checked> {
-    this.verified = await this.workspace.check({ units, settings: checkSettings() }, { signal, news: onProgress });
+  /** Compile-checks what is due with the real toolchain (`WorkspaceCalls.check`), and says what is known of every file. */
+  async verify({ again, signal, onProgress }: { again?: boolean; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<Checked> {
+    this.verified = await this.workspace.check({ settings: checkSettings(), again }, { signal, news: onProgress });
     return this.verified;
-  }
-
-  /** The source files to check again after these were saved: themselves, and those that include them. */
-  affectedBy(saved: string[]): Promise<string[]> {
-    return this.workspace.affectedBy(saved);
   }
 
   /** Errors that VS Code's language servers (C/C++, Pylance, clangd…) report for workspace sources. */

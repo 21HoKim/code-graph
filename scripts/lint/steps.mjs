@@ -13,6 +13,9 @@ import * as path from 'node:path';
 
 const [bundle, ...args] = process.argv.slice(2);
 const file = path.resolve(bundle);
+// the environment is another one on every machine, in a terminal and in CI: only what programs are found and started by is left
+const NEEDED = /^(PATH|LD_LIBRARY_PATH|SYSTEMROOT|HOME|USERPROFILE|TMPDIR|TEMP|TMP)$/i;
+for (const name of Object.keys(process.env)) if (!NEEDED.test(name)) delete process.env[name];
 const session = new Session();
 session.connect();
 await session.post('Profiler.enable');
@@ -43,7 +46,8 @@ async function taken() {
 }
 
 const counts = new Map();
-const inThousands = (steps) => Math.round(steps / 100) / 10;
+/** (Few are told to the step: rounded, a few more could look like a twentieth more, which fails.) */
+const inThousands = (steps) => (steps < 10_000 ? steps / 1000 : Math.round(steps / 100) / 10);
 for await (const { of, what, run, held } of tasks(...args)) {
   if (!counts.has(of)) counts.set(of, new Map());
   const counted = counts.get(of);

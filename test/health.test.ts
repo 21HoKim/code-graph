@@ -9,10 +9,9 @@ import type { CodeGraph, Diagnostic } from '../src/core/analysis/model';
 import { ParsePool } from '../src/core/analysis/pool';
 import { splitCommand } from '../src/core/verify/compiledb';
 import { parseCompilerOutput, parseLinkerErrors, syntaxOnly } from '../src/core/verify/compiler';
-import { detectToolchain, verifyWorkspace } from '../src/core/verify/verify';
+import { checkFiles, tc } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
-const tc = detectToolchain();
 
 async function analyze(name: string): Promise<{ g: CodeGraph; dir: string; session: AnalysisSession }> {
   const dir = path.join(ROOT, 'examples', name);
@@ -22,7 +21,7 @@ async function analyze(name: string): Promise<{ g: CodeGraph; dir: string; sessi
 }
 
 async function verify(g: CodeGraph, dir: string, session: AnalysisSession) {
-  return verifyWorkspace({
+  return checkFiles({
     root: dir,
     files: walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel, lang: g.files.find((x) => x.path === f.rel)!.lang })),
     includePaths: session.includePaths,
@@ -133,7 +132,7 @@ describe('a checker that cannot run', () => {
       fs.writeFileSync(path.join(dir, 'a.c'), 'int f(void) { return 1; }\n');
       // more names than a pipe holds: they cannot all be written before it ends
       const py = Array.from({ length: 4000 }, (_, i) => ({ abs: path.join(dir, `package_with_a_long_name/module_${i}.py`), rel: `m${i}.py`, lang: 'python' as const }));
-      const r = await verifyWorkspace({ root: dir, files: [{ abs: path.join(dir, 'a.c'), rel: 'a.c', lang: 'c' }, ...py], includePaths: [], toolchain: { ...tc, python } });
+      const r = await checkFiles({ root: dir, files: [{ abs: path.join(dir, 'a.c'), rel: 'a.c', lang: 'c' }, ...py], includePaths: [], toolchain: { ...tc, python } });
       assert.deepEqual([r.checked, r.diagnostics], [{ cc: 1 }, []]);
       assert.deepEqual(r.notes, ['python check failed: no Python here']);
     } finally {

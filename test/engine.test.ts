@@ -144,6 +144,42 @@ describe('the picture', () => {
     assert.ok(e.stats.sheets - sheets <= 22, `${e.stats.sheets - sheets} sheets for twenty steps`);
   });
 
+  it('stays when the screen gets smaller, as when the details open beside it, and as large as before again', () => {
+    const e = screen.showing(large, on(large, 20));
+    const { sheets, painted } = e.stats;
+    for (const w of [SCREEN.w - 320, SCREEN.w]) {
+      e.setSize(w, SCREEN.h, 1);
+      screen.still();
+      assert.deepEqual([e.stats.sheets, e.stats.painted], [sheets, painted], `${w} px wide`);
+    }
+  });
+
+  it('takes the place of the one before when a block is selected and the details open, whichever is told first', () => {
+    const select = (e: ReturnType<Screen['showing']>) => e.setState({ lit: { node: large.blocks[9].id, nodes: new Set([large.blocks[9].id]), edges: new Set() } });
+    const smaller = (e: ReturnType<Screen['showing']>) => e.setSize(SCREEN.w - 320, SCREEN.h, 1);
+    for (const both of [[select, smaller], [smaller, select]]) {
+      const e = screen.showing(large);
+      const { sheets } = e.stats;
+      const told = e.told.length;
+      for (const one of both) {
+        one(e);
+        screen.frame();
+      }
+      screen.still();
+      assert.equal(e.stats.sheets, sheets + 1);
+      assert.deepEqual(e.told.slice(told).filter((n) => n.t === 'front'), [], 'no other canvas to wait for');
+    }
+  });
+
+  it('is drawn only where it comes into view when the screen gets larger', () => {
+    const e = screen.showing(large, on(large, 20));
+    const { painted } = e.stats;
+    e.setSize(SCREEN.w + 320, SCREEN.h, 1);
+    screen.still();
+    const share = (e.stats.painted - painted) / (SCREEN.w * SCREEN.h);
+    assert.ok(share > 0.2 && share < 0.4, `${share.toFixed(2)} times the screen drawn, for a fifth more of it`);
+  });
+
   it('draws less the less of it is on the screen', () => {
     const [all, part] = [fit(large), on(large, 20)].map((camera) => {
       const e = screen.showing(large, camera);

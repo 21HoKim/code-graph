@@ -28,7 +28,7 @@ import { MOUNT, PROBE_FUNCTIONS, ccShim, pyShim, runScript, setupScript, writeCo
 import { parseTrace, type IoRow, type RunTrace } from '../src/core/runtime/trace';
 import { PauseSession, type Pause } from '../src/core/runtime/pauses';
 import { mergeTraces } from '../src/core/runtime/merge';
-import { detectToolchain } from '../src/core/verify/verify';
+import { detectToolchain } from '../src/core/verify/toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
 const WASM = path.join(ROOT, 'dist', 'wasm');

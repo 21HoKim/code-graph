@@ -4,7 +4,8 @@
  *
  *   - a *sheet* holds the picture at one scale, a little larger than the screen: a pan shows another part of it, a
  *     zoom shows it scaled for the few frames it takes to draw the next one. What the screen shows is drawn first, the
- *     room around it once nothing moves; what a sheet has in common with the one before is copied;
+ *     room around it once nothing moves; what a sheet has in common with the one before is copied. When the screen gets
+ *     smaller, as when the details open beside it, the sheet stays: nothing else is on it now;
  *   - the *map* holds the whole picture, small: what a quick pan or zoom shows where the sheet does not reach.
  */
 import { paint, type SceneState } from './paint';
@@ -13,6 +14,8 @@ import { contextOf, newSurface, unplace, type Ctx, type Rect, type Surface, type
 
 /** Room around the screen on a sheet (CSS px): a pan shows it before another sheet is needed. */
 const ROOM = 128;
+/** How many times as large as the screen and its room a sheet may be that was made for a larger one. */
+const SPARE = 2;
 /** A sheet that takes less than this (ms) is drawn before the frame: every step of a zoom is sharp. */
 const AT_ONCE_MS = 9;
 /** Pixels of the map at most. */
@@ -96,7 +99,7 @@ export class Sheets {
   /** Whether another sheet, or more of this one, is needed for what the screen shows. */
   needs(q: Wanted): boolean {
     const s = this.sheet;
-    if (!s || s.c !== q.c || s.version !== q.version || s.view.k !== q.cam.k || !sized(s, q)) return true;
+    if (!s || s.c !== q.c || s.version !== q.version || s.view.k !== q.cam.k || !fits(s, q)) return true;
     const at = screenOn(s.view, q);
     const m = roomOf(q);
     // half of the room ahead, so that the next one is there before a pan has used it up; at rest some on every side
@@ -173,27 +176,29 @@ export class Sheets {
     const m = roomOf(q);
     const all = { x: 0, y: 0, w: w + 2 * m, h: h + 2 * m };
     const s = this.sheet;
-    const same = s && s.c === c && s.view.k === cam.k && sized(s, q) ? s : undefined;
-    const at = same && screenOn(same.view, q);
-    if (same && at && same.version === version) {
-      // more of the one shown
-      if (area(around(same.has, all)) > 0 && inside(at, all, m / 4)) return jobOf(same, around(same.has, all), all, state);
-      // moved by whole pixels, so that what is copied stays sharp; while a pan goes on, most of the room is ahead
-      const dx = Math.round(m * (1 - 0.75 * q.toward.x)) - at.x;
-      const dy = Math.round(m * (1 - 0.75 * q.toward.y)) - at.y;
-      const sheet = this.empty(all, { k: cam.k, x: same.view.x + dx, y: same.view.y + dy }, c, version);
-      const kept = clip({ x: same.has.x + dx, y: same.has.y + dy, w: same.has.w, h: same.has.h }, all);
-      if (kept.w > 0 && kept.h > 0) {
-        sheet.ctx.drawImage(same.canvas, kept.x - dx, kept.y - dy, kept.w, kept.h, kept.x, kept.y, kept.w, kept.h);
-        return jobOf(sheet, around(kept, all), all, state);
+    if (s?.c === c && s.view.k === cam.k) {
+      const at = screenOn(s.view, q);
+      const whole = { x: 0, y: 0, w: s.canvas.width, h: s.canvas.height };
+      if (s.version !== version) {
+        // another state of the picture, all that the screen shows drawn anew: in the same place, where that will do
+        if (fits(s, q) && inside(at, whole, 0)) return jobOf(this.empty(whole, s.view, c, version), [at], at, state);
+      } else {
+        // more of the one shown
+        if (fits(s, q) && area(around(s.has, whole)) > 0 && inside(at, whole, m / 4)) return jobOf(s, around(s.has, whole), whole, state);
+        // moved by whole pixels, so that what is copied stays sharp; while a pan goes on, most of the room is ahead
+        const dx = Math.round(m * (1 - 0.75 * q.toward.x)) - at.x;
+        const dy = Math.round(m * (1 - 0.75 * q.toward.y)) - at.y;
+        const sheet = this.empty(all, { k: cam.k, x: s.view.x + dx, y: s.view.y + dy }, c, version);
+        const kept = clip({ x: s.has.x + dx, y: s.has.y + dy, w: s.has.w, h: s.has.h }, all);
+        if (kept.w > 0 && kept.h > 0) {
+          sheet.ctx.drawImage(s.canvas, kept.x - dx, kept.y - dy, kept.w, kept.h, kept.x, kept.y, kept.w, kept.h);
+          return jobOf(sheet, around(kept, all), all, state);
+        }
+        return jobOf(sheet, [all], all, state);
       }
-      return jobOf(sheet, [all], all, state);
     }
-    // all that the screen shows, drawn anew: where the one shown is when it can stay there (another state of the picture)
-    const stays = at && inside(at, all, 0);
-    const view = stays ? same!.view : { k: cam.k, x: cam.x + m, y: cam.y + m };
-    const has = stays ? at : { x: m, y: m, w, h };
-    return jobOf(this.empty(all, view, c, version), [has], has, state);
+    const has = { x: m, y: m, w, h };
+    return jobOf(this.empty(all, { k: cam.k, x: cam.x + m, y: cam.y + m }, c, version), [has], has, state);
   }
 
   /** A sheet with nothing on it: a kept one, or a new one. */
@@ -215,7 +220,12 @@ export class Sheets {
 /** The room around the screen, in pixels of the sheet. */
 const roomOf = ({ dpr }: { dpr: number }): number => Math.round(ROOM * dpr);
 
-const sized = (s: Sheet, q: Wanted): boolean => s.canvas.width === q.w + 2 * roomOf(q) && s.canvas.height === q.h + 2 * roomOf(q);
+/** The sheet is large enough for the screen with its room, and not much too large. */
+function fits({ canvas }: Sheet, q: Wanted): boolean {
+  const w = q.w + 2 * roomOf(q);
+  const h = q.h + 2 * roomOf(q);
+  return canvas.width >= w && canvas.height >= h && canvas.width * canvas.height <= SPARE * w * h;
+}
 
 /** Where the screen is on a sheet drawn at the camera's scale. */
 export function screenOn(view: View, { cam, w, h }: { cam: View; w: number; h: number }): Rect {

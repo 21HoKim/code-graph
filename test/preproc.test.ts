@@ -7,12 +7,12 @@ import { AnalysisSession, walk } from '../src/core/analysis/analyze';
 import { ParsePool } from '../src/core/analysis/pool';
 import { branchesToRead, commandDefines, conditionalChains, configurationGuard, oneBranch, ownDefines, splitChains } from '../src/core/analysis/preproc';
 import { codeLines } from '../src/core/source/lexical';
+import { readBuildFiles } from '../src/core/verify/buildflags';
 import { buildFileMacros } from '../src/core/verify/checkers/cc';
 import type { CompileCommand } from '../src/core/verify/compiledb';
 import { COMPILED_AS } from '../src/core/verify/compiler';
-import { verifyWorkspace } from '../src/core/verify/verify';
 import { langsOf, type LangOf } from '../src/shared/langs';
-import { sourceName, tc } from './toolchain';
+import { checkFiles, sourceName, tc } from './toolchain';
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -90,7 +90,7 @@ function workspace(files: Record<string, string>): string {
 
 async function check(dir: string, lang: LangOf<'cc'>, extraFlags?: string[], more: { compileCommands?: CompileCommand[] } = {}) {
   const files = walk(dir).files.map((f) => ({ abs: f.abs, rel: f.rel, lang }));
-  return verifyWorkspace({ root: dir, files, includePaths: [], toolchain: tc, extraFlags, ...more });
+  return checkFiles({ root: dir, files, includePaths: [], toolchain: tc, extraFlags, ...more });
 }
 
 describe('preprocessor chains', () => {
@@ -144,7 +144,7 @@ describe('preprocessor chains', () => {
       'Dockerfile': 'RUN g++ -DIN_IMAGE main.cpp\n',
       'main.c': '-DNOT_A_BUILD_FILE\n',
     });
-    assert.deepEqual([...buildFileMacros(dir)].sort(), ['FROM_MAKE', 'IN_IMAGE', 'LEVEL', 'MODE_X', 'NODE_B']);
+    assert.deepEqual([...buildFileMacros(readBuildFiles(dir))].sort(), ['FROM_MAKE', 'IN_IMAGE', 'LEVEL', 'MODE_X', 'NODE_B']);
   });
 
   /** The lines of `text`, empty those left out to read one branch of each chain that splits a statement. */

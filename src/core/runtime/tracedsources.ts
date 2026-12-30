@@ -24,6 +24,7 @@ import { attributeMacros } from '../analysis/extract/macros';
 import type { CodeGraph, Entity } from '../analysis/model';
 import { leave, put, readLeft, readText, remove, stateOf, stateSince } from '../files';
 import { giveWay, inSlices } from '../giveway';
+import { alike } from '../paths';
 import { buildFolder, type BuildFolder } from './buildfolder';
 import { FunctionTable } from './functiontable';
 import { instrument } from './instrument';
@@ -391,9 +392,6 @@ export class TracedSources {
 const place = (file: string, line: number, col?: number): string => (col === undefined ? `${file}:${line}` : `${file}:${line}:${col}`);
 
 const isHeader = (rel: string): boolean => roleOf(rel) === 'header';
-
-/** As file systems know a path that do not tell `Shape.h` from `shape.h`. */
-const alike = (file: string): string => file.toLowerCase();
 
 /** The last part of a path. */
 const nameIn = (file: string): string => alike(file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1));

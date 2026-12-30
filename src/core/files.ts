@@ -20,10 +20,42 @@ export function stateOf(file: string): string | undefined {
   return look(file)?.state;
 }
 
-/** The same of a file that was read from the time `began` on; undefined too when it may have changed in between. */
-export function stateSince(file: string, began: number): string | undefined {
+/** The same of a file that was read from the time `began` on; undefined too when it may have changed in between: one that is as it was `before` has not. */
+export function stateSince(file: string, began: number, before?: ReadonlySet<string>): string | undefined {
   const now = look(file);
-  return now && now.mtimeMs <= began - NEW_MS ? now.state : undefined;
+  return now && (now.mtimeMs <= began - NEW_MS || before?.has(now.state)) ? now.state : undefined;
+}
+
+/**
+ * How files are, each looked at once: what is made of them is said to be made of them as they were then, so that it is
+ * noticed later when one of them was written again meanwhile.
+ */
+export class FileStates {
+  private readonly seen = new Map<string, string>();
+  /** The states of those looked at, which a tool may know by other names: gcc on Windows writes the path of a header in its own way. */
+  private readonly known = new Set<string>();
+
+  /** They are as they are now, for whoever reads them from now on: files that were only just written too. */
+  look(files: Iterable<string>): void {
+    for (const file of files) {
+      const state = stateOf(file);
+      if (state === undefined) this.seen.delete(file);
+      else {
+        this.seen.set(file, state);
+        this.known.add(state);
+      }
+    }
+  }
+
+  /** How a file is; undefined where there is none. One that was read since `began`, and not looked at before, may have changed since: then undefined too. */
+  of(file: string, began?: number): string | undefined {
+    let state = this.seen.get(file);
+    if (state === undefined) {
+      state = began === undefined ? stateOf(file) : stateSince(file, began, this.known);
+      if (state !== undefined) this.seen.set(file, state);
+    }
+    return state;
+  }
 }
 
 function look(file: string): { state: string; mtimeMs: number } | undefined {

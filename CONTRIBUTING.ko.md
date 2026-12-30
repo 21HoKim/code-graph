@@ -97,7 +97,7 @@ CodeGraph 0.7.0, VS Code 1.105, Ubuntu 24.04, g++ 13
 | 한 파일 안에서 찾는 블록·전선 | `src/core/analysis/extract/` | `test/analyzer.test.ts` | 해당하는 `examples/<language>/features/` 폴더의 코드 한 줄과 README 점검 항목 |
 | 여러 파일에 걸친 호출 연결 | `src/core/analysis/link/` | `test/analyzer.test.ts` | 위와 같음 |
 | 네트워크·파일 API(**외부 통신**) | `src/core/analysis/extract/net-*.ts`, `src/core/analysis/outside/` | `test/outside.test.ts` | |
-| 컴파일 검사 | `src/core/verify/` | `test/preproc.test.ts`, `test/buildflags.test.ts` | |
+| 컴파일 검사 | `src/core/verify/` | `test/compilecheck.test.ts`, `test/preproc.test.ts`, `test/buildflags.test.ts` | |
 | 워크스페이스를 열거나 파일을 저장할 때 읽고 보관하고 보내는 것 | `src/core/workspace/` | `test/workspace.test.ts` | |
 | 편집기 안에서 확장이 하는 일: 명령, 파일 저장, 회로도 열기와 닫기 | `src/extension.ts`, `src/host/` | `test/extension.test.ts`: 빌드한 확장을 VS Code 대역(`test/vscode.ts`)으로 실행 | |
 | 실행 & 추적, 추적기 | `src/core/runtime/`, `runtime/` | `test/trace.test.ts`, 추적이 프로그램 동작을 바꾼 경우 `test/unchanged.test.ts` | |
@@ -246,7 +246,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
   - 기록보다 적어도 개수를 낮출 때까지 실패 — `npm run lint -- --lower-baseline`(낮추기만 가능)
   - 기존 코드가 걸리는 새 규칙: 규칙을 켜는 풀 리퀘스트에서 한 번 `npm run lint -- --baseline-rule <rule>`
 - 하는 일의 양(`scripts/lint/work.json`): 작은 프로그램과 큰 프로그램을 만들어 세는 방식
-  - 화면 이전(`test/host-work.ts`), 모든 언어: 프로그램 읽기, 연결, 저장한 파일 반영, 다음 세션에서 다시 열기, 실행 기록 열기에 드는 단계(함수 호출과 반복 횟수), 그림의 블록을 배치하고 전선을 그리는 단계, 그리고 호출이 적거나 많은 스레드의 레인을 그리는 단계
+  - 화면 이전(`test/host-work.ts`), 모든 언어: 프로그램 읽기, 연결, 저장한 파일 반영, 다음 세션에서 다시 열기, 컴파일 검사에서 바뀐 파일이 없음을 확인하기, 실행 기록 열기에 드는 단계(함수 호출과 반복 횟수), 그림의 블록을 배치하고 전선을 그리는 단계, 그리고 호출이 적거나 많은 스레드의 레인을 그리는 단계
   - 회로도 페이지(같은 파일), 모든 언어: 프로그램과 저장한 파일을 표시하고 다음에 볼 것을 미리 계산하는 단계, 그리고 페이지가 응답하기 전에 한 번에 하는 가장 긴 일(`src/shared/slices.ts`)
   - 화면(`test/work.ts`): 멈춘 화면, 이동, 확대, 마우스 올리기, 선택, 재생 한 프레임, 화면 전환에서 그린 도형과 복사한 픽셀의 수
   - 확장 자체: 배포하는 파일마다의 크기
@@ -286,7 +286,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
     - `behavior.spec.ts`: 단계, 블록 열고 닫기, 상세, 검색, 클래스 멤버, 문제, 범례, 타임라인(휠, 스크롤바, 이동, 속도), 파일 수 제한을 넘는 워크스페이스, 화면 표시 제한
     - `view.spec.ts`: 실행이 있든 없든, 실시간이든 재생이든 같은 그림(블록 위치 유지, 화면 이동 없음, 전선 굵기 범위 하나, 호출 스택을 따라가는 전하), 모든 예시의 모든 단계에서 배선(그림을 빙 도는 전선 없음, 나란한 전선은 6 px 이상 떨어지고 한 줄에 겹치지 않음), 화면이 생략하는 작업(본 적 있는 그림은 다시 배치하지 않음, 이동은 이미 그린 그림을 옮기는 것으로 처리, 전하는 워커에서 그려 이동·확대 중에도 흐르고 워커가 없으면 그동안 다시 그리지 않음), 양 끝을 담은 블록 외에는 통과하지 않는 전선, 코드만 볼 때는 아무것도 그리지 않음, 블록을 가리지 않는 재생 값, 그린 그림은 배율이 있는 화면에서도 온전한 픽셀 위에 손을 움직인 다음 프레임에 표시, 큰 화면의 반응(페이지가 0.1초 이상 멈추지 않음), 축소해도 크기만 작아진 같은 그림, 워커가 없어도 같은 그림
   - `visual`(`visual.yml`): 기준 브랜치와 풀 리퀘스트의 화면을 같은 데이터와 브라우저로 찍어 픽셀 단위로 비교
-  - `perf`(`perf.yml`): 기준 브랜치와 풀 리퀘스트의 화면 속도를 같은 데이터, 브라우저, 컴퓨터에서 번갈아 측정(`test/ui/perf.mjs`): 가만히 있을 때, 마우스를 올릴 때, 이동·확대·재생할 때 메인 스레드의 사용 비율, 단계를 고르고 블록을 여는 시간, 큰 화면이 끌기, 휠 확대, 클릭을 따라오는 지연, 긴 실행의 타임라인과 실시간 실행의 레인. 같은 방식으로 모든 언어에서 워크스페이스를 분석하는 시간, 명령부터 작은 프로그램의 추적 결과까지 걸리는 시간, 추적 중인 프로그램의 호출 하나와 메시지 하나에 드는 비용(`test/host-perf.mjs`). 허용 범위를 넘어 기준보다 느리면 실패
+  - `perf`(`perf.yml`): 기준 브랜치와 풀 리퀘스트의 화면 속도를 같은 데이터, 브라우저, 컴퓨터에서 번갈아 측정(`test/ui/perf.mjs`): 가만히 있을 때, 마우스를 올릴 때, 이동·확대·재생할 때 메인 스레드의 사용 비율, 단계를 고르고 블록을 여는 시간, 큰 화면이 끌기, 휠 확대, 클릭을 따라오는 지연, 긴 실행의 타임라인과 실시간 실행의 레인. 같은 방식으로 모든 언어에서 워크스페이스를 분석하는 시간, 프로그램을 처음 컴파일 검사하는 시간과 파일 하나가 바뀐 뒤 다시 검사하는 시간, 명령부터 작은 프로그램의 추적 결과까지 걸리는 시간, 추적 중인 프로그램의 호출 하나와 메시지 하나에 드는 비용(`test/host-perf.mjs`). 허용 범위를 넘어 기준보다 느려 보이면 모두 합쳐 네 배까지 더 측정하고, 그래도 느리면 실패
 - 필수가 아닌 검사: `Platforms`(`platforms.yml`), 러너의 컴파일러·Python·디버거로 macOS와 Windows에서, Python 3.8과 3.11로 Linux에서 `npm test` 실행 — 시스템이 할 수 없는 것은 테스트가 이유와 함께 스스로 건너뛰고, 실패는 실행 페이지에 나열
 - 병합 전 `main`의 최신 상태 반영(엄격한 검사): 풀 리퀘스트의 **Update branch** 버튼, 그다음 검사 다시 실행
 - 병합 방식: 커밋을 각각 남기려면 병합 커밋이나 리베이스, 변경이 하나면 스쿼시
@@ -334,7 +334,7 @@ gh api -X PUT "repos/21HoKim/code-graph/rulesets/$id" --input .github/rulesets/m
   - 비교 기준: 브랜치가 `main`이나 `dev`에서 갈라진 커밋
   - Docker Compose 테스트: Docker가 실행 중일 때. 린트 도구: `out/lint-tools`에 설치. 브라우저: Playwright의 브라우저 또는 `CHROMIUM=<경로>`
   - 내 컴퓨터에서 할 수 없는 검사: 실패가 아니라 CI에 맡긴 항목으로 표시. macOS와 Windows는 항상 CI
-  - 통과한 검사: 커밋 내용별로 기록, 다시 실행하면 남은 것만 검사
+  - 통과한 검사: 커밋 내용별로 기록, 다시 실행하면 남은 것만 검사, 고친 뒤에는 고친 내용에 해당하는 것만 다시 검사
   - 로그, 그림, 수치: `out/checks/`
 - `--only ui,visual`: 일부만 실행. `--ui-change`, `--perf-change`: 의도한 모양·속도 변경, CI의 라벨과 같은 역할
 - `./scripts/dev.mjs hooks`: 원하는 경우에만 클론마다 한 번, 검사를 통과하지 않은 커밋의 푸시를 git이 중단(`git push --no-verify`로 건너뛰기)

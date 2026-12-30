@@ -87,10 +87,12 @@ export interface WorkspaceCalls {
   graph(held: number | undefined): Promise<GraphSent>;
   /** Whether a file's code was read, not its path alone. */
   isRead(file: string): Promise<boolean>;
-  /** Compiles every source file, or `units`, to find the problems in them; those of the others stay. */
-  check(ask: { units?: string[]; settings: CheckSettings }, w?: With<Progress>): Promise<Checked>;
-  /** The files to check again after these were saved. */
-  affectedBy(saved: string[]): Promise<string[]>;
+  /**
+   * Compiles the source files that are due, to find the problems in them: those in which something may have changed since
+   * they were compiled last, in this session or an earlier one. What was found in the others then holds. `again`: also
+   * those that have problems, with the tools that are there now. A check that is stopped fails; what it found holds.
+   */
+  check(ask: { settings: CheckSettings; again?: boolean }, w?: With<Progress>): Promise<Checked>;
   /** A build file changed: what the project's own build makes, and how, is read again when it is next needed. */
   buildChanged(): Promise<void>;
   /** What changed since a commit, branch or tag, or since the branch checked out left it (`mergeBase`). */
