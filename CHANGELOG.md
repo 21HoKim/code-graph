@@ -91,6 +91,10 @@
 - `install.sh` and `build.sh` in the repository: the first builds the extension from source and installs it in VS Code, the second only builds the `.vsix`; the README has the same with npm commands
 
 ### Changed
+- Pulses along the wires, in a replay and a live run: slow enough to follow with the eye
+  - Never faster than 500 pixels a second, however long the wire, and over the part of it in view (before: every wire in the same 0.45–0.7 s, so up to 2,000 pixels a second on long ones)
+  - Calls close together on one wire are pulses apart from each other, at full strength however many there are, and each keeps its thread's colour where several share a wire (before: dimmed, and white where they met)
+  - A call shorter than a frame of the replay: its charges stay for a quarter of a second, as in a live run; a jump to another moment takes the pulses of the one before away
 - Run & Trace on this machine: every process of the program is traced, C, C++ and Python alike, on one timeline with a card and a view for each, as the containers of a Docker Compose run
   - One that goes on in the background (a daemon) is followed to its end, or to ■ Stop, and a stop reaches every process of the run (before: only the one started; a child holding its output kept the run waiting)
   - The view per container is now called **A view per process**; a thread stopped by a hook says which process it is in

@@ -248,7 +248,7 @@
 - **Replay**
   - Thread swimlanes with play, scrub and step
   - Speed: 1× is real time (a 300 s run plays in 300 s); a run shorter than 10 s starts slowed down so its replay lasts at least 10 s (0.5× … 0.0001×)
-  - Blocks on each thread's call stack in the thread's colour, pulses along the wires, values riding into blocks
+  - Blocks on each thread's call stack in the thread's colour, pulses along the wires (at most 500 pixels a second at any replay speed; calls right after each other on a wire share one), values riding into blocks
   - What a block's look means (also in the legend): outlined in a thread's colour — a thread is in it now (on its call stack, maybe waiting for what it called); filled — running its own code (the innermost function); a blink — called just now, one blink per call, so a busy function keeps blinking. None of them is time or CPU: that is **♨ Heat**
   - Blocks that never ran: faded / calls only the run revealed (virtual dispatch, callbacks): wires of their own
   - A selected block or wire: only its calls pulse and show their values; everything else dimmed (wires, containers)
