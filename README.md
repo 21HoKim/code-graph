@@ -45,20 +45,20 @@ Then, on Linux and macOS, one of the two scripts in it:
 
 ```bash
 ./install.sh           # builds the extension and installs it in VS Code
-./build.sh             # only builds the package: out/code-graph.vsix
+./build.sh             # only builds the package: code-graph-vscode-<version>.vsix
 ```
 
 Or the npm commands, the same on Windows:
 
 ```bash
 npm ci
-npx vsce package --no-dependencies --out code-graph.vsix
+npm run package        # -> code-graph-vscode-<version>.vsix
 ```
 
-A `.vsix` you built is installed in one of two ways:
+The `.vsix` is in the repository's folder, with the version in its name, and is installed in one of two ways:
 
 - **As a file**: *Extensions* view → `…` → *Install from VSIX…*, then choose it
-- **With a command**, straight into VS Code: `code --install-extension code-graph.vsix --force` (after `build.sh`: `out/code-graph.vsix`)
+- **With a command**, straight into VS Code: `code --install-extension code-graph-vscode-<version>.vsix --force`
 
 Reload the VS Code window if it was open. To change the code, see [Build from source](#build-from-source).
 

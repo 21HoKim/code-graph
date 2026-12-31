@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds CodeGraph from this checkout into out/code-graph.vsix and says how to install it; the editor is left alone.
+# Builds CodeGraph from this checkout into code-graph-vscode-<version>.vsix, beside this file, and says how to install it; the editor is left alone.
 # install.sh comes through here too, for another step of scripts/dev.mjs. On Windows: node scripts/dev.mjs package
 set -eu
 

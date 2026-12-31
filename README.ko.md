@@ -45,20 +45,20 @@ Linux와 macOS에서는 저장소에 있는 두 스크립트 중 하나를 실�
 
 ```bash
 ./install.sh           # 빌드한 뒤 VS Code에 설치까지
-./build.sh             # 패키지만 만들기: out/code-graph.vsix
+./build.sh             # 패키지만 만들기: code-graph-vscode-<버전>.vsix
 ```
 
 npm 명령어로 직접 만들 수도 있으며, Windows에서도 같습니다.
 
 ```bash
 npm ci
-npx vsce package --no-dependencies --out code-graph.vsix
+npm run package        # -> code-graph-vscode-<버전>.vsix
 ```
 
-만든 `.vsix`는 두 방법 중 하나로 설치합니다.
+`.vsix`는 저장소 폴더에 버전이 붙은 이름으로 만들어지며, 두 방법 중 하나로 설치합니다.
 
 - **파일로 설치**: **확장** 뷰의 `…` → **VSIX에서 설치…** → 만든 파일 선택
-- **명령어로 VS Code에 바로 설치**: `code --install-extension code-graph.vsix --force` (`build.sh`로 만들었다면 `out/code-graph.vsix`)
+- **명령어로 VS Code에 바로 설치**: `code --install-extension code-graph-vscode-<버전>.vsix --force`
 
 VS Code 창이 열려 있었다면 다시 로드하세요. 코드를 고치려면 [소스에서 빌드하기](#소스에서-빌드하기)를 참고하세요.
 
