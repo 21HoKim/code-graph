@@ -595,5 +595,10 @@
   "dependencies": {
     "shiki": "^4.6.0",
     "web-tree-sitter": "^0.27.2"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.8"
+    }
   }
 }
