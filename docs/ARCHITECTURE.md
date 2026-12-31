@@ -150,7 +150,7 @@
 | `tooltip.ts` | (App) hover tooltip with its source preview (asked from the host, cached), keyboard shortcuts |
 | `common.ts` | helpers the view's files share: the webview API, `h()`, wire colours from the theme, edge kind icons |
 | `i18n.ts` | the view's strings in English and Korean (`ko` typed by `en`, so a missing key fails the type check), `t()` |
-| `css.d.ts` | type declaration that lets `main.ts` import `style.css` (bundled by esbuild) |
+| `modules.d.ts` | type declarations of what the page imports that is not TypeScript: `*.css` and `?worker` (a worker's code as text) |
 
 The circuit's layout (`src/webview/layout/`); how it works: § 4
 
