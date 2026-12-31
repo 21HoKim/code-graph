@@ -3,6 +3,7 @@
  * The npm commands of everyday work on the repository, bundled: ./scripts/dev.mjs [step ...] [options]
  *
  *   install   build this checkout, package it and install it in the editor (what runs when no step is given)
+ *   package   the same without the editor: only the .vsix, and how to install it (what ./build.sh runs)
  *   check     every check of a pull request that this machine can run, on the last commit (scripts/checks.mjs)
  *   quick     type check, lint and tests of the files as they are, every one reported also after one fails
  *   hooks     from now on, git stops the push of a commit that `check` did not pass
@@ -28,6 +29,7 @@ const USAGE = `Usage: ./scripts/dev.mjs [step ...] [options]     (Windows: node 
 
 Steps, run in the order given (install when none is):
   install            build, package and install the extension in the editor
+  package            build and package the extension, and say how to install it
   check              every check of a pull request that this machine can run, on the last commit
   quick              type check, lint and tests of the files as they are
   hooks              git stops the push of a commit that \`check\` did not pass
@@ -77,18 +79,32 @@ function editor(args) {
   return status === 0;
 }
 
+/** Builds the package. */
+function vsix() {
+  if (!packages()) return false;
+  fs.mkdirSync(path.join(ROOT, path.dirname(VSIX)), { recursive: true });
+  // `vsce package` makes the production build itself (`vscode:prepublish`)
+  return run('npm', ['run', 'package', '--', '--out', VSIX]) === 0;
+}
+
 /** Each step returns whether it succeeded. */
 const STEPS = {
   install() {
-    if (!packages()) return false;
-    fs.mkdirSync(path.join(ROOT, path.dirname(VSIX)), { recursive: true });
-    // `vsce package` makes the production build itself (`vscode:prepublish`)
-    if (run('npm', ['run', 'package', '--', '--out', VSIX]) !== 0) return false;
+    if (!vsix()) return false;
     if (!editor(['--install-extension', VSIX, '--force'])) {
       console.error(`The package is built: ${VSIX}`);
       return false;
     }
     console.log('\nInstalled. Reload the editor window to use it (Developer: Reload Window).');
+    return true;
+  },
+
+  package() {
+    if (!vsix()) return false;
+    const file = path.join(ROOT, VSIX);
+    console.log(`\nThe package is built: ${file}`);
+    console.log('Install it from the Extensions view (… > Install from VSIX…), or with:');
+    console.log(`  code --install-extension "${file}" --force`);
     return true;
   },
 

@@ -88,6 +88,7 @@
   - 지원하는 가장 오래된 버전인 Python 3.8과 3.11도 Linux에서 같은 방식으로 확인(이전에는 최신 버전만)
   - Windows: MinGW-w64 `gcc`로 빌드한 C·C++ 프로그램의 추적과 훅 정지(이전: 미검증), 훅으로 멈춘 프로그램에 `gdb` 연결
   - macOS: 훅으로 멈춘 프로그램에 `lldb`(CodeLLDB) 연결(이전: 미검증)
+- 저장소의 `install.sh`와 `build.sh`: 소스에서 빌드해 VS Code에 설치까지, 또는 `.vsix`만 생성, README에 같은 일을 하는 npm 명령어 안내
 
 ### 변경
 - 로컬 실행 & 추적: 프로그램의 모든 프로세스를 추적(C, C++, Python 동일), Docker Compose의 컨테이너처럼 한 타임라인에 프로세스별 카드와 회로도

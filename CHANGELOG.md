@@ -88,6 +88,7 @@
   - Python 3.8, the oldest supported, and 3.11 the same way on Linux (before: only the newest)
   - Windows: C and C++ programs traced and stopped by hooks, built with MinGW-w64 `gcc` (before: untested); `gdb` attaches to a program a hook stopped
   - macOS: `lldb` (CodeLLDB) attaches to a program a hook stopped (before: untested)
+- `install.sh` and `build.sh` in the repository: the first builds the extension from source and installs it in VS Code, the second only builds the `.vsix`; the README has the same with npm commands
 
 ### Changed
 - Run & Trace on this machine: every process of the program is traced, C, C++ and Python alike, on one timeline with a card and a view for each, as the containers of a Docker Compose run

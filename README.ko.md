@@ -33,7 +33,34 @@
 | **Cursor, VSCodium, Windsurf, Theia** | **확장** 뷰에서 **CodeGraph** 검색, [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode)에서 설치 |
 | **VSIX 파일** | [릴리스](https://github.com/21HoKim/code-graph/releases)마다 `.vsix`가 첨부됩니다. **확장** 뷰의 `…` → **VSIX에서 설치…** |
 
-직접 빌드하려면 [소스에서 빌드하기](#소스에서-빌드하기)를 참고하세요.
+### 소스에서 설치하기
+
+Git과 Node.js 22 이상이 필요합니다. 먼저 [저장소](https://github.com/21HoKim/code-graph)를 받습니다.
+
+```bash
+git clone https://github.com/21HoKim/code-graph && cd code-graph
+```
+
+Linux와 macOS에서는 저장소에 있는 두 스크립트 중 하나를 실행합니다.
+
+```bash
+./install.sh           # 빌드한 뒤 VS Code에 설치까지
+./build.sh             # 패키지만 만들기: out/code-graph.vsix
+```
+
+npm 명령어로 직접 만들 수도 있으며, Windows에서도 같습니다.
+
+```bash
+npm ci
+npx vsce package --no-dependencies --out code-graph.vsix
+```
+
+만든 `.vsix`는 두 방법 중 하나로 설치합니다.
+
+- **파일로 설치**: **확장** 뷰의 `…` → **VSIX에서 설치…** → 만든 파일 선택
+- **명령어로 VS Code에 바로 설치**: `code --install-extension code-graph.vsix --force` (`build.sh`로 만들었다면 `out/code-graph.vsix`)
+
+VS Code 창이 열려 있었다면 다시 로드하세요. 코드를 고치려면 [소스에서 빌드하기](#소스에서-빌드하기)를 참고하세요.
 
 ## 사용법
 
@@ -190,7 +217,7 @@ CodeGraph는 makefile, CMake, Dockerfile, Compose 파일을 자동으로 인식�
 
 ### 소스에서 빌드하기
 
-Node.js와 npm이 필요합니다.
+Node.js 22 이상과 npm이 필요합니다. 설치만 하려면 `./install.sh`로 충분합니다([소스에서 설치하기](#소스에서-설치하기)).
 
 ```bash
 git clone https://github.com/21HoKim/code-graph && cd code-graph
