@@ -37,7 +37,7 @@ const common = { bundle: true, sourcemap: !prod, minify: prod, logLevel: 'warnin
 const node = { platform: 'node', format: 'cjs', alias: { 'web-tree-sitter': './node_modules/web-tree-sitter/web-tree-sitter.cjs' } };
 /**
  * `import source from './x?worker'`: x bundled on its own (a web worker's code) and imported as its source text, so
- * the webview starts the worker from a blob without another file to serve (see src/webview/worker.d.ts).
+ * the webview starts the worker from a blob without another file to serve (see src/webview/modules.d.ts).
  */
 const inlineWorker = {
   name: 'inline-worker',
