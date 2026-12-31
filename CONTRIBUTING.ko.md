@@ -165,6 +165,7 @@ npm run lint       # 린트(아래 "린트" 참고)
 
 ```bash
 ./scripts/dev.mjs                  # 빌드, 패키징, VS Code에 설치 (--editor codium: 다른 에디터)
+./scripts/dev.mjs package          # .vsix만 만들고 설치 방법 안내 (./build.sh가 실행하는 단계)
 ./scripts/dev.mjs quick            # 지금 파일 그대로 타입 검사, 린트, 테스트
 ./scripts/dev.mjs check            # 마지막 커밋으로 풀 리퀘스트의 모든 검사("푸시하기 전" 참고)
 ./scripts/dev.mjs hooks            # 한 번만: `check`를 통과하지 않은 커밋의 푸시를 git이 중단
@@ -202,6 +203,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 | `runtime/` | 사용자 프로그램 안에서 실행되는 추적기: `c/`(C99 + pthreads, C++11 부분), `python/`(표준 라이브러리만) | 의존성 금지, 추적을 끄면 추적기가 없을 때와 똑같이 동작 |
 | `examples/` | 모든 기능을 언어별로 써 보는 프로그램: 점검 목록이 있는 `features/<feature>/` 폴더와 실제 코드에 가까운 프로그램 몇 개 — [examples/README.ko.md](examples/README.ko.md) 참고 | README의 모든 설명을 `test/examples.test.ts`에서 검사, 범용적인 이름만 사용 |
 | `test/` | 영역마다 하나인 `node --test` 모음(`analyzer`, `trace`, `live`, `compose`, `timeline` …), 예제를 실행하는 `examples.test.ts`, `golden/`의 스냅샷과 비교하는 `golden.test.ts`, 브라우저 테스트 `ui/`(별도 `package.json`, Playwright), 린트 규칙의 사례 `lint/`(일부러 틀린 코드, 컴파일하지 않음) | 임시 폴더에 쓰는 범용적인 이름의 픽스처 |
+| `install.sh`, `build.sh` | 사용자용: `scripts/dev.mjs`로 확장을 빌드해 설치, 또는 `.vsix`만 생성 | |
 | `scripts/` | 자주 쓰는 npm 명령을 묶은 `dev.mjs`, 푸시 전 검사 `checks.mjs`, 빌드(esbuild), 데모 페이지, 릴리스 버전과 노트, `lint/`: `npm run lint`, 저장소의 린트 규칙, 예전 지적의 기준선, 화면이 그리는 양의 기록 | |
 | `schemas/` | 에디터에서 `.codegraph.json`을 돕는 `codegraph.schema.json` | `src/core/config.ts`와 일치 유지(테스트가 키 비교) |
 | `l10n/`, `package.nls*.json` | 호스트와 `package.json`의 한국어 문구 | 원문은 영어, 둘 다 추가 |

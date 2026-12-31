@@ -165,6 +165,7 @@ npm run lint       # the lint (see Lint)
 
 ```bash
 ./scripts/dev.mjs                  # build, package, install in VS Code (--editor codium: another editor)
+./scripts/dev.mjs package          # only the .vsix, and how to install it (what ./build.sh runs)
 ./scripts/dev.mjs quick            # type check, lint, tests of the files as they are
 ./scripts/dev.mjs check            # every check of a pull request, on the last commit (see "Before a push")
 ./scripts/dev.mjs hooks            # once: git stops the push of a commit that `check` did not pass
@@ -202,6 +203,7 @@ node scripts/build-demo.mjs out/page.html en out/graph.json:Pipeline out/run.jso
 | `runtime/` | the tracers that run inside the user's program: `c/` (C99 + pthreads, C++11 part), `python/` (standard library only) | no dependencies; with tracing off the program must behave exactly as without them |
 | `examples/` | programs to try every feature on, per language: `features/<feature>/` folders with a checklist each, and a few realistic programs — see [examples/README.md](examples/README.md) | every README claim is checked in `test/examples.test.ts`; generic names only |
 | `test/` | `node --test` suites, one per area (`analyzer`, `trace`, `live`, `compose`, `timeline` …); `examples.test.ts` runs the examples; `golden.test.ts` against the snapshots in `golden/`; `ui/` the browser tests (own `package.json`, Playwright); `lint/` the cases of the lint rules (wrong on purpose, never compiled) | fixtures written to a temporary folder, with generic names |
+| `install.sh`, `build.sh` | for users: build and install the extension, or only build the `.vsix`, through `scripts/dev.mjs` | |
 | `scripts/` | `dev.mjs`, the everyday npm commands bundled; `checks.mjs`, the checks before a push; the build (esbuild), the demo page, the release version and notes; `lint/`: `npm run lint`, the repository's lint rules, the baseline of old findings, the counts of what the view draws | |
 | `schemas/` | `codegraph.schema.json`, `.codegraph.json` for the editor | keep it in step with `src/core/config.ts` (a test compares their keys) |
 | `l10n/`, `package.nls*.json` | Korean strings of the host and of `package.json` | English is the source; add both |

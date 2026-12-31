@@ -33,7 +33,34 @@ run it and every thread lights up its own path, carrying real values.</p>
 | **Cursor, VSCodium, Windsurf, Theia** | **CodeGraph** in their *Extensions* view, from [Open VSX](https://open-vsx.org/extension/21HoKim/code-graph-vscode) |
 | **VSIX file** | a `.vsix` on every [release](https://github.com/21HoKim/code-graph/releases); *Extensions* view → `…` → *Install from VSIX…* |
 
-To build it yourself, see [Build from source](#build-from-source).
+### From source
+
+Needs Git and Node.js 22 or later. Get the [repository](https://github.com/21HoKim/code-graph) first:
+
+```bash
+git clone https://github.com/21HoKim/code-graph && cd code-graph
+```
+
+Then, on Linux and macOS, one of the two scripts in it:
+
+```bash
+./install.sh           # builds the extension and installs it in VS Code
+./build.sh             # only builds the package: out/code-graph.vsix
+```
+
+Or the npm commands, the same on Windows:
+
+```bash
+npm ci
+npx vsce package --no-dependencies --out code-graph.vsix
+```
+
+A `.vsix` you built is installed in one of two ways:
+
+- **As a file**: *Extensions* view → `…` → *Install from VSIX…*, then choose it
+- **With a command**, straight into VS Code: `code --install-extension code-graph.vsix --force` (after `build.sh`: `out/code-graph.vsix`)
+
+Reload the VS Code window if it was open. To change the code, see [Build from source](#build-from-source).
 
 ## Usage
 
@@ -192,7 +219,7 @@ completes and explains every key.
 
 ### Build from source
 
-Needs Node.js and npm.
+Needs Node.js 22 or later and npm. Only to install it, `./install.sh` is enough ([From source](#from-source)).
 
 ```bash
 git clone https://github.com/21HoKim/code-graph && cd code-graph

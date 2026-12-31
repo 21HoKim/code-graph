@@ -81,6 +81,51 @@ test('dev script: try builds and opens the folder in the editor named', (t) => {
   assert.equal(r.status, 0);
 });
 
+test('dev script: package builds the .vsix, leaves the editor alone and says how to install it', (t) => {
+  const { root, standIn, dev } = setup(t);
+  standIn('npm');
+  standIn('code');
+  const r = dev('package');
+  assert.deepEqual(r.calls, ['npm ci', PACKAGE]);
+  assert.equal(r.status, 0);
+  assert.ok(r.out.includes(`code --install-extension "${path.join(root, 'out/code-graph.vsix')}" --force`), r.out);
+  standIn('npm', 'package');
+  const failed = dev('package');
+  assert.equal(failed.status, 1);
+  assert.doesNotMatch(failed.out, /--install-extension/);
+});
+
+test('build.sh and install.sh: run from any folder, the first without the editor, and ask for a Node.js that is missing or too old', { skip: WINDOWS && 'a shell script' }, (t) => {
+  const { root, standIn } = setup(t);
+  for (const f of ['build.sh', 'install.sh']) fs.copyFileSync(f, path.join(root, f));
+  standIn('npm');
+  standIn('code');
+  standIn('codium');
+  const bin = path.join(root, 'bin');
+  const log = path.join(root, 'calls.log');
+  const sh = (PATH: string, script: string, ...args: string[]) => {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync(path.join(root, script), args, { cwd: os.tmpdir(), env: { ...process.env, PATH }, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
+  };
+  const PATH = [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter);
+  const built = sh(PATH, 'build.sh');
+  assert.equal(built.status, 0, built.out);
+  assert.match(built.out, /The package is built: /);
+  assert.doesNotMatch(built.calls, /install-extension/);
+  assert.match(sh(PATH, 'install.sh').calls, /\["code","--install-extension"/);
+  assert.match(sh(PATH, 'install.sh', '--editor', 'codium').calls, /\["codium","--install-extension"/);
+  // the shell and what the scripts call, without a Node.js the machine may have beside them
+  for (const tool of ['sh', 'dirname']) fs.symlinkSync(spawnSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim(), path.join(bin, tool));
+  const missing = sh(bin, 'install.sh');
+  assert.equal(missing.status, 1);
+  assert.match(missing.out, /Node\.js 22 or later, with npm, is needed/);
+  fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\n[ "$1" = -p ] && echo 18 || echo v18.0.0\n', { mode: 0o755 });
+  const old = sh(bin, 'install.sh');
+  assert.equal(old.status, 1);
+  assert.match(old.out, /this is v18\.0\.0/);
+});
+
 test('dev script: an unknown step or option runs nothing and shows the usage', (t) => {
   const { standIn, dev } = setup(t);
   standIn('npm');

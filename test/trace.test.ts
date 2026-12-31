@@ -932,11 +932,12 @@ describe('Run & Trace (functions whose head a parser does not know)', { skip: !n
  * - Four threads, all at once, call one function `CROWD` times each, and each of the functions `WIDE` once. What such a
  *   thread keeps for itself alone (thread-local) is cleaned up as it ends, by a function of the program's: `bye`.
  * - `RELAY` threads, one after another, call one function once each. The program says how much memory (kB) it has before
- *   and after them (0: the system does not tell).
+ *   and after them (0: the system does not tell). So many that 1 kB for each is well above the 1 to 2 MB Python grows by
+ *   whatever their number.
  * - One more is in the middle of a call (`stay`) when the program ends.
  */
 const CROWD = 20_000;
-const RELAY = 2_000;
+const RELAY = 6_000;
 const WIDE = Array.from({ length: 1200 }, (_, i) => `wide${i}`);
 const THREADS: Readonly<Record<Lang, string[]>> = {
   c: [
