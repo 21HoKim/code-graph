@@ -17,6 +17,7 @@ function setup(t: TestContext) {
   for (const d of ['scripts/lint', 'test/ui', 'bin']) fs.mkdirSync(path.join(root, d), { recursive: true });
   for (const f of ['dev.mjs', 'checks.mjs', 'lint/text.mjs']) fs.copyFileSync(path.join('scripts', f), path.join(root, 'scripts', f));
   for (const d of ['', 'test/ui']) fs.writeFileSync(path.join(root, d, 'package-lock.json'), '{}');
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"code-graph-vscode","version":"1.2.3"}');
 
   /** A command that notes its name and arguments, and fails when they contain `failOn`. */
   const standIn = (name: string, failOn = 'nothing-fails') => {
@@ -44,8 +45,9 @@ function setup(t: TestContext) {
   return { root, standIn, installed, dev };
 }
 
-const PACKAGE = 'npm run package -- --out out/code-graph.vsix';
-const INSTALL = 'code --install-extension out/code-graph.vsix --force';
+const VSIX = 'code-graph-vscode-1.2.3.vsix';
+const PACKAGE = 'npm run package';
+const INSTALL = `code --install-extension ${VSIX} --force`;
 
 test('dev script: without a step, installs the packages once, then packages and installs the extension', (t) => {
   const { root, standIn, installed, dev } = setup(t);
@@ -88,10 +90,12 @@ test('dev script: package builds the .vsix, leaves the editor alone and says how
   const r = dev('package');
   assert.deepEqual(r.calls, ['npm ci', PACKAGE]);
   assert.equal(r.status, 0);
-  assert.ok(r.out.includes(`code --install-extension "${path.join(root, 'out/code-graph.vsix')}" --force`), r.out);
+  assert.ok(r.out.includes(`code --install-extension "${path.join(root, VSIX)}" --force`), r.out);
+  assert.ok(r.out.includes(`CodeGraph 1.2.3 is built:\n  ${path.join(root, VSIX)}`), r.out);
   standIn('npm', 'package');
   const failed = dev('package');
   assert.equal(failed.status, 1);
+  assert.match(failed.out, /No package was built/);
   assert.doesNotMatch(failed.out, /--install-extension/);
 });
 
@@ -111,7 +115,7 @@ test('build.sh and install.sh: run from any folder, the first without the editor
   const PATH = [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter);
   const built = sh(PATH, 'build.sh');
   assert.equal(built.status, 0, built.out);
-  assert.match(built.out, /The package is built: /);
+  assert.match(built.out, /CodeGraph 1\.2\.3 is built:/);
   assert.doesNotMatch(built.calls, /install-extension/);
   assert.match(sh(PATH, 'install.sh').calls, /\["code","--install-extension"/);
   assert.match(sh(PATH, 'install.sh', '--editor', 'codium').calls, /\["codium","--install-extension"/);
@@ -138,10 +142,10 @@ test('dev script: an unknown step or option runs nothing and shows the usage', (
 });
 
 test('dev script: without the editor on the PATH, fails and says where the package is', (t) => {
-  const { standIn, installed, dev } = setup(t);
+  const { root, standIn, installed, dev } = setup(t);
   installed('');
   standIn('npm');
   const r = dev('--editor', 'no-such-editor');
   assert.equal(r.status, 1);
-  assert.match(r.out, /out\/code-graph\.vsix/);
+  assert.ok(r.out.includes(`Not installed. The package is there: ${path.join(root, VSIX)}`), r.out);
 });

@@ -21,8 +21,9 @@ import { parseArgs } from 'node:util';
 import { checkCommit, pushed } from './checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-/** One name for every version, so that an older package is never the one installed. */
-const VSIX = 'out/code-graph.vsix';
+const { name: NAME, version: VERSION } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+/** The name `vsce package` gives the package, in the root of the repository. */
+const VSIX = `${NAME}-${VERSION}.vsix`;
 const NOT_FOUND = 127;
 
 const USAGE = `Usage: ./scripts/dev.mjs [step ...] [options]     (Windows: node scripts/dev.mjs)
@@ -79,12 +80,15 @@ function editor(args) {
   return status === 0;
 }
 
-/** Builds the package. */
+/** Builds the package and says last, below all that npm and vsce print, which version it is and where. */
 function vsix() {
-  if (!packages()) return false;
-  fs.mkdirSync(path.join(ROOT, path.dirname(VSIX)), { recursive: true });
   // `vsce package` makes the production build itself (`vscode:prepublish`)
-  return run('npm', ['run', 'package', '--', '--out', VSIX]) === 0;
+  if (!packages() || run('npm', ['run', 'package']) !== 0) {
+    console.error('\n✗ No package was built: the error is above.');
+    return false;
+  }
+  console.log(`\n✓ CodeGraph ${VERSION} is built:\n  ${path.join(ROOT, VSIX)}`);
+  return true;
 }
 
 /** Each step returns whether it succeeded. */
@@ -92,19 +96,17 @@ const STEPS = {
   install() {
     if (!vsix()) return false;
     if (!editor(['--install-extension', VSIX, '--force'])) {
-      console.error(`The package is built: ${VSIX}`);
+      console.error(`\n✗ Not installed. The package is there: ${path.join(ROOT, VSIX)}`);
       return false;
     }
-    console.log('\nInstalled. Reload the editor window to use it (Developer: Reload Window).');
+    console.log(`\n✓ CodeGraph ${VERSION} is installed. Reload the editor window to use it (Developer: Reload Window).`);
     return true;
   },
 
   package() {
     if (!vsix()) return false;
-    const file = path.join(ROOT, VSIX);
-    console.log(`\nThe package is built: ${file}`);
-    console.log('Install it from the Extensions view (… > Install from VSIX…), or with:');
-    console.log(`  code --install-extension "${file}" --force`);
+    console.log('\nInstall it from the Extensions view (… > Install from VSIX…), or with:');
+    console.log(`  code --install-extension "${path.join(ROOT, VSIX)}" --force`);
     return true;
   },
 

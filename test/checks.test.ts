@@ -74,7 +74,7 @@ describe('the checks before a push', () => {
     };
     spawnSync('git', ['init', '-q', '--bare', path.join(dir, 'remote')]);
     spawnSync('git', ['init', '-q', '-b', 'main', work]);
-    for (const f of ['scripts/dev.mjs', 'scripts/checks.mjs', 'scripts/lint/text.mjs', '.githooks/pre-push']) {
+    for (const f of ['package.json', 'scripts/dev.mjs', 'scripts/checks.mjs', 'scripts/lint/text.mjs', '.githooks/pre-push']) {
       fs.mkdirSync(path.dirname(path.join(work, f)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, f), path.join(work, f));
     }
