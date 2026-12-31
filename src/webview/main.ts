@@ -1132,10 +1132,10 @@ export class App {
     if (hb) {
       const hl = this.health;
       const ran = this.diagSets.has('compile') || this.diagSets.has('build');
-      hb.classList.remove('bad', 'good', 'busy');
+      hb.classList.remove('bad', 'good', 'working');
       if (this.task) {
         hb.hidden = false;
-        hb.classList.add('busy');
+        hb.classList.add('working');
         const prog = this.task.total ? ` ${this.task.done ?? 0}/${this.task.total}` : '';
         hb.innerHTML = `<span class="spin"></span>${esc(t(this.task.task === 'run' ? 'running' : this.task.task === 'build' ? 'building' : 'verifying'))}${prog}`;
       } else if (hl && hl.errors) {
