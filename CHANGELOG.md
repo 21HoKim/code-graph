@@ -249,6 +249,7 @@
 - Run & Trace of a C program with a part in C++ that nothing in its code names, only the link (a function called through a pointer): it did not link, for want of the C++ library
 - Run & Trace of C and C++ on macOS: calls were timed in whole microseconds, so one shorter than that took no time or a thousand nanoseconds. Now by the clock Python programs are timed by there too, which counts in steps of 42 ns or less
 - Files and sockets of a run: bytes only looked at (`MSG_PEEK`) counted a second time when they were read
+- Circuit view: the badge that a check, a build or a run is under way (**Running**) lay over buttons of the toolbar; now it stands in its place among them
 - Circuit view: a search being typed was lost when a file was saved
 - C++ program run without probes when a function returning a pointer says `return 0;`, `return (0);` or `return NULL;`
 - Long addresses and paths of Outside endpoints ran past the edge of their blocks

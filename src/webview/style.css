@@ -265,7 +265,7 @@ pre.snip .ln { display: inline-block; width: 3.2em; padding-right: 0.8em; text-a
 h3 a.bad, h3 .nocase { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .btn.health.bad { border-color: var(--cc-broken); color: var(--cc-broken); font-weight: 600; }
 .btn.health.good { border-color: var(--cc-instantiate); color: var(--cc-instantiate); }
-.btn.health.busy { display: inline-flex; gap: 6px; align-items: center; }
+.btn.health.working { display: inline-flex; gap: 6px; align-items: center; }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .tip-bad { color: var(--cc-broken); margin-top: 3px; }
 .tip-warn { color: var(--cc-affected); margin-top: 3px; }

@@ -189,6 +189,22 @@ test('problems: broken code is marked and counted', async ({ page }) => {
   await expect(page.locator('.toolbar .health')).toHaveClass(/\bbad\b/);
 });
 
+test('toolbar: the badge of a check, a build or a run stands in its row and covers no button', async ({ page }) => {
+  for (const task of ['verify', 'build', 'run']) {
+    await page.evaluate((m) => window.postMessage(m, '*'), { type: 'task', task, state: 'progress', done: 1, total: 12 });
+    await expect(page.locator('.toolbar .health .spin'), task).toBeVisible();
+    const covered = await page.locator('.toolbar button').evaluateAll((all) => {
+      const shown = all.map((b) => ({ name: b.textContent, r: b.getBoundingClientRect() })).filter(({ r }) => r.width > 0);
+      return shown.flatMap((a, i) =>
+        shown.slice(i + 1).filter((b) => a.r.left < b.r.right - 1 && b.r.left < a.r.right - 1 && a.r.top < b.r.bottom - 1 && b.r.top < a.r.bottom - 1).map((b) => `${a.name} / ${b.name}`),
+      );
+    });
+    expect(covered, task).toEqual([]);
+    await page.evaluate((m) => window.postMessage(m, '*'), { type: 'task', task, state: 'done' });
+    await expect(page.locator('.toolbar .health .spin'), task).toHaveCount(0);
+  }
+});
+
 test('legend folds to its title and unfolds', async ({ page }) => {
   const legend = page.locator('.legend');
   await expect(legend).toBeVisible();
