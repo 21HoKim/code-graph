@@ -165,9 +165,14 @@ export class FlowLayer {
     this.send({ t: 'size', w: Math.max(1, Math.round(r.width * dpr)), h: Math.max(1, Math.round(r.height * dpr)), dpr });
   }
 
-  /** Fire a single pulse along a wire (used by trace replay). */
-  pulse(edgeId: string, color: string, reverse = false, dur = 700): void {
-    this.send({ t: 'pulse', edge: edgeId, color, reverse, dur });
+  /** Fire a single pulse along a wire (a call, live or in a replay). */
+  pulse(edgeId: string, color: string, reverse = false): void {
+    this.send({ t: 'pulse', edge: edgeId, color, reverse });
+  }
+
+  /** Takes the pulses under way off the wires. */
+  clearPulses(): void {
+    this.send({ t: 'clearPulses' });
   }
 
   /** What is on the canvas now (tests). */

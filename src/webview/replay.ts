@@ -250,7 +250,7 @@ export function paintLive(this: App, u: LiveUpdate, fresh: boolean): void {
     if (lit && !lit.edges.has(e.id)) continue;
     const th = owner.get(b) ?? owner.get(a);
     const color = th !== undefined ? threadColor(th) : pal.call;
-    this.flow.pulse(e.id, color, false, 600);
+    this.flow.pulse(e.id, color);
     this.scene.blink(e.dst, color);
     fired++;
   }
@@ -472,7 +472,7 @@ export function fire(this: App, t0: number, t1: number): void {
     }
     if (edge && !seen.has(edge) && seen.size < MAX_PULSES) {
       seen.add(edge);
-      this.flow.pulse(edge, color, false, readable ? 700 : 450);
+      this.flow.pulse(edge, color);
     }
     if (readable) {
       const node = rt.fnNode[f];
@@ -487,7 +487,7 @@ export function fire(this: App, t0: number, t1: number): void {
     if (moved.has(x.edge) || !this.showsThread(x.th) || (lit && !lit.edges.has(x.edge))) continue;
     moved.add(x.edge);
     const color = threadColor(x.th);
-    this.flow.pulse(x.edge, color, false, 700);
+    this.flow.pulse(x.edge, color);
     if (x.endpoint && !blinked.has(x.endpoint)) {
       blinked.add(x.endpoint);
       this.scene.blink(x.endpoint, color);
@@ -501,7 +501,7 @@ export function fire(this: App, t0: number, t1: number): void {
       if (!v) continue;
       const p = s.parent[i];
       const edge = p >= 0 ? rt.edgeOf(s.fn[p], s.fn[i]) : undefined;
-      if (edge) this.flow.pulse(edge, ret, true, 650);
+      if (edge) this.flow.pulse(edge, ret, true);
       const node = rt.fnNode[s.fn[i]];
       if (node) passed.push({ node, text: '⟲ ' + v, color: ret, up: true });
     }
@@ -582,6 +582,7 @@ export function seek(this: App, t: number): void {
   if (!this.trace) return;
   this.replay.t = Math.max(0, Math.min(this.trace.duration, t));
   this.scene.clearValues();
+  this.flow.clearPulses();
   this.applyReplay();
   this.timeline?.setTime(this.replay.t);
   this.shareReplay();

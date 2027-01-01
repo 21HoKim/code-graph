@@ -52,7 +52,21 @@ interface Burst {
   color: string;
   reverse: boolean;
   dur: number;
+  /** the stretch of the wire it runs: the part in view when it was fired (world px from the wire's start) */
+  from: number;
+  to: number;
 }
+
+/** A pulse takes this long (ms), and longer on a long stretch: the eye follows none faster than PULSE_SPEED (screen px/s). */
+const PULSE_MS = 700;
+export const PULSE_SPEED = 500;
+/**
+ * Between two pulses of one colour on a wire (ms): a replay fires at every frame, and calls closer than this would run
+ * together into a line.
+ */
+export const PULSE_GAP_MS = 150;
+/** Charges stay on a wire this long after its call is over (ms), as between two updates of a live run: a call shorter than a frame is seen in a replay too. */
+const LINGER_MS = 250;
 
 const SPEED: Partial<Record<RelationKind, number>> = { call: 75, instantiate: 60, spawn: 120, net: 60 };
 const SPACING = 60;
@@ -107,6 +121,32 @@ function pathOf(c: Currents, i: number): FlowPath {
   };
 }
 
+/** The stretch of a wire from where it first comes into view to where it last leaves it; none when it is out of view. */
+function inView({ pts, cum }: FlowPath, x0: number, y0: number, x1: number, y1: number): { from: number; to: number } | undefined {
+  let from = Infinity;
+  let to = 0;
+  for (let i = 1; i < cum.length; i++) {
+    const [x, y] = [pts[2 * i - 2], pts[2 * i - 1]];
+    const [dx, dy] = [pts[2 * i] - x, pts[2 * i + 1] - y];
+    // the shares of this piece at which it crosses the sides
+    let a = 0;
+    let b = 1;
+    for (const [at, d, lo, hi] of [[x, dx, x0, x1], [y, dy, y0, y1]]) {
+      if (!d) {
+        if (at < lo || at > hi) b = -1;
+        continue;
+      }
+      a = Math.max(a, Math.min((lo - at) / d, (hi - at) / d));
+      b = Math.min(b, Math.max((lo - at) / d, (hi - at) / d));
+    }
+    if (a > b) continue;
+    const len = cum[i] - cum[i - 1];
+    from = Math.min(from, cum[i - 1] + a * len);
+    to = cum[i - 1] + b * len;
+  }
+  return from < to ? { from, to } : undefined;
+}
+
 /** Draws the charges on one canvas; told what to draw by flow.ts, on the page or in a worker. */
 export class FlowEngine {
   private ctx: Ctx;
@@ -132,6 +172,8 @@ export class FlowEngine {
    * flow only there, so the flow means the same in a live run and in its replay. Null: every wire (no run).
    */
   private running: ReadonlySet<string> | null = null;
+  /** Wires that were among them a moment ago, and until when charges stay on them. */
+  private lingering = new Map<string, number>();
   /** When the last frame was drawn (rAF time), and the transform it was drawn with (see flow.ts `setTransform`). */
   private drawnAt = 0;
   drawnT = { x: 0, y: 0, k: 1 };
@@ -162,6 +204,7 @@ export class FlowEngine {
   setWires(wires: Currents): void {
     this.paths = wires.ids.map((_, i) => pathOf(wires, i));
     this.byId = new Map(this.paths.map((p) => [p.id, p]));
+    this.bursts = []; // they ran on the lines before
     this.kick();
   }
 
@@ -185,6 +228,9 @@ export class FlowEngine {
   setRunning(ids: ReadonlySet<string> | null): void {
     const same = ids === this.running || (!!ids && !!this.running && ids.size === this.running.size && [...ids].every((id) => this.running!.has(id)));
     if (same) return;
+    const now = performance.now();
+    for (const [id, until] of this.lingering) if (!ids || until <= now) this.lingering.delete(id);
+    if (ids) for (const id of this.running ?? []) if (!ids.has(id)) this.lingering.set(id, now + LINGER_MS);
     this.running = ids;
     this.kick();
   }
@@ -229,12 +275,28 @@ export class FlowEngine {
     return { width, height, data: this.ctx.getImageData(0, 0, width, height).data };
   }
 
-  /** Fire a single pulse along a wire (used by trace replay). */
-  pulse(edgeId: string, color: string, reverse = false, dur = 700): void {
-    const p = this.byId.get(edgeId);
-    if (!p) return;
-    this.bursts.push({ path: p, t0: performance.now(), color, reverse, dur });
+  /** The world in view. */
+  private view(): [x0: number, y0: number, x1: number, y1: number] {
+    const { tx, ty, k, dpr } = this;
+    return [-tx / k, -ty / k, (this.canvas.width / dpr - tx) / k, (this.canvas.height / dpr - ty) / k];
+  }
+
+  /** Fire a single pulse along a wire (a call, live or in a replay). */
+  pulse(edgeId: string, color: string, reverse = false): void {
+    const path = this.byId.get(edgeId);
+    const part = path && inView(path, ...this.view());
+    if (!part) return;
+    const t0 = performance.now();
+    if (this.bursts.some((b) => b.path === path && b.color === color && b.reverse === reverse && t0 - b.t0 < PULSE_GAP_MS)) return;
+    const dur = Math.max(PULSE_MS, (((part.to - part.from) * this.k) / PULSE_SPEED) * 1000);
+    this.bursts.push({ path, t0, color, reverse, dur, ...part });
     this.kick(false);
+  }
+
+  /** Takes the pulses under way off the wires: the replay jumped to another moment. */
+  clearPulses(): void {
+    this.bursts = [];
+    this.kick();
   }
 
   stop(): void {
@@ -307,22 +369,20 @@ export class FlowEngine {
     const d = this.dpr;
     const k = this.k;
     // visible world rectangle
-    const vx0 = -this.tx / k;
-    const vy0 = -this.ty / k;
-    const vx1 = vx0 + W / d / k;
-    const vy1 = vy0 + H / d / k;
+    const [vx0, vy0, vx1, vy1] = this.view();
     const t = (now / 1000) * this.speed;
     const size = Math.round(Math.max(5, Math.min(16, 11 * Math.sqrt(k))) * d);
     const half = size / 2;
     ctx.globalCompositeOperation = 'lighter';
 
     // particle budget → spacing multiplier
+    const started = performance.now();
     let total = 0;
     const visible: FlowPath[] = [];
     if (this.mode !== 'off') {
       for (const p of this.paths) {
         if (p.state === 'dead' || (p.dashed && p.state !== 'cut') || !SPEED[p.kind]) continue;
-        if (this.running && !this.running.has(p.id)) continue;
+        if (this.running && !this.running.has(p.id) && !((this.lingering.get(p.id) ?? 0) > started)) continue;
         const b = p.bbox;
         if (b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1) continue;
         const hot = !this.focus || this.focus.has(p.id);
@@ -332,7 +392,6 @@ export class FlowEngine {
       }
     }
     const budget = Math.max(1, total / (this.maxParticles * this.loadScale));
-    const started = performance.now();
 
     for (const p of visible) {
       const hot = !this.focus || this.focus.has(p.id);
@@ -360,15 +419,14 @@ export class FlowEngine {
     if (this.bursts.length) {
       const nowMs = performance.now();
       this.bursts = this.bursts.filter((b) => nowMs - b.t0 < b.dur);
-      ctx.globalAlpha = 1;
-      // many simultaneous pulses would add up to white: dim them as they crowd
-      const crowd = Math.min(1, 14 / Math.max(14, this.bursts.length));
+      // one over the other: added up, those that share a stretch would turn white and lose their threads' colours
+      ctx.globalCompositeOperation = 'source-over';
       for (const b of this.bursts) {
         const u = (nowMs - b.t0) / b.dur;
-        const s = (b.reverse ? 1 - u : u) * b.path.len;
+        const s = b.from + (b.reverse ? 1 - u : u) * (b.to - b.from);
         const spr = this.sprite(b.color, Math.round(size * 1.4));
         for (let tail = 0; tail < 4; tail++) {
-          ctx.globalAlpha = (1 - tail * 0.24) * (0.35 + 0.65 * crowd);
+          ctx.globalAlpha = 1 - tail * 0.24;
           this.draw(ctx, b.path, s - (b.reverse ? -1 : 1) * tail * 7, spr, half * 1.4);
         }
       }
@@ -488,7 +546,8 @@ export type FlowMessage =
   | { t: 'transform'; x: number; y: number; k: number }
   | { t: 'size'; w: number; h: number; dpr: number }
   | { t: 'hidden'; hidden: boolean }
-  | { t: 'pulse'; edge: string; color: string; reverse: boolean; dur: number }
+  | { t: 'pulse'; edge: string; color: string; reverse: boolean }
+  | { t: 'clearPulses' }
   | { t: 'budget'; maxParticles: number; speed: number }
   | { t: 'pixels'; id?: number }
   | { t: 'frames'; id?: number };
@@ -524,7 +583,10 @@ export function handle(engine: FlowEngine, m: FlowMessage): unknown {
       engine.setHidden(m.hidden);
       return undefined;
     case 'pulse':
-      engine.pulse(m.edge, m.color, m.reverse, m.dur);
+      engine.pulse(m.edge, m.color, m.reverse);
+      return undefined;
+    case 'clearPulses':
+      engine.clearPulses();
       return undefined;
     case 'budget':
       engine.maxParticles = m.maxParticles;

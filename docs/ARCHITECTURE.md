@@ -536,7 +536,7 @@ The circuit's drawing (`src/webview/scene/`); how it works: § 4, Drawing
   - Particles: pre-rendered radial-gradient sprites, `drawImage` in additive mode
   - Global particle budget scaling the spacing, off-screen wires culled, loop stopped while the document is hidden
   - Charges erased over the same boxes after each frame (`destination-out`): they go under blocks like their wires
-  - `FlowLayer.pulse(edgeId, colour)`: single charges — the hook for trace replay
+  - `FlowLayer.pulse(edgeId, colour)`: single charges for calls, live and in a replay; their speed on screen and the gap between two on a wire are the engine's
 - **The way back** (`viewhistory.ts`, `history.ts`): one mechanism for every view, no Back button of a mode's own
   - `VIEW_CHANGES`: the App methods that change the view, wrapped once on the prototype (`installHistory`); the outermost call compares the view before and after it (`snapshotView`, the camera aside) and keeps the view before when they differ
   - `SELECTIONS` (`select`, `selectEdge`): kept only when they leave a panel other than a block's or a wire's, so clicks do not fill the history
