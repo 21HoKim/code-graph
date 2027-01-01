@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test';
+import { BROWSER } from './demo.mjs';
 
 // Browser tests of the circuit view. The page under test is out/demo.html (or CODE_GRAPH_DEMO), built by
 // `npm run demo` at the repository root.
@@ -15,6 +16,7 @@ export default defineConfig({
   outputDir: 'results',
   use: {
     browserName: 'chromium',
+    launchOptions: BROWSER,
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 1,
     trace: 'retain-on-failure',

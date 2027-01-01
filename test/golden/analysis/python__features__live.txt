@@ -8,12 +8,12 @@
 main.py python 45
 
 [entities] 7
-function main.flush  in namespace main  {"def":{"endLine":34,"file":"main.py","line":31},"lang":"python","name":"flush","params":[],"rets":[],"sub":"function"}
-function main.handle  in namespace main  {"def":{"endLine":19,"file":"main.py","line":18},"lang":"python","name":"handle","params":[{"name":"i"}],"rets":[],"sub":"function"}
-function main.main  in namespace main  {"def":{"endLine":40,"file":"main.py","line":37},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
-function main.parse  in namespace main  {"def":{"endLine":9,"file":"main.py","line":8},"lang":"python","name":"parse","params":[{"name":"i"}],"rets":[9],"sub":"function"}
-function main.serve  in namespace main  {"def":{"endLine":28,"file":"main.py","line":22},"flags":["threadEntry"],"lang":"python","name":"serve","params":[{"name":"offset"}],"rets":[],"sub":"function"}
-function main.store  in namespace main  {"def":{"endLine":15,"file":"main.py","line":12},"lang":"python","name":"store","params":[{"name":"v"}],"rets":[],"sub":"function"}
+function main.flush  in namespace main  {"def":{"col":0,"endLine":34,"file":"main.py","line":31},"lang":"python","name":"flush","params":[],"rets":[],"sub":"function"}
+function main.handle  in namespace main  {"def":{"col":0,"endLine":19,"file":"main.py","line":18},"lang":"python","name":"handle","params":[{"name":"i"}],"rets":[],"sub":"function"}
+function main.main  in namespace main  {"def":{"col":0,"endLine":40,"file":"main.py","line":37},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.parse  in namespace main  {"def":{"col":0,"endLine":9,"file":"main.py","line":8},"lang":"python","name":"parse","params":[{"name":"i"}],"rets":[9],"sub":"function"}
+function main.serve  in namespace main  {"def":{"col":0,"endLine":28,"file":"main.py","line":22},"flags":["threadEntry"],"lang":"python","name":"serve","params":[{"name":"offset"}],"rets":[],"sub":"function"}
+function main.store  in namespace main  {"def":{"col":0,"endLine":15,"file":"main.py","line":12},"lang":"python","name":"store","params":[{"name":"v"}],"rets":[],"sub":"function"}
 namespace main  {"def":{"endLine":45,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
 
 [relations] 7

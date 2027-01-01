@@ -63,3 +63,4 @@
 | 0.4.1 | a view per container; libraries loaded by libraries found |
 | 0.5.0 | live view; no time limit, Stop keeps the trace |
 | 0.6.0 | container cards (live and replay), live swimlanes, following one thread; C++ threads found however spelled, the starter of each thread recorded at run time |
+| 0.7.0 | change impact before anything runs; heat: where a run's time went; Outside: what a program talks to; pins on function blocks |

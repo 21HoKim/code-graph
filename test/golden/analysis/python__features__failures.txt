@@ -8,9 +8,9 @@
 main.py python 23
 
 [entities] 4
-function main.average  in namespace main  {"def":{"endLine":6,"file":"main.py","line":5},"lang":"python","name":"average","params":[{"name":"xs"}],"rets":[6],"sub":"function"}
-function main.main  in namespace main  {"def":{"endLine":18,"file":"main.py","line":13},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
-function main.worker  in namespace main  {"def":{"endLine":10,"file":"main.py","line":9},"flags":["threadEntry"],"lang":"python","name":"worker","params":[{"name":"box"}],"rets":[],"sub":"function"}
+function main.average  in namespace main  {"def":{"col":0,"endLine":6,"file":"main.py","line":5},"lang":"python","name":"average","params":[{"name":"xs"}],"rets":[6],"sub":"function"}
+function main.main  in namespace main  {"def":{"col":0,"endLine":18,"file":"main.py","line":13},"lang":"python","name":"main","params":[],"rets":[],"sub":"function"}
+function main.worker  in namespace main  {"def":{"col":0,"endLine":10,"file":"main.py","line":9},"flags":["threadEntry"],"lang":"python","name":"worker","params":[{"name":"box"}],"rets":[],"sub":"function"}
 namespace main  {"def":{"endLine":23,"file":"main.py","line":1},"flags":["entry"],"lang":"python","name":"main","sub":"module"}
 
 [relations] 3

@@ -10,12 +10,12 @@ buffer.h c 8
 main.c c 20
 
 [entities] 6
-class buffer  {"aliases":["buffer_t"],"def":{"endLine":4,"file":"buffer.h","line":4},"fields":[{"name":"data","type":"char[64]"},{"name":"len","type":"int"}],"lang":"c","name":"buffer","sub":"struct"}
-class pool  {"def":{"endLine":5,"file":"main.c","line":5},"fields":[{"name":"free","type":"buffer_t*"},{"name":"size","type":"int"}],"lang":"c","name":"pool","sub":"struct"}
-function buf_init  {"decl":{"endLine":5,"file":"buffer.h","line":5},"def":{"endLine":3,"file":"buffer.c","line":3},"lang":"c","name":"buf_init","params":[{"name":"b","type":"buffer_t*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[3],"path":["len"],"type":"buffer_t","write":true}]}
-function buf_len  {"decl":{"endLine":6,"file":"buffer.h","line":6},"def":{"endLine":4,"file":"buffer.c","line":4},"lang":"c","name":"buf_len","params":[{"name":"b","type":"const buffer_t*"}],"rets":[4],"returns":"int","sub":"function","uses":[{"lines":[4],"path":["len"],"type":"buffer_t"}]}
-function main  {"def":{"endLine":19,"file":"main.c","line":12},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[18],"returns":"int","sub":"function","uses":[{"lines":[17],"path":["size"],"type":"pool"}]}
-function pool_init  {"def":{"endLine":10,"file":"main.c","line":7},"flags":["static"],"lang":"c","name":"pool_init","params":[{"name":"p","type":"struct pool*"},{"name":"first","type":"buffer_t*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[8],"path":["free"],"type":"pool","write":true},{"lines":[9],"path":["size"],"type":"pool","write":true}]}
+class buffer  {"aliases":["buffer_t"],"def":{"col":0,"endLine":4,"file":"buffer.h","line":4},"fields":[{"name":"data","type":"char[64]"},{"name":"len","type":"int"}],"lang":"c","name":"buffer","sub":"struct"}
+class pool  {"def":{"col":0,"endLine":5,"file":"main.c","line":5},"fields":[{"name":"free","type":"buffer_t*"},{"name":"size","type":"int"}],"lang":"c","name":"pool","sub":"struct"}
+function buf_init  {"decl":{"col":0,"endLine":5,"file":"buffer.h","line":5},"def":{"col":0,"endLine":3,"file":"buffer.c","line":3},"lang":"c","name":"buf_init","params":[{"name":"b","type":"buffer_t*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[3],"path":["len"],"type":"buffer_t","write":true}]}
+function buf_len  {"decl":{"col":0,"endLine":6,"file":"buffer.h","line":6},"def":{"col":0,"endLine":4,"file":"buffer.c","line":4},"lang":"c","name":"buf_len","params":[{"name":"b","type":"const buffer_t*"}],"rets":[4],"returns":"int","sub":"function","uses":[{"lines":[4],"path":["len"],"type":"buffer_t"}]}
+function main  {"def":{"col":0,"endLine":19,"file":"main.c","line":12},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[18],"returns":"int","sub":"function","uses":[{"lines":[17],"path":["size"],"type":"pool"}]}
+function pool_init  {"def":{"col":0,"endLine":10,"file":"main.c","line":7},"flags":["static"],"lang":"c","name":"pool_init","params":[{"name":"p","type":"struct pool*"},{"name":"first","type":"buffer_t*"}],"rets":[],"returns":"void","sub":"function","uses":[{"lines":[8],"path":["free"],"type":"pool","write":true},{"lines":[9],"path":["size"],"type":"pool","write":true}]}
 
 [relations] 5
 call  function main  ->  function buf_init  {"conf":"exact","count":1,"sites":[{"args":["&b"],"file":"main.c","line":15}]}

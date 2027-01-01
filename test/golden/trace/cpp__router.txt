@@ -35,11 +35,10 @@ util::(anonymous)::writeLine
 util::log
 util::setLevel
 
-[calls] 34
+[calls] 35
 crc32 -> crc32_update
 crc32_update -> build_table
 main -> net::EthInterface::EthInterface
-main -> net::Interface::Interface
 main -> net::LoopbackInterface::LoopbackInterface
 main -> net::Router::Router
 main -> net::Router::addInterface
@@ -47,8 +46,10 @@ main -> net::Router::start
 main -> net::Router::stop
 main -> net::Router::~Router
 main -> util::setLevel
+net::EthInterface::EthInterface -> net::Interface::Interface
 net::EthInterface::send -> net::Packet::checksum
 net::EthInterface::send -> util::log
+net::LoopbackInterface::LoopbackInterface -> net::Interface::Interface
 net::LoopbackInterface::send -> util::log
 net::Packet::checksum -> crc32
 net::RouteTable::add -> util::log

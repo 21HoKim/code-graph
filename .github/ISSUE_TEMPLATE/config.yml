@@ -1,0 +1,9 @@
+# What the "New issue" page offers beside the forms of this folder. Questions and anything else: a blank issue.
+blank_issues_enabled: true
+contact_links:
+  - name: Guide · 사용 설명서
+    url: https://github.com/21HoKim/code-graph/blob/main/docs/GUIDE.md
+    about: Every feature, setting and key of .codegraph.json, and the known limitations. 한국어판은 문서 맨 위의 링크에 있습니다.
+  - name: Contributing · 기여하기
+    url: https://github.com/21HoKim/code-graph/blob/main/CONTRIBUTING.md
+    about: How to fix it yourself, step by step. 직접 고치는 방법을 단계별로 안내합니다. 한국어판은 문서 맨 위의 링크에 있습니다.

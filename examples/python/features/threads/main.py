@@ -1,5 +1,6 @@
 """Every way of starting a thread or a task that CodeGraph recognises, under any import name."""
 import asyncio
+import sys
 import threading
 import threading as th
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +27,8 @@ async def fetch(n):
 async def gather_all():
     t = asyncio.create_task(fetch(1))
     await asyncio.gather(fetch(2), fetch(3))
-    await asyncio.to_thread(w2)
+    if sys.version_info >= (3, 9):
+        await asyncio.to_thread(w2)  # novermin - Python 3.9 and later have it
     await t
 
 

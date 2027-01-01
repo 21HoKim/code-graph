@@ -4,13 +4,14 @@
 # main only takes pull requests whose checks passed (.github/rulesets/main.json). After a release, "## Unreleased" in
 # CHANGELOG.md / CHANGELOG.ko.md is renamed to the version (scripts/release-notes.mjs); that commit goes in like any
 # other change:
-#   branch changelog/v<version> → pull request → CI and Visual run on its commit → their results written on the
-#   commit → merge (squash) → branch deleted
+#   branch changelog/v<version> → pull request → the workflows with a required check run on its commit → their results
+#   written on the commit → merge (squash) → branch deleted
 #
 # Why the results are written by hand: a push or pull request made with the workflow's GITHUB_TOKEN starts no
-# workflow, and runs started with workflow_dispatch are not counted as a pull request's checks. So both workflows are
-# started here on the branch, and once they passed, a commit status per required check (`test`, `ui`, `visual`)
-# points to the run that passed on that very commit.
+# workflow, and runs started with workflow_dispatch are not counted as a pull request's checks. So the workflows are
+# started here on the branch, and once each passed, a commit status per required check points to the run that passed on
+# that very commit. A required check missing here would keep the pull request open for good: test/workflows.test.ts
+# compares `checks` below with the ruleset.
 #
 # If anything stops it (main moved on, a check failed), the pull request stays open: close and reopen it to run the
 # checks the usual way, then merge it.
@@ -39,15 +40,15 @@ sha=$(git rev-parse HEAD)
 
 pr=$(gh api "repos/$repo/pulls" \
   -f title="Changelog: v$VERSION" -f head="$branch" -f base=main \
-  -f body="The notes of v$VERSION moved under its number in CHANGELOG.md and CHANGELOG.ko.md. Opened by the Publish workflow, which merges it once CI and Visual passed on it." \
+  -f body="The notes of v$VERSION moved under its number in CHANGELOG.md and CHANGELOG.ko.md. Opened by the Publish workflow, which merges it once the required checks passed on it." \
   --jq .number)
 echo "pull request #$pr for $sha"
 
 # workflow → the required checks it stands for
-declare -A checks=([ci.yml]="test ui" [visual.yml]="visual")
-for wf in ci.yml visual.yml; do gh workflow run "$wf" --ref "$branch"; done
+declare -A checks=([ci.yml]="test lint ui" [visual.yml]="visual" [perf.yml]="perf")
+for wf in "${!checks[@]}"; do gh workflow run "$wf" --ref "$branch"; done
 
-for wf in ci.yml visual.yml; do
+for wf in "${!checks[@]}"; do
   id=""
   for _ in $(seq 60); do
     id=$(gh api "repos/$repo/actions/workflows/$wf/runs?event=workflow_dispatch&head_sha=$sha" --jq '.workflow_runs[0].id // empty')

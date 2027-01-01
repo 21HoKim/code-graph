@@ -8,11 +8,11 @@
 main.c c 27
 
 [entities] 5
-function main  {"def":{"endLine":26,"file":"main.c","line":13},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[25],"returns":"int","sub":"function"}
-function pick  {"def":{"endLine":11,"file":"main.c","line":11},"flags":["static"],"lang":"c","name":"pick","params":[{"name":"i","type":"int"}],"rets":[11],"returns":"entry_fn","sub":"function"}
-function reader  {"def":{"endLine":6,"file":"main.c","line":6},"flags":["static","threadEntry"],"lang":"c","name":"reader","params":[{"name":"arg","type":"void*"}],"rets":[6],"returns":"void*","sub":"function"}
-function ticker  {"def":{"endLine":8,"file":"main.c","line":8},"flags":["static","threadEntry"],"lang":"c","name":"ticker","params":[{"name":"arg","type":"void*"}],"rets":[8],"returns":"int","sub":"function"}
-function writer  {"def":{"endLine":7,"file":"main.c","line":7},"flags":["static","threadEntry"],"lang":"c","name":"writer","params":[{"name":"arg","type":"void*"}],"rets":[7],"returns":"void*","sub":"function"}
+function main  {"def":{"col":0,"endLine":26,"file":"main.c","line":13},"flags":["entry"],"lang":"c","name":"main","params":[],"rets":[25],"returns":"int","sub":"function"}
+function pick  {"def":{"col":0,"endLine":11,"file":"main.c","line":11},"flags":["static"],"lang":"c","name":"pick","params":[{"name":"i","type":"int"}],"rets":[11],"returns":"entry_fn","sub":"function"}
+function reader  {"def":{"col":0,"endLine":6,"file":"main.c","line":6},"flags":["static","threadEntry"],"lang":"c","name":"reader","params":[{"name":"arg","type":"void*"}],"rets":[6],"returns":"void*","sub":"function"}
+function ticker  {"def":{"col":0,"endLine":8,"file":"main.c","line":8},"flags":["static","threadEntry"],"lang":"c","name":"ticker","params":[{"name":"arg","type":"void*"}],"rets":[8],"returns":"int","sub":"function"}
+function writer  {"def":{"col":0,"endLine":7,"file":"main.c","line":7},"flags":["static","threadEntry"],"lang":"c","name":"writer","params":[{"name":"arg","type":"void*"}],"rets":[7],"returns":"void*","sub":"function"}
 
 [relations] 4
 call  function main  ->  function pick  {"conf":"exact","count":1,"sites":[{"args":["1"],"file":"main.c","line":19}]}

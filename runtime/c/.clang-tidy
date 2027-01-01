@@ -1,0 +1,32 @@
+# clang-tidy for the tracer runtime (C and C++), run by `npm run lint` (scripts/lint/run.mjs) on Linux, where the
+# runtime's every part builds: CONTRIBUTING.md, "Lint". A finding fails the lint. A check wrong about many lines of
+# this code is turned off here with its reason, never excused line by line; a NOLINT names its check and why.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  concurrency-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-reserved-identifier,
+  -bugprone-signal-handler,
+  -bugprone-signed-bitwise
+# - easily-swappable-parameters: every function taking two numbers in a row
+# - implicit-widening-of-multiplication-result: only products of constants, which the compiler checks
+# - reserved-identifier: the runtime stands in for the C and C++ libraries, under their own names
+#   (`__read_chk`, `_ZNSo5writeEPKcl` …), and turns on `_GNU_SOURCE`
+# - signal-handler: the trace ends in the handler of a fault or a stop (cg_trace.c, cgt_end_by), which writes
+#   the trace file with stdio on purpose and touches no heap and no lock the program may hold; the check
+#   reports each function once, at the first call it meets, so a NOLINT would sit on unrelated lines and move
+# - signed-bitwise: every mask of an int and every POSIX flag test (`O_*`, `S_*`), which are int
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'runtime/c/'
+CheckOptions:
+  # What the runtime calls in one place alone, as `function,what to call instead,why` with `;` between. An entry is a
+  # defect it had; the place itself is excused with a NOLINT.
+  bugprone-unsafe-functions.CustomFunctions: >-
+    ^(nanosleep|usleep|sleep)$,cgt_sleep,is no pause at all under a millisecond on Windows;
+    ^pthread_create$,cgt_own_thread,starts a thread that takes the signals the program waits for
+  # getenv: the POSIX list counts it as unsafe because a setenv may run at the same time; it is safe beside
+  # other readers in the C libraries the runtime runs on, and the glibc list counts it so
+  concurrency-mt-unsafe.FunctionSet: glibc

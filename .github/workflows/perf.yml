@@ -1,0 +1,75 @@
+name: Speed
+
+# Every pull request into main: how quick the circuit view (test/ui/perf.mjs), the analysis and the tracers
+# (test/host-perf.mjs) are, compared with the base branch.
+# The same scenarios (idle, hover, pan, zoom, a large view dragged and zoomed, a replay, picking levels, opening blocks) run on a page built from the
+# base and on one built from the pull request — same data, same browser, same machine, taking turns — and the work
+# on the page's main thread and the time until the picture stands still are compared. So are the time both analyze a
+# made-up workspace in and what a call costs a program they trace, in every language. Slower than the base by more
+# than the tolerance fails the check. When it is intended, add the `perf-change` label: the check runs again and
+# passes with the numbers listed. Some scenarios have a limit no label lifts.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch: # also started by publish.yml for the changelog pull request (compared with main)
+
+concurrency:
+  group: perf-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  perf:
+    name: perf
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the base branch
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            test/ui/package-lock.json
+
+      - name: Data and page of this branch
+        run: |
+          npm ci
+          npm run demo
+          node test/ui/build-page.mjs . out/perf/after.html
+
+      - name: Page of the base branch, with the same data
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          (cd "$RUNNER_TEMP/base" && npm ci && node scripts/build.mjs)
+          node test/ui/build-page.mjs "$RUNNER_TEMP/base" out/perf/before.html
+
+      - name: Playwright and its browser
+        working-directory: test/ui
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Compare
+        env:
+          ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'perf-change') && '--allow' || '' }}
+        run: |
+          code=0
+          node test/host-perf.mjs "$RUNNER_TEMP/base" . out/perf/report ${ALLOW:+"$ALLOW"} || code=$?
+          node test/ui/perf.mjs out/perf/before.html out/perf/after.html out/perf/report ${ALLOW:+"$ALLOW"} || code=$?
+          cat out/perf/report/host.md out/perf/report/view.md >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: perf-report
+          path: out/perf/report
+          if-no-files-found: ignore

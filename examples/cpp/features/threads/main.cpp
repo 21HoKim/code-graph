@@ -1,4 +1,5 @@
 // Every way a C++ program starts a thread or a task that CodeGraph recognises, however std:: is spelled.
+#include <functional>
 #include <future>
 #include <thread>
 #include <vector>
@@ -8,7 +9,7 @@ using namespace std;                                   // thread below means std
 
 void work() {}
 int load(int n) { return n; }
-namespace jobs { void sweep() {} }
+namespace jobs { void sweep() {} void fill(vector<int>& items) { items.push_back(1); } }
 void* legacy(void*) { return nullptr; }
 
 class Server {
@@ -40,12 +41,14 @@ int main() {
   }
   using Worker = std::thread;                           // an alias
   Worker e(work);
+  vector<int> items;
+  thread f(jobs::fill, ref(items));                     // arguments by reference: a variable too, not a function
   auto r = std::async(std::launch::async, load, 3);     // a task, with a launch policy
   pthread_t p;
   pthread_create(&p, nullptr, legacy, nullptr);         // the C API from C++
   Server s;
   s.start();
-  a.join(); b.join(); c.join(); e.join();
+  a.join(); b.join(); c.join(); e.join(); f.join();
   pthread_join(p, nullptr);
   return r.get() == 3 ? 0 : 1;
 }

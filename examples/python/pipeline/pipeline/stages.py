@@ -1,4 +1,6 @@
 """Processing stages: pure functions plus a stateful aggregator."""
+from __future__ import annotations
+
 from statistics import mean
 
 from .sources import Frame

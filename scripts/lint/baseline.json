@@ -1,0 +1,16 @@
+{
+  "$comment": "Findings older than their rule, counted per rule and file: `npm run lint` fails when a count grows and when it falls. Fixed some? `npm run lint -- --lower-baseline`. Counts only come down (scripts/lint/baseline.mjs).",
+  "codegraph/raw-html": {
+    "src/webview/common.ts": 1,
+    "src/webview/details.ts": 9,
+    "src/webview/folderview.ts": 1,
+    "src/webview/heatpanel.ts": 2,
+    "src/webview/home.ts": 5,
+    "src/webview/hookpanel.ts": 3,
+    "src/webview/main.ts": 9,
+    "src/webview/procbar.ts": 4,
+    "src/webview/replay.ts": 3,
+    "src/webview/timeline.ts": 2,
+    "src/webview/tooltip.ts": 1
+  }
+}

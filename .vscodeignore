@@ -1,5 +1,6 @@
 **
 !dist/extension.js
+!dist/workspace.js
 !dist/parseWorker.js
 !dist/cli.js
 !dist/wasm/**

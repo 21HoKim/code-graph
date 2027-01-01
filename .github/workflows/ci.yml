@@ -1,10 +1,16 @@
 name: CI
 
-# Required for every pull request into main (the ruleset in .github/rulesets/main.json):
+# Required for every pull request into main (the ruleset in .github/rulesets/main.json), each job of its own:
 #   test — type check, unit tests, golden snapshots of every example's analysis and of the deterministic runs
 #          (test/golden/), Run & Trace with Docker Compose, packaging
-#   ui   — the circuit view in a browser: what people click, drag and read still works (test/ui/behavior.spec.ts)
-# How the view looks compared with the base branch is the third required check, `visual` (visual.yml).
+#   ui   — the circuit view in a browser: what people click, drag and read still works (test/ui/behavior.spec.ts), and
+#          the picture stays the same, quick and readable with or without a run (test/ui/view.spec.ts), and every
+#          change of view has a way back (test/ui/back.spec.ts); the sidebar's folder box and actions (test/ui/home.spec.ts)
+#   lint — every lint check, as `npm run lint` runs them (scripts/lint/run.mjs): Oxlint with type-aware rules and the
+#          repository's own (against scripts/lint/baseline.json), the browser tests' types, Ruff and vermin on the
+#          Python tracer, ShellCheck, actionlint and zizmor on the workflows, clang-tidy on the C and C++ tracer runtime
+# The other required checks compare the view with the base branch: how it looks, `visual` (visual.yml), and how quick it
+# is, `perf` (perf.yml).
 on:
   pull_request:
   push:
@@ -22,9 +28,12 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # the programs the tests start may hang
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -35,17 +44,46 @@ jobs:
           # also run Run & Trace with Docker Compose on the network example, in real containers
           CODE_GRAPH_DOCKER_TEST: '1'
       - run: npx @vscode/vsce package --no-dependencies
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: vsix
           path: '*.vsix'
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            test/ui/package-lock.json
+      - run: npm ci
+      - name: The browser tests' packages, for their type check
+        working-directory: test/ui
+        run: npm ci
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: scripts/lint/requirements.txt
+      - name: Ruff, vermin, ShellCheck, actionlint, zizmor and clang-tidy
+        run: python -m pip install -r scripts/lint/requirements.txt
+      - run: npm run lint
 
   ui:
     name: ui
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -63,7 +101,7 @@ jobs:
       - name: Circuit view in a browser
         working-directory: test/ui
         run: npx playwright test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
           name: ui-report

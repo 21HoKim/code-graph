@@ -43,7 +43,7 @@ describe('.codegraph.json', () => {
     for (const s of ['"entry": "src/main.cpp"', 'found: src/main.cpp, tools/gen.py', '"target": "node-a"', 'makes node-a, node-b from it', '"services": ["node-a","node-b"]'])
       assert.ok(text.includes(s), s);
     // every key of the starter is in the schema, and the schema knows nothing the code does not read
-    const schema = JSON.parse(fs.readFileSync(SCHEMA, 'utf8'));
+    const schema = JSON.parse(fs.readFileSync(SCHEMA, 'utf8')) as { properties: Record<string, { properties: Record<string, unknown> }> };
     for (const [section, keys] of [
       ['run', ['entry', 'target', 'args', 'cwd', 'env', 'build', 'program', 'buildFlags', 'linkFlags', 'timeoutSeconds']],
       ['compose', ['files', 'profiles', 'services', 'build', 'sourcePath', 'env', 'timeoutSeconds', 'startTimeoutSeconds']],

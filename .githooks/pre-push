@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stops the push of a commit whose checks did not pass on this machine (scripts/checks.mjs).
+# Turned on with `./scripts/dev.mjs hooks`; `git push --no-verify` passes over it.
+exec node scripts/dev.mjs pushed
